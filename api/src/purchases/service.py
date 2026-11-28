@@ -589,6 +589,11 @@ async def delete_purchase_order(db: AsyncSession, po_id: str, force: bool = Fals
     # 4. Desvincular o eliminar recepciones
     for r in recs:
         if force:
+            if r.estado != "cancelado":
+                try:
+                    await cancel_receipt(db, str(r.id))
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
             await db.execute(text("UPDATE supplier_invoices SET receipt_id = NULL WHERE receipt_id = :rid"), {"rid": r.id})
             await db.execute(text("DELETE FROM supplier_nc_requests WHERE receipt_id = :rid"), {"rid": r.id})
             await db.execute(text("DELETE FROM purchase_receipt_items WHERE receipt_id = :rid"), {"rid": r.id})
@@ -1364,13 +1369,13 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
         raise ValueError("La recepcion ya esta cancelada")
 
     for item in receipt.items:
-        qty = round(float(item.cantidad_recibida))
+        qty_dec = Decimal(str(item.cantidad_recibida))
 
         lot_result = await db.execute(
             select(StockLot).where(
                 StockLot.warehouse_id == receipt.warehouse_id,
                 StockLot.product_id == item.product_id,
-                StockLot.referencia == receipt.numero,
+                (StockLot.referencia == receipt.numero) | (StockLot.referencia.ilike(f"% - {receipt.numero}")),
             )
         )
         lot = lot_result.scalar_one_or_none()
@@ -1385,7 +1390,7 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
         )
         stock_obj = stock_result.scalar_one_or_none()
         if stock_obj:
-            stock_obj.cantidad = max(0, stock_obj.cantidad - qty)
+            stock_obj.cantidad = max(Decimal("0"), Decimal(str(stock_obj.cantidad)) - qty_dec)
             stock_obj.updated_at = datetime.now(timezone.utc)
 
         if lot:
@@ -1397,7 +1402,7 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
             product_id=item.product_id,
             variant_id=item.variant_id,
             tipo="cancelacion_recepcion",
-            cantidad=-qty,
+            cantidad=-qty_dec,
             costo_unitario=item.costo_unitario,
             referencia_type="purchase_receipt",
             referencia_id=receipt.id,

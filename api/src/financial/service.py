@@ -975,8 +975,14 @@ async def void_supplier_invoice(
                 status_code=400,
                 detail=f"Operación denegada: La factura {inv.numero_factura} está vinculada a la recepción de muelle '{rec.numero}', la cual pertenece a la Orden de Compra '{po_num}'."
             )
-        # Si la recepción no tiene OC (es compra directa o recepción manual), desvincularla
+        # Si la recepción no tiene OC (es compra directa o recepción manual), revertir su stock antes de desvincularla
         if rec:
+            if rec.estado != "cancelado":
+                from api.src.purchases.service import cancel_receipt
+                try:
+                    await cancel_receipt(db, str(rec.id))
+                except ValueError as e:
+                    raise HTTPException(status_code=400, detail=str(e))
             if hasattr(rec, "supplier_invoice_id"):
                 setattr(rec, "supplier_invoice_id", None)
             inv.receipt_id = None
