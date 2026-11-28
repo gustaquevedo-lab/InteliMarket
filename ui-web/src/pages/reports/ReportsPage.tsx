@@ -16,6 +16,7 @@ import { formatPYG } from "../../utils/format"
 import PlanillaDetalleDiaTab from "./PlanillaDetalleDiaTab"
 import ConsolidadoDiarioTab from "./ConsolidadoDiarioTab"
 import ComprasVsVentasTab from "./ComprasVsVentasTab"
+import ComprasVsVentasCategoriaTab from "./ComprasVsVentasCategoriaTab"
 
 const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#64748b", "#14b8a6", "#f97316"]
 
@@ -26,6 +27,7 @@ export type TabKey =
   | "categorias"
   | "proveedores"
   | "compras_vs_ventas"
+  | "compras_vs_ventas_categoria"
   | "planilla_dia"
   | "consolidado_diario"
   | "medios_pago"
@@ -568,7 +570,7 @@ export default function ReportsPage() {
           <button
             onClick={() => {
               setMainCat("proveedores_compras")
-              if (activeTab !== "proveedores" && activeTab !== "compras_vs_ventas") {
+              if (activeTab !== "proveedores" && activeTab !== "compras_vs_ventas" && activeTab !== "compras_vs_ventas_categoria") {
                 setActiveTab("proveedores")
               }
             }}
@@ -652,6 +654,17 @@ export default function ReportsPage() {
               >
                 <TrendingUp className="w-3.5 h-3.5" />
                 Compras vs. Ventas (Presupuesto OTB)
+              </button>
+              <button
+                onClick={() => setActiveTab("compras_vs_ventas_categoria")}
+                className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer whitespace-nowrap ${
+                  activeTab === "compras_vs_ventas_categoria"
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                Compras vs. Ventas por Categoría
               </button>
             </>
           )}
@@ -1761,6 +1774,14 @@ export default function ReportsPage() {
       {/* ── CONTENIDO TAB: COMPRAS VS VENTAS (PRESUPUESTO OTB) ── */}
       {activeTab === "compras_vs_ventas" && (
         <ComprasVsVentasTab
+          fechaDesde={fechaDesde}
+          fechaHasta={fechaHasta}
+        />
+      )}
+
+      {/* ── CONTENIDO TAB: COMPRAS VS VENTAS POR CATEGORÍA ── */}
+      {activeTab === "compras_vs_ventas_categoria" && (
+        <ComprasVsVentasCategoriaTab
           fechaDesde={fechaDesde}
           fechaHasta={fechaHasta}
         />

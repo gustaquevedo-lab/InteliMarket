@@ -2519,3 +2519,238 @@ async def get_purchases_vs_sales_report(
         },
         "proveedores": proveedores,
     }
+
+
+async def get_purchases_vs_sales_by_category(
+    db: AsyncSession,
+    company_id: str,
+    category_ids: Optional[list[str]] = None,
+    include_uncategorized: bool = False,
+    search: Optional[str] = None,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+) -> dict:
+    """Reporte de Compras vs. Ventas agrupado por Categoría / Línea y detallado por producto.
+    Permite seleccionar múltiples categorías (ej. CARNES + POLLOS + CARNICERIA) para consolidar
+    líneas dispersas y ver cuánto se compró, cuánto se vendió y cuánto queda en stock.
+    """
+    params: dict = {"company_id": company_id}
+    prod_where = ["p.company_id = :company_id", "p.activo = true"]
+
+    clean_cat_ids = [c.strip() for c in (category_ids or []) if c and c.strip()]
+    if clean_cat_ids and include_uncategorized:
+        params["cat_ids"] = clean_cat_ids
+        prod_where.append("(p.categoria_id = ANY(CAST(:cat_ids AS uuid[])) OR p.categoria_id IS NULL)")
+    elif clean_cat_ids:
+        params["cat_ids"] = clean_cat_ids
+        prod_where.append("p.categoria_id = ANY(CAST(:cat_ids AS uuid[]))")
+    elif include_uncategorized:
+        prod_where.append("p.categoria_id IS NULL")
+
+    if search and search.strip():
+        params["search"] = f"%{search.strip()}%"
+        prod_where.append("(p.nombre ILIKE :search OR p.sku ILIKE :search OR COALESCE(p.codigo_barra, '') ILIKE :search)")
+
+    prod_where_sql = " AND ".join(prod_where)
+
+    pur_where = "pr.company_id = :company_id AND COALESCE(pr.estado, 'recibido') <> 'cancelado'"
+    pur_where += _build_tz_filter(fecha_desde, fecha_hasta, params, "pr.fecha")
+
+    sal_where = "s.company_id = :company_id AND s.estado <> 'cancelado'"
+    sal_where += _build_tz_filter(fecha_desde, fecha_hasta, params, "s.fecha")
+
+    query = f"""
+        WITH filtered_products AS MATERIALIZED (
+            SELECT
+                p.id,
+                p.sku,
+                p.codigo_barra,
+                p.nombre,
+                p.categoria_id,
+                COALESCE(NULLIF(TRIM(c.nombre), ''), 'SIN CATEGORÍA') AS categoria,
+                COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
+                COALESCE(p.tipo_venta, 'unidad') AS tipo_venta,
+                COALESCE(p.ultimo_costo, p.costo_promedio, 0) AS costo_unitario,
+                COALESCE(p.precio_venta, 0) AS precio_venta
+            FROM products p
+            LEFT JOIN product_categories c ON c.id = p.categoria_id
+            WHERE {prod_where_sql}
+        ),
+        compras AS MATERIALIZED (
+            SELECT
+                pri.product_id,
+                SUM(pri.cantidad_recibida) AS qty_comprada,
+                SUM(COALESCE(pri.total, pri.cantidad_recibida * pri.costo_unitario)) AS monto_comprado
+            FROM purchase_receipt_items pri
+            JOIN purchase_receipts pr ON pr.id = pri.receipt_id
+            WHERE {pur_where}
+              AND pri.product_id IN (SELECT id FROM filtered_products)
+            GROUP BY pri.product_id
+        ),
+        ventas AS MATERIALIZED (
+            SELECT
+                si.product_id,
+                SUM(si.cantidad) AS qty_vendida,
+                SUM(si.total) AS monto_vendido,
+                SUM(si.cantidad * COALESCE(si.costo_unitario, fp.costo_unitario, 0)) AS costo_ventas
+            FROM sale_items si
+            JOIN sales s ON s.id = si.sale_id
+            JOIN filtered_products fp ON fp.id = si.product_id
+            WHERE {sal_where}
+            GROUP BY si.product_id
+        ),
+        stock_agg AS MATERIALIZED (
+            SELECT
+                st.product_id,
+                COALESCE(SUM(st.cantidad), 0) AS stock_actual
+            FROM stock st
+            WHERE st.product_id IN (SELECT id FROM filtered_products)
+            GROUP BY st.product_id
+        )
+        SELECT
+            fp.id::text AS product_id,
+            fp.sku,
+            COALESCE(fp.codigo_barra, '—') AS codigo_barra,
+            fp.nombre,
+            fp.categoria_id::text AS categoria_id,
+            fp.categoria,
+            fp.unidad_medida,
+            fp.tipo_venta,
+            fp.costo_unitario,
+            fp.precio_venta,
+            COALESCE(co.qty_comprada, 0) AS qty_comprada,
+            COALESCE(co.monto_comprado, 0) AS monto_comprado,
+            COALESCE(v.qty_vendida, 0) AS qty_vendida,
+            COALESCE(v.monto_vendido, 0) AS monto_vendido,
+            COALESCE(v.costo_ventas, 0) AS costo_ventas,
+            COALESCE(sa.stock_actual, 0) AS stock_actual
+        FROM filtered_products fp
+        LEFT JOIN compras co ON co.product_id = fp.id
+        LEFT JOIN ventas v ON v.product_id = fp.id
+        LEFT JOIN stock_agg sa ON sa.product_id = fp.id
+        ORDER BY COALESCE(v.monto_vendido, 0) DESC, COALESCE(co.monto_comprado, 0) DESC, fp.nombre ASC
+    """
+
+    rows = (await _exec(db, query, params)).all()
+
+    productos = []
+    cat_map: dict[str, dict] = {}
+    tot_qty_comp = 0.0
+    tot_monto_comp = 0.0
+    tot_qty_vend = 0.0
+    tot_monto_vend = 0.0
+    tot_costo_ventas = 0.0
+    tot_stock = 0.0
+    tot_stock_val = 0.0
+    skus_con_mov = 0
+
+    for r in rows:
+        q_comp = round(float(r["qty_comprada"] or 0), 3)
+        m_comp = round(float(r["monto_comprado"] or 0), 0)
+        q_vend = round(float(r["qty_vendida"] or 0), 3)
+        m_vend = round(float(r["monto_vendido"] or 0), 0)
+        c_vent = round(float(r["costo_ventas"] or 0), 0)
+        stock_act = round(float(r["stock_actual"] or 0), 3)
+        costo_u = round(float(r["costo_unitario"] or 0), 0)
+        p_venta = round(float(r["precio_venta"] or 0), 0)
+        utilidad = round(m_vend - c_vent, 0)
+        margen_pct = round((utilidad / m_vend * 100), 1) if m_vend > 0 else 0.0
+
+        if q_comp > 0 or m_comp > 0 or q_vend > 0 or m_vend > 0:
+            skus_con_mov += 1
+
+        tot_qty_comp += q_comp
+        tot_monto_comp += m_comp
+        tot_qty_vend += q_vend
+        tot_monto_vend += m_vend
+        tot_costo_ventas += c_vent
+        tot_stock += stock_act
+        if stock_act > 0:
+            tot_stock_val += round(stock_act * costo_u, 0)
+
+        cat_key = r["categoria_id"] or "sin_categoria"
+        if cat_key not in cat_map:
+            cat_map[cat_key] = {
+                "categoria_id": r["categoria_id"],
+                "categoria": r["categoria"],
+                "skus": 0,
+                "skus_con_movimiento": 0,
+                "qty_comprada": 0.0,
+                "monto_comprado": 0.0,
+                "qty_vendida": 0.0,
+                "monto_vendido": 0.0,
+                "costo_ventas": 0.0,
+                "stock_actual": 0.0,
+            }
+        cm = cat_map[cat_key]
+        cm["skus"] += 1
+        if q_comp > 0 or m_comp > 0 or q_vend > 0 or m_vend > 0:
+            cm["skus_con_movimiento"] += 1
+        cm["qty_comprada"] = round(cm["qty_comprada"] + q_comp, 3)
+        cm["monto_comprado"] = round(cm["monto_comprado"] + m_comp, 0)
+        cm["qty_vendida"] = round(cm["qty_vendida"] + q_vend, 3)
+        cm["monto_vendido"] = round(cm["monto_vendido"] + m_vend, 0)
+        cm["costo_ventas"] = round(cm["costo_ventas"] + c_vent, 0)
+        cm["stock_actual"] = round(cm["stock_actual"] + stock_act, 3)
+
+        productos.append({
+            "product_id": r["product_id"],
+            "sku": r["sku"],
+            "codigo_barra": r["codigo_barra"],
+            "nombre": r["nombre"],
+            "categoria_id": r["categoria_id"],
+            "categoria": r["categoria"],
+            "unidad_medida": r["unidad_medida"],
+            "tipo_venta": r["tipo_venta"],
+            "costo_unitario": costo_u,
+            "precio_venta": p_venta,
+            "qty_comprada": q_comp,
+            "monto_comprado": m_comp,
+            "qty_vendida": q_vend,
+            "monto_vendido": m_vend,
+            "costo_ventas": c_vent,
+            "utilidad_bruta": utilidad,
+            "margen_pct": margen_pct,
+            "stock_actual": stock_act,
+        })
+
+    categorias = []
+    for cm in cat_map.values():
+        util_c = round(cm["monto_vendido"] - cm["costo_ventas"], 0)
+        mg_c = round((util_c / cm["monto_vendido"] * 100), 1) if cm["monto_vendido"] > 0 else 0.0
+        ratio_c = round((cm["monto_comprado"] / cm["monto_vendido"] * 100), 1) if cm["monto_vendido"] > 0 else 0.0
+        categorias.append({
+            **cm,
+            "utilidad_bruta": util_c,
+            "margen_pct": mg_c,
+            "ratio_cv_pct": ratio_c,
+        })
+    categorias.sort(key=lambda x: (x["monto_vendido"], x["monto_comprado"]), reverse=True)
+
+    tot_util = round(tot_monto_vend - tot_costo_ventas, 0)
+    tot_margen = round((tot_util / tot_monto_vend * 100), 1) if tot_monto_vend > 0 else 0.0
+    tot_ratio = round((tot_monto_comp / tot_monto_vend * 100), 1) if tot_monto_vend > 0 else 0.0
+
+    return {
+        "fecha_desde": str(fecha_desde) if fecha_desde else None,
+        "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
+        "category_ids": clean_cat_ids,
+        "include_uncategorized": include_uncategorized,
+        "search": search.strip() if search else None,
+        "resumen": {
+            "total_skus": len(productos),
+            "skus_con_movimiento": skus_con_mov,
+            "total_qty_comprada": round(tot_qty_comp, 2),
+            "total_compras": round(tot_monto_comp, 0),
+            "total_qty_vendida": round(tot_qty_vend, 2),
+            "total_ventas": round(tot_monto_vend, 0),
+            "costo_ventas": round(tot_costo_ventas, 0),
+            "utilidad_bruta": tot_util,
+            "margen_pct": tot_margen,
+            "ratio_compras_ventas_pct": tot_ratio,
+            "stock_actual_total": round(tot_stock, 2),
+            "stock_valorizado": round(tot_stock_val, 0),
+        },
+        "categorias": categorias,
+        "productos": productos,
+    }

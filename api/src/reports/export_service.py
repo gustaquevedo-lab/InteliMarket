@@ -1446,11 +1446,166 @@ def export_purchases_vs_sales(
         c_fac = ws.cell(row=tot_row, column=6, value=resumen.get("total_facturas_compras", 0))
         c_fac.font = BOLD_FONT
         c_fac.number_format = '#,##0'
-        c_rat = ws.cell(row=tot_row, column=7, value=f"{ratio_real:.1f}%")
-        c_rat.font = BOLD_FONT
-        c_rat.alignment = Alignment(horizontal="center")
+    _auto_width(ws)
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def export_purchases_vs_sales_by_category(
+    report_data: dict,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+) -> bytes:
+    """Exporta el reporte de Compras vs. Ventas por Categoría / Línea a formato Excel."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Detalle por Producto"
+
+    _write_title(ws, "Compras vs. Ventas por Categoría / Línea de Producto", fecha_desde, fecha_hasta)
+
+    resumen = report_data.get("resumen", {})
+    kpi_headers = [
+        "SKUs Analizados",
+        "Cant. Comprada",
+        "Monto Comprado",
+        "Cant. Vendida",
+        "Monto Vendido",
+        "Utilidad Bruta",
+        "Margen %",
+        "Ratio C/V %",
+        "Stock Actual",
+    ]
+    ws.cell(row=4, column=1, value="RESUMEN CONSOLIDADO").font = BOLD_FONT
+    for col_idx, h in enumerate(kpi_headers, 1):
+        cell = ws.cell(row=5, column=col_idx, value=h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = Alignment(horizontal="center")
+
+    kpi_vals = [
+        resumen.get("total_skus", 0),
+        resumen.get("total_qty_comprada", 0),
+        resumen.get("total_compras", 0),
+        resumen.get("total_qty_vendida", 0),
+        resumen.get("total_ventas", 0),
+        resumen.get("utilidad_bruta", 0),
+        f"{resumen.get('margen_pct', 0):.1f}%",
+        f"{resumen.get('ratio_compras_ventas_pct', 0):.1f}%",
+        resumen.get("stock_actual_total", 0),
+    ]
+    for col_idx, val in enumerate(kpi_vals, 1):
+        cell = ws.cell(row=6, column=col_idx, value=val)
+        cell.font = BOLD_FONT
+        cell.border = THIN_BORDER
+        if col_idx in (3, 5, 6):
+            cell.number_format = CURRENCY_FMT
+            cell.alignment = Alignment(horizontal="right")
+        elif col_idx in (2, 4, 9):
+            cell.number_format = "#,##0.00"
+            cell.alignment = Alignment(horizontal="right")
+        else:
+            cell.alignment = Alignment(horizontal="center")
+
+    ws.cell(row=8, column=1, value="DETALLE POR PRODUCTO").font = BOLD_FONT
+    headers = [
+        "#", "SKU", "Producto", "Categoría", "Unidad",
+        "Cant. Comprada", "Monto Comprado", "Cant. Vendida", "Monto Vendido",
+        "Utilidad Bruta", "Margen %", "Stock Actual",
+    ]
+    for col_idx, h in enumerate(headers, 1):
+        cell = ws.cell(row=9, column=col_idx, value=h)
+        cell.font = HEADER_FONT
+        cell.fill = PatternFill(start_color="334155", end_color="334155", fill_type="solid")
+        cell.alignment = Alignment(horizontal="center")
+
+    productos = report_data.get("productos", [])
+    for idx, p in enumerate(productos, 1):
+        row_num = 9 + idx
+        vals = [
+            idx,
+            p.get("sku", "—"),
+            p.get("nombre", "—"),
+            p.get("categoria", "SIN CATEGORÍA"),
+            p.get("unidad_medida", "UN"),
+            p.get("qty_comprada", 0),
+            p.get("monto_comprado", 0),
+            p.get("qty_vendida", 0),
+            p.get("monto_vendido", 0),
+            p.get("utilidad_bruta", 0),
+            f"{p.get('margen_pct', 0):.1f}%",
+            p.get("stock_actual", 0),
+        ]
+        for col_idx, val in enumerate(vals, 1):
+            cell = ws.cell(row=row_num, column=col_idx, value=val)
+            cell.font = DATA_FONT
+            cell.border = THIN_BORDER
+            if col_idx in (7, 9, 10):
+                cell.number_format = CURRENCY_FMT
+                cell.alignment = Alignment(horizontal="right")
+            elif col_idx in (6, 8, 12):
+                cell.number_format = "#,##0.00"
+                cell.alignment = Alignment(horizontal="right")
+            elif col_idx in (1, 2, 5, 11):
+                cell.alignment = Alignment(horizontal="center")
+
+    if productos:
+        tot_row = 10 + len(productos)
+        ws.cell(row=tot_row, column=3, value="TOTALES CONSOLIDADOS").font = BOLD_FONT
+        for col_idx, val, fmt in [
+            (6, resumen.get("total_qty_comprada", 0), "#,##0.00"),
+            (7, resumen.get("total_compras", 0), CURRENCY_FMT),
+            (8, resumen.get("total_qty_vendida", 0), "#,##0.00"),
+            (9, resumen.get("total_ventas", 0), CURRENCY_FMT),
+            (10, resumen.get("utilidad_bruta", 0), CURRENCY_FMT),
+            (12, resumen.get("stock_actual_total", 0), "#,##0.00"),
+        ]:
+            c = ws.cell(row=tot_row, column=col_idx, value=val)
+            c.font = BOLD_FONT
+            c.number_format = fmt
+            c.alignment = Alignment(horizontal="right")
 
     _auto_width(ws)
+
+    ws_cat = wb.create_sheet(title="Resumen por Categoría")
+    _write_title(ws_cat, "Desglose por Categoría Incluida", fecha_desde, fecha_hasta)
+    cat_headers = ["#", "Categoría", "SKUs", "Cant. Comprada", "Monto Comprado", "Cant. Vendida", "Monto Vendido", "Utilidad Bruta", "Margen %", "Ratio C/V %", "Stock Actual"]
+    for col_idx, h in enumerate(cat_headers, 1):
+        cell = ws_cat.cell(row=4, column=col_idx, value=h)
+        cell.font = HEADER_FONT
+        cell.fill = HEADER_FILL
+        cell.alignment = Alignment(horizontal="center")
+
+    for idx, c in enumerate(report_data.get("categorias", []), 1):
+        row_num = 4 + idx
+        vals = [
+            idx,
+            c.get("categoria", "SIN CATEGORÍA"),
+            c.get("skus", 0),
+            c.get("qty_comprada", 0),
+            c.get("monto_comprado", 0),
+            c.get("qty_vendida", 0),
+            c.get("monto_vendido", 0),
+            c.get("utilidad_bruta", 0),
+            f"{c.get('margen_pct', 0):.1f}%",
+            f"{c.get('ratio_cv_pct', 0):.1f}%",
+            c.get("stock_actual", 0),
+        ]
+        for col_idx, val in enumerate(vals, 1):
+            cell = ws_cat.cell(row=row_num, column=col_idx, value=val)
+            cell.font = DATA_FONT
+            cell.border = THIN_BORDER
+            if col_idx in (5, 7, 8):
+                cell.number_format = CURRENCY_FMT
+                cell.alignment = Alignment(horizontal="right")
+            elif col_idx in (4, 6, 11):
+                cell.number_format = "#,##0.00"
+                cell.alignment = Alignment(horizontal="right")
+            elif col_idx in (1, 3, 9, 10):
+                cell.alignment = Alignment(horizontal="center")
+
+    _auto_width(ws_cat)
 
     out = io.BytesIO()
     wb.save(out)

@@ -366,6 +366,97 @@ async def export_purchases_vs_sales_pdf(
     return _pdf_response(pdf_bytes, filename)
 
 
+def _parse_uuid_csv(raw: str | None) -> list[str]:
+    if not raw:
+        return []
+    import uuid as _uuid
+    out: list[str] = []
+    for part in raw.split(","):
+        val = part.strip()
+        if not val:
+            continue
+        try:
+            _uuid.UUID(val)
+            out.append(val)
+        except ValueError:
+            continue
+    return out
+
+
+@router.get("/purchases-vs-sales/by-category")
+async def purchases_vs_sales_by_category(
+    category_ids: str | None = Query(None, description="UUIDs de categorías separados por coma"),
+    include_uncategorized: bool = Query(False),
+    search: str | None = Query(None),
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_purchases_vs_sales_by_category(
+        db,
+        user["company_id"],
+        category_ids=_parse_uuid_csv(category_ids),
+        include_uncategorized=include_uncategorized,
+        search=search,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+    )
+
+
+@router.get("/export/purchases-vs-sales-by-category.xlsx")
+async def export_purchases_vs_sales_by_category_xlsx(
+    category_ids: str | None = Query(None),
+    include_uncategorized: bool = Query(False),
+    search: str | None = Query(None),
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    report_data = await service.get_purchases_vs_sales_by_category(
+        db,
+        user["company_id"],
+        category_ids=_parse_uuid_csv(category_ids),
+        include_uncategorized=include_uncategorized,
+        search=search,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+    )
+    xlsx = export_service.export_purchases_vs_sales_by_category(report_data, fecha_desde, fecha_hasta)
+    filename = f"compras_vs_ventas_categoria_{fecha_desde or 'inicio'}_{fecha_hasta or 'hoy'}.xlsx"
+    return _excel_response(xlsx, filename)
+
+
+@router.get("/export/purchases-vs-sales-by-category.pdf")
+async def export_purchases_vs_sales_by_category_pdf(
+    category_ids: str | None = Query(None),
+    include_uncategorized: bool = Query(False),
+    search: str | None = Query(None),
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    company_id = user["company_id"]
+    company = await _get_company_info(db, company_id)
+    generated_by = user.get("user_nombre") or user.get("user_email") or "Auditoría Interna"
+    report_data = await service.get_purchases_vs_sales_by_category(
+        db,
+        company_id,
+        category_ids=_parse_uuid_csv(category_ids),
+        include_uncategorized=include_uncategorized,
+        search=search,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+    )
+    pdf_bytes = pdf_reports.generate_purchases_vs_sales_by_category_pdf(
+        company, report_data, fecha_desde, fecha_hasta, generated_by
+    )
+    filename = f"compras_vs_ventas_categoria_{fecha_desde or 'inicio'}_{fecha_hasta or 'hoy'}.pdf"
+    return _pdf_response(pdf_bytes, filename)
+
+
 @router.get("/export/sales-by-client")
 async def export_sales_by_client(fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     data = await service.get_sales_by_client(db, user["company_id"], fecha_desde, fecha_hasta)

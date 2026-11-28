@@ -3765,6 +3765,85 @@ export const api = {
       downloadAuthenticated("/api/reports/export/purchases-vs-sales.pdf", params, `compras_vs_ventas_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
     downloadPurchasesVsSalesXlsx: (params?: { fecha_desde?: string; fecha_hasta?: string; target_ratio_pct?: number; tipo_provision?: string }) =>
       downloadAuthenticated("/api/reports/export/purchases-vs-sales.xlsx", params, `compras_vs_ventas_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
+    purchasesVsSalesByCategory: (params?: {
+      category_ids?: string
+      include_uncategorized?: boolean
+      search?: string
+      fecha_desde?: string
+      fecha_hasta?: string
+    }) =>
+      client.get<{
+        fecha_desde: string | null
+        fecha_hasta: string | null
+        category_ids: string[]
+        include_uncategorized: boolean
+        search: string | null
+        resumen: {
+          total_skus: number
+          skus_con_movimiento: number
+          total_qty_comprada: number
+          total_compras: number
+          total_qty_vendida: number
+          total_ventas: number
+          costo_ventas: number
+          utilidad_bruta: number
+          margen_pct: number
+          ratio_compras_ventas_pct: number
+          stock_actual_total: number
+          stock_valorizado: number
+        }
+        categorias: Array<{
+          categoria_id: string | null
+          categoria: string
+          skus: number
+          skus_con_movimiento: number
+          qty_comprada: number
+          monto_comprado: number
+          qty_vendida: number
+          monto_vendido: number
+          costo_ventas: number
+          utilidad_bruta: number
+          margen_pct: number
+          ratio_cv_pct: number
+          stock_actual: number
+        }>
+        productos: Array<{
+          product_id: string
+          sku: string
+          codigo_barra: string
+          nombre: string
+          categoria_id: string | null
+          categoria: string
+          unidad_medida: string
+          tipo_venta: string
+          costo_unitario: number
+          precio_venta: number
+          qty_comprada: number
+          monto_comprado: number
+          qty_vendida: number
+          monto_vendido: number
+          costo_ventas: number
+          utilidad_bruta: number
+          margen_pct: number
+          stock_actual: number
+        }>
+      }>("/api/reports/purchases-vs-sales/by-category", params),
+    downloadPurchasesVsSalesByCategoryPdf: (params?: {
+      category_ids?: string
+      include_uncategorized?: boolean
+      search?: string
+      fecha_desde?: string
+      fecha_hasta?: string
+    }) =>
+      downloadAuthenticated("/api/reports/export/purchases-vs-sales-by-category.pdf", params, `compras_vs_ventas_categoria_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
+    downloadPurchasesVsSalesByCategoryXlsx: (params?: {
+      category_ids?: string
+      include_uncategorized?: boolean
+      search?: string
+      fecha_desde?: string
+      fecha_hasta?: string
+    }) =>
+      downloadAuthenticated("/api/reports/export/purchases-vs-sales-by-category.xlsx", params, `compras_vs_ventas_categoria_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
     salesByPaymentMethod: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ forma_pago: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/sales/by-payment-method", params),
     expensesByCategory: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ categoria: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/expenses/by-category", params),
     getDashboardAllKPIs: async (params?: { fecha_desde?: string; fecha_hasta?: string }) => {

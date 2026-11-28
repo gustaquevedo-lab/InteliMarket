@@ -1119,5 +1119,140 @@ def generate_purchases_vs_sales_pdf(
     return buffer.getvalue()
 
 
+def generate_purchases_vs_sales_by_category_pdf(
+    company: dict,
+    report_data: dict,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+    generated_by: str = "",
+) -> bytes:
+    """Informe Oficial de Compras vs. Ventas por Categoría / Línea de Producto."""
+    buffer = io.BytesIO()
+    rango_str = f"Período: {fecha_desde.strftime('%d/%m/%Y') if fecha_desde else 'Inicio'} al {fecha_hasta.strftime('%d/%m/%Y') if fecha_hasta else 'Hoy'}"
+    doc, styles = _base_doc_landscape(buffer, "Compras vs. Ventas por Categoría", company, generated_by)
+
+    cats_list = [c.get("categoria", "") for c in report_data.get("categorias", [])]
+    cats_label = ", ".join(cats_list[:6]) + (f" (+{len(cats_list) - 6})" if len(cats_list) > 6 else "")
+    if not cats_label:
+        cats_label = "Todas las categorías"
+
+    elements = _company_header(
+        company, styles,
+        "Informe Comparativo: Compras vs. Ventas por Categoría / Línea",
+        f"{rango_str} — Líneas: {cats_label}",
+        generated_by,
+    )
+
+    resumen = report_data.get("resumen", {})
+    kpi_data = [
+        ["SKUs", "Cant. Comprada", "Total Compras", "Cant. Vendida", "Total Ventas", "Utilidad Bruta", "Margen %", "Stock Actual"],
+        [
+            str(resumen.get("total_skus", 0)),
+            f"{resumen.get('total_qty_comprada', 0):,.2f}".replace(",", "."),
+            _fmt_gs(resumen.get("total_compras", 0)),
+            f"{resumen.get('total_qty_vendida', 0):,.2f}".replace(",", "."),
+            _fmt_gs(resumen.get("total_ventas", 0)),
+            _fmt_gs(resumen.get("utilidad_bruta", 0)),
+            f"{resumen.get('margen_pct', 0):.1f}%",
+            f"{resumen.get('stock_actual_total', 0):,.2f}".replace(",", "."),
+        ],
+    ]
+    t_kpi = Table(kpi_data, colWidths=[20 * mm, 30 * mm, 40 * mm, 30 * mm, 40 * mm, 38 * mm, 24 * mm, 30 * mm])
+    t_kpi.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_COLOR),
+        ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+        ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+        ("FONTSIZE", (0, 0), (-1, 0), 8),
+        ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BACKGROUND", (0, 1), (-1, 1), HexColor("#F8FAFC")),
+        ("FONTNAME", (0, 1), (-1, 1), FONT_BOLD),
+        ("FONTSIZE", (0, 1), (-1, 1), 8),
+        ("BOX", (0, 0), (-1, -1), 1, PRIMARY_COLOR),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#CBD5E1")),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(t_kpi)
+    elements.append(Spacer(1, 4 * mm))
+
+    categorias = report_data.get("categorias", [])
+    if categorias:
+        c_rows = [["Categoría", "SKUs", "Cant. Comprada", "Monto Comprado", "Cant. Vendida", "Monto Vendido", "Margen %", "Stock Actual"]]
+        for c in categorias[:25]:
+            c_rows.append([
+                Paragraph(c.get("categoria", "SIN CATEGORÍA")[:35], styles["Small"]),
+                str(c.get("skus", 0)),
+                f"{c.get('qty_comprada', 0):,.2f}",
+                _fmt_gs(c.get("monto_comprado", 0)),
+                f"{c.get('qty_vendida', 0):,.2f}",
+                _fmt_gs(c.get("monto_vendido", 0)),
+                f"{c.get('margen_pct', 0):.1f}%",
+                f"{c.get('stock_actual', 0):,.2f}",
+            ])
+        t_cat = Table(c_rows, colWidths=[66 * mm, 16 * mm, 28 * mm, 38 * mm, 28 * mm, 38 * mm, 20 * mm, 28 * mm])
+        t_cat.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), HexColor("#1E293B")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+            ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+            ("FONTSIZE", (0, 0), (-1, -1), 7),
+            ("ALIGN", (1, 0), (1, -1), "CENTER"),
+            ("ALIGN", (2, 0), (-1, -1), "RIGHT"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, GRAY_LIGHT]),
+            ("BOX", (0, 0), (-1, -1), 0.5, HexColor("#CBD5E1")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#E2E8F0")),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+        ]))
+        elements.append(t_cat)
+        elements.append(Spacer(1, 4 * mm))
+
+    productos = report_data.get("productos", [])
+    p_rows = [["#", "SKU", "Producto", "Categoría", "Cant. Comp.", "Monto Comprado", "Cant. Vend.", "Monto Vendido", "Margen", "Stock"]]
+    for idx, p in enumerate(productos[:120], 1):
+        p_rows.append([
+            str(idx),
+            str(p.get("sku", "—")),
+            Paragraph(p.get("nombre", "—")[:38], styles["Small"]),
+            Paragraph(p.get("categoria", "—")[:18], styles["Small"]),
+            f"{p.get('qty_comprada', 0):,.2f}",
+            _fmt_gs(p.get("monto_comprado", 0)),
+            f"{p.get('qty_vendida', 0):,.2f}",
+            _fmt_gs(p.get("monto_vendido", 0)),
+            f"{p.get('margen_pct', 0):.1f}%",
+            f"{p.get('stock_actual', 0):,.2f}",
+        ])
+    p_rows.append([
+        "", "", Paragraph("<b>TOTALES CONSOLIDADOS</b>", styles["Small"]), "",
+        f"{resumen.get('total_qty_comprada', 0):,.2f}",
+        _fmt_gs(resumen.get("total_compras", 0)),
+        f"{resumen.get('total_qty_vendida', 0):,.2f}",
+        _fmt_gs(resumen.get("total_ventas", 0)),
+        f"{resumen.get('margen_pct', 0):.1f}%",
+        f"{resumen.get('stock_actual_total', 0):,.2f}",
+    ])
+
+    t_prod = Table(p_rows, colWidths=[10 * mm, 18 * mm, 66 * mm, 32 * mm, 22 * mm, 30 * mm, 22 * mm, 30 * mm, 14 * mm, 18 * mm], repeatRows=1)
+    t_prod.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_COLOR),
+        ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+        ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+        ("FONTSIZE", (0, 0), (-1, -1), 6.8),
+        ("ALIGN", (0, 0), (1, -1), "CENTER"),
+        ("ALIGN", (4, 0), (-1, -1), "RIGHT"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [WHITE, GRAY_LIGHT]),
+        ("BOX", (0, 0), (-1, -1), 0.5, HexColor("#CBD5E1")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#E2E8F0")),
+        ("BACKGROUND", (0, -1), (-1, -1), HexColor("#E2E8F0")),
+        ("FONTNAME", (0, -1), (-1, -1), FONT_BOLD),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+    ]))
+    elements.append(t_prod)
+
+    _build(doc, elements)
+    return buffer.getvalue()
+
+
 
 
