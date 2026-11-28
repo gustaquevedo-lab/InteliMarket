@@ -49,6 +49,7 @@ export default function ExpensesPage() {
   const [naturalezaTab, setNaturalezaTab] = useState<"todos" | "gastos" | "proveedores" | "anticipos">("todos")
   const [reportNaturalezaTab, setReportNaturalezaTab] = useState<"todos" | "gastos" | "proveedores" | "anticipos">("todos")
   const [reportSectorKpiFilter, setReportSectorKpiFilter] = useState<"all" | "directo" | "prorrateo" | "sin_asignar">("all")
+  const [expandedSectorIds, setExpandedSectorIds] = useState<Set<string>>(new Set())
   const [filterFund, setFilterFund] = useState("")
   const [userFundInitialized, setUserFundInitialized] = useState(false)
   const [filterCategory, setFilterCategory] = useState("")
@@ -4109,35 +4110,122 @@ export default function ExpensesPage() {
                             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                               {reportSectorData.por_sector?.map((s: any) => {
                                 const pct = reportSectorData.total_periodo > 0 ? (s.total / reportSectorData.total_periodo * 100) : 0
+                                const isExpanded = expandedSectorIds.has(s.cost_center_id)
+                                const sectorItems = (reportSectorData.detalle_gastos || []).filter((g: any) => g.cost_center_id === s.cost_center_id)
                                 return (
-                                  <tr key={s.cost_center_id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
-                                    <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                                      <Building2 className="w-3.5 h-3.5 text-indigo-500" />
-                                      {s.nombre}
-                                    </td>
-                                    <td className="p-3 text-right font-mono text-slate-700 dark:text-slate-300">
-                                      {formatPYG(s.directo)}
-                                    </td>
-                                    <td className="p-3 text-right font-mono text-slate-500">
-                                      {formatPYG(s.prorrateado)}
-                                    </td>
-                                    <td className="p-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
-                                      {formatPYG(s.total)}
-                                    </td>
-                                    <td className="p-3 text-center">
-                                      <div className="flex items-center justify-center gap-2">
-                                        <div className="w-16 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
-                                          <div
-                                            className="bg-indigo-600 h-1.5 rounded-full"
-                                            style={{ width: `${Math.min(pct, 100)}%` }}
-                                          />
-                                        </div>
-                                        <span className="font-mono text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                                          {pct.toFixed(1)}%
+                                  <React.Fragment key={s.cost_center_id}>
+                                    <tr
+                                      onClick={() => {
+                                        setExpandedSectorIds(prev => {
+                                          const next = new Set(prev)
+                                          if (next.has(s.cost_center_id)) next.delete(s.cost_center_id)
+                                          else next.add(s.cost_center_id)
+                                          return next
+                                        })
+                                      }}
+                                      className={`cursor-pointer transition-colors ${isExpanded ? "bg-indigo-50/60 dark:bg-indigo-950/30" : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"}`}
+                                      title="Click para ver los comprobantes de este sector"
+                                    >
+                                      <td className="p-3 font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                                        <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform ${isExpanded ? "rotate-0 text-indigo-600" : "-rotate-90"}`} />
+                                        <Building2 className="w-3.5 h-3.5 text-indigo-500" />
+                                        <span>{s.nombre}</span>
+                                        <span className="text-[10px] font-mono font-normal px-1.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500">
+                                          {sectorItems.length}
                                         </span>
-                                      </div>
-                                    </td>
-                                  </tr>
+                                      </td>
+                                      <td className="p-3 text-right font-mono text-slate-700 dark:text-slate-300">
+                                        {formatPYG(s.directo)}
+                                      </td>
+                                      <td className="p-3 text-right font-mono text-slate-500">
+                                        {formatPYG(s.prorrateado)}
+                                      </td>
+                                      <td className="p-3 text-right font-mono font-bold text-indigo-600 dark:text-indigo-400">
+                                        {formatPYG(s.total)}
+                                      </td>
+                                      <td className="p-3 text-center">
+                                        <div className="flex items-center justify-center gap-2">
+                                          <div className="w-16 bg-slate-200 dark:bg-slate-700 rounded-full h-1.5 overflow-hidden">
+                                            <div
+                                              className="bg-indigo-600 h-1.5 rounded-full"
+                                              style={{ width: `${Math.min(pct, 100)}%` }}
+                                            />
+                                          </div>
+                                          <span className="font-mono text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                            {pct.toFixed(1)}%
+                                          </span>
+                                        </div>
+                                      </td>
+                                    </tr>
+
+                                    {isExpanded && (
+                                      <tr className="bg-slate-50/90 dark:bg-slate-900/70">
+                                        <td colSpan={5} className="p-3 pl-8 border-l-4 border-indigo-500">
+                                          {sectorItems.length === 0 ? (
+                                            <p className="text-[11px] text-slate-500 italic py-1">
+                                              Sin comprobantes directos en este sector (su total proviene del prorrateo global de {formatPYG(s.prorrateado)}).
+                                            </p>
+                                          ) : (
+                                            <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
+                                              <table className="w-full text-left text-[11px] border-collapse">
+                                                <thead className="bg-slate-100/80 dark:bg-slate-800/80 text-slate-500 font-bold">
+                                                  <tr>
+                                                    <th className="p-2">Fecha</th>
+                                                    <th className="p-2">Concepto</th>
+                                                    <th className="p-2">Proveedor</th>
+                                                    <th className="p-2">Fondo Fijo</th>
+                                                    <th className="p-2 text-right">Monto</th>
+                                                    <th className="p-2 text-right">Acciones</th>
+                                                  </tr>
+                                                </thead>
+                                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                                  {sectorItems.map((g: any) => (
+                                                    <tr key={g.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                                                      <td className="p-2 font-mono text-slate-500 whitespace-nowrap">{g.fecha_gasto}</td>
+                                                      <td className="p-2 text-slate-800 dark:text-slate-200 max-w-xs truncate">{g.descripcion}</td>
+                                                      <td className="p-2 text-slate-500">{g.proveedor || "—"}</td>
+                                                      <td className="p-2 text-slate-500">{g.fund_nombre || "Caja Chica"}</td>
+                                                      <td className="p-2 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">{formatPYG(g.monto)}</td>
+                                                      <td className="p-2 text-right whitespace-nowrap">
+                                                        <div className="inline-flex items-center gap-1">
+                                                          <button
+                                                            type="button"
+                                                            onClick={ev => { ev.stopPropagation(); openReassignModal([expenses.find(x => x.id === g.id) || g]) }}
+                                                            title="Reasignar Sector, Categoría, Fondo o Naturaleza"
+                                                            className="p-1 text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded"
+                                                          >
+                                                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                                                          </button>
+                                                          <button
+                                                            type="button"
+                                                            onClick={ev => {
+                                                              ev.stopPropagation()
+                                                              const full = expenses.find(x => x.id === g.id)
+                                                              if (full) handleOpenEdit(full)
+                                                            }}
+                                                            title="Editar comprobante completo"
+                                                            className="p-1 text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 rounded"
+                                                          >
+                                                            <Pencil className="w-3.5 h-3.5" />
+                                                          </button>
+                                                        </div>
+                                                      </td>
+                                                    </tr>
+                                                  ))}
+                                                </tbody>
+                                              </table>
+                                              {s.prorrateado > 0 && (
+                                                <div className="px-3 py-1.5 bg-emerald-50/60 dark:bg-emerald-950/30 border-t border-slate-100 dark:border-slate-800 text-[11px] text-emerald-700 dark:text-emerald-300 font-mono flex justify-between">
+                                                  <span>+ Prorrateo de Gastos Globales / RRHH</span>
+                                                  <strong>{formatPYG(s.prorrateado)}</strong>
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    )}
+                                  </React.Fragment>
                                 )
                               })}
                             </tbody>
