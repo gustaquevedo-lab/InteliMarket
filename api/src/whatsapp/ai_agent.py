@@ -752,6 +752,8 @@ class CustomerAIAgent:
             "max_tokens": 1000,
             "stream": False,
         }
+        if "qwen3" in (self.ollama_model or "").lower():
+            payload["reasoning_effort"] = "none"
 
         generated_pdf_bytes = None
         generated_pdf_filename = None
