@@ -756,7 +756,8 @@ class MonthlyClosingService:
                     diferencia_cambio_ganancia = int(dif_row[0])
                     diferencia_cambio_perdida = int(dif_row[1])
 
-                # 2. Gastos bancarios registrados en expenses
+                # 2. Gastos bancarios reales (expenses + débitos reales de extracto bancario)
+                # Se elimina el monto fijo artificial (1.200.000); solo se computan gastos reales.
                 q_bank = text("""
                     SELECT COALESCE(SUM(monto), 0)
                     FROM expenses e
@@ -767,12 +768,29 @@ class MonthlyClosingService:
                 """)
                 res_bank = await self.session.execute(q_bank, {"desde": desde, "hasta": hasta})
                 row_bank = res_bank.fetchone()
-                if row_bank and row_bank[0] > 0:
-                    gastos_bancarios = int(row_bank[0])
-                else:
-                    gastos_bancarios = 1200000
+                gastos_bancarios = int(row_bank[0]) if row_bank and row_bank[0] else 0
 
-                # 3. Comisiones POS (Bancard / Dinelco)
+                if gastos_bancarios == 0:
+                    q_bank_bt = text("""
+                        SELECT COALESCE(SUM(monto), 0)
+                        FROM bank_transactions
+                        WHERE fecha >= :desde AND fecha <= :hasta
+                          AND tipo = 'debito'
+                          AND (
+                              descripcion ILIKE '%Provisión de Chequeras%'
+                              OR descripcion ILIKE '%MANTENIMIENTO%'
+                              OR descripcion ILIKE '%COMISION BANC%'
+                              OR descripcion ILIKE '%TARIFA%'
+                          );
+                    """)
+                    res_bank_bt = await self.session.execute(q_bank_bt, {"desde": desde, "hasta": hasta})
+                    row_bank_bt = res_bank_bt.fetchone()
+                    gastos_bancarios = int(row_bank_bt[0]) if row_bank_bt and row_bank_bt[0] else 0
+
+                # 3. Comisiones POS (Bancard / Dinelco / QR)
+                # Prioridad 1: Facturas de comisiones cargadas en expenses.
+                # Prioridad 2: Débitos reales de procesadoras en extractos bancarios (BANCARD-MATRIZ, DB.COM.BEPSA, comisiones_bancarias).
+                # Prioridad 3 (solo si no hay extracto): estimación 2.6% sobre tarjetas.
                 q_pos = text("""
                     SELECT COALESCE(SUM(monto), 0)
                     FROM expenses e
@@ -786,21 +804,37 @@ class MonthlyClosingService:
                 if row_pos and row_pos[0] > 0:
                     comisiones_pos = int(row_pos[0])
                 else:
-                    # Estimación al 2.6% sobre ventas con tarjetas
-                    q_vta_tarjetas = text("""
-                        SELECT COALESCE(SUM(sp.monto), 0)
-                        FROM sale_payments sp
-                        JOIN sales s ON sp.sale_id = s.id
-                        WHERE s.estado = 'confirmado'
-                          AND s.fecha >= :desde AND s.fecha <= :hasta
-                          AND UPPER(sp.forma_pago) LIKE '%TARJETA%';
+                    q_pos_bt = text("""
+                        SELECT COALESCE(SUM(monto), 0)
+                        FROM bank_transactions
+                        WHERE fecha >= :desde AND fecha <= :hasta
+                          AND tipo = 'debito'
+                          AND (
+                              categoria = 'comisiones_bancarias'
+                              OR descripcion ILIKE '%BANCARD-MATRIZ%'
+                              OR descripcion ILIKE '%DB.COM.BEPSA%'
+                          );
                     """)
-                    res_vt = await self.session.execute(q_vta_tarjetas, {
-                        "desde": datetime.datetime(year, month, 1, 0, 0, 0),
-                        "hasta": datetime.datetime(year, month, last_day, 23, 59, 59)
-                    })
-                    vta_tar = int(res_vt.fetchone()[0] or 0)
-                    comisiones_pos = round(vta_tar * 0.026) if vta_tar > 0 else 6553996
+                    res_pos_bt = await self.session.execute(q_pos_bt, {"desde": desde, "hasta": hasta})
+                    row_pos_bt = res_pos_bt.fetchone()
+                    if row_pos_bt and row_pos_bt[0] > 0:
+                        comisiones_pos = int(row_pos_bt[0])
+                    else:
+                        # Estimación al 2.6% sobre ventas con tarjetas si aún no hay extracto
+                        q_vta_tarjetas = text("""
+                            SELECT COALESCE(SUM(sp.monto), 0)
+                            FROM sale_payments sp
+                            JOIN sales s ON sp.sale_id = s.id
+                            WHERE s.estado = 'confirmado'
+                              AND s.fecha >= :desde AND s.fecha <= :hasta
+                              AND UPPER(sp.forma_pago) LIKE '%TARJETA%';
+                        """)
+                        res_vt = await self.session.execute(q_vta_tarjetas, {
+                            "desde": datetime.datetime(year, month, 1, 0, 0, 0),
+                            "hasta": datetime.datetime(year, month, last_day, 23, 59, 59)
+                        })
+                        vta_tar = int(res_vt.fetchone()[0] or 0)
+                        comisiones_pos = round(vta_tar * 0.026) if vta_tar > 0 else 0
 
             except Exception as e:
                 print(f"[MonthlyClosingService] Error fetching financial data for {month}/{year}: {e}")
