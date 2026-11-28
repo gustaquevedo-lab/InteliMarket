@@ -293,7 +293,7 @@ class MonthlyClosingService:
                                      OR e.descripcion ILIKE '%HARINA%25%' THEN 'CMV_MATERIA_PRIMA'
                                 WHEN e.descripcion ILIKE 'Pago proveedor%' OR e.es_pago_proveedor = true THEN 'CMV_REVENTA'
                                 WHEN ec.nombre ILIKE '%ANTICIPO%' OR e.descripcion ILIKE '%anticipo de sueldo%' THEN 'ANTICIPO_PERSONAL'
-                                WHEN e.es_inversion = true OR ec.nombre IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
+                                WHEN COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
                                 ELSE e.naturaleza_economica
                             END as naturaleza_economica,
                             COALESCE(e.production_area,
@@ -539,10 +539,10 @@ class MonthlyClosingService:
                                      OR e.descripcion ILIKE '%HARINA%25%' THEN 'CMV_MATERIA_PRIMA'
                                 WHEN ec.nombre ILIKE '%ANTICIPO%' OR e.descripcion ILIKE '%anticipo de sueldo%' OR e.descripcion ILIKE '%faltante de vuelto%' THEN 'ANTICIPO_PERSONAL'
                                 WHEN e.descripcion ILIKE 'Pago proveedor%' OR e.es_pago_proveedor = true THEN 'CMV_REVENTA'
-                                WHEN e.es_inversion = true OR ec.nombre IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
+                                WHEN COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
                                 ELSE e.naturaleza_economica
                             END as naturaleza_economica,
-                            (e.es_inversion = true OR ec.nombre IN ('MUEBLES Y ÚTILES')) as es_inversion,
+                            (COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES')) as es_inversion,
                             e.proveedor,
                             e.descripcion,
                             e.numero_factura,
@@ -695,10 +695,10 @@ class MonthlyClosingService:
                                      OR e.descripcion ILIKE '%HARINA%25%' THEN 'CMV_MATERIA_PRIMA'
                                 WHEN ec.nombre ILIKE '%ANTICIPO%' OR e.descripcion ILIKE '%anticipo de sueldo%' THEN 'ANTICIPO_PERSONAL'
                                 WHEN e.descripcion ILIKE 'Pago proveedor%' OR e.es_pago_proveedor = true THEN 'CMV_REVENTA'
-                                WHEN e.es_inversion = true OR ec.nombre IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
+                                WHEN COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
                                 ELSE e.naturaleza_economica
                             END as naturaleza_economica,
-                            (e.es_inversion = true OR ec.nombre IN ('MUEBLES Y ÚTILES')) as es_inversion,
+                            (COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES')) as es_inversion,
                             COALESCE(e.categoria_activo, 'Mobiliario y Equipamiento') as categoria_activo,
                             e.proveedor,
                             e.descripcion,
