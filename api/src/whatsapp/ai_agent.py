@@ -725,6 +725,9 @@ class CustomerAIAgent:
         except Exception as e:
             logger.warning(f"[AIAgent] No se pudieron cargar ejemplos de adiestramiento: {e}")
 
+        if "qwen3" in (self.ollama_model or "").lower():
+            system_content += "\n/no_think"
+
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": system_content}
         ]
@@ -823,6 +826,9 @@ class CustomerAIAgent:
 
                 else:
                     final_text = message.get("content", "")
+
+                # Evita filtrar bloques de razonamiento interno (<think>...</think>) de Qwen3 al cliente
+                final_text = re.sub(r"<think>.*?</think>\s*", "", final_text or "", flags=re.S).strip()
 
                 await self.db.commit()
                 latency_ms = int((time.perf_counter() - start_time) * 1000)
