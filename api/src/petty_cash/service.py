@@ -2513,14 +2513,15 @@ async def get_summary(db: AsyncSession, company_id: str) -> ExpenseSummary:
 
 
 def _operational_expense_filters() -> list:
-    """Excluye pagos a proveedores (reventa) y anticipos al personal de los KPIs y reportes de gastos."""
+    """Solo OPEX real (espejo de Cierre Mensual): excluye CMV, CAPEX/inversiones y anticipos."""
     return [
         Expense.anulado == False,
         Expense.es_pago_proveedor == False,
         Expense.es_anticipo_sueldo == False,
+        or_(Expense.es_inversion == False, Expense.es_inversion == None),
         or_(
             Expense.naturaleza_economica == None,
-            Expense.naturaleza_economica.notin_(["CMV_REVENTA", "ANTICIPO_PERSONAL"]),
+            Expense.naturaleza_economica.in_(["OPEX_GASTO_OPERATIVO", "GASTO_DIFERIDO_CUOTAS"]),
         ),
     ]
 
