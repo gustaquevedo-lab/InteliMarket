@@ -106,7 +106,7 @@ def generate_closing_excel(data: Dict[str, Any]) -> bytes:
         ("2.1", "  - Mercaderías para Reventa en Salón", cogs.get("cmv_mercaderias", 0), False, "=D12/$D$10", "3. Detalle CMV", False, False, None),
         ("2.2", "  - Materias Primas Panadería (Harinas, Grasas, Levaduras)", cogs.get("cmv_materia_prima_panaderia", 0), False, "=D13/$D$10", "3. Detalle CMV", False, False, None),
         ("2.3", "  - Materias Primas Rotisería (Carnes, Condimentos, Cocina)", cogs.get("cmv_materia_prima_rotiseria", 0), False, "=D14/$D$10", "3. Detalle CMV", False, False, None),
-        ("2.4", "  (-) Acuerdos y Bonificaciones de Proveedores (Notas de Crédito)", -cogs.get("nc_acuerdos_proveedores", 0), False, "=D15/$D$10", "3. Detalle CMV", False, False, None),
+        ("2.4", "  (-) Rebates y Acuerdos Comerciales de Proveedores", -cogs.get("nc_acuerdos_proveedores", 0), False, "=D15/$D$10", "3. Detalle CMV", False, False, None),
 
         ("3.0", "UTILIDAD BRUTA COMERCIAL", "=D10-D11", True, "=D16/$D$10", "Resumen P&L", True, True, PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")),
 
@@ -320,7 +320,7 @@ def generate_closing_excel(data: Dict[str, Any]) -> bytes:
         ("3. Detalle CMV", [
             ("FECHA", 12), ("COMPROBANTE", 18), ("PROVEEDOR / RUBRO", 35), ("RUC", 15),
             ("SECTOR", 18), ("CONCEPTO / INSUMO", 35), ("IMPORTE COSTO", 20), ("NATURALEZA", 22)
-        ], details.get("cogs_mp", []) + details.get("cogs_nc", [])),
+        ], details.get("cogs_mp", []) + [nc for nc in details.get("cogs_nc", []) if nc.get("afecta_cmv", True)]),
 
         ("4. Detalle Nomina SueldOK", [
             ("C.I. Nº", 12), ("COLABORADOR", 32), ("CARGO", 25), ("DEPARTAMENTO", 18),
@@ -446,15 +446,18 @@ def generate_closing_excel(data: Dict[str, Any]) -> bytes:
 
         elif "Detalle CMV" in title:
             for item in items:
+                es_nc = bool(item.get("factura_afectada") or "afecta_cmv" in item or item.get("categoria") in ["descuento_acordado", "comercial", "devolucion_rotura", "faltante_recepcion"])
+                raw_monto = abs(item.get("monto", 0))
+                monto_final = -raw_monto if es_nc else raw_monto
                 row_data = [
                     item.get("fecha", ""),
                     item.get("comp", ""),
                     item.get("proveedor", ""),
                     item.get("ruc", ""),
-                    item.get("production_area") or item.get("categoria") or "Materia Prima",
+                    item.get("production_area") or item.get("categoria") or ("Rebate Comercial" if es_nc else "Materia Prima"),
                     item.get("concepto", ""),
-                    item.get("monto", 0),
-                    "CMV_MATERIA_PRIMA" if item.get("monto", 0) > 0 else "NC_ACUERDO_PROVEEDOR"
+                    monto_final,
+                    "REBATE_COMERCIAL_PROVEEDOR" if es_nc else "CMV_MATERIA_PRIMA"
                 ]
                 for c_i, val in enumerate(row_data, start=1):
                     cell = ws.cell(row=row_idx, column=c_i, value=val)

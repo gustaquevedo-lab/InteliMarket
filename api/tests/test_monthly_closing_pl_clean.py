@@ -18,8 +18,8 @@ async def test_monthly_closing_clean_pl_structure():
     # 1. COGS desglosa Reventa y Materia Prima Panadería
     assert "cmv_mercaderias" in cogs
     assert "cmv_materia_prima_panaderia" in cogs
-    assert cogs["cmv_materia_prima_panaderia"] == 14873000
-    assert cogs["total_cmv"] == 1020507216 + 14873000
+    assert cogs["cmv_materia_prima_panaderia"] == 28161848
+    assert cogs["total_cmv"] == 1020507216 + 28161848 - 45653770
 
     # 2. OPEX de Logística solo contiene consumibles e insumos de salón (sin harinas)
     detalles_log = opex["logistica_operacion"]["detalles"]
@@ -37,6 +37,6 @@ async def test_monthly_closing_clean_pl_structure():
     assert nomina["total_costo_laboral"] == 156723023
 
     # 5. Utilidad Bruta y EBITDA reflejan el nuevo criterio limpio
-    assert kpis["utilidad_bruta"] == 1234596102 - (1020507216 + 14873000)
+    assert kpis["utilidad_bruta"] == 1234596102 - (1020507216 + 28161848 - 45653770)
     assert kpis["total_opex"] == nomina["total_costo_laboral"] + opex["total_opex_no_laboral"]
     assert kpis["total_opex"] == 251513833

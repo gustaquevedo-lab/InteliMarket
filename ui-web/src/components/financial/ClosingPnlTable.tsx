@@ -164,7 +164,7 @@ export function ClosingPnlTable({ data, onSelectMagnitude }: ClosingPnlTableProp
               <td className="py-2.5 px-4 text-center text-emerald-600">2.3</td>
               <td className="py-2.5 px-4 pl-8 flex items-center gap-1.5">
                 <span className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                <span>(-) Notas de Crédito, Acuerdos Comerciales y Bonificaciones de Proveedores</span>
+                <span>(-) Rebates y Acuerdos Comerciales de Proveedores</span>
               </td>
               <td className="py-2.5 px-4 text-right font-mono font-bold text-emerald-700 dark:text-emerald-300">
                 -{formatPYG(cogs?.nc_acuerdos_proveedores || 0)}

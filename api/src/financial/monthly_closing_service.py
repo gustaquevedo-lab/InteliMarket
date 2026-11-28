@@ -229,6 +229,8 @@ class MonthlyClosingService:
         cmv_materia_prima_panaderia = 0
         cmv_materia_prima_rotiseria = 0
         nc_acuerdos_proveedores = 0
+        nc_devoluciones = 0
+        nc_faltantes = 0
 
         if self.session:
             try:
@@ -314,17 +316,43 @@ class MonthlyClosingService:
                     cmv_materia_prima_rotiseria = int(row_mp[0])
                     cmv_materia_prima_panaderia = int(row_mp[1])
 
-                # 3. Notas de Crédito de Proveedores (deducción comercial directa)
+                # 3. Notas de Crédito de Proveedores (Rebates y Bonificaciones Comerciales)
+                # REGLA CONTABLE SAGRADA: Solo los acuerdos comerciales, bonificaciones por volumen y rebates
+                # (motivo_categoria = 'descuento_acordado') reducen legítimamente el costo de adquisición de mercaderías vendidas.
+                # Las devoluciones físicas por avería/rotura/vencimiento (32.6M) y faltantes de camión (1.4M)
+                # NUNCA se vendieron en salón ni forman parte de las ventas del POS, por lo que NO deben deducir el CMV
+                # (su efecto es netamente patrimonial: disminuyen el inventario en depósito y la cuenta a pagar al proveedor).
                 q_nc = text("""
                     SELECT COALESCE(SUM(monto), 0)
                     FROM supplier_credit_notes
                     WHERE fecha >= :desde AND fecha <= :hasta
-                      AND cancelado = false;
+                      AND cancelado = false
+                      AND (
+                          motivo_categoria = 'descuento_acordado'
+                          OR motivo ILIKE '%acuerdo%'
+                          OR motivo ILIKE '%rebate%'
+                          OR motivo ILIKE '%bonificac%'
+                          OR motivo ILIKE '%descuento comercial%'
+                      );
                 """)
                 res_nc = await self.session.execute(q_nc, {"desde": desde_date, "hasta": hasta_date})
                 row_nc = res_nc.fetchone()
                 if row_nc and row_nc[0]:
                     nc_acuerdos_proveedores = int(row_nc[0])
+
+                # Consultar también devoluciones y faltantes para auditoría y trazabilidad patrimonial
+                q_nc_extras = text("""
+                    SELECT 
+                        COALESCE(SUM(CASE WHEN motivo_categoria = 'devolucion_rotura' THEN monto ELSE 0 END), 0) as devoluciones,
+                        COALESCE(SUM(CASE WHEN motivo_categoria = 'faltante_recepcion' THEN monto ELSE 0 END), 0) as faltantes
+                    FROM supplier_credit_notes
+                    WHERE fecha >= :desde AND fecha <= :hasta
+                      AND cancelado = false;
+                """)
+                res_nc_extras = await self.session.execute(q_nc_extras, {"desde": desde_date, "hasta": hasta_date})
+                row_nc_extras = res_nc_extras.fetchone()
+                nc_devoluciones = int(row_nc_extras[0]) if row_nc_extras else 0
+                nc_faltantes = int(row_nc_extras[1]) if row_nc_extras else 0
 
             except Exception as e:
                 print(f"[MonthlyClosingService] Error fetching COGS for {month}/{year}: {e}")
@@ -344,6 +372,8 @@ class MonthlyClosingService:
             "cmv_materia_prima_rotiseria": cmv_materia_prima_rotiseria,
             "mermas_frio_carniceria": 0,
             "nc_acuerdos_proveedores": nc_acuerdos_proveedores,
+            "nc_devoluciones_roturas": nc_devoluciones,
+            "nc_faltantes_recepcion": nc_faltantes,
             "total_cmv": total_cogs,
             "pct_sobre_ventas": pct_sobre_ventas
         }
@@ -862,7 +892,7 @@ class MonthlyClosingService:
                 {"tipo": "cmv", "rubro": "Mercaderías Salón", "concepto": "Mercaderías para Reventa en Salón", "monto": cogs_data["cmv_mercaderias"], "participacion_pct": round(cogs_data["cmv_mercaderias"]/tot*100, 2)},
                 {"tipo": "cmv", "rubro": "Materia Prima Panadería", "concepto": "Materias Primas Panadería (Harinas, Levaduras e Insumos)", "monto": cogs_data["cmv_materia_prima_panaderia"], "participacion_pct": round(cogs_data["cmv_materia_prima_panaderia"]/tot*100, 2)},
                 {"tipo": "cmv", "rubro": "Materia Prima Rotisería", "concepto": "Materias Primas Rotisería (Carnes, Insumos Cocina)", "monto": cogs_data.get("cmv_materia_prima_rotiseria", 0), "participacion_pct": round(cogs_data.get("cmv_materia_prima_rotiseria", 0)/tot*100, 2)},
-                {"tipo": "cmv", "rubro": "Acuerdos y Bonificaciones", "concepto": "(-) Notas de Crédito y Acuerdos Comerciales de Proveedores", "monto": -cogs_data["nc_acuerdos_proveedores"], "participacion_pct": -round(cogs_data["nc_acuerdos_proveedores"]/tot*100, 2)},
+                {"tipo": "cmv", "rubro": "Acuerdos y Bonificaciones", "concepto": "(-) Rebates y Acuerdos Comerciales de Proveedores", "monto": -cogs_data["nc_acuerdos_proveedores"], "participacion_pct": -round(cogs_data["nc_acuerdos_proveedores"]/tot*100, 2)},
             ]
 
         elif magnitude == "cogs_nc":
@@ -878,12 +908,23 @@ class MonthlyClosingService:
                             COALESCE(scn.motivo, 'Acuerdo Comercial / Bonificación') as concepto,
                             CAST(scn.monto AS INT) as monto,
                             COALESCE(scn.motivo_categoria, 'comercial') as categoria,
-                            scn.numero_factura_origen as factura_afectada
+                            scn.numero_factura_origen as factura_afectada,
+                            CASE 
+                                WHEN scn.motivo_categoria = 'descuento_acordado' 
+                                     OR scn.motivo ILIKE '%acuerdo%' 
+                                     OR scn.motivo ILIKE '%rebate%' 
+                                     OR scn.motivo ILIKE '%bonificac%' 
+                                     OR scn.motivo ILIKE '%descuento comercial%'
+                                THEN true 
+                                ELSE false 
+                            END as afecta_cmv
                         FROM supplier_credit_notes scn
                         LEFT JOIN suppliers s ON scn.supplier_id = s.id
                         WHERE scn.fecha >= :desde AND scn.fecha <= :hasta
                           AND scn.cancelado = false
-                        ORDER BY scn.fecha ASC, scn.monto DESC;
+                        ORDER BY 
+                            CASE WHEN scn.motivo_categoria = 'descuento_acordado' THEN 0 ELSE 1 END,
+                            scn.fecha ASC, scn.monto DESC;
                     """), {"desde": desde, "hasta": hasta})
                     return [dict(r._mapping) for r in res.fetchall()]
                 except Exception as e:

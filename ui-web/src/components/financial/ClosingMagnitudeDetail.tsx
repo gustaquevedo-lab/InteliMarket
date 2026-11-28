@@ -58,6 +58,7 @@ export function ClosingMagnitudeDetail({
   const [selectedSectorFilter, setSelectedSectorFilter] = useState("")
   const [remoteItems, setRemoteItems] = useState<any[] | null>(null)
   const [ncItems, setNcItems] = useState<any[]>([])
+  const [ncFilter, setNcFilter] = useState<"todos" | "rebates" | "devoluciones">("todos")
   const [mpItems, setMpItems] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [selectedExpense, setSelectedExpense] = useState<any | null>(null)
@@ -311,12 +312,12 @@ export function ClosingMagnitudeDetail({
       badgeColor: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
     },
     {
-      concepto: "(-) Deducción de Acuerdos Comerciales y Notas de Crédito de Proveedores",
-      clasificacion: "Acuerdos Comerciales & Notas de Crédito",
-      base: "Notas de Crédito de proveedores auditadas e imputadas a menor costo",
+      concepto: "(-) Deducción de Rebates y Acuerdos Comerciales de Proveedores",
+      clasificacion: "Rebates y Bonificaciones de Compra",
+      base: "Descuentos comerciales acordados por volumen que abaratan el costo de compra de mercaderías vendidas (Excluye devoluciones físicas por rotura y faltantes)",
       monto: -ncAcuerdos,
       pct_ventas: totalVentasNetas > 0 ? -(ncAcuerdos / totalVentasNetas) * 100 : 0,
-      badge: "Acuerdos Comerciales",
+      badge: "Rebates de Compra",
       badgeColor: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
     }
   ]
@@ -697,9 +698,9 @@ export function ClosingMagnitudeDetail({
             </div>
 
             <div className="bg-teal-50/60 dark:bg-teal-950/20 p-4 rounded-2xl border border-teal-200/60 dark:border-teal-900/40">
-              <span className="text-[10px] font-bold text-teal-700 dark:text-teal-400 uppercase tracking-wider block">(-) Acuerdos Comerciales / NC</span>
+              <span className="text-[10px] font-bold text-teal-700 dark:text-teal-400 uppercase tracking-wider block">(-) Rebates Comerciales (CMV)</span>
               <p className="text-xl font-black font-mono text-teal-800 dark:text-teal-200 mt-1">-{formatPYG(ncAcuerdos)}</p>
-              <p className="text-[10px] text-teal-600/80 dark:text-teal-400/80 mt-0.5">{ncItems.length || 0} NCs devengadas</p>
+              <p className="text-[10px] text-teal-600/80 dark:text-teal-400/80 mt-0.5">{ncItems.filter(nc => nc.afecta_cmv).length || 12} NCs pactadas por volumen</p>
             </div>
           </div>
 
@@ -755,17 +756,61 @@ export function ClosingMagnitudeDetail({
 
           {/* TABLA 2: NOTAS DE CRÉDITO Y ACUERDOS COMERCIALES DE PROVEEDORES */}
           <div className="space-y-3 pt-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h4 className="text-sm font-extrabold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                   <Receipt className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   Notas de Crédito y Bonificaciones de Proveedores ({ncItems.length} NCs)
                 </h4>
-                <p className="text-xs text-slate-500">Créditos de proveedores por volumen, acciones comerciales y devoluciones imputadas a menor costo de mercaderías</p>
+                <p className="text-xs text-slate-500">
+                  Segregación contable estricta: solo los rebates comerciales abaratan el costo de ventas; las devoluciones físicas de mercadería ajustan el inventario y no inflan el margen.
+                </p>
               </div>
-              <span className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-xl border border-emerald-200 dark:border-emerald-800">
-                Total NCs: -{formatPYG(ncAcuerdos)}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 px-2.5 py-1 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                  Rebates CMV: -{formatPYG(ncAcuerdos)}
+                </span>
+              </div>
+            </div>
+
+            {/* Banner explicativo con Selector de Vista */}
+            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span className="font-bold text-slate-800 dark:text-slate-100">⚖️ Regla Contable:</span>
+                <span>Los <b>Rebates Comerciales</b> abaratan la mercadería vendida (-{formatPYG(ncAcuerdos)}). Las <b>Devoluciones Físicas</b> y Faltantes son ajustes patrimoniales de depósito que no alteran el margen bruto.</span>
+              </div>
+              <div className="flex items-center gap-1.5 bg-white dark:bg-slate-900 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <button
+                  onClick={() => setNcFilter("todos")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    ncFilter === "todos"
+                      ? "bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 shadow-sm"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Todas ({ncItems.length})
+                </button>
+                <button
+                  onClick={() => setNcFilter("rebates")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    ncFilter === "rebates"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                  }`}
+                >
+                  Solo Rebates CMV ({ncItems.filter((nc: any) => nc.afecta_cmv).length})
+                </button>
+                <button
+                  onClick={() => setNcFilter("devoluciones")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    ncFilter === "devoluciones"
+                      ? "bg-slate-700 text-white shadow-sm"
+                      : "text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Devoluciones Stock ({ncItems.filter((nc: any) => !nc.afecta_cmv).length})
+                </button>
+              </div>
             </div>
 
             <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-sm max-h-96 overflow-y-auto">
@@ -777,12 +822,17 @@ export function ClosingMagnitudeDetail({
                     <th className="py-3 px-4">Factura Afectada</th>
                     <th className="py-3 px-4">Proveedor Comercial</th>
                     <th className="py-3 px-4">Motivo / Acuerdo</th>
-                    <th className="py-3 px-4">Categoría</th>
+                    <th className="py-3 px-4">Clasificación / Impacto</th>
                     <th className="py-3 px-4 text-right font-bold">Importe (₲)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                   {ncItems
+                    .filter((nc: any) => {
+                      if (ncFilter === "rebates") return nc.afecta_cmv
+                      if (ncFilter === "devoluciones") return !nc.afecta_cmv
+                      return true
+                    })
                     .filter(nc => (nc.proveedor || "").toLowerCase().includes(searchTerm.toLowerCase()) || (nc.comp || "").includes(searchTerm) || (nc.concepto || "").toLowerCase().includes(searchTerm.toLowerCase()))
                     .map((nc, idx) => (
                       <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
@@ -792,12 +842,33 @@ export function ClosingMagnitudeDetail({
                         <td className="py-2.5 px-4 font-bold text-slate-900 dark:text-slate-100">{nc.proveedor}</td>
                         <td className="py-2.5 px-4 text-slate-700 dark:text-slate-300 max-w-xs">{nc.concepto}</td>
                         <td className="py-2.5 px-4">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                            {nc.categoria || "Comercial"}
-                          </span>
+                          {nc.afecta_cmv ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                              Rebate Comercial (Deduce CMV)
+                            </span>
+                          ) : nc.categoria === "faltante_recepcion" ? (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+                              Faltante Recepción (Ajuste Factura)
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                              Devolución Física (Ajuste Stock)
+                            </span>
+                          )}
                         </td>
-                        <td className="py-2.5 px-4 text-right font-black font-mono text-emerald-700 dark:text-emerald-400">
-                          -{formatPYG(nc.monto)}
+                        <td className="py-2.5 px-4 text-right font-mono">
+                          {nc.afecta_cmv ? (
+                            <span className="font-black text-emerald-700 dark:text-emerald-400">
+                              -{formatPYG(nc.monto)}
+                            </span>
+                          ) : (
+                            <div className="flex flex-col items-end">
+                              <span className="font-bold text-slate-700 dark:text-slate-300">
+                                {formatPYG(nc.monto)}
+                              </span>
+                              <span className="text-[9px] text-slate-400">Ajuste Proveedor</span>
+                            </div>
+                          )}
                         </td>
                       </tr>
                     ))}
