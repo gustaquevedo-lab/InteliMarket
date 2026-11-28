@@ -256,10 +256,14 @@ export default function BancosPage() {
 
   useEffect(() => { fetchAll() }, [])
 
-  const loadBankTxns = async (bankId: string) => {
+  const loadBankTxns = async (bankId: string, conciliadoFilter?: string) => {
     setTxnsLoading(true)
+    const activeFilter = conciliadoFilter ?? txFilterConciliado
     try {
-      const t = await api.financial.banks.transactions(bankId)
+      const params: { conciliado?: boolean; limit?: number } = { limit: 500 }
+      if (activeFilter === "pendientes") params.conciliado = false
+      else if (activeFilter === "conciliados") params.conciliado = true
+      const t = await api.financial.banks.transactions(bankId, params)
       setBankTxns(t)
       setSelectedBank(bankId)
     } catch (e: any) {
@@ -1460,7 +1464,15 @@ export default function BancosPage() {
                   {/* Filtro Conciliado */}
                   <div className="w-40">
                     <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1">Estado</label>
-                    <select className="input-field w-full text-xs" value={txFilterConciliado} onChange={e => setTxFilterConciliado(e.target.value)}>
+                    <select
+                      className="input-field w-full text-xs"
+                      value={txFilterConciliado}
+                      onChange={e => {
+                        const val = e.target.value
+                        setTxFilterConciliado(val)
+                        if (selectedBank) loadBankTxns(selectedBank, val)
+                      }}
+                    >
                       <option value="todos">Todos los estados</option>
                       <option value="conciliados">Solo Conciliados</option>
                       <option value="pendientes">Solo Pendientes</option>
@@ -2202,9 +2214,21 @@ export default function BancosPage() {
 
                         <div className="flex items-center justify-between mt-3 text-xs">
                           {acctStats && acctStats.pendientes > 0 ? (
-                            <span className="font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">
+                            <button
+                              type="button"
+                              onClick={e => {
+                                e.stopPropagation()
+                                setTxFilterConciliado("pendientes")
+                                setSelectedBank(b.id)
+                                setMainView("cuenta")
+                                setAccountSubTab("movimientos")
+                                loadBankTxns(b.id, "pendientes")
+                              }}
+                              className="font-semibold px-2 py-0.5 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/50 dark:text-amber-300 border border-amber-200 dark:border-amber-700 transition cursor-pointer"
+                              title="Ver los movimientos pendientes de esta cuenta"
+                            >
                               {acctStats.pendientes} sin conciliar
-                            </span>
+                            </button>
                           ) : (
                             <span className="text-emerald-600 font-medium flex items-center gap-1">
                               <CheckCircle className="w-3.5 h-3.5" /> 100% al día

@@ -1128,11 +1128,11 @@ async def disburse_expense(
 
             # Al igual que en pagos a proveedores (AP), se permite debitar la cuenta
             # bancaria aunque opere bajo sobregiro o línea de crédito en cuenta corriente.
-            bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual)) - m_pyg
-
-            bt = BankTransaction(
+            from api.src.financial.service import record_or_absorb_bank_tx
+            await record_or_absorb_bank_tx(
+                db,
                 company_id=cid,
-                bank_account_id=bank_acc.id,
+                bank_account=bank_acc,
                 fecha=d.fecha_efectiva or fecha_efectiva_pago,
                 tipo="debito",
                 monto=m_pyg,
@@ -1140,11 +1140,9 @@ async def disburse_expense(
                 descripcion=f"Pago Gasto: {exp.descripcion} - {exp.proveedor or ''}",
                 referencia=d.numero_comprobante,
                 contraparte=exp.proveedor or "Gasto Operativo",
-                conciliado=True,
-                fecha_conciliacion=datetime.now(timezone.utc),
                 categoria="gastos_operativos",
+                conciliado=True,
             )
-            db.add(bt)
 
             db.add(ExpenseDisbursement(
                 company_id=cid,
@@ -1648,8 +1646,6 @@ async def batch_disburse(
         if not bank_acc:
             raise ValueError("Cuenta bancaria no encontrada.")
 
-        bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual)) - total_pyg
-
         resumen_desc = ", ".join([e.numero_factura or e.descripcion[:20] for e in expenses[:3]])
         if len(expenses) > 3:
             resumen_desc += f" y {len(expenses) - 3} más"
@@ -1657,9 +1653,11 @@ async def batch_disburse(
         proveedores = {e.proveedor for e in expenses if e.proveedor}
         contraparte = list(proveedores)[0] if len(proveedores) == 1 else "Pago Masivo Gastos"
 
-        bt = BankTransaction(
+        from api.src.financial.service import record_or_absorb_bank_tx
+        await record_or_absorb_bank_tx(
+            db,
             company_id=cid,
-            bank_account_id=bank_acc.id,
+            bank_account=bank_acc,
             fecha=fecha_efectiva,
             tipo="debito",
             monto=total_pyg,
@@ -1667,11 +1665,9 @@ async def batch_disburse(
             descripcion=f"Pago Masivo ({len(expenses)} comprobantes): {resumen_desc}",
             referencia=numero_comprobante,
             contraparte=contraparte,
-            conciliado=True,
-            fecha_conciliacion=datetime.now(timezone.utc),
             categoria="gastos_operativos",
+            conciliado=True,
         )
-        db.add(bt)
 
         for exp in expenses:
             db.add(ExpenseDisbursement(

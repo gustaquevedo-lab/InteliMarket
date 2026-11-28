@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from decimal import Decimal
 from pathlib import Path
 import json
+import re
 import uuid
 import logging
 
@@ -1354,26 +1355,23 @@ async def register_payment(db: AsyncSession, invoice_id: str, data: SupplierInvo
         invoice.estado = "parcial"
 
     if data.bank_account_id:
-        bt = BankTransaction(
-            company_id=invoice.company_id,
-            bank_account_id=data.bank_account_id,
-            fecha=data.fecha_pago or _today(),
-            tipo="debito",
-            monto=monto,
-            moneda=data.moneda,
-            descripcion=f"Pago factura {invoice.numero_factura}",
-            referencia=data.referencia,
-            contraparte=None,
-            conciliado=True,
-            fecha_conciliacion=_now(),
-            invoice_id=uuid.UUID(invoice_id),
-            categoria="proveedores",
-        )
-        db.add(bt)
         account_result = await db.execute(select(BankAccount).where(BankAccount.id == data.bank_account_id))
         account = account_result.scalar_one_or_none()
         if account:
-            account.saldo_actual -= monto
+            await record_or_absorb_bank_tx(
+                db,
+                company_id=invoice.company_id,
+                bank_account=account,
+                fecha=data.fecha_pago or _today(),
+                tipo="debito",
+                monto=monto,
+                moneda=data.moneda,
+                descripcion=f"Pago factura {invoice.numero_factura}",
+                referencia=data.referencia,
+                categoria="proveedores",
+                conciliado=True,
+                invoice_id=uuid.UUID(invoice_id),
+            )
 
     # Desembolso mediante Fondo Fijo / Caja Chica
     if data.petty_cash_fund_id or data.payment_method == "fondo_fijo":
@@ -2035,6 +2033,92 @@ async def import_bank_statement(db: AsyncSession, company_id: str, bank_account_
     return created
 
 
+async def record_or_absorb_bank_tx(
+    db: AsyncSession,
+    *,
+    company_id: uuid.UUID,
+    bank_account: BankAccount,
+    fecha: date,
+    tipo: str,
+    monto: Decimal,
+    moneda: str,
+    descripcion: str,
+    referencia: Optional[str] = None,
+    contraparte: Optional[str] = None,
+    categoria: str = "otros",
+    conciliado: bool = True,
+    invoice_id: Optional[uuid.UUID] = None,
+) -> tuple[BankTransaction, bool]:
+    """Si existe un movimiento importado del extracto en estado 'pendiente_conciliacion'
+    (conciliado=False) en la misma cuenta, tipo y monto (+-100 Gs / +-0.50 USD),
+    lo absorbe y concilia sin volver a alterar el saldo de la cuenta bancaria.
+    De lo contrario crea un BankTransaction nuevo y actualiza bank_account.saldo_actual.
+    """
+    tol = Decimal("100") if (moneda or "PYG").upper() == "PYG" else Decimal("0.50")
+    w_start = fecha - timedelta(days=20)
+    w_end = fecha + timedelta(days=20)
+
+    cand_res = await db.execute(
+        select(BankTransaction).where(
+            BankTransaction.bank_account_id == bank_account.id,
+            BankTransaction.tipo == tipo,
+            BankTransaction.conciliado == False,  # noqa: E712
+            BankTransaction.categoria == "pendiente_conciliacion",
+            BankTransaction.monto >= monto - tol,
+            BankTransaction.monto <= monto + tol,
+            BankTransaction.fecha >= w_start,
+            BankTransaction.fecha <= w_end,
+        )
+    )
+    candidates = list(cand_res.scalars().all())
+    if candidates:
+        ref_tokens = set(re.findall(r"\b\d{6,}\b", str(referencia or "")))
+
+        def _score(c: BankTransaction):
+            c_tokens = set(re.findall(r"\b\d{6,}\b", f"{c.referencia or ''} {c.descripcion or ''}"))
+            tok_hit = 0 if (ref_tokens and (ref_tokens & c_tokens)) else 1
+            amt_diff = abs(Decimal(str(c.monto)) - monto)
+            day_diff = abs((c.fecha - fecha).days) if c.fecha else 999
+            return (tok_hit, amt_diff, day_diff)
+
+        candidates.sort(key=_score)
+        bt = candidates[0]
+        bt.conciliado = True
+        bt.fecha_conciliacion = _now()
+        bt.categoria = categoria
+        ext_desc = (bt.descripcion or "").strip()
+        bt.descripcion = f"{descripcion} (Extracto: {ext_desc[:45]})" if ext_desc else descripcion
+        if contraparte:
+            bt.contraparte = contraparte
+        if invoice_id:
+            bt.invoice_id = invoice_id
+        if referencia and not bt.referencia:
+            bt.referencia = referencia
+        db.add(bt)
+        return bt, True
+
+    bt = BankTransaction(
+        company_id=company_id,
+        bank_account_id=bank_account.id,
+        fecha=fecha,
+        tipo=tipo,
+        monto=monto,
+        moneda=moneda,
+        descripcion=descripcion,
+        referencia=referencia,
+        contraparte=contraparte,
+        conciliado=conciliado,
+        fecha_conciliacion=_now() if conciliado else None,
+        invoice_id=invoice_id,
+        categoria=categoria,
+    )
+    db.add(bt)
+    bank_account.saldo_actual = (bank_account.saldo_actual or Decimal("0")) + (
+        monto if tipo == "credito" else -monto
+    )
+    return bt, False
+
+
 async def create_bank_transaction(
     db: AsyncSession,
     company_id: str,
@@ -2048,9 +2132,10 @@ async def create_bank_transaction(
         raise ValueError("Cuenta bancaria no encontrada.")
 
     cid = (data.company_id if getattr(data, "company_id", None) else None) or (uuid.UUID(company_id) if company_id else account.company_id)
-    bt = BankTransaction(
+    bt, _ = await record_or_absorb_bank_tx(
+        db,
         company_id=cid,
-        bank_account_id=uuid.UUID(bank_account_id),
+        bank_account=account,
         fecha=data.fecha,
         tipo=data.tipo,
         monto=data.monto,
@@ -2059,9 +2144,8 @@ async def create_bank_transaction(
         referencia=data.referencia,
         contraparte=data.contraparte,
         categoria=data.categoria or "otros",
+        conciliado=False,
     )
-    db.add(bt)
-    account.saldo_actual = (account.saldo_actual or Decimal("0")) + (data.monto if data.tipo == "credito" else -data.monto)
 
     # Si se especificó una comisión bancaria adicional asociada al movimiento
     if data.comision_adicional and data.comision_adicional > Decimal("0"):
@@ -2120,9 +2204,10 @@ async def create_bank_transfer(
     desc_destino = data.descripcion or f"Transferencia desde {acc_origen.banco} ({acc_origen.numero_cuenta})"
 
     # 1. Débito en origen
-    tx_debito = BankTransaction(
+    tx_debito, _ = await record_or_absorb_bank_tx(
+        db,
         company_id=cid,
-        bank_account_id=acc_origen.id,
+        bank_account=acc_origen,
         fecha=data.fecha,
         tipo="debito",
         monto=data.monto,
@@ -2131,14 +2216,14 @@ async def create_bank_transfer(
         referencia=ref_str,
         contraparte=f"{acc_destino.banco} - {acc_destino.titular or acc_destino.numero_cuenta}",
         categoria="transferencia_interna",
+        conciliado=False,
     )
-    db.add(tx_debito)
-    acc_origen.saldo_actual = (acc_origen.saldo_actual or Decimal("0")) - data.monto
 
     # 2. Crédito en destino
-    tx_credito = BankTransaction(
+    tx_credito, _ = await record_or_absorb_bank_tx(
+        db,
         company_id=cid,
-        bank_account_id=acc_destino.id,
+        bank_account=acc_destino,
         fecha=data.fecha,
         tipo="credito",
         monto=data.monto,
@@ -2147,9 +2232,8 @@ async def create_bank_transfer(
         referencia=ref_str,
         contraparte=f"{acc_origen.banco} - {acc_origen.titular or acc_origen.numero_cuenta}",
         categoria="transferencia_interna",
+        conciliado=False,
     )
-    db.add(tx_credito)
-    acc_destino.saldo_actual = (acc_destino.saldo_actual or Decimal("0")) + data.monto
 
     # 3. Comisión en origen si aplica
     tx_comision = None
@@ -6882,11 +6966,10 @@ async def _execute_disbursements_internal(
             if not bank_acc:
                 raise HTTPException(status_code=400, detail="Cuenta bancaria no encontrada.")
 
-            bank_acc.saldo_actual -= m_pyg
-
-            bt = BankTransaction(
+            await record_or_absorb_bank_tx(
+                db,
                 company_id=cid,
-                bank_account_id=bank_acc.id,
+                bank_account=bank_acc,
                 fecha=payload.fecha_pago or _today(),
                 tipo="debito",
                 monto=m_pyg,
@@ -6894,12 +6977,10 @@ async def _execute_disbursements_internal(
                 descripcion=f"Pago {order.numero_orden} - {contraparte_str}",
                 referencia=d.referencia_transferencia,
                 contraparte=contraparte_str,
-                conciliado=True,
-                fecha_conciliacion=datetime.now(timezone.utc),
-                invoice_id=primera_factura_id,
                 categoria=categoria_trans,
+                conciliado=True,
+                invoice_id=primera_factura_id,
             )
-            db.add(bt)
             disb_record.bank_account_id = bank_acc.id
 
         # ── D. BANCO - CHEQUE EMITIDO (AL DÍA O DIFERIDO / COMPARTIDO) ───────
@@ -8010,11 +8091,10 @@ async def create_multi_supplier_payment_batch(
         if not bank_acc_obj:
             raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
 
-        bank_acc_obj.saldo_actual -= total_desembolso_declarado
-
-        bt = BankTransaction(
+        await record_or_absorb_bank_tx(
+            db,
             company_id=cid,
-            bank_account_id=bank_acc_obj.id,
+            bank_account=bank_acc_obj,
             fecha=fecha_pago_efectiva,
             tipo="debito",
             monto=total_desembolso_declarado,
@@ -8022,11 +8102,9 @@ async def create_multi_supplier_payment_batch(
             descripcion=f"Transferencia Lote Multi-Proveedor ({len(payload.items)} prov.)",
             referencia=payload.referencia_transferencia,
             contraparte=payload.titular_cheque or "Lote Proveedores",
-            conciliado=True,
-            fecha_conciliacion=datetime.now(timezone.utc),
             categoria="proveedores",
+            conciliado=True,
         )
-        db.add(bt)
 
     elif fp == "boveda":
         moneda_batch = (payload.moneda_desembolso or "").upper()
