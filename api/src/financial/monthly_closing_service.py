@@ -235,13 +235,21 @@ class MonthlyClosingService:
         if self.session:
             try:
                 # 1. CMV Mercaderías vendidas (Costo de venta de ítems despachados)
+                # REGLA ANTI-DUPLICACIÓN PANADERÍA: Se excluye el costo teórico POS de productos elaborados
+                # propios por KG en categorías de panadería/masas/repostería, porque su costo real ya se imputa
+                # al 100% vía facturas de Materias Primas (harina, levadura, grasa, etc.) en CMV_MATERIA_PRIMA.
                 q_cmv = text("""
                     SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), NULLIF(si.costo_unitario, 0), 0)), 0)
                     FROM sale_items si
                     JOIN sales s ON s.id = si.sale_id
                     LEFT JOIN products p ON p.id = si.product_id
+                    LEFT JOIN product_categories pc ON p.categoria_id = pc.id
                     WHERE s.estado = 'confirmado'
-                      AND s.fecha >= :desde AND s.fecha <= :hasta;
+                      AND s.fecha >= :desde AND s.fecha <= :hasta
+                      AND NOT (
+                          (p.unidad_medida = 'KG' OR p.tipo_venta = 'peso')
+                          AND pc.nombre IN ('MASAS', 'PANIFICADOS', 'PANADERÍA Y REPOSTERÍA', 'PANIFICADOS Y PASTELERIA', 'REPOSTERIA Y PANADERIA')
+                      );
                 """)
                 res_cmv = await self.session.execute(q_cmv, {"desde": desde, "hasta": hasta})
                 row_cmv = res_cmv.fetchone()

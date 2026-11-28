@@ -296,7 +296,7 @@ export function ClosingMagnitudeDetail({
     {
       concepto: "Mercaderías para Reventa en Salón",
       clasificacion: "Comercial / Reventa Directa",
-      base: "Costo Promedio Ponderado de ventas registradas en POS",
+      base: "Costo Promedio Ponderado de ventas registradas en POS (excluye producción propia de panadería por KG ya costeada en Materias Primas)",
       monto: cmvComercial,
       pct_ventas: totalVentasNetas > 0 ? (cmvComercial / totalVentasNetas) * 100 : 0,
       badge: "Reventa Salón",
