@@ -973,7 +973,7 @@ class MonthlyClosingService:
                     print(f"[MonthlyClosingService] Error fetching credit notes: {e}")
             return []
 
-        elif magnitude in ["opex", "gastos", "cogs_mp", "materias_primas", "inversiones", "capex", "anticipos", "ocupacion", "mantenimiento", "logistica", "administracion"]:
+        elif magnitude in ["opex", "gastos", "cogs_mp", "cogs_reventa", "materias_primas", "inversiones", "capex", "anticipos", "ocupacion", "mantenimiento", "logistica", "administracion"]:
             if self.session:
                 try:
                     # Traer todos los gastos del período con sus joins de centro de costo y categorías
@@ -1134,12 +1134,14 @@ class MonthlyClosingService:
                         # Filtrado estricto por magnitud y naturaleza económica:
                         # Si un comprobante se reclasifica a CMV, CAPEX o Anticipo, deja de listarse en OPEX inmediatamente.
                         has_opex_alloc = any(a.get("naturaleza_economica") in ["OPEX_GASTO_OPERATIVO", "GASTO_DIFERIDO_CUOTAS"] for a in allocations) if has_split else False
-                        has_cogs_alloc = any(a.get("naturaleza_economica") in ["CMV_MATERIA_PRIMA", "CMV_REVENTA"] for a in allocations) if has_split else False
+                        has_mp_alloc = any(a.get("naturaleza_economica") == "CMV_MATERIA_PRIMA" for a in allocations) if has_split else False
+                        has_reventa_alloc = any(a.get("naturaleza_economica") == "CMV_REVENTA" for a in allocations) if has_split else False
                         has_capex_alloc = any(a.get("naturaleza_economica") == "CAPEX_ACTIVO_FIJO" for a in allocations) if has_split else False
                         has_anticipo_alloc = any(a.get("naturaleza_economica") in ["ANTICIPO_PERSONAL", "PASIVO_PERIODO_ANTERIOR"] for a in allocations) if has_split else False
 
                         is_opex = ((not es_inv) and (nat in ["OPEX_GASTO_OPERATIVO", "GASTO_DIFERIDO_CUOTAS"])) or has_opex_alloc
-                        is_cogs_mp = (nat in ["CMV_MATERIA_PRIMA", "CMV_REVENTA"]) or has_cogs_alloc
+                        is_cogs_mp = (nat == "CMV_MATERIA_PRIMA") or has_mp_alloc
+                        is_cogs_reventa = (nat == "CMV_REVENTA") or has_reventa_alloc
                         is_capex = (es_inv or (nat == "CAPEX_ACTIVO_FIJO")) or has_capex_alloc
                         is_anticipo = (nat in ["ANTICIPO_PERSONAL", "PASIVO_PERIODO_ANTERIOR"]) or has_anticipo_alloc
 
@@ -1151,6 +1153,9 @@ class MonthlyClosingService:
                                 clean_items.append(item)
                         elif magnitude in ["cogs_mp", "materias_primas"]:
                             if is_cogs_mp:
+                                clean_items.append(item)
+                        elif magnitude == "cogs_reventa":
+                            if is_cogs_reventa:
                                 clean_items.append(item)
                         elif magnitude in ["anticipos"]:
                             if is_anticipo:

@@ -319,8 +319,8 @@ def generate_closing_excel(data: Dict[str, Any]) -> bytes:
 
         ("3. Detalle CMV", [
             ("FECHA", 12), ("COMPROBANTE", 18), ("PROVEEDOR / RUBRO", 35), ("RUC", 15),
-            ("SECTOR", 18), ("CONCEPTO / INSUMO", 35), ("IMPORTE COSTO", 20), ("NATURALEZA", 22)
-        ], details.get("cogs_mp", []) + [nc for nc in details.get("cogs_nc", []) if nc.get("afecta_cmv", True)]),
+            ("SECTOR", 18), ("CONCEPTO / INSUMO", 35), ("IMPORTE COSTO", 20), ("NATURALEZA", 26)
+        ], details.get("cogs_mp", []) + details.get("cogs_reventa", []) + [nc for nc in details.get("cogs_nc", []) if nc.get("afecta_cmv", True)]),
 
         ("4. Detalle Nomina SueldOK", [
             ("C.I. Nº", 12), ("COLABORADOR", 32), ("CARGO", 25), ("DEPARTAMENTO", 18),
@@ -449,15 +449,20 @@ def generate_closing_excel(data: Dict[str, Any]) -> bytes:
                 es_nc = bool(item.get("factura_afectada") or "afecta_cmv" in item or item.get("categoria") in ["descuento_acordado", "comercial", "devolucion_rotura", "faltante_recepcion"])
                 raw_monto = abs(item.get("monto", 0))
                 monto_final = -raw_monto if es_nc else raw_monto
+                naturaleza = "REBATE_COMERCIAL_PROVEEDOR" if es_nc else (item.get("naturaleza_economica") or "CMV_MATERIA_PRIMA")
+                sector = (
+                    "Rebate Comercial" if es_nc
+                    else ("Mercadería Salón" if naturaleza == "CMV_REVENTA" else (item.get("production_area") or "Materia Prima"))
+                )
                 row_data = [
                     item.get("fecha", ""),
                     item.get("comp", ""),
                     item.get("proveedor", ""),
                     item.get("ruc", ""),
-                    item.get("production_area") or item.get("categoria") or ("Rebate Comercial" if es_nc else "Materia Prima"),
+                    sector,
                     item.get("concepto", ""),
                     monto_final,
-                    "REBATE_COMERCIAL_PROVEEDOR" if es_nc else "CMV_MATERIA_PRIMA"
+                    naturaleza
                 ]
                 for c_i, val in enumerate(row_data, start=1):
                     cell = ws.cell(row=row_idx, column=c_i, value=val)
