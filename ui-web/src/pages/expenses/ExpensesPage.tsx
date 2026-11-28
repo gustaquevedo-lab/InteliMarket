@@ -48,6 +48,7 @@ export default function ExpensesPage() {
   const [filterNaturaleza, setFilterNaturaleza] = useState("")
   const [naturalezaTab, setNaturalezaTab] = useState<"todos" | "gastos" | "proveedores" | "anticipos">("todos")
   const [reportNaturalezaTab, setReportNaturalezaTab] = useState<"todos" | "gastos" | "proveedores" | "anticipos">("todos")
+  const [reportSectorKpiFilter, setReportSectorKpiFilter] = useState<"all" | "directo" | "prorrateo" | "sin_asignar">("all")
   const [filterFund, setFilterFund] = useState("")
   const [userFundInitialized, setUserFundInitialized] = useState(false)
   const [filterCategory, setFilterCategory] = useState("")
@@ -1956,7 +1957,10 @@ export default function ExpensesPage() {
   // Cálculos KPIs Cockpit
   const totalFondosAutorizado = funds.reduce((acc, f) => acc + (f.monto_autorizado || 0), 0)
   const totalFondosSaldoActual = funds.reduce((acc, f) => acc + (f.saldo_actual || 0), 0)
-  const gastosPendientes = expenses.filter(e => e.estado === "pendiente")
+  const currentMonthPrefix = getTodayAsuncion().slice(0, 7)
+  const gastosPendientes = expenses.filter(
+    e => e.estado === "pendiente" && (e.fecha_gasto || "").slice(0, 7) === currentMonthPrefix
+  )
   const totalPendienteMonto = gastosPendientes.reduce((acc, e) => acc + (e.monto || 0), 0)
 
   const classifyExpenseTab = (e: any): "gastos" | "proveedores" | "anticipos" => {
@@ -2250,7 +2254,7 @@ export default function ExpensesPage() {
             className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-amber-500/40 hover:border-amber-400 hover:bg-amber-950/20 transition-all text-left w-full cursor-pointer"
           >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Por Autorizar</span>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Por Autorizar (Mes)</span>
               <AlertTriangle className="w-4 h-4 text-amber-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
@@ -4011,47 +4015,83 @@ export default function ExpensesPage() {
                       </div>
                     ) : reportSectorData ? (
                       <div className="space-y-5">
-                        {/* KPI Cards */}
+                        {/* KPI Cards (Clickeables para filtrar comprobantes abajo) */}
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => setReportSectorKpiFilter("all")}
+                            className={`p-3.5 rounded-2xl text-left transition-all cursor-pointer border ${
+                              reportSectorKpiFilter === "all"
+                                ? "bg-slate-100 dark:bg-slate-800 border-slate-400 dark:border-slate-500 ring-2 ring-slate-400/40"
+                                : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-slate-300"
+                            }`}
+                          >
                             <span className="text-[11px] font-bold text-slate-500 uppercase">Total Período</span>
                             <p className="text-lg font-black font-mono text-slate-900 dark:text-white mt-1">
                               {formatPYG(reportSectorData.total_periodo)}
                             </p>
                             <span className="text-[10px] text-slate-400 font-medium">
-                              {reportSectorData.total_gastos_count} comprobantes
+                              {reportSectorData.total_gastos_count} comprobantes · Click: ver todos
                             </span>
-                          </div>
+                          </button>
 
-                          <div className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800">
+                          <button
+                            type="button"
+                            onClick={() => setReportSectorKpiFilter(prev => prev === "directo" ? "all" : "directo")}
+                            className={`p-3.5 rounded-2xl text-left transition-all cursor-pointer border ${
+                              reportSectorKpiFilter === "directo"
+                                ? "bg-blue-100/80 dark:bg-blue-950/60 border-blue-500 ring-2 ring-blue-500/40"
+                                : "bg-blue-50/50 dark:bg-blue-950/20 border-blue-200 dark:border-blue-800 hover:border-blue-400"
+                            }`}
+                          >
                             <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300 uppercase">Gasto Directo</span>
                             <p className="text-lg font-black font-mono text-blue-900 dark:text-blue-100 mt-1">
                               {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + (s.directo || 0), 0) || 0)}
                             </p>
                             <span className="text-[10px] text-blue-600 dark:text-blue-400 font-medium">
-                              Imputación por sector
+                              {reportSectorKpiFilter === "directo" ? "✓ Filtrando directos" : "Click para filtrar directos"}
                             </span>
-                          </div>
+                          </button>
 
-                          <div className="p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
+                          <button
+                            type="button"
+                            onClick={() => setReportSectorKpiFilter(prev => prev === "prorrateo" ? "all" : "prorrateo")}
+                            className={`p-3.5 rounded-2xl text-left transition-all cursor-pointer border ${
+                              reportSectorKpiFilter === "prorrateo"
+                                ? "bg-emerald-100/80 dark:bg-emerald-950/60 border-emerald-500 ring-2 ring-emerald-500/40"
+                                : "bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800 hover:border-emerald-400"
+                            }`}
+                          >
                             <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">Prorrateo Global</span>
                             <p className="text-lg font-black font-mono text-emerald-900 dark:text-emerald-100 mt-1">
                               {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + (s.prorrateado || 0), 0) || 0)}
                             </p>
                             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
-                              Distribución transversal
+                              {reportSectorKpiFilter === "prorrateo" ? "✓ Filtrando globales" : "Click para filtrar globales"}
                             </span>
-                          </div>
+                          </button>
 
-                          <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => setReportSectorKpiFilter(prev => prev === "sin_asignar" ? "all" : "sin_asignar")}
+                            className={`p-3.5 rounded-2xl text-left transition-all cursor-pointer border ${
+                              reportSectorKpiFilter === "sin_asignar"
+                                ? "bg-rose-100/80 dark:bg-rose-950/50 border-rose-500 ring-2 ring-rose-500/40"
+                                : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 hover:border-rose-400"
+                            }`}
+                          >
                             <span className="text-[11px] font-bold text-slate-500 uppercase">Sin Asignar</span>
                             <p className={`text-lg font-black font-mono mt-1 ${reportSectorData.sin_asignar > 0 ? "text-rose-600" : "text-slate-600"}`}>
                               {formatPYG(reportSectorData.sin_asignar)}
                             </p>
                             <span className="text-[10px] text-slate-400 font-medium">
-                              {reportSectorData.sin_asignar > 0 ? "Requiere imputación" : "100% asignado"}
+                              {reportSectorKpiFilter === "sin_asignar"
+                                ? "✓ Filtrando sin asignar"
+                                : reportSectorData.sin_asignar > 0
+                                ? "Click para ver y reasignar"
+                                : "100% asignado"}
                             </span>
-                          </div>
+                          </button>
                         </div>
 
                         {/* Tabla Resumen por Sector */}
@@ -4106,16 +4146,35 @@ export default function ExpensesPage() {
 
                         {/* Detalle de Comprobantes Recientes */}
                         {reportSectorData.detalle_gastos?.length > 0 && (() => {
-                          const detAll = reportSectorData.detalle_gastos as any[]
+                          const detAll = (reportSectorData.detalle_gastos as any[]).filter(g => {
+                            if (reportSectorKpiFilter === "directo") return g.sector_tipo === "sector"
+                            if (reportSectorKpiFilter === "prorrateo") return g.sector_tipo === "global"
+                            if (reportSectorKpiFilter === "sin_asignar") return !g.cost_center_id
+                            return true
+                          })
                           const detFiltered = reportNaturalezaTab === "todos"
                             ? detAll
                             : detAll.filter(g => classifyExpenseTab(g) === reportNaturalezaTab)
                           return (
                           <div className="space-y-3">
                             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              <h5 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                                Comprobantes Registrados ({detFiltered.length})
-                              </h5>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h5 className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
+                                  Comprobantes Registrados ({detFiltered.length})
+                                </h5>
+                                {reportSectorKpiFilter !== "all" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setReportSectorKpiFilter("all")}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-900/50 dark:text-indigo-200 hover:bg-indigo-200"
+                                  >
+                                    <span>
+                                      {reportSectorKpiFilter === "directo" ? "Filtro: Gasto Directo" : reportSectorKpiFilter === "prorrateo" ? "Filtro: Prorrateo Global" : "Filtro: Sin Asignar"}
+                                    </span>
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </div>
                               <div className="flex items-center gap-1 flex-wrap bg-slate-100 dark:bg-slate-900/60 p-1 rounded-xl border border-slate-200 dark:border-slate-800">
                                 {([
                                   { id: "todos", label: "Todos", count: detAll.length },

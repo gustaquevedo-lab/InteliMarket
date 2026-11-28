@@ -2512,10 +2512,23 @@ async def get_summary(db: AsyncSession, company_id: str) -> ExpenseSummary:
     )
 
 
+def _operational_expense_filters() -> list:
+    """Excluye pagos a proveedores (reventa) y anticipos al personal de los KPIs y reportes de gastos."""
+    return [
+        Expense.anulado == False,
+        Expense.es_pago_proveedor == False,
+        Expense.es_anticipo_sueldo == False,
+        or_(
+            Expense.naturaleza_economica == None,
+            Expense.naturaleza_economica.notin_(["CMV_REVENTA", "ANTICIPO_PERSONAL"]),
+        ),
+    ]
+
+
 async def _sum_expenses(db: AsyncSession, cid, desde: date, hasta: date) -> Decimal:
     r = await db.execute(
         select(sa_func.coalesce(sa_func.sum(Expense.monto), 0))
-        .where(Expense.company_id == cid, Expense.anulado == False, Expense.fecha_gasto >= desde, Expense.fecha_gasto <= hasta)
+        .where(Expense.company_id == cid, *_operational_expense_filters(), Expense.fecha_gasto >= desde, Expense.fecha_gasto <= hasta)
     )
     return Decimal(str(r.scalar()))
 
@@ -2537,7 +2550,7 @@ async def get_expense_dashboard(db: AsyncSession, company_id: str, fecha_desde: 
     cat_totals = {}
     r_cat2 = await db.execute(
         select(Expense.category_id, sa_func.sum(Expense.monto))
-        .where(Expense.company_id == cid, Expense.anulado == False, Expense.fecha_gasto >= fecha_desde, Expense.fecha_gasto <= fecha_hasta)
+        .where(Expense.company_id == cid, *_operational_expense_filters(), Expense.fecha_gasto >= fecha_desde, Expense.fecha_gasto <= fecha_hasta)
         .group_by(Expense.category_id)
     )
     for cat_id, total in r_cat2.all():
@@ -2545,7 +2558,7 @@ async def get_expense_dashboard(db: AsyncSession, company_id: str, fecha_desde: 
 
     r_cat_prev = await db.execute(
         select(Expense.category_id, sa_func.sum(Expense.monto))
-        .where(Expense.company_id == cid, Expense.anulado == False, Expense.fecha_gasto >= periodo_anterior_desde, Expense.fecha_gasto <= periodo_anterior_hasta)
+        .where(Expense.company_id == cid, *_operational_expense_filters(), Expense.fecha_gasto >= periodo_anterior_desde, Expense.fecha_gasto <= periodo_anterior_hasta)
         .group_by(Expense.category_id)
     )
     cat_totals_prev = {cat_id: Decimal(str(total)) for cat_id, total in r_cat_prev.all()}
@@ -2574,7 +2587,7 @@ async def get_expense_dashboard(db: AsyncSession, company_id: str, fecha_desde: 
     # ── Por sector (centro de costo), con prorrateo de gastos globales ──
     r_sector = await db.execute(
         select(Expense.cost_center_id, sa_func.sum(Expense.monto))
-        .where(Expense.company_id == cid, Expense.anulado == False, Expense.fecha_gasto >= fecha_desde, Expense.fecha_gasto <= fecha_hasta)
+        .where(Expense.company_id == cid, *_operational_expense_filters(), Expense.fecha_gasto >= fecha_desde, Expense.fecha_gasto <= fecha_hasta)
         .group_by(Expense.cost_center_id)
     )
     directo_by_cc = {cc_id: Decimal(str(total)) for cc_id, total in r_sector.all()}
@@ -2688,7 +2701,7 @@ async def get_expenses_by_sector_report(
         select(Expense.cost_center_id, sa_func.sum(Expense.monto))
         .where(
             Expense.company_id == cid,
-            Expense.anulado == False,
+            *_operational_expense_filters(),
             Expense.fecha_gasto >= fecha_desde,
             Expense.fecha_gasto <= fecha_hasta,
         )
@@ -2738,6 +2751,7 @@ async def get_expenses_by_sector_report(
             Expense.es_pago_proveedor,
             Expense.es_anticipo_sueldo,
             CostCenter.nombre.label("sector_nombre"),
+            CostCenter.tipo.label("sector_tipo"),
             PettyCashFund.nombre.label("fund_nombre"),
             ExpenseCategory.nombre.label("categoria_nombre"),
         )
@@ -2746,7 +2760,7 @@ async def get_expenses_by_sector_report(
         .outerjoin(ExpenseCategory, Expense.category_id == ExpenseCategory.id)
         .where(
             Expense.company_id == cid,
-            Expense.anulado == False,
+            *_operational_expense_filters(),
             Expense.fecha_gasto >= fecha_desde,
             Expense.fecha_gasto <= fecha_hasta,
         )
@@ -2775,6 +2789,7 @@ async def get_expenses_by_sector_report(
             "es_pago_proveedor": bool(row["es_pago_proveedor"]),
             "es_anticipo_sueldo": bool(row["es_anticipo_sueldo"]),
             "sector_nombre": row["sector_nombre"],
+            "sector_tipo": row["sector_tipo"],
             "fund_nombre": row["fund_nombre"],
             "categoria_nombre": row["categoria_nombre"],
         })
