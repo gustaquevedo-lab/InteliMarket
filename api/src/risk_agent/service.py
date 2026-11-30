@@ -771,12 +771,12 @@ async def get_stock_and_voids(
             'Gasto Anulado' AS accion,
             COALESCE(u.nombre, 'Administración') AS usuario_nombre,
             COALESCE(e.proveedor, 'Gasto') AS rol_o_sector,
-            COALESCE(e.descripcion, 'Gasto anulado') AS descripcion,
+            COALESCE(NULLIF(e.anulado_motivo, ''), e.descripcion, 'Gasto anulado') AS descripcion,
             e.monto AS monto_gs,
             'ALTO' AS nivel_riesgo,
             COALESCE(e.anulado_at, e.created_at) AS created_at
         FROM expenses e
-        LEFT JOIN users u ON u.id = e.created_by
+        LEFT JOIN users u ON u.id = COALESCE(e.anulado_por, e.registrado_por)
         WHERE e.anulado = true AND COALESCE(e.anulado_at, e.created_at) >= :since
 
         UNION ALL
@@ -802,13 +802,13 @@ async def get_stock_and_voids(
             'venta_cancelada' AS fuente,
             'Ticket Cancelado' AS accion,
             COALESCE(u.nombre, 'Caja POS') AS usuario_nombre,
-            COALESCE(sa.numero_comprobante, 'POS') AS rol_o_sector,
-            CONCAT('Venta cancelada ', COALESCE(sa.numero_comprobante, '')) AS descripcion,
+            COALESCE(sa.numero, sa.numero_interno, 'POS') AS rol_o_sector,
+            CONCAT('Venta cancelada ', COALESCE(sa.numero, sa.numero_interno, '')) AS descripcion,
             sa.total AS monto_gs,
             'ALTO' AS nivel_riesgo,
             sa.fecha AS created_at
         FROM sales sa
-        LEFT JOIN users u ON u.id = sa.cajero_id
+        LEFT JOIN users u ON u.id = sa.user_id
         WHERE sa.estado = 'cancelado' AND sa.fecha >= :since
 
         ORDER BY created_at DESC
