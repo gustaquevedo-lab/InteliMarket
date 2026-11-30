@@ -625,6 +625,26 @@ async def create_product(db: AsyncSession, data: ProductCreate) -> Product:
     product = Product(**dump)
     db.add(product)
     await db.flush()
+
+    # Inicializar fila de stock en 0 en depósito principal para habilitar seguimiento de inventario desde el minuto 0
+    wh_res = await db.execute(
+        select(Warehouse.id).where(Warehouse.company_id == product.company_id, Warehouse.tipo == "principal").limit(1)
+    )
+    wh_id = wh_res.scalar_one_or_none()
+    if not wh_id:
+        wh_any = await db.execute(
+            select(Warehouse.id).where(Warehouse.company_id == product.company_id, Warehouse.activo == True).limit(1)
+        )
+        wh_id = wh_any.scalar_one_or_none()
+    if wh_id:
+        db.add(Stock(
+            warehouse_id=wh_id,
+            product_id=product.id,
+            cantidad=Decimal("0"),
+            costo_unitario=product.costo_promedio or Decimal("0"),
+        ))
+        await db.flush()
+
     res = await db.execute(
         select(Product)
         .options(

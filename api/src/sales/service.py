@@ -22,7 +22,7 @@ from api.src.auth.models import User
 from api.src.caja.models import CashSession, CashRegister
 from api.src.sales.schemas import SaleCreate, SaleUpdate, SaleAddPayment
 from api.src.sales.pagos_revision import registrar_pagos_de_venta, forma_pago_resumen
-from api.src.inventory.models import Stock, StockLot, InventoryMovement
+from api.src.inventory.models import Stock, StockLot, InventoryMovement, Warehouse
 from api.src.products.models import Product
 from api.src.fiscal import service as fiscal_service
 
@@ -945,6 +945,42 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
             select(Stock).where(Stock.product_id == item_data.product_id).limit(1)
         )
         stock = stock_result.scalar_one_or_none()
+        if not stock:
+            # Producto sin fila previa en stock (ej. producto nuevo vendido antes de registrar la recepción)
+            wh_res = await db.execute(
+                select(Warehouse.id).where(Warehouse.company_id == data.company_id, Warehouse.tipo == "principal").limit(1)
+            )
+            warehouse_id = wh_res.scalar_one_or_none()
+            if not warehouse_id:
+                wh_any = await db.execute(
+                    select(Warehouse.id).where(Warehouse.company_id == data.company_id, Warehouse.activo == True).limit(1)
+                )
+                warehouse_id = wh_any.scalar_one_or_none()
+            if warehouse_id:
+                stock = Stock(
+                    warehouse_id=warehouse_id,
+                    product_id=item_data.product_id,
+                    variant_id=item_data.variant_id,
+                    cantidad=-qty_to_deduct,
+                    costo_unitario=Decimal("0"),
+                    updated_at=datetime.now(timezone.utc),
+                )
+                db.add(stock)
+                movement = InventoryMovement(
+                    company_id=data.company_id,
+                    warehouse_id=warehouse_id,
+                    product_id=item_data.product_id,
+                    variant_id=item_data.variant_id,
+                    tipo="salida_venta",
+                    cantidad=-qty_to_deduct,
+                    costo_unitario=Decimal("0"),
+                    referencia_type="sale",
+                    referencia_id=sale.id,
+                    user_id=data.user_id,
+                )
+                db.add(movement)
+            continue
+
         if stock:
             stock.cantidad = (Decimal(str(stock.cantidad or 0)) - qty_to_deduct).quantize(Decimal("0.001"))
             stock.updated_at = datetime.now(timezone.utc)
