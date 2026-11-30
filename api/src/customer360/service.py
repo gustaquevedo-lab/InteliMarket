@@ -391,7 +391,60 @@ async def list_high_risk_churn(db: AsyncSession, company_id: str, min_score: flo
             CustomerChurnPrediction.churn_score >= min_score,
         ).order_by(desc(CustomerChurnPrediction.churn_score)).limit(limit)
     )
-    return [ChurnPredictionResponse.model_validate(p).model_dump() for p in r.scalars().all()]
+    preds = r.scalars().all()
+    if preds:
+        return [ChurnPredictionResponse.model_validate(p).model_dump() for p in preds]
+
+    # Fallback en vivo sobre ventas reales si c360_churn_predictions aún no fue poblada
+    q_live = text("""
+        SELECT
+            c.id AS customer_id,
+            c.nombre AS customer_name,
+            c.telefono AS customer_phone,
+            COUNT(s.id) AS compras,
+            EXTRACT(DAY FROM (NOW() - MAX(s.fecha)))::int AS dias_sin_compra,
+            SUM(s.total)::float AS ltv
+        FROM sales s
+        JOIN customers c ON c.id = s.customer_id
+        WHERE s.company_id = :cid
+          AND s.estado = 'confirmado'
+          AND s.customer_id IS NOT NULL
+        GROUP BY c.id, c.nombre, c.telefono
+        HAVING COUNT(s.id) >= 2
+           AND MAX(s.fecha) < NOW() - interval '20 days'
+           AND MAX(s.fecha) >= NOW() - interval '120 days'
+        ORDER BY COUNT(s.id) DESC, SUM(s.total) DESC
+        LIMIT :lim
+    """)
+    rows = (await db.execute(q_live, {"cid": company_id, "lim": limit})).mappings().all()
+    out = []
+    for row in rows:
+        dias = int(row["dias_sin_compra"] or 21)
+        score = min(99.0, round(50.0 + min(49.0, (dias - 20) * 0.5), 1))
+        if score < min_score:
+            continue
+        out.append({
+            "id": str(row["customer_id"]),
+            "customer_id": str(row["customer_id"]),
+            "customer_name": row["customer_name"],
+            "customer_phone": row["customer_phone"],
+            "churn_score": score,
+            "churn_risk": "ALTO" if score >= 70 else "MEDIO",
+            "days_since_last_purchase": dias,
+            "avg_frequency_days": 15.0,
+            "avg_ticket_change_pct": 0.0,
+            "frequency_change_pct": 100.0,
+            "category_attrition_score": score,
+            "factors_json": {
+                "cliente": row["customer_name"],
+                "compras_historicas": int(row["compras"]),
+                "ltv_pyg": int(row["ltv"] or 0),
+                "dias_sin_compra": dias,
+            },
+            "is_recovery_triggered": False,
+            "computed_at": datetime.now(timezone.utc).isoformat(),
+        })
+    return out
 
 
 # ── Recovery Campaign ────────────────────────────────────────────
@@ -677,6 +730,21 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
         )
     )
     high_risk = r.scalar() or 0
+    if high_risk == 0:
+        r_live_churn = await db.execute(text("""
+            SELECT COUNT(*) FROM (
+                SELECT s.customer_id
+                FROM sales s
+                WHERE s.company_id = :cid
+                  AND s.estado = 'confirmado'
+                  AND s.customer_id IS NOT NULL
+                GROUP BY s.customer_id
+                HAVING COUNT(*) >= 2
+                   AND MAX(s.fecha) < NOW() - interval '20 days'
+                   AND MAX(s.fecha) >= NOW() - interval '120 days'
+            ) t
+        """), {"cid": company_id})
+        high_risk = int(r_live_churn.scalar() or 0)
 
     r = await db.execute(
         select(sa_func.count()).where(
