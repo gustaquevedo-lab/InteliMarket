@@ -389,7 +389,7 @@ async def get_risk_dashboard(db: AsyncSession, company_id: str, dias: int = 30) 
             (SELECT COUNT(*) FROM promotions WHERE (created_at >= :since OR updated_at >= :since OR activo = true) AND (vende_bajo_costo = true OR COALESCE(porcentaje_aporte_tienda, 0) >= 50)) AS total_promos_riesgo,
             (SELECT COUNT(*) FROM stock_adjustment_audit_logs WHERE created_at >= :since AND accion <> 'ejecutado') AS total_ajustes_stock,
             (
-                (SELECT COUNT(*) FROM expenses WHERE anulado = true AND updated_at >= :since) +
+                (SELECT COUNT(*) FROM expenses WHERE anulado = true AND COALESCE(anulado_at, created_at) >= :since) +
                 (SELECT COUNT(*) FROM supplier_payment_orders WHERE estado = 'anulado' AND updated_at >= :since) +
                 (SELECT COUNT(*) FROM sales WHERE estado = 'cancelado' AND fecha >= :since)
             ) AS total_anulaciones
@@ -774,10 +774,10 @@ async def get_stock_and_voids(
             COALESCE(e.descripcion, 'Gasto anulado') AS descripcion,
             e.monto AS monto_gs,
             'ALTO' AS nivel_riesgo,
-            e.updated_at AS created_at
+            COALESCE(e.anulado_at, e.created_at) AS created_at
         FROM expenses e
         LEFT JOIN users u ON u.id = e.created_by
-        WHERE e.anulado = true AND e.updated_at >= :since
+        WHERE e.anulado = true AND COALESCE(e.anulado_at, e.created_at) >= :since
 
         UNION ALL
 
