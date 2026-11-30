@@ -254,7 +254,7 @@ async def get_top_customers_with_favorite_products(
             accion_ia = f"Incentivo de fidelización: Combo exclusivo / 2x1 en {prod_fav_txt}"
             msg_wsp = (
                 f"¡Hola {c_nombre}! Como cliente destacado de Extra Supermercado, este fin de semana "
-                f"tenés una promoción exclusiva en {prod_fav_txt} y cortes de carnicería. "
+                f"tenés una promoción exclusiva en {prod_fav_txt} y productos seleccionados. "
                 f"¡Te esperamos con la mejor atención!"
             )
 
@@ -333,17 +333,19 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
 
         # Consultar tickets reales y volumen facturado en cajas registradoras
         monto_facturado = 0.0
+        descuento_total = 0.0
         if valid_uuids:
             try:
                 q_sales = text("""
                     SELECT 
                         COUNT(DISTINCT si.sale_id) as tickets,
-                        COALESCE(SUM(si.total), 0) as total_gs
+                        COALESCE(SUM(si.total), 0) as total_gs,
+                        COALESCE(SUM(si.descuento_monto), 0) as desc_gs
                     FROM sale_items si
                     JOIN sales s ON s.id = si.sale_id
                     WHERE si.product_id::text = ANY(:pids)
                       AND s.company_id::text = :cid
-                      AND s.estado IN ('completado', 'confirmado')
+                      AND s.estado IN ('completado', 'completada', 'confirmado')
                       AND (CAST(:desde AS date) IS NULL OR s.created_at >= CAST(:desde AS timestamp))
                 """)
                 s_row = (await db.execute(q_sales, {
@@ -354,6 +356,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
                 if s_row:
                     usos = max(usos, int(s_row[0] or 0))
                     monto_facturado = float(s_row[1] or 0)
+                    descuento_total = float(s_row[2] or 0)
             except Exception as _e:
                 import logging
                 logging.getLogger("uvicorn.error").warning(f"Error calculando ventas de promo {nombre}: {_e}")
@@ -398,6 +401,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
             productos_nombres=prod_names,
             total_usos=usos,
             monto_facturado_gs=monto_facturado,
+            descuento_total_gs=descuento_total,
             pulso_nivel=nivel,
             pulso_label=label,
             diagnostico_ia=diag,
@@ -589,6 +593,7 @@ async def get_marketing_dashboard(db: AsyncSession, company_id: str) -> Marketin
             segmento="Clientes con afinidad a la categoría",
             cantidad_clientes=len(rfm["frecuentes"]),
             producto_destacado=opp.producto,
+            producto_ids=[str(opp.product_id)],
             descuento_sugerido_pct=opp.descuento_sugerido_pct,
             motivo=motivo_stock,
             descripcion=motivo_stock,
@@ -613,21 +618,117 @@ async def get_marketing_dashboard(db: AsyncSession, company_id: str) -> Marketin
     )
 
 
+async def search_products_for_promo(
+    db: AsyncSession, company_id: str, query: str, limit: int = 10
+) -> List[Dict[str, Any]]:
+    """Busca productos reales en el catálogo con stock y margen para armar promociones sin inventar IDs."""
+    kw = (query or "").strip()
+    if not kw:
+        return []
+    q = text("""
+        SELECT
+            p.id,
+            p.nombre,
+            COALESCE(p.codigo_barra, p.sku, '') as codigo,
+            COALESCE(p.precio_venta, 0) as precio_venta,
+            COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) as costo,
+            COALESCE(SUM(st.cantidad), 0) as stock_actual
+        FROM products p
+        LEFT JOIN stock st ON st.product_id = p.id
+        WHERE p.company_id = :cid
+          AND p.activo = true
+          AND (p.nombre ILIKE :kw OR p.codigo_barra ILIKE :kw OR p.sku ILIKE :kw)
+        GROUP BY p.id, p.nombre, p.codigo_barra, p.sku, p.precio_venta, p.costo_promedio, p.ultimo_costo
+        ORDER BY COALESCE(SUM(st.cantidad), 0) DESC, p.nombre ASC
+        LIMIT :lim
+    """)
+    rows = (await db.execute(q, {"cid": company_id, "kw": f"%{kw}%", "lim": min(25, max(1, limit))})).fetchall()
+    items = []
+    for r in rows:
+        pv = float(r[3] or 0)
+        costo = float(r[4] or 0)
+        margen = round(((pv - costo) / pv) * 100, 1) if pv > 0 and costo > 0 else None
+        items.append({
+            "product_id": str(r[0]),
+            "nombre": str(r[1]),
+            "codigo": str(r[2]),
+            "precio_venta_gs": pv,
+            "costo_gs": costo,
+            "stock_actual": float(r[5] or 0),
+            "margen_actual_pct": margen
+        })
+    return items
+
+
+async def approve_or_reject_directive(
+    db: AsyncSession, company_id: str, directive_id: str, accion: str, comentarios: Optional[str] = None
+) -> Dict[str, Any]:
+    """Aprueba o rechaza una directiva inter-agente real en inter_agent_directives."""
+    try:
+        uid = uuid.UUID(directive_id)
+    except Exception:
+        return {"success": False, "error": "ID de directiva inválido."}
+
+    nuevo_estado = "completada" if accion == "aprobar_y_ejecutar" else "rechazada"
+    q = text("""
+        UPDATE inter_agent_directives
+        SET estado = :est,
+            feedback_receptor = COALESCE(:fb, feedback_receptor),
+            updated_at = NOW()
+        WHERE id = :id AND company_id = :cid
+        RETURNING id, titulo, estado
+    """)
+    row = (await db.execute(q, {"est": nuevo_estado, "fb": comentarios, "id": uid, "cid": company_id})).fetchone()
+    if not row:
+        return {"success": False, "error": "Directiva no encontrada en la base de datos."}
+    await db.commit()
+    return {"success": True, "id": str(row[0]), "titulo": str(row[1]), "estado": str(row[2])}
+
+
 async def create_pos_promotion_record(
     db: AsyncSession, company_id: str, nombre: str, tipo: str,
     producto_ids: List[str], descuento_pct: float, dias_vigencia: int = 7,
     motivo: str = "Creada por Gerente de Marketing IA"
 ) -> Dict[str, Any]:
     """Crea e inserta una promoción real en la tabla promotions para impacto inmediato en caja."""
+    valid_uuids: List[uuid.UUID] = []
+    for p in (producto_ids or []):
+        try:
+            valid_uuids.append(uuid.UUID(str(p).strip()))
+        except Exception:
+            pass
+
+    if not valid_uuids:
+        return {
+            "success": False,
+            "error": "No se recibieron product_id válidos del catálogo. Busque primero los productos reales antes de activar la promoción."
+        }
+
+    # Verificar que existan en products y pertenezcan a la empresa
+    q_check = text("""
+        SELECT id, nombre, COALESCE(precio_venta, 0), COALESCE(NULLIF(costo_promedio, 0), ultimo_costo, 0)
+        FROM products
+        WHERE company_id = :cid AND id = ANY(:pids) AND activo = true
+    """)
+    prod_rows = (await db.execute(q_check, {"cid": company_id, "pids": valid_uuids})).fetchall()
+    if not prod_rows:
+        return {
+            "success": False,
+            "error": "Ninguno de los IDs de producto proporcionados existe como producto activo en el catálogo."
+        }
+
+    verified_uuids = [r[0] for r in prod_rows]
+    verified_names = [str(r[1]) for r in prod_rows]
+
     promo_id = str(uuid.uuid4())
-    today = date.today()
-    hasta = today + timedelta(days=dias_vigencia)
-    
+    today = datetime.now(PARAGUAY_TZ).date()
+    hasta = today + timedelta(days=max(1, dias_vigencia))
+
     q = text("""
         INSERT INTO promotions (
             id, company_id, nombre, descripcion, tipo, valor, aplica_a,
             producto_ids, valido_desde, valido_hasta, activo, estado,
-            origen, creado_por, created_at, updated_at
+            origen, usuario_registro, created_at, updated_at
         ) VALUES (
             :pid, :cid, :nombre, :desc, :tipo, :valor, 'productos',
             :pids, :desde, :hasta, true, 'activa',
@@ -641,12 +742,12 @@ async def create_pos_promotion_record(
         "desc": motivo,
         "tipo": tipo or "porcentaje",
         "valor": Decimal(str(descuento_pct)),
-        "pids": [uuid.UUID(p) for p in producto_ids],
+        "pids": verified_uuids,
         "desde": today,
         "hasta": hasta
     })
     await db.commit()
-    
+
     # Emitir directiva hacia el Copiloto Comercial (CSO) informando de la promo activa en POS
     q_dir = text("""
         INSERT INTO inter_agent_directives (
@@ -660,18 +761,19 @@ async def create_pos_promotion_record(
         "cid": company_id,
         "cod": f"DIR-CMO-{int(datetime.now().timestamp()) % 10000}",
         "tit": f"Promo POS Activa: {nombre}",
-        "msg": f"Se activó un descuento del {descuento_pct}% en POS para {len(producto_ids)} productos hasta el {hasta.strftime('%d/%m/%Y')}.",
-        "pay": json.dumps({"promo_id": promo_id, "producto_ids": producto_ids, "descuento_pct": descuento_pct})
+        "msg": f"Se activó un descuento del {descuento_pct}% en POS para {len(verified_uuids)} productos ({', '.join(verified_names[:3])}) hasta el {hasta.strftime('%d/%m/%Y')}.",
+        "pay": json.dumps({"promo_id": promo_id, "producto_ids": [str(u) for u in verified_uuids], "descuento_pct": descuento_pct})
     })
     await db.commit()
-    
+
     return {
         "success": True,
         "promotion_id": promo_id,
         "nombre": nombre,
+        "productos_incluidos": verified_names,
         "descuento_pct": descuento_pct,
         "valido_hasta": hasta.strftime("%Y-%m-%d"),
-        "mensaje": "Promoción activa e inyectada en el motor de precios de las cajas físicas (POS)."
+        "mensaje": f"Promoción activa en POS para {', '.join(verified_names[:3])} hasta el {hasta.strftime('%d/%m/%Y')}."
     }
 
 

@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/marketing-agent", tags=["marketing-agent"], d
 
 @router.get("/dashboard", response_model=MarketingDashboard)
 async def get_dashboard(company_id: str = Query(...), db: AsyncSession = Depends(get_db)):
-    """Segmentación RFM viva (7.856 clientes) y sincronización tripartita real con CFO y Copiloto."""
+    """Segmentación RFM viva y sincronización tripartita real con CFO y Copiloto."""
     return await service.get_marketing_dashboard(db, company_id)
 
 
@@ -88,11 +88,29 @@ async def record_rule(company_id: str = Query(...), regla: str = Query(...), db:
     return await service.record_learned_rule(db, company_id, regla, categoria="marketing")
 
 
+@router.post("/approve-directive")
+async def approve_directive(
+    body: ApproveDirectiveRequest,
+    company_id: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Aprueba o rechaza una directiva inter-agente real."""
+    return await service.approve_or_reject_directive(
+        db, company_id, body.directive_id, body.accion, body.comentarios
+    )
+
+
 @router.post("/chat", response_model=ChatMessageResponse)
 async def chat(body: ChatMessageRequest, db: AsyncSession = Depends(get_db)):
-    """Chat ReAct autónomo con Qwen 2.5 7B en Ollama local y fallback a Gemini."""
+    """Chat ReAct autónomo con Gemini + fallback a Ollama local y motor SQL determinístico."""
     return await agent_orchestrator.chat_with_marketing_agent(
-        db, body.company_id, body.message, body.conversation_history
+        db,
+        body.company_id,
+        body.message,
+        body.conversation_history,
+        attachment_name=body.attachment_name,
+        attachment_type=body.attachment_type,
+        attachment_data=body.attachment_data,
     )
 
 
@@ -106,26 +124,41 @@ async def send_coupon(body: SendCouponRequest):
 
 @router.post("/launch-campaign")
 async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depends(get_db)):
-    """Crea la promoción en el POS físico si corresponde y despacha mensajes por WhatsApp."""
-    # Si se pide crear en POS y vienen producto_ids
+    """Crea la promoción en el POS físico si corresponde y reporta el segmento objetivo real."""
+    promo_res = None
+    promocion_pos_activada = False
+
     if body.crear_en_pos and body.producto_ids and body.descuento_pct:
-        await service.create_pos_promotion_record(
-            db, body.company_id,
+        promo_res = await service.create_pos_promotion_record(
+            db,
+            body.company_id,
             nombre=f"Campaña: {body.segmento}",
             tipo="porcentaje",
             producto_ids=body.producto_ids,
             descuento_pct=body.descuento_pct,
-            motivo=f"Lanzada desde CMO Virtual para segmento {body.segmento}"
+            motivo=body.message or f"Lanzada desde CMO Virtual para segmento {body.segmento}",
         )
+        promocion_pos_activada = bool(promo_res.get("success"))
 
-    # Disparar a clientes del segmento
     rfm = await service.get_real_rfm_segments(db, body.company_id)
     target = rfm.get("vip_inactivos" if "vip" in body.segmento.lower() else "frecuentes", [])
-    
+
+    if body.crear_en_pos and not promocion_pos_activada:
+        msg_estado = (
+            promo_res.get("error")
+            if promo_res
+            else f"Segmento objetivo identificado ({len(target)} clientes). Esta campaña no incluye SKUs específicos para activar descuento automático en POS; podés enviar cupones desde Audiencias o crear la promo con un producto desde el Copiloto."
+        )
+    elif promocion_pos_activada:
+        msg_estado = f"Promoción activada en POS ({promo_res.get('nombre')}). Segmento objetivo: {len(target)} clientes."
+    else:
+        msg_estado = f"Campaña registrada para {len(target)} clientes del segmento."
+
     return {
         "success": True,
         "segmento": body.segmento,
         "clientes_alcanzados": len(target),
-        "promocion_pos_activada": body.crear_en_pos,
-        "mensaje": f"Campaña activada para {len(target)} clientes del segmento."
+        "promocion_pos_activada": promocion_pos_activada,
+        "promotion_id": promo_res.get("promotion_id") if promo_res else None,
+        "mensaje": msg_estado,
     }

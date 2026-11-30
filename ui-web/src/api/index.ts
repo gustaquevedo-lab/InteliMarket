@@ -4167,8 +4167,21 @@ export const api = {
   marketingAgent: {
     dashboard: (companyId?: string) =>
       client.get<any>("/v1/marketing-agent/dashboard", { company_id: companyId || COMPANY_ID }),
-    chat: (data: { message: string; conversation_history?: any[]; company_id?: string }) =>
+    chat: (data: {
+      message: string
+      conversation_history?: any[]
+      company_id?: string
+      attachment_name?: string
+      attachment_type?: string
+      attachment_data?: string
+    }) =>
       client.post<{ reply: string; action_outcome?: any; suggested_prompts?: string[] }>("/v1/marketing-agent/chat", { company_id: data.company_id || COMPANY_ID, ...data }),
+    approveDirective: (data: { directive_id: string; accion: "aprobar_y_ejecutar" | "rechazar"; comentarios?: string; company_id?: string }) =>
+      client.post<any>(`/v1/marketing-agent/approve-directive?company_id=${data.company_id || COMPANY_ID}`, {
+        directive_id: data.directive_id,
+        accion: data.accion,
+        comentarios: data.comentarios
+      }),
     customersRfm: (params?: { companyId?: string; limit?: number; solo_inactivos?: boolean; segmento?: string; search?: string }) =>
       client.get<any[]>("/v1/marketing-agent/customers-rfm", {
         company_id: params?.companyId || COMPANY_ID,

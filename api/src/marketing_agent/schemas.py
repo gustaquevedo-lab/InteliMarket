@@ -73,6 +73,7 @@ class CampaignSuggestion(BaseModel):
     motivo: str
     descripcion: Optional[str] = None  # Alias para compatibilidad con interfaces web
     producto_destacado: Optional[str] = None
+    producto_ids: List[str] = Field(default_factory=list)
     descuento_sugerido_pct: Optional[float] = None
     origen_directiva: Optional[str] = None  # ej. DIR-CFO-01
     estado: str = "propuesta"  # propuesta, activa, pausada
@@ -128,6 +129,9 @@ class ChatMessageRequest(BaseModel):
     company_id: str
     message: str
     conversation_history: Optional[List[Dict[str, Any]]] = None
+    attachment_name: Optional[str] = None
+    attachment_type: Optional[str] = None
+    attachment_data: Optional[str] = None
 
 
 class ChatMessageResponse(BaseModel):

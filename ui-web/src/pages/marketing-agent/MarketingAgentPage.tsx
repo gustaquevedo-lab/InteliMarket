@@ -123,7 +123,7 @@ export default function MarketingAgentPage() {
       suggestions: [
         "¿Cuáles son los VIPs en riesgo de abandono y qué les ofrecemos?",
         "Analizar el pulso y tracción de las promociones en cajas",
-        "Crear combo para liquidar sobre-stock de carnicería",
+        "Analizar oportunidades de sobre-stock del CFO y crear promo",
         "Ver reglas aprendidas de marketing"
       ]
     }
@@ -297,22 +297,31 @@ export default function MarketingAgentPage() {
     window.open(`https://wa.me/${fullPhone}?text=${textMsg}`, "_blank")
   }
 
-  // Acción Individual: Crear Cupón Nominativo en POS
+  // Acción Individual: Enviar Cupón / Oferta por WhatsApp API (Evolution) o Portapapeles
   const handleCreatePersonalCoupon = async (c: any) => {
+    const favProd = c.productos_favoritos?.[0]?.producto_nombre || "tus compras habituales"
+    const msg =
+      c.whatsapp_mensaje_sugerido ||
+      `¡Hola ${c.nombre}! En Extra Supermercado tenemos un beneficio especial para vos en ${favProd}. Presentá tu cédula ${c.documento} en caja.`
+
+    const rawPhone = c.telefono ? String(c.telefono).replace(/\D/g, "") : ""
+    if (!rawPhone) {
+      navigator.clipboard.writeText(msg)
+      toast.warning("Sin Teléfono Registrado", `No hay teléfono para ${c.nombre}. Mensaje copiado al portapapeles.`)
+      return
+    }
+
+    const fullPhone = rawPhone.startsWith("595") ? rawPhone : `595${rawPhone.replace(/^0/, "")}`
     try {
-      const favProd = c.productos_favoritos?.[0]?.producto_nombre || "Compras Habituales"
-      await api.marketingAgent.launchCampaign({
-        company_id: companyId,
-        campaign_id: `INDIV-${c.documento}`,
-        segmento: `Cliente ${c.nombre} (${c.documento})`,
-        crear_en_pos: true,
-        descuento_pct: 15.0,
-        message: `Cupón 15% OFF en ${favProd} para cédula ${c.documento}`
+      await api.marketingAgent.sendCoupon({
+        phone: fullPhone,
+        customer_name: c.nombre,
+        message: msg,
+        cupon: `VIP-${c.documento}`
       })
-      toast.success("Cupón Registrado en POS", `Beneficio activado en cajas para ${c.nombre} (CI: ${c.documento}).`)
-      await fetchPromotionsPulse()
+      toast.success("Mensaje Enviado vía WhatsApp", `Se despachó la oferta personalizada a ${c.nombre} (${fullPhone}).`)
     } catch (e: any) {
-      toast.error("Error al generar cupón", e?.message)
+      toast.error("Error al enviar por WhatsApp API", e?.message || "Verificá la conexión de Evolution API o usá el botón WhatsApp.")
     }
   }
 
@@ -390,20 +399,35 @@ export default function MarketingAgentPage() {
     setShowBannerForm(true)
   }
 
-  // Sugerir Banner con IA desde Sobre-Stock
+  // Sugerir Banner con Datos Reales del CFO / Campañas
   const handleSuggestBannerWithAI = () => {
-    const sobreStockTxt = syncStatus?.cfo_sobrestock_valor_gs ? formatPYG(syncStatus.cfo_sobrestock_valor_gs) : "62.425.000 Gs"
+    const campanaStock = (dashboard?.campanas_sugeridas || []).find((c: any) => c.producto_destacado)
+    const sobreStockVal = Number(syncStatus?.cfo_sobrestock_valor_gs || 0)
     setEditingBanner(null)
-    setBannerForm({
-      titulo: "¡Mega Oportunidad Extra Supermercado!",
-      subtitulo: `Aprovechá cortes y productos seleccionados a precio mayorista (${sobreStockTxt} en liquidación)`,
-      etiqueta: "LIQUIDACIÓN SALÓN",
-      descuento_texto: "25% OFF",
-      color: "purple",
-      activo: true
-    })
+    if (campanaStock) {
+      const descPct = campanaStock.descuento_sugerido_pct ? `${Math.round(campanaStock.descuento_sugerido_pct)}% OFF` : "OFERTA"
+      setBannerForm({
+        titulo: `¡Oportunidad en ${campanaStock.producto_destacado}!`,
+        subtitulo: `Aprovechá esta oferta especial en salón de ventas${sobreStockVal > 0 ? ` (Stock seleccionado en liquidación: ${formatPYG(sobreStockVal)})` : ""}.`,
+        etiqueta: "OPORTUNIDAD SALÓN",
+        descuento_texto: descPct,
+        color: "purple",
+        activo: true
+      })
+    } else {
+      setBannerForm({
+        titulo: "¡Ofertas Especiales en Extra Supermercado!",
+        subtitulo: sobreStockVal > 0
+          ? `Productos seleccionados con precios especiales en salón (${formatPYG(sobreStockVal)} en stock objetivo).`
+          : "Consultá los precios promocionales vigentes en nuestras góndolas y cajas.",
+        etiqueta: "OFERTA SALÓN",
+        descuento_texto: "PROMO",
+        color: "purple",
+        activo: true
+      })
+    }
     setShowBannerForm(true)
-    toast.success("Banner Generado con IA", "Sugerencia lista basada en las directivas de sobre-stock del CFO.")
+    toast.success("Borrador de Banner Listo", "Propuesta generada con los datos reales vigentes del negocio.")
   }
 
   // Soporte de Voz (Speech to Text)
@@ -467,10 +491,28 @@ export default function MarketingAgentPage() {
     const query = textToSend || inputMessage
     if ((!query.trim() && !attachedFile) || chatLoading) return
 
-    let finalPrompt = query
+    let finalPrompt = query.trim() || "Analizá el archivo adjunto."
+    let attachmentName: string | undefined
+    let attachmentType: string | undefined
+    let attachmentData: string | undefined
+
     if (attachedFile) {
-      finalPrompt += ` [Archivo adjunto: ${attachedFile.name} (${Math.round(attachedFile.size / 1024)} KB)]`
+      const fileToRead = attachedFile
+      attachmentName = fileToRead.name
       setAttachedFile(null)
+      if (fileToRead.type.startsWith("image/")) {
+        attachmentType = "image"
+        attachmentData = await new Promise<string>((resolve) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(String(reader.result || ""))
+          reader.onerror = () => resolve("")
+          reader.readAsDataURL(fileToRead)
+        })
+      } else {
+        attachmentType = "document"
+        attachmentData = await fileToRead.text()
+      }
+      finalPrompt += ` [Archivo adjunto: ${fileToRead.name} (${Math.round(fileToRead.size / 1024)} KB)]`
     }
 
     setInputMessage("")
@@ -482,7 +524,10 @@ export default function MarketingAgentPage() {
       const res = await api.marketingAgent.chat({
         company_id: companyId,
         message: finalPrompt,
-        conversation_history: newHistory.map(m => ({ role: m.role, content: m.content }))
+        conversation_history: newHistory.map(m => ({ role: m.role, content: m.content })),
+        attachment_name: attachmentName,
+        attachment_type: attachmentType,
+        attachment_data: attachmentData,
       })
 
       setMessages(prev => [
@@ -495,7 +540,7 @@ export default function MarketingAgentPage() {
         }
       ])
 
-      if (res.action_outcome?.tipo === "pos_promotion" || res.action_outcome?.tipo === "memory_rule") {
+      if (["pos_promotion", "memory_rule", "kiosk_banner", "reprofile_done", "tag_created"].includes(res.action_outcome?.tipo)) {
         loadInitialData()
       }
     } catch (e: any) {
@@ -535,18 +580,46 @@ export default function MarketingAgentPage() {
   // Ejecutar Acción Rápida de Campaña desde el Dashboard
   const handleExecuteSuggestion = async (camp: any) => {
     try {
-      await api.marketingAgent.launchCampaign({
+      const prodIds: string[] = Array.isArray(camp.producto_ids) ? camp.producto_ids : []
+      const res = await api.marketingAgent.launchCampaign({
         company_id: companyId,
         campaign_id: camp.id,
         segmento: camp.segmento,
-        crear_en_pos: true,
+        crear_en_pos: prodIds.length > 0,
         descuento_pct: camp.descuento_sugerido_pct || 15.0,
-        producto_ids: camp.producto_destacado ? [] : []
+        producto_ids: prodIds,
+        message: camp.motivo || camp.titulo
       })
-      toast.success("Campaña Activada", `Se configuró la regla para ${camp.cantidad_clientes} clientes.`)
+      if (res?.promocion_pos_activada) {
+        toast.success("Promoción Activada en POS", res?.mensaje || `Se activó la promoción para ${camp.producto_destacado}.`)
+      } else {
+        toast.info("Campaña Procesada", res?.mensaje || `Segmento objetivo: ${camp.cantidad_clientes} clientes.`)
+      }
       loadInitialData()
     } catch (e: any) {
       toast.error("Error al ejecutar campaña", e?.message)
+    }
+  }
+
+  // Aprobar o Rechazar Directiva Inter-Gerencial
+  const handleDirectiveDecision = async (directiveId: string, accion: "aprobar_y_ejecutar" | "rechazar") => {
+    try {
+      const res = await api.marketingAgent.approveDirective({
+        company_id: companyId,
+        directive_id: directiveId,
+        accion
+      })
+      if (res?.success) {
+        toast.success(
+          accion === "aprobar_y_ejecutar" ? "Directiva Aprobada" : "Directiva Rechazada",
+          res.titulo || "Estado actualizado en base de datos."
+        )
+        loadInitialData()
+      } else {
+        toast.warning("No se pudo actualizar", res?.error || "Directiva dinámica aún no persistida.")
+      }
+    } catch (e: any) {
+      toast.error("Error al procesar directiva", e?.message)
     }
   }
 
@@ -922,6 +995,22 @@ export default function MarketingAgentPage() {
                       {dir.accion_sugerida && (
                         <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
                           <CheckCircle className="w-3 h-3" /> {dir.accion_sugerida}
+                        </div>
+                      )}
+                      {dir.estado === "emitida" && (
+                        <div className="pt-2 flex items-center gap-1.5">
+                          <button
+                            onClick={() => handleDirectiveDecision(dir.id, "aprobar_y_ejecutar")}
+                            className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition cursor-pointer"
+                          >
+                            Aprobar
+                          </button>
+                          <button
+                            onClick={() => handleDirectiveDecision(dir.id, "rechazar")}
+                            className="py-1.5 px-2 rounded-lg bg-slate-200 hover:bg-rose-100 text-slate-700 hover:text-rose-700 dark:bg-slate-700 dark:text-slate-200 text-[10px] font-bold transition cursor-pointer"
+                          >
+                            Rechazar
+                          </button>
                         </div>
                       )}
                     </div>
@@ -1887,28 +1976,37 @@ export default function MarketingAgentPage() {
 
             {/* Tarjetas interactivas de capacidades */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {[
-                {
-                  title: "🎯 Rescate Churn",
-                  desc: "Audita los 1.854 clientes en riesgo y genera ofertas de rescate automáticas.",
-                  prompt: "¿Cuáles son los VIPs con más de 20 días sin comprar y qué oferta les enviamos?"
-                },
-                {
-                  title: "🥩 Combos Anti-Merma",
-                  desc: "Cruza el sobre-stock del CFO con carnicería para liquidar excedentes.",
-                  prompt: "Armar un combo promocional para liquidar sobre-stock de carnicería este fin de semana."
-                },
-                {
-                  title: "🏷️ Pulso de Promos POS",
-                  desc: "Revisa las ventas reales de las 25 promos en cajas y ajusta descuentos.",
-                  prompt: "Analizar el pulso y ventas de las promociones activas en cajas registradoras."
-                },
-                {
-                  title: "📺 Banners en Salón",
-                  desc: "Diseña y publica banners rotativos en los verificadores de precios.",
-                  prompt: "Diseñar un banner para los verificadores de precios del salón de ventas."
-                }
-              ].map((cap, cIdx) => (
+              {(() => {
+                const churnSeg = dashboard?.segmentos?.find((s: any) => s.id === "vip_churn_risk")
+                const churnCount = churnSeg?.cantidad
+                const promosCount = syncStatus?.cmo_promociones_activas ?? promotionsPulseList.length
+                return [
+                  {
+                    title: "🎯 Rescate Churn",
+                    desc: churnCount !== undefined
+                      ? `Audita los ${churnCount.toLocaleString("es-PY")} VIPs en riesgo y genera ofertas personalizadas.`
+                      : "Audita clientes VIP en riesgo de abandono y genera ofertas personalizadas.",
+                    prompt: "¿Cuáles son los VIPs con más de 20 días sin comprar y qué oferta les enviamos?"
+                  },
+                  {
+                    title: "📦 Sobre-Stock CFO",
+                    desc: "Cruza el sobre-stock real del CFO con el catálogo para armar promociones en POS.",
+                    prompt: "Analizar oportunidades de sobre-stock del CFO y armar una promoción real."
+                  },
+                  {
+                    title: "🏷️ Pulso de Promos POS",
+                    desc: promosCount
+                      ? `Revisa las ventas reales de las ${promosCount.toLocaleString("es-PY")} promos activas en cajas.`
+                      : "Revisa las ventas reales de las promociones activas en cajas.",
+                    prompt: "Analizar el pulso y ventas de las promociones activas en cajas registradoras."
+                  },
+                  {
+                    title: "📺 Banners en Salón",
+                    desc: "Diseña y publica banners rotativos reales en los verificadores de precios.",
+                    prompt: "Diseñar un banner para los verificadores de precios basado en las oportunidades actuales."
+                  }
+                ]
+              })().map((cap, cIdx) => (
                 <button
                   key={cIdx}
                   type="button"
