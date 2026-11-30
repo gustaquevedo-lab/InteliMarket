@@ -2807,7 +2807,7 @@ async def get_card_sales_by_issuer(
     cid = uuid.UUID(str(company_id))
     conditions = [
         "s.company_id = :cid",
-        "COALESCE(s.cancelado, false) = false",
+        "s.estado <> 'cancelado'",
         "sp.forma_pago IN ('TARJETA CREDITO', 'TARJETA DEBITO', 'QR', 'TARJETA_BANCARD')",
     ]
     params: dict = {"cid": cid}
