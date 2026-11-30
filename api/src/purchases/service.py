@@ -324,12 +324,12 @@ async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrd
 
             prod = await db.get(Product, item.product_id)
             if prod:
-                if data.supplier_id:
-                    prod.supplier_id = data.supplier_id
+                if getattr(data, "update_default_supplier", False):
+                    if data.supplier_id:
+                        prod.supplier_id = data.supplier_id
+                    prod.costo_unitario = item.precio_unitario
                 if item.precio_unitario and item.precio_unitario > Decimal("0"):
                     prod.ultimo_costo = item.precio_unitario
-                if getattr(data, "update_default_supplier", False):
-                    prod.costo_unitario = item.precio_unitario
 
     await db.flush()
     await db.refresh(order)
@@ -530,12 +530,12 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate, fo
 
                 prod = await db.get(Product, item_data.product_id)
                 if prod:
-                    if order.supplier_id:
-                        prod.supplier_id = order.supplier_id
+                    if getattr(data, "update_default_supplier", False):
+                        if order.supplier_id:
+                            prod.supplier_id = order.supplier_id
+                        prod.costo_unitario = item_data.precio_unitario
                     if item_data.precio_unitario and item_data.precio_unitario > Decimal("0"):
                         prod.ultimo_costo = item_data.precio_unitario
-                    if getattr(data, "update_default_supplier", False):
-                        prod.costo_unitario = item_data.precio_unitario
     else:
         # data.items is None: actualizar estado si todos los ítems existentes ya fueron recibidos
         items_check = (await db.execute(
@@ -1096,7 +1096,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
 
         prod_obj = await db.get(Product, item_data.product_id)
         if prod_obj:
-            if supplier_id:
+            if supplier_id and not prod_obj.supplier_id:
                 prod_obj.supplier_id = supplier_id
             if cost > Decimal("0"):
                 prod_obj.ultimo_costo = cost
