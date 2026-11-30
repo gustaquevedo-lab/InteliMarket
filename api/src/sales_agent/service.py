@@ -959,7 +959,7 @@ async def preview_simulation_changes(
         LEFT JOIN sales s ON s.id = si.sale_id AND s.company_id = :cid AND s.estado IN ('completado', 'confirmado') AND {where_period}
         WHERE p.company_id = :cid
           AND p.activo = true
-          AND p.precio_venta > 0
+          AND p.precio_venta > 50
           AND (
               UPPER(COALESCE(c.nombre, 'Almacén General')) = ANY(:active_cats)
               OR p.id::text = ANY(:explicit_pids)
@@ -991,7 +991,7 @@ async def preview_simulation_changes(
             var_pct = cat_map.get(cat_upper, 0.0)
             p_sug = round_retail_price(p_actual * (1.0 + var_pct / 100.0))
 
-        if int(p_sug) == int(round(p_actual)):
+        if int(p_sug) <= 0 or int(p_sug) == int(round(p_actual)):
             continue
 
         m_act = round(((p_actual - costo) / p_actual) * 100.0, 1) if p_actual > 0 else 0.0
