@@ -787,7 +787,7 @@ async def get_stock_and_voids(
             'OP Anulada' AS accion,
             'Tesorería' AS usuario_nombre,
             COALESCE(s.razon_social, 'Proveedor') AS rol_o_sector,
-            CONCAT('Orden de Pago ', COALESCE(spo.numero, ''), ' anulada') AS descripcion,
+            CONCAT('Orden de Pago ', COALESCE(spo.numero_orden, ''), ' anulada') AS descripcion,
             spo.monto_total AS monto_gs,
             'ALTO' AS nivel_riesgo,
             spo.updated_at AS created_at
