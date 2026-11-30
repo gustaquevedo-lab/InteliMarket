@@ -4,6 +4,7 @@ import json
 import logging
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
+from zoneinfo import ZoneInfo
 from typing import Optional, Any
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,9 +24,16 @@ from api.src.sales_agent.schemas import (
     MarginSimulationResponse,
     CategoryAdjustment,
     SkuAdjustment,
+    PreviewSkuItem,
+    SimulationPreviewResponse,
+    BatchPriceItem,
+    AppliedBatchItem,
+    ApplyPriceBatchResponse,
     SalesAgentSettingsResponse,
     BusinessRuleResponse,
 )
+
+PY_TZ = ZoneInfo("America/Asuncion")
 
 logger = logging.getLogger("sales_agent_service")
 
@@ -49,9 +57,16 @@ def round_retail_price(price: float) -> Decimal:
 
 
 def _get_period_clause(periodo_tipo: str = "mes_actual", fecha_desde: Optional[datetime] = None, fecha_hasta: Optional[datetime] = None) -> tuple[str, dict]:
-    """Genera la clausula WHERE y parametros para el rango de fechas analizado."""
-    now = datetime.now(timezone.utc)
-    if periodo_tipo == "mes_anterior":
+    """Genera la clausula WHERE y parametros para el rango de fechas analizado en hora local Paraguay."""
+    now = datetime.now(PY_TZ)
+    if periodo_tipo == "hoy":
+        start_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        return "s.fecha >= :f_desde AND s.fecha <= :f_hasta", {
+            "f_desde": start_today,
+            "f_hasta": now,
+            "period_label": f"Hoy {now.strftime('%d/%m/%Y')}"
+        }
+    elif periodo_tipo == "mes_anterior":
         first_of_this_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
         last_of_prev_month = first_of_this_month - timedelta(seconds=1)
         first_of_prev_month = last_of_prev_month.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -693,52 +708,92 @@ async def get_pareto_analysis(
     )
 
 
-async def simulate_margin_elasticity(
-    db: AsyncSession,
-    company_id: str,
-    periodo_tipo: str = "mes_actual",
-    fecha_desde: Optional[datetime] = None,
-    fecha_hasta: Optional[datetime] = None,
-    ajustes_categoria: list[CategoryAdjustment] = None,
-    ajustes_sku: list[SkuAdjustment] = None
+ELASTICIDADES_CATEGORIA = {
+    "BEBIDAS": -0.7, "PARESA": -0.7, "CERVEZAS": -0.8, "LACTEOS": -0.6,
+    "CARNICERIA": -0.3, "FIAMBRERIA": -0.35, "VERDULERIA": -0.4, "ALMACEN": -0.5,
+}
+
+
+def compute_margin_simulation(
+    fact_base_total: float,
+    costo_base_total: float,
+    margen_actual_pct: float,
+    departamentos: list[dict],
+    meta_objetivo_pct: float,
+    cat_map: dict[str, float],
+    sku_overrides: list[dict] = None,
+    usar_elasticidad: bool = False,
 ) -> MarginSimulationResponse:
-    """Simula el impacto de remarcaciones por categoría con elasticidad de demanda estimada."""
-    base = await get_executive_analysis(db, company_id, periodo_tipo, fecha_desde, fecha_hasta)
-    
-    cat_map = {adj.categoria.upper(): adj.variacion_pct for adj in (ajustes_categoria or [])}
-    sku_map = {adj.product_id: adj.nuevo_precio for adj in (ajustes_sku or [])}
+    """Cálculo determinista (o con elasticidad opcional) de margen, ganancia adicional y gap."""
+    # Asegurar cobertura del 100% de la facturación y costo del período
+    sum_depts_fact = sum(float(d.get("facturacion_gs", 0)) for d in departamentos)
+    sum_depts_cost = sum(
+        float(d.get("facturacion_gs", 0)) * (1.0 - float(d.get("margen_actual_pct", 0)) / 100.0)
+        for d in departamentos
+    )
+    depts_all = list(departamentos)
+    rem_fact = max(0.0, fact_base_total - sum_depts_fact)
+    rem_cost = max(0.0, costo_base_total - sum_depts_cost)
+    if rem_fact > 1.0:
+        rem_margen = round(((rem_fact - rem_cost) / rem_fact) * 100.0, 1) if rem_fact > 0 else 0.0
+        depts_all.append({
+            "departamento": "Otras Categorías",
+            "facturacion_gs": rem_fact,
+            "margen_actual_pct": rem_margen,
+        })
 
-    elasticidades = {
-        "BEBIDAS": -0.7, "PARESA": -0.7, "CERVEZAS": -0.8, "LACTEOS": -0.6,
-        "CARNICERIA": -0.3, "FIAMBRERIA": -0.35, "VERDULERIA": -0.4, "ALMACEN": -0.5
-    }
-
-    fact_base_total = float(base.facturacion_mes)
-    costo_base_total = float(base.costo_ventas_mes)
+    # Indexar overrides por SKU para descontarlos de su categoría y evitar doble conteo
+    sku_by_cat: dict[str, list[dict]] = {}
+    for sk in (sku_overrides or []):
+        sku_by_cat.setdefault(str(sk.get("categoria", "")).upper(), []).append(sk)
 
     nueva_fact_total = 0.0
     nuevo_costo_total = 0.0
     desglose_cats = []
 
-    for d in base.rentabilidad_por_departamento:
+    for d in depts_all:
         cat_name = d["departamento"]
-        f_cat = float(d["facturacion_gs"])
+        f_cat_full = float(d["facturacion_gs"])
         m_actual = float(d["margen_actual_pct"])
-        c_cat = f_cat * (1.0 - (m_actual / 100.0))
+        c_cat_full = f_cat_full * (1.0 - (m_actual / 100.0))
+
+        # Restar la porción de SKUs con override explícito de esta categoría
+        cat_skus = sku_by_cat.get(cat_name.upper(), [])
+        f_skus_base = sum(float(s["facturacion_base"]) for s in cat_skus)
+        c_skus_base = sum(float(s["costo_base"]) for s in cat_skus)
+        f_cat_rem = max(0.0, f_cat_full - f_skus_base)
+        c_cat_rem = max(0.0, c_cat_full - c_skus_base)
 
         delta_p_pct = cat_map.get(cat_name.upper(), 0.0) / 100.0
         elast = -0.5
-        for k_el, v_el in elasticidades.items():
-            if k_el in cat_name.upper():
-                elast = v_el
-                break
+        if usar_elasticidad:
+            for k_el, v_el in ELASTICIDADES_CATEGORIA.items():
+                if k_el in cat_name.upper():
+                    elast = v_el
+                    break
+            delta_q_pct = elast * delta_p_pct
+            nuevo_q_factor = max(0.2, 1.0 + delta_q_pct)
+        else:
+            delta_q_pct = 0.0
+            nuevo_q_factor = 1.0
 
-        delta_q_pct = elast * delta_p_pct
-        nuevo_q_factor = max(0.2, 1.0 + delta_q_pct)
+        nuevo_f_cat = f_cat_rem * (1.0 + delta_p_pct) * nuevo_q_factor
+        nuevo_c_cat = c_cat_rem * nuevo_q_factor
 
-        nuevo_f_cat = f_cat * (1.0 + delta_p_pct) * nuevo_q_factor
-        nuevo_c_cat = c_cat * nuevo_q_factor
+        # Sumar contribución exacta de los SKUs con override en esta categoría
+        for s in cat_skus:
+            p_act = float(s["precio_actual"])
+            p_new = float(s["nuevo_precio"])
+            s_fact = float(s["facturacion_base"])
+            s_cost = float(s["costo_base"])
+            if p_act > 0:
+                s_delta_p = (p_new - p_act) / p_act
+                s_q_factor = max(0.2, 1.0 + (elast * s_delta_p)) if usar_elasticidad else 1.0
+                nuevo_f_cat += s_fact * (1.0 + s_delta_p) * s_q_factor
+                nuevo_c_cat += s_cost * s_q_factor
+
         nueva_gan_cat = nuevo_f_cat - nuevo_c_cat
+        gan_cat_base = f_cat_full - c_cat_full
         nuevo_m_cat = (nueva_gan_cat / nuevo_f_cat * 100.0) if nuevo_f_cat > 0 else 0.0
 
         nueva_fact_total += nuevo_f_cat
@@ -750,39 +805,304 @@ async def simulate_margin_elasticity(
             "variacion_volumen_estimada_pct": round(delta_q_pct * 100, 1),
             "margen_actual_pct": m_actual,
             "margen_simulado_pct": round(nuevo_m_cat, 1),
-            "ganancia_adicional_gs": int(nueva_gan_cat - (f_cat - c_cat))
+            "ganancia_adicional_gs": int(round(nueva_gan_cat - gan_cat_base)),
         })
 
-    for prop in base.propuestas_precios:
-        if prop.product_id in sku_map:
-            p_sug_custom = float(sku_map[prop.product_id])
-            p_act = float(prop.precio_actual)
-            cost = float(prop.costo_unitario)
-            if p_act > 0:
-                delta_p = (p_sug_custom - p_act) / p_act
-                q_adj = max(0.5, 1.0 + (-0.4 * delta_p))
-                diff_ganancia = ((p_sug_custom - cost) * q_adj) - (p_act - cost)
-                nueva_fact_total += diff_ganancia
+    # SKUs cuya categoría no coincidió con ningún departamento listado
+    matched_cats = {d["departamento"].upper() for d in depts_all}
+    for cat_key, cat_skus in sku_by_cat.items():
+        if cat_key not in matched_cats:
+            for s in cat_skus:
+                p_act = float(s["precio_actual"])
+                p_new = float(s["nuevo_precio"])
+                s_fact = float(s["facturacion_base"])
+                s_cost = float(s["costo_base"])
+                if p_act > 0 and s_fact > 0:
+                    s_delta_p = (p_new - p_act) / p_act
+                    s_q_factor = max(0.2, 1.0 + (-0.5 * s_delta_p)) if usar_elasticidad else 1.0
+                    nueva_fact_total += (s_fact * (1.0 + s_delta_p) * s_q_factor) - s_fact
+                    nuevo_costo_total += (s_cost * s_q_factor) - s_cost
 
-    nueva_ganancia_total = nueva_fact_total - nuevo_costo_total
     ganancia_base_total = fact_base_total - costo_base_total
-    ganancia_adicional_gs = max(0.0, nueva_ganancia_total - ganancia_base_total)
+    nueva_ganancia_total = nueva_fact_total - nuevo_costo_total
+    ganancia_adicional_gs = nueva_ganancia_total - ganancia_base_total
 
     margen_simulado_pct = (nueva_ganancia_total / nueva_fact_total * 100.0) if nueva_fact_total > 0 else 0.0
-    gap_actual_gs = float(base.gap_para_24_pct_gs)
-    gap_restante_gs = max(0.0, gap_actual_gs - ganancia_adicional_gs)
-    reduccion_gap_pct = min(100.0, (ganancia_adicional_gs / max(1.0, gap_actual_gs) * 100.0))
+
+    meta_base_gs = fact_base_total * (meta_objetivo_pct / 100.0)
+    meta_sim_gs = nueva_fact_total * (meta_objetivo_pct / 100.0)
+    gap_actual_gs = max(0.0, meta_base_gs - ganancia_base_total)
+    gap_restante_gs = max(0.0, meta_sim_gs - nueva_ganancia_total)
+
+    if gap_actual_gs > 0:
+        reduccion_gap_pct = ((gap_actual_gs - gap_restante_gs) / gap_actual_gs) * 100.0
+    else:
+        reduccion_gap_pct = 100.0 if gap_restante_gs <= 0 else 0.0
 
     return MarginSimulationResponse(
-        margen_actual_pct=base.margen_actual_pct,
+        margen_actual_pct=margen_actual_pct,
         margen_simulado_pct=round(margen_simulado_pct, 1),
-        facturacion_base=_to_dec(int(fact_base_total)),
-        facturacion_simulada=_to_dec(int(nueva_fact_total)),
-        ganancia_adicional_gs=_to_dec(int(ganancia_adicional_gs)),
-        gap_actual_gs=_to_dec(int(gap_actual_gs)),
-        gap_restante_gs=_to_dec(int(gap_restante_gs)),
+        meta_objetivo_pct=round(meta_objetivo_pct, 1),
+        facturacion_base=_to_dec(int(round(fact_base_total))),
+        facturacion_simulada=_to_dec(int(round(nueva_fact_total))),
+        ganancia_base_gs=_to_dec(int(round(ganancia_base_total))),
+        ganancia_simulada_gs=_to_dec(int(round(nueva_ganancia_total))),
+        ganancia_adicional_gs=_to_dec(int(round(ganancia_adicional_gs))),
+        gap_actual_gs=_to_dec(int(round(gap_actual_gs))),
+        gap_restante_gs=_to_dec(int(round(gap_restante_gs))),
         reduccion_gap_pct=round(reduccion_gap_pct, 1),
-        desglose_categorias=desglose_cats
+        usar_elasticidad=usar_elasticidad,
+        desglose_categorias=desglose_cats,
+    )
+
+
+async def simulate_margin_elasticity(
+    db: AsyncSession,
+    company_id: str,
+    periodo_tipo: str = "mes_actual",
+    fecha_desde: Optional[datetime] = None,
+    fecha_hasta: Optional[datetime] = None,
+    ajustes_categoria: list[CategoryAdjustment] = None,
+    ajustes_sku: list[SkuAdjustment] = None,
+    usar_elasticidad: bool = False,
+    target_margen_pct: Optional[float] = None,
+) -> MarginSimulationResponse:
+    """Simula el impacto de remarcaciones por categoría y/o SKU sobre ventas reales del período."""
+    base = await get_executive_analysis(db, company_id, periodo_tipo, fecha_desde, fecha_hasta)
+
+    cat_map = {adj.categoria.upper(): adj.variacion_pct for adj in (ajustes_categoria or [])}
+    sku_overrides: list[dict] = []
+
+    if ajustes_sku:
+        where_period, params = _get_period_clause(periodo_tipo, fecha_desde, fecha_hasta)
+        params["cid"] = company_id
+        sku_ids = [str(s.product_id) for s in ajustes_sku]
+        sku_price_map = {str(s.product_id): float(s.nuevo_precio) for s in ajustes_sku}
+        params["pids"] = sku_ids
+
+        sku_q = await db.execute(text(f"""
+            SELECT
+                p.id::text AS product_id,
+                COALESCE(c.nombre, 'Almacén General') AS categoria,
+                p.precio_venta AS precio_actual,
+                COALESCE(SUM(si.total), 0) AS facturacion_base,
+                COALESCE(SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, si.precio_unitario * 0.75) * si.cantidad), 0) AS costo_base
+            FROM products p
+            LEFT JOIN product_categories c ON c.id = p.categoria_id
+            LEFT JOIN sale_items si ON si.product_id = p.id
+            LEFT JOIN sales s ON s.id = si.sale_id AND s.company_id = :cid AND s.estado IN ('completado', 'confirmado') AND {where_period}
+            WHERE p.company_id = :cid AND p.id::text = ANY(:pids)
+            GROUP BY p.id, c.nombre, p.precio_venta
+        """), params)
+        for row in sku_q.mappings().all():
+            pid = row["product_id"]
+            sku_overrides.append({
+                "product_id": pid,
+                "categoria": row["categoria"],
+                "precio_actual": float(row["precio_actual"] or 0),
+                "nuevo_precio": sku_price_map.get(pid, float(row["precio_actual"] or 0)),
+                "facturacion_base": float(row["facturacion_base"] or 0),
+                "costo_base": float(row["costo_base"] or 0),
+            })
+
+    meta_objetivo = float(target_margen_pct) if target_margen_pct is not None else float(base.margen_ideal_target_pct)
+    return compute_margin_simulation(
+        fact_base_total=float(base.facturacion_mes),
+        costo_base_total=float(base.costo_ventas_mes),
+        margen_actual_pct=base.margen_actual_pct,
+        departamentos=base.rentabilidad_por_departamento,
+        meta_objetivo_pct=meta_objetivo,
+        cat_map=cat_map,
+        sku_overrides=sku_overrides,
+        usar_elasticidad=usar_elasticidad,
+    )
+
+
+async def preview_simulation_changes(
+    db: AsyncSession,
+    company_id: str,
+    periodo_tipo: str = "mes_actual",
+    fecha_desde: Optional[datetime] = None,
+    fecha_hasta: Optional[datetime] = None,
+    ajustes_categoria: list[CategoryAdjustment] = None,
+    ajustes_sku: list[SkuAdjustment] = None,
+) -> SimulationPreviewResponse:
+    """Genera el detalle editable de SKUs afectados por la simulación, excluyendo KVIs protegidos."""
+    where_period, params = _get_period_clause(periodo_tipo, fecha_desde, fecha_hasta)
+    params["cid"] = company_id
+
+    cat_map = {adj.categoria.upper(): float(adj.variacion_pct) for adj in (ajustes_categoria or []) if abs(float(adj.variacion_pct)) > 0.01}
+    sku_price_map = {str(s.product_id): float(s.nuevo_precio) for s in (ajustes_sku or [])}
+    active_cats = list(cat_map.keys())
+    explicit_pids = list(sku_price_map.keys())
+
+    if not active_cats and not explicit_pids:
+        return SimulationPreviewResponse()
+
+    params["active_cats"] = active_cats if active_cats else ["__NONE__"]
+    params["explicit_pids"] = explicit_pids if explicit_pids else ["__NONE__"]
+
+    q = await db.execute(text(f"""
+        SELECT
+            p.id::text AS product_id,
+            p.codigo_barra,
+            p.nombre,
+            COALESCE(c.nombre, 'Almacén General') AS categoria,
+            p.precio_venta AS precio_actual,
+            COALESCE(p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
+            COALESCE(kvi.es_gancho, false) AS es_gancho,
+            COALESCE(SUM(CASE WHEN s.id IS NOT NULL THEN si.cantidad ELSE 0 END), 0) AS unidades_periodo
+        FROM products p
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
+        LEFT JOIN company_kvi_products kvi ON kvi.product_id = p.id AND kvi.company_id = :cid
+        LEFT JOIN sale_items si ON si.product_id = p.id
+        LEFT JOIN sales s ON s.id = si.sale_id AND s.company_id = :cid AND s.estado IN ('completado', 'confirmado') AND {where_period}
+        WHERE p.company_id = :cid
+          AND p.activo = true
+          AND p.precio_venta > 0
+          AND (
+              UPPER(COALESCE(c.nombre, 'Almacén General')) = ANY(:active_cats)
+              OR p.id::text = ANY(:explicit_pids)
+          )
+        GROUP BY p.id, p.codigo_barra, p.nombre, c.nombre, p.precio_venta, p.costo_promedio, p.ultimo_costo, kvi.es_gancho
+        ORDER BY unidades_periodo DESC, p.nombre ASC
+        LIMIT 250
+    """), params)
+
+    items: list[PreviewSkuItem] = []
+    kvis_protegidos: list[str] = []
+    impacto_total = Decimal("0")
+
+    for r in q.mappings().all():
+        pid = r["product_id"]
+        is_kvi = bool(r["es_gancho"])
+        if is_kvi and pid not in sku_price_map:
+            kvis_protegidos.append(r["nombre"])
+            continue
+
+        p_actual = float(r["precio_actual"] or 0)
+        costo = float(r["costo_unitario"] or 0)
+        unidades = float(r["unidades_periodo"] or 0)
+        cat_upper = str(r["categoria"]).upper()
+
+        if pid in sku_price_map:
+            p_sug = round_retail_price(sku_price_map[pid])
+        else:
+            var_pct = cat_map.get(cat_upper, 0.0)
+            p_sug = round_retail_price(p_actual * (1.0 + var_pct / 100.0))
+
+        if int(p_sug) == int(round(p_actual)):
+            continue
+
+        m_act = round(((p_actual - costo) / p_actual) * 100.0, 1) if p_actual > 0 else 0.0
+        p_sug_f = float(p_sug)
+        m_new = round(((p_sug_f - costo) / p_sug_f) * 100.0, 1) if p_sug_f > 0 else 0.0
+        impacto_sku = Decimal(str(int(round((p_sug_f - p_actual) * unidades))))
+        impacto_total += impacto_sku
+
+        items.append(PreviewSkuItem(
+            product_id=uuid.UUID(pid),
+            codigo_barra=r["codigo_barra"],
+            nombre=r["nombre"],
+            categoria=r["categoria"],
+            costo_unitario=_to_dec(int(round(costo))),
+            precio_actual=_to_dec(int(round(p_actual))),
+            precio_sugerido=p_sug,
+            margen_actual_pct=m_act,
+            margen_nuevo_pct=m_new,
+            unidades_periodo=_to_dec(unidades),
+            impacto_ganancia_gs=impacto_sku,
+        ))
+
+    return SimulationPreviewResponse(
+        items=items,
+        kvis_protegidos_count=len(kvis_protegidos),
+        kvis_protegidos_nombres=kvis_protegidos[:20],
+        total_skus_afectados=len(items),
+        impacto_total_gs=impacto_total,
+    )
+
+
+async def apply_price_batch(
+    db: AsyncSession,
+    company_id: str,
+    items: list[BatchPriceItem],
+    motivo_general: str = "Remarcación desde Simulador Gerente de Ventas IA",
+    aplicado_por: str = "gerente_ventas_ia",
+) -> ApplyPriceBatchResponse:
+    """Aplica atómicamente un lote de cambios de precio y registra auditoría trazable."""
+    batch_id = str(uuid.uuid4())[:8].upper()
+    now_py = datetime.now(PY_TZ).strftime("%d/%m/%Y %H:%M")
+    applied_items: list[AppliedBatchItem] = []
+
+    for item in items:
+        pid = str(item.product_id)
+        prod_q = await db.execute(text("""
+            SELECT p.id, p.nombre, COALESCE(c.nombre, 'Almacén General') AS categoria,
+                   p.precio_venta, COALESCE(p.costo_promedio, p.ultimo_costo, 0) AS costo
+            FROM products p
+            LEFT JOIN product_categories c ON c.id = p.categoria_id
+            WHERE p.id = :pid AND p.company_id = :cid
+        """), {"pid": pid, "cid": company_id})
+        prod = prod_q.mappings().first()
+        if not prod:
+            continue
+
+        p_ant = _to_dec(prod["precio_venta"] or 0).quantize(Decimal("1"))
+        p_new = _to_dec(item.nuevo_precio).quantize(Decimal("1"))
+        costo = _to_dec(prod["costo"] or 0).quantize(Decimal("1"))
+
+        if p_new <= 0 or p_new == p_ant:
+            continue
+
+        m_ant = float((((p_ant - costo) / p_ant) * 100).quantize(Decimal("0.1"))) if p_ant > 0 else 0.0
+        m_new = float((((p_new - costo) / p_new) * 100).quantize(Decimal("0.1"))) if p_new > 0 else 0.0
+
+        await db.execute(text("""
+            UPDATE products SET precio_venta = :np, updated_at = NOW()
+            WHERE id = :pid AND company_id = :cid
+        """), {"np": p_new, "pid": pid, "cid": company_id})
+
+        # Sincronizar escalas mayoristas manteniendo coherencia
+        await db.execute(text("""
+            DELETE FROM sp_tiered_prices WHERE product_id = :pid AND company_id = :cid
+        """), {"pid": pid, "cid": company_id})
+        p_pack = round_retail_price(float(p_new) * 0.96)
+        p_may = round_retail_price(float(p_new) * 0.90)
+        for mq, pu in [(1, p_new), (3, p_pack), (6, p_may)]:
+            await db.execute(text("""
+                INSERT INTO sp_tiered_prices (id, company_id, product_id, min_qty, precio_unitario, activo, created_at, updated_at)
+                VALUES (gen_random_uuid(), :cid, :pid, :mq, :pu, true, NOW(), NOW())
+            """), {"cid": company_id, "pid": pid, "mq": mq, "pu": pu})
+
+        motivo_item = f"[Lote {batch_id}] {item.motivo or motivo_general}"
+        await db.execute(text("""
+            INSERT INTO price_audit_log (id, company_id, product_id, precio_anterior, precio_nuevo, costo_unitario_momento, margen_anterior_pct, margen_nuevo_pct, motivo, aplicado_por, created_at)
+            VALUES (gen_random_uuid(), :cid, :pid, :pa, :pn, :cm, :ma, :mn, :mot, :ap, NOW())
+        """), {
+            "cid": company_id, "pid": pid, "pa": p_ant, "pn": p_new, "cm": costo,
+            "ma": m_ant, "mn": m_new, "mot": motivo_item, "ap": aplicado_por,
+        })
+
+        applied_items.append(AppliedBatchItem(
+            product_id=uuid.UUID(pid),
+            nombre=prod["nombre"],
+            categoria=prod["categoria"],
+            precio_anterior=p_ant,
+            precio_nuevo=p_new,
+            costo_unitario=costo,
+            margen_anterior_pct=m_ant,
+            margen_nuevo_pct=m_new,
+        ))
+
+    await db.commit()
+    return ApplyPriceBatchResponse(
+        success=True,
+        batch_id=batch_id,
+        fecha_aplicacion=now_py,
+        total_actualizados=len(applied_items),
+        motivo_general=motivo_general,
+        items=applied_items,
     )
 
 

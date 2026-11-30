@@ -192,18 +192,102 @@ class MarginSimulationRequest(BaseModel):
     fecha_hasta: Optional[datetime] = None
     ajustes_categoria: list[CategoryAdjustment] = Field(default_factory=list)
     ajustes_sku: list[SkuAdjustment] = Field(default_factory=list)
+    usar_elasticidad: bool = False
+    target_margen_pct: Optional[float] = None
 
 
 class MarginSimulationResponse(BaseModel):
     margen_actual_pct: float
     margen_simulado_pct: float
+    meta_objetivo_pct: float = 24.0
     facturacion_base: Decimal
     facturacion_simulada: Decimal
+    ganancia_base_gs: Decimal = Decimal("0")
+    ganancia_simulada_gs: Decimal = Decimal("0")
     ganancia_adicional_gs: Decimal
     gap_actual_gs: Decimal
     gap_restante_gs: Decimal
     reduccion_gap_pct: float
+    usar_elasticidad: bool = False
     desglose_categorias: list[dict] = Field(default_factory=list)
+
+
+class PreviewSkuItem(BaseModel):
+    product_id: UUID
+    codigo_barra: Optional[str] = None
+    nombre: str
+    categoria: str
+    costo_unitario: Decimal
+    precio_actual: Decimal
+    precio_sugerido: Decimal
+    margen_actual_pct: float
+    margen_nuevo_pct: float
+    unidades_periodo: Decimal = Decimal("0")
+    impacto_ganancia_gs: Decimal = Decimal("0")
+
+
+class SimulationPreviewResponse(BaseModel):
+    items: list[PreviewSkuItem] = Field(default_factory=list)
+    kvis_protegidos_count: int = 0
+    kvis_protegidos_nombres: list[str] = Field(default_factory=list)
+    total_skus_afectados: int = 0
+    impacto_total_gs: Decimal = Decimal("0")
+
+
+class BatchPriceItem(BaseModel):
+    product_id: UUID
+    nuevo_precio: Decimal
+    motivo: Optional[str] = None
+
+
+class ApplyPriceBatchRequest(BaseModel):
+    company_id: UUID
+    items: list[BatchPriceItem] = Field(default_factory=list)
+    motivo_general: Optional[str] = "Remarcación desde Simulador Gerente de Ventas IA"
+
+
+class AppliedBatchItem(BaseModel):
+    product_id: UUID
+    nombre: str
+    categoria: str
+    precio_anterior: Decimal
+    precio_nuevo: Decimal
+    costo_unitario: Decimal
+    margen_anterior_pct: float
+    margen_nuevo_pct: float
+
+
+class ApplyPriceBatchResponse(BaseModel):
+    success: bool
+    batch_id: str
+    fecha_aplicacion: str
+    total_actualizados: int
+    motivo_general: str
+    items: list[AppliedBatchItem] = Field(default_factory=list)
+
+
+class SimulationReportRequest(BaseModel):
+    company_id: UUID
+    format: str = "pdf"  # "pdf" | "xlsx"
+    margen_actual_pct: float
+    margen_simulado_pct: float
+    meta_objetivo_pct: float
+    ganancia_base_gs: Decimal
+    ganancia_simulada_gs: Decimal
+    ganancia_adicional_gs: Decimal
+    gap_actual_gs: Decimal
+    gap_restante_gs: Decimal
+    kvis_protegidos_count: int = 0
+    items: list[PreviewSkuItem] = Field(default_factory=list)
+
+
+class AppliedBatchReportRequest(BaseModel):
+    company_id: UUID
+    format: str = "pdf"  # "pdf" | "xlsx"
+    batch_id: str
+    fecha_aplicacion: str
+    motivo_general: str
+    items: list[AppliedBatchItem] = Field(default_factory=list)
 
 
 class KviToggleRequest(BaseModel):

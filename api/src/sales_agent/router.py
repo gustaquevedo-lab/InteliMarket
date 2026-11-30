@@ -2,16 +2,18 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
-from api.src.sales_agent import service, agent_orchestrator
+from api.src.sales_agent import service, agent_orchestrator, reports
 from api.src.sales_agent.schemas import (
     TriggerRunRequest, SalesAgentRunResponse, SalesRecommendationResponse, DecisionRequest,
     SalesRentabilidadExecutive, ChatMessageRequest, ChatMessageResponse, ApplyPriceRequest,
     ParetoResponse, MarginSimulationRequest, MarginSimulationResponse,
+    SimulationPreviewResponse, ApplyPriceBatchRequest, ApplyPriceBatchResponse,
+    SimulationReportRequest, AppliedBatchReportRequest,
     KviToggleRequest, SettingsUpdateRequest, SalesAgentSettingsResponse,
     BusinessRuleCreateRequest, BusinessRuleResponse, ActionTaskUpdateRequest, ExecuteActionTaskRequest
 )
@@ -56,10 +58,75 @@ async def simulate_margin(
     body: MarginSimulationRequest,
     db: AsyncSession = Depends(get_db)
 ):
-    """Simula el impacto de aumentos de precio por categoría aplicando elasticidad precio-demanda."""
+    """Simula el impacto de ajustes de precio por categoría y/o SKU."""
     return await service.simulate_margin_elasticity(
         db, str(body.company_id), body.periodo_tipo, body.fecha_desde, body.fecha_hasta,
+        body.ajustes_categoria, body.ajustes_sku, body.usar_elasticidad, body.target_margen_pct
+    )
+
+
+@router.post("/simulate/preview", response_model=SimulationPreviewResponse)
+async def preview_simulation(
+    body: MarginSimulationRequest,
+    db: AsyncSession = Depends(get_db)
+):
+    """Genera el detalle editable de SKUs afectados (excluyendo KVIs protegidos) con redondeo psicológico."""
+    return await service.preview_simulation_changes(
+        db, str(body.company_id), body.periodo_tipo, body.fecha_desde, body.fecha_hasta,
         body.ajustes_categoria, body.ajustes_sku
+    )
+
+
+@router.post("/prices/apply-batch", response_model=ApplyPriceBatchResponse)
+async def apply_price_batch_endpoint(
+    body: ApplyPriceBatchRequest,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db)
+):
+    """Aplica atómicamente un lote de precios confirmados y genera trazabilidad en price_audit_log."""
+    if not body.items:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Debe incluir al menos un producto para aplicar.")
+    aplicado_por = user.get("nombre") or user.get("email") or "gerente_ventas_ia"
+    return await service.apply_price_batch(
+        db, str(body.company_id), body.items,
+        body.motivo_general or "Remarcación desde Simulador Gerente de Ventas IA",
+        str(aplicado_por)[:140]
+    )
+
+
+@router.post("/reports/simulation-preview")
+async def export_simulation_preview_report(body: SimulationReportRequest):
+    """Exporta el borrador de remarcación pre-aprobación en PDF o Excel (.xlsx)."""
+    if body.format == "xlsx":
+        content = reports.build_simulation_preview_xlsx(body)
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename=borrador_remarcacion.xlsx"},
+        )
+    content = reports.build_simulation_preview_pdf(body)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": "attachment; filename=borrador_remarcacion.pdf"},
+    )
+
+
+@router.post("/reports/batch-applied")
+async def export_batch_applied_report(body: AppliedBatchReportRequest):
+    """Exporta el comprobante de remarcación aplicada ('cómo quedó') en PDF o Excel (.xlsx)."""
+    if body.format == "xlsx":
+        content = reports.build_applied_batch_xlsx(body)
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=remarcacion_lote_{body.batch_id}.xlsx"},
+        )
+    content = reports.build_applied_batch_pdf(body)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename=remarcacion_lote_{body.batch_id}.pdf"},
     )
 
 

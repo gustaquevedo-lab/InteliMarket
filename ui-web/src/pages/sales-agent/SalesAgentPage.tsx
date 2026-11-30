@@ -8,10 +8,11 @@ import {
   ListTodo, Clock, Flame, BarChart3, Bot, ThumbsUp, ArrowUpRight, ArrowDownRight,
   Sliders, Search, Filter, PlayCircle, Award, CheckCircle, Info, Calculator,
   ChevronDown, ChevronUp, Package, Layers2, Boxes, Edit3, X, Activity, UserCheck,
-  Star, Brain, Phone, Settings, Calendar,
+  Star, Brain, Phone, Settings, Calendar, Download,
   Mic, MicOff, Volume2, VolumeX, Paperclip, FileSpreadsheet, FileText, Image as ImageIcon, Copy, Trash2
 } from "lucide-react"
 import { api } from "../../api"
+import CurrencyInput from "../../components/CurrencyInput"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { formatPYG, formatDate, formatDateTime } from "../../utils/format"
@@ -157,8 +158,22 @@ export default function SalesAgentPage() {
 
   // Estado del Simulador
   const [simulatorCategoryAdjustments, setSimulatorCategoryAdjustments] = useState<Record<string, number>>({})
+  const [simSkuAdjustments, setSimSkuAdjustments] = useState<Record<string, { product_id: string; nombre: string; precio_actual: number; nuevo_precio: number }>>({})
+  const [simUseElasticity, setSimUseElasticity] = useState(false)
+  const [simTargetPct, setSimTargetPct] = useState<number | null>(null)
   const [simResult, setSimResult] = useState<any>(null)
   const [simLoading, setSimLoading] = useState(false)
+  const simTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const simReqIdRef = useRef(0)
+
+  // Modal Pre-Aprobación (Preview & Edición) y Post-Aprobación ("Así Quedó")
+  const [previewModalOpen, setPreviewModalOpen] = useState(false)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewData, setPreviewData] = useState<any>(null)
+  const [previewEdits, setPreviewEdits] = useState<Record<string, { checked: boolean; nuevo_precio: number }>>({})
+  const [applyingBatch, setApplyingBatch] = useState(false)
+  const [appliedReceipt, setAppliedReceipt] = useState<any>(null)
+  const [exportingReport, setExportingReport] = useState<string | null>(null)
 
   // Estado de Reglas de Negocio / Memoria
   const [businessRules, setBusinessRules] = useState<any[]>([])
@@ -403,31 +418,211 @@ export default function SalesAgentPage() {
     }
   }, [messages, tab])
 
-  // Ejecutar Simulación de Margen
-  const runSimulation = async (adjustments: Record<string, number>) => {
+  // Ejecutar Simulación de Margen (con control de carrera + soporte determinista/elasticidad)
+  const runSimulation = async (
+    adjustments: Record<string, number>,
+    skus = simSkuAdjustments,
+    elasticity = simUseElasticity,
+    targetPct = simTargetPct
+  ) => {
+    const reqId = ++simReqIdRef.current
     setSimLoading(true)
     try {
       const payloadCats = Object.entries(adjustments).map(([cat, pct]) => ({
         categoria: cat,
         variacion_pct: pct
       }))
+      const payloadSkus = Object.values(skus).map((s) => ({
+        product_id: s.product_id,
+        nuevo_precio: s.nuevo_precio
+      }))
       const res = await api.salesAgent.simulateMargin({
         company_id: companyId,
         periodo_tipo: periodo,
-        ajustes_categoria: payloadCats
+        fecha_desde: periodo === "personalizado" && fechaDesde ? fechaDesde : undefined,
+        fecha_hasta: periodo === "personalizado" && fechaHasta ? fechaHasta : undefined,
+        ajustes_categoria: payloadCats,
+        ajustes_sku: payloadSkus,
+        usar_elasticidad: elasticity,
+        target_margen_pct: targetPct ?? undefined,
       })
-      setSimResult(res)
+      if (reqId === simReqIdRef.current) {
+        setSimResult(res)
+      }
     } catch (e: any) {
-      toast.error("Error al simular margen")
+      if (reqId === simReqIdRef.current) {
+        toast.error("Error al simular margen")
+      }
     } finally {
-      setSimLoading(false)
+      if (reqId === simReqIdRef.current) {
+        setSimLoading(false)
+      }
     }
+  }
+
+  const scheduleSimulation = (
+    adjustments: Record<string, number>,
+    skus = simSkuAdjustments,
+    elasticity = simUseElasticity,
+    targetPct = simTargetPct
+  ) => {
+    if (simTimerRef.current) clearTimeout(simTimerRef.current)
+    simTimerRef.current = setTimeout(() => {
+      runSimulation(adjustments, skus, elasticity, targetPct)
+    }, 280)
   }
 
   const handleSliderChange = (categoria: string, val: number) => {
     const updated = { ...simulatorCategoryAdjustments, [categoria]: val }
     setSimulatorCategoryAdjustments(updated)
-    runSimulation(updated)
+    scheduleSimulation(updated)
+  }
+
+  const handleResetSimulation = () => {
+    setSimulatorCategoryAdjustments({})
+    setSimSkuAdjustments({})
+    setSimTargetPct(null)
+    setSimResult(null)
+  }
+
+  const handleAddSkuToSimulator = (p: any) => {
+    const updated = {
+      ...simSkuAdjustments,
+      [p.product_id]: {
+        product_id: p.product_id,
+        nombre: p.nombre,
+        precio_actual: Number(p.precio_actual),
+        nuevo_precio: Number(p.precio_sugerido),
+      }
+    }
+    setSimSkuAdjustments(updated)
+    setTab("simulador")
+    runSimulation(simulatorCategoryAdjustments, updated)
+    toast.success(`"${p.nombre}" agregado al Simulador`)
+  }
+
+  const handleOpenPreview = async () => {
+    setPreviewLoading(true)
+    setPreviewModalOpen(true)
+    try {
+      const payloadCats = Object.entries(simulatorCategoryAdjustments)
+        .filter(([, pct]) => pct !== 0)
+        .map(([cat, pct]) => ({ categoria: cat, variacion_pct: pct }))
+      const payloadSkus = Object.values(simSkuAdjustments).map((s) => ({
+        product_id: s.product_id,
+        nuevo_precio: s.nuevo_precio
+      }))
+      const res = await api.salesAgent.previewSimulation({
+        company_id: companyId,
+        periodo_tipo: periodo,
+        fecha_desde: periodo === "personalizado" && fechaDesde ? fechaDesde : undefined,
+        fecha_hasta: periodo === "personalizado" && fechaHasta ? fechaHasta : undefined,
+        ajustes_categoria: payloadCats,
+        ajustes_sku: payloadSkus,
+      })
+      setPreviewData(res)
+      const edits: Record<string, { checked: boolean; nuevo_precio: number }> = {}
+      for (const it of res.items || []) {
+        edits[it.product_id] = { checked: true, nuevo_precio: Number(it.precio_sugerido) }
+      }
+      setPreviewEdits(edits)
+    } catch (e: any) {
+      toast.error(e.message || "Error al generar previsualización de precios")
+      setPreviewModalOpen(false)
+    } finally {
+      setPreviewLoading(false)
+    }
+  }
+
+  const handleApplyBatch = async () => {
+    if (!previewData?.items) return
+    const selectedItems = previewData.items
+      .filter((it: any) => previewEdits[it.product_id]?.checked)
+      .map((it: any) => ({
+        product_id: it.product_id,
+        nuevo_precio: previewEdits[it.product_id]?.nuevo_precio ?? Number(it.precio_sugerido),
+      }))
+      .filter((it: any) => it.nuevo_precio > 0)
+
+    if (selectedItems.length === 0) {
+      toast.error("Seleccioná al menos un producto para aplicar.")
+      return
+    }
+    setApplyingBatch(true)
+    try {
+      const res = await api.salesAgent.applyPriceBatch({
+        company_id: companyId,
+        items: selectedItems,
+        motivo_general: "Remarcación aprobada desde Simulador Gerente de Ventas IA",
+      })
+      setPreviewModalOpen(false)
+      setAppliedReceipt(res)
+      toast.success(`${res.total_actualizados} precios actualizados en catálogo (Lote ${res.batch_id})`)
+      loadData()
+    } catch (e: any) {
+      toast.error(e.message || "Error aplicando lote de precios")
+    } finally {
+      setApplyingBatch(false)
+    }
+  }
+
+  const handleExportPreviewReport = async (format: "pdf" | "xlsx") => {
+    if (!previewData) return
+    setExportingReport(`preview_${format}`)
+    try {
+      const selectedRows = (previewData.items || [])
+        .filter((it: any) => previewEdits[it.product_id]?.checked)
+        .map((it: any) => {
+          const editedPrice = previewEdits[it.product_id]?.nuevo_precio ?? Number(it.precio_sugerido)
+          const costo = Number(it.costo_unitario || 0)
+          const pAct = Number(it.precio_actual || 0)
+          const unids = Number(it.unidades_periodo || 0)
+          const mNew = editedPrice > 0 ? Number((((editedPrice - costo) / editedPrice) * 100).toFixed(1)) : 0
+          return {
+            ...it,
+            precio_sugerido: editedPrice,
+            margen_nuevo_pct: mNew,
+            impacto_ganancia_gs: Math.round((editedPrice - pAct) * unids),
+          }
+        })
+      await api.salesAgent.downloadPreviewReport({
+        company_id: companyId,
+        margen_actual_pct: simResult?.margen_actual_pct ?? analysis?.margen_actual_pct ?? 0,
+        margen_simulado_pct: simResult?.margen_simulado_pct ?? analysis?.margen_actual_pct ?? 0,
+        meta_objetivo_pct: simResult?.meta_objetivo_pct ?? simTargetPct ?? analysis?.margen_ideal_target_pct ?? 24,
+        ganancia_base_gs: simResult?.ganancia_base_gs ?? analysis?.ganancia_bruta_mes ?? 0,
+        ganancia_simulada_gs: simResult?.ganancia_simulada_gs ?? analysis?.ganancia_bruta_mes ?? 0,
+        ganancia_adicional_gs: simResult?.ganancia_adicional_gs ?? 0,
+        gap_actual_gs: simResult?.gap_actual_gs ?? analysis?.gap_para_24_pct_gs ?? 0,
+        gap_restante_gs: simResult?.gap_restante_gs ?? analysis?.gap_para_24_pct_gs ?? 0,
+        kvis_protegidos_count: previewData.kvis_protegidos_count || 0,
+        items: selectedRows,
+      }, format)
+      toast.success(`Borrador ${format.toUpperCase()} descargado`)
+    } catch (e: any) {
+      toast.error(e.message || "Error al exportar borrador")
+    } finally {
+      setExportingReport(null)
+    }
+  }
+
+  const handleExportAppliedReport = async (format: "pdf" | "xlsx") => {
+    if (!appliedReceipt) return
+    setExportingReport(`applied_${format}`)
+    try {
+      await api.salesAgent.downloadAppliedReport({
+        company_id: companyId,
+        batch_id: appliedReceipt.batch_id,
+        fecha_aplicacion: appliedReceipt.fecha_aplicacion,
+        motivo_general: appliedReceipt.motivo_general,
+        items: appliedReceipt.items || [],
+      }, format)
+      toast.success(`Comprobante ${format.toUpperCase()} descargado`)
+    } catch (e: any) {
+      toast.error(e.message || "Error al exportar comprobante")
+    } finally {
+      setExportingReport(null)
+    }
   }
 
   // Chat con Copiloto IA
@@ -1219,15 +1414,25 @@ export default function SalesAgentPage() {
                     </div>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
                     <span className="text-[11px] font-mono text-slate-400">Costo: {formatPYG(p.costo_unitario)}</span>
-                    <button
-                      onClick={() => openPriceModal(p)}
-                      className="px-3.5 py-1.5 rounded-xl text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-sm transition"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                      Revisar y Aplicar...
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        onClick={() => handleAddSkuToSimulator(p)}
+                        title="Enviar al Simulador de Margen"
+                        className="px-2.5 py-1.5 rounded-xl text-xs bg-slate-100 dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/60 text-slate-700 dark:text-slate-300 font-bold flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Sliders className="w-3 h-3" />
+                        Simular
+                      </button>
+                      <button
+                        onClick={() => openPriceModal(p)}
+                        className="px-3 py-1.5 rounded-xl text-xs bg-indigo-600 hover:bg-indigo-700 text-white font-bold flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Aplicar
+                      </button>
+                    </div>
                   </div>
                 </div>
               )
@@ -1237,83 +1442,228 @@ export default function SalesAgentPage() {
       )}
 
       {/* ══════════════════════ PESTAÑA 4: SIMULADOR DE MARGEN INTERACTIVO ══════════════════════ */}
-      {!loading && tab === "simulador" && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">Simulador de Elasticidad & Margen Comercial</h3>
-                <p className="text-xs text-slate-500">Mové los sliders por categoría para proyectar la ganancia bruta y la reducción del gap</p>
+      {!loading && tab === "simulador" && (() => {
+        const metaObj = simResult?.meta_objetivo_pct ?? simTargetPct ?? Number(analysis?.margen_ideal_target_pct ?? 24)
+        const ganBase = Number(simResult?.ganancia_base_gs ?? analysis?.ganancia_bruta_mes ?? 0)
+        const ganSim = Number(simResult?.ganancia_simulada_gs ?? ganBase)
+        const ganDelta = Number(simResult?.ganancia_adicional_gs ?? 0)
+        const margenSim = simResult?.margen_simulado_pct ?? margen
+        const gapBase = Number(simResult?.gap_actual_gs ?? gap24)
+        const gapRest = Number(simResult?.gap_restante_gs ?? gapBase)
+        const redGap = Number(simResult?.reduccion_gap_pct ?? 0)
+        const hasChanges = Object.values(simulatorCategoryAdjustments).some((v) => v !== 0) || Object.keys(simSkuAdjustments).length > 0
+        const desgloseMap = new Map<string, any>(
+          (simResult?.desglose_categorias || []).map((c: any) => [String(c.departamento).toUpperCase(), c])
+        )
+
+        return (
+          <div className="space-y-6">
+            <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+              {/* Cabecera y Controles del Escenario */}
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    Simulador de Margen & Toma de Decisiones
+                    {simLoading && <Loader2 className="w-4 h-4 animate-spin text-indigo-500" />}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Ajustá precios por categoría o SKU para proyectar ganancia real, gap restante y aplicar cambios con precios psicológicos
+                  </p>
+                </div>
+
+                <div className="flex items-center flex-wrap gap-2.5">
+                  {/* Toggle Volumen Constante vs Elasticidad */}
+                  <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-1 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+                    <button
+                      onClick={() => {
+                        setSimUseElasticity(false)
+                        runSimulation(simulatorCategoryAdjustments, simSkuAdjustments, false, simTargetPct)
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${!simUseElasticity ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-slate-500"}`}
+                    >
+                      Volumen Constante
+                    </button>
+                    <button
+                      onClick={() => {
+                        setSimUseElasticity(true)
+                        runSimulation(simulatorCategoryAdjustments, simSkuAdjustments, true, simTargetPct)
+                      }}
+                      className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${simUseElasticity ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm" : "text-slate-500"}`}
+                    >
+                      Con Elasticidad
+                    </button>
+                  </div>
+
+                  {/* Meta Escenario Editable */}
+                  <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                    <span className="text-slate-500 font-bold text-[11px]">Meta %:</span>
+                    <input
+                      type="number"
+                      min="5"
+                      max="60"
+                      step="0.5"
+                      value={metaObj}
+                      onChange={(e) => {
+                        const val = Number(e.target.value)
+                        if (!isNaN(val) && val > 0) {
+                          setSimTargetPct(val)
+                          scheduleSimulation(simulatorCategoryAdjustments, simSkuAdjustments, simUseElasticity, val)
+                        }
+                      }}
+                      className="w-14 bg-transparent font-mono font-extrabold text-indigo-600 dark:text-indigo-400 text-right focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    onClick={handleResetSimulation}
+                    disabled={!hasChanges && simTargetPct === null}
+                    className="px-3 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    Resetear
+                  </button>
+
+                  <button
+                    onClick={handleOpenPreview}
+                    disabled={!hasChanges}
+                    className="px-4 py-2 rounded-xl text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 flex items-center gap-1.5 shadow-md shadow-indigo-600/20 transition cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    Previsualizar y Aplicar
+                  </button>
+                </div>
               </div>
-              {simResult && (
-                <span className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/50 px-3 py-1 rounded-full border border-indigo-200 dark:border-indigo-800">
-                  Reducción del Gap: {simResult.reduccion_gap_pct}%
-                </span>
+
+              {/* Tarjetas de Proyección de Impacto */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 font-bold uppercase">Margen Simulado</span>
+                  <p className="text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400 mt-1">
+                    {margenSim}%
+                  </p>
+                  <span className="text-[11px] text-slate-500">Actual: {margen}% · Meta: {metaObj}%</span>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 font-bold uppercase">Ganancia Bruta Proyectada</span>
+                  <p className="text-2xl font-black font-mono text-slate-900 dark:text-white mt-1">
+                    {formatPYG(ganSim)}
+                  </p>
+                  <span className="text-[11px] text-slate-500">Base real: {formatPYG(ganBase)}</span>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] text-slate-400 font-bold uppercase">Impacto Neto en Ganancia</span>
+                  <p className={`text-2xl font-black font-mono mt-1 ${ganDelta > 0 ? "text-emerald-600 dark:text-emerald-400" : ganDelta < 0 ? "text-rose-600 dark:text-rose-400" : "text-slate-500"}`}>
+                    {ganDelta > 0 ? `+${formatPYG(ganDelta)}` : formatPYG(ganDelta)}
+                  </p>
+                  <span className="text-[11px] text-slate-500">
+                    {simUseElasticity ? "Con ajuste de elasticidad" : "Volumen real constante"}
+                  </span>
+                </div>
+
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] text-slate-400 font-bold uppercase">Gap Restante</span>
+                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full ${gapRest === 0 ? "bg-emerald-100 text-emerald-700" : "bg-indigo-50 text-indigo-600"}`}>
+                      {gapRest === 0 ? "Meta Alcanzada" : `${redGap}% cubierto`}
+                    </span>
+                  </div>
+                  <p className={`text-2xl font-black font-mono mt-1 ${gapRest === 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-500"}`}>
+                    {formatPYG(gapRest)}
+                  </p>
+                  <span className="text-[11px] text-slate-500">Gap inicial: {formatPYG(gapBase)}</span>
+                </div>
+              </div>
+
+              {/* SKUs individuales incluidos desde Propuestas */}
+              {Object.keys(simSkuAdjustments).length > 0 && (
+                <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-indigo-800 dark:text-indigo-300">
+                      SKUs Individuales en Simulación ({Object.keys(simSkuAdjustments).length})
+                    </span>
+                    <button
+                      onClick={() => {
+                        setSimSkuAdjustments({})
+                        runSimulation(simulatorCategoryAdjustments, {})
+                      }}
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Quitar todos
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {Object.values(simSkuAdjustments).map((s) => (
+                      <div key={s.product_id} className="inline-flex items-center gap-2 px-3 py-1 rounded-xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-xs">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{s.nombre}</span>
+                        <span className="font-mono text-slate-400">{formatPYG(s.precio_actual)} →</span>
+                        <span className="font-mono font-bold text-indigo-600">{formatPYG(s.nuevo_precio)}</span>
+                        <button
+                          onClick={() => {
+                            const next = { ...simSkuAdjustments }
+                            delete next[s.product_id]
+                            setSimSkuAdjustments(next)
+                            runSimulation(simulatorCategoryAdjustments, next)
+                          }}
+                          className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
-            </div>
 
-            {/* Tarjetas de Proyección de Impacto */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <span className="text-[11px] text-slate-400 font-bold uppercase">Margen Simulado</span>
-                <p className="text-2xl font-black font-mono text-indigo-600 dark:text-indigo-400 mt-1">
-                  {simResult?.margen_simulado_pct || margen}%
-                </p>
-                <span className="text-[11px] text-slate-500">Actual: {margen}%</span>
-              </div>
+              {/* Sliders por Categoría */}
+              <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Ajuste de Precios por Departamento</h4>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {analysis?.rentabilidad_por_departamento?.map((d: any, idx: number) => {
+                    const currentVal = simulatorCategoryAdjustments[d.departamento] || 0
+                    const catSim = desgloseMap.get(String(d.departamento).toUpperCase())
+                    const catGain = Number(catSim?.ganancia_adicional_gs ?? 0)
+                    const catMarginSim = catSim?.margen_simulado_pct ?? d.margen_actual_pct
 
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <span className="text-[11px] text-slate-400 font-bold uppercase">Ganancia Adicional Esperada</span>
-                <p className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
-                  +{formatPYG(simResult?.ganancia_adicional_gs || 0)}
-                </p>
-                <span className="text-[11px] text-slate-500">En el período</span>
-              </div>
-
-              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                <span className="text-[11px] text-slate-400 font-bold uppercase">Gap Restante</span>
-                <p className="text-2xl font-black font-mono text-rose-500 mt-1">
-                  {formatPYG(simResult?.gap_restante_gs || gap24)}
-                </p>
-                <span className="text-[11px] text-slate-500">Para meta del {analysis?.margen_ideal_target_pct}%</span>
-              </div>
-            </div>
-
-            {/* Sliders por Categoría */}
-            <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-              <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">Ajuste de Precios por Departamento</h4>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {analysis?.rentabilidad_por_departamento?.map((d: any, idx: number) => {
-                  const currentVal = simulatorCategoryAdjustments[d.departamento] || 0
-                  return (
-                    <div key={idx} className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{d.departamento}</span>
-                        <span className={`text-xs font-mono font-bold ${currentVal > 0 ? "text-indigo-600" : currentVal < 0 ? "text-rose-600" : "text-slate-400"}`}>
-                          {currentVal > 0 ? `+${currentVal}%` : `${currentVal}%`}
-                        </span>
+                    return (
+                      <div key={idx} className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{d.departamento}</span>
+                          <div className="flex items-center gap-2">
+                            {catGain !== 0 && (
+                              <span className={`text-[11px] font-mono font-bold ${catGain > 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                                {catGain > 0 ? `+${formatPYG(catGain)}` : formatPYG(catGain)}
+                              </span>
+                            )}
+                            <span className={`text-xs font-mono font-bold px-2 py-0.5 rounded-md ${currentVal > 0 ? "bg-indigo-100 text-indigo-700" : currentVal < 0 ? "bg-rose-100 text-rose-700" : "text-slate-400"}`}>
+                              {currentVal > 0 ? `+${currentVal}%` : `${currentVal}%`}
+                            </span>
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min="-10"
+                          max="25"
+                          step="1"
+                          value={currentVal}
+                          onChange={(e) => handleSliderChange(d.departamento, Number(e.target.value))}
+                          className="w-full accent-indigo-600 cursor-pointer"
+                        />
+                        <div className="flex items-center justify-between text-[10px] text-slate-500">
+                          <span>
+                            Margen: <strong>{d.margen_actual_pct}%</strong> → <strong className="text-indigo-600 dark:text-indigo-400">{catMarginSim}%</strong>
+                          </span>
+                          <span>Factura: {formatPYG(d.facturacion_gs)}</span>
+                        </div>
                       </div>
-                      <input
-                        type="range"
-                        min="-10"
-                        max="25"
-                        step="1"
-                        value={currentVal}
-                        onChange={(e) => handleSliderChange(d.departamento, Number(e.target.value))}
-                        className="w-full accent-indigo-600 cursor-pointer"
-                      />
-                      <div className="flex items-center justify-between text-[10px] text-slate-400">
-                        <span>Margen actual: {d.margen_actual_pct}%</span>
-                        <span>Factura: {formatPYG(d.facturacion_gs)}</span>
-                      </div>
-                    </div>
-                  )
-                })}
+                    )
+                  })}
+                </div>
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* ══════════════════════ PESTAÑA 5: COPILOTO COMERCIAL IA MULTIMODAL (VOZ + ARCHIVOS + MEMORIA) ══════════════════════ */}
       {!loading && tab === "chat" && (
@@ -1791,11 +2141,10 @@ export default function SalesAgentPage() {
               </div>
               <div>
                 <label className="font-bold text-slate-700 dark:text-slate-300">Nuevo Precio de Venta (PYG)</label>
-                <input
-                  type="number"
-                  step="50"
+                <CurrencyInput
+                  currency="PYG"
                   value={customPrice}
-                  onChange={(e) => setCustomPrice(Number(e.target.value))}
+                  onChangeValue={(num) => setCustomPrice(num)}
                   className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold text-sm"
                 />
               </div>
@@ -1818,6 +2167,243 @@ export default function SalesAgentPage() {
               >
                 {applyingPrice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                 Confirmar y Aplicar a POS
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ══════════════ MODAL CANÓNICO: PREVISUALIZACIÓN & EDICIÓN DE PRECIOS (PRE-APROBACIÓN) ══════════════ */}
+      {previewModalOpen && createPortal(
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden">
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Previsualización de Cambios Reales (Precios Psicológicos PYG)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Revisá, destildá o editá manualmente cualquier precio antes de grabar en catálogo.
+                  {previewData?.kvis_protegidos_count > 0 && (
+                    <span className="ml-2 inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-bold">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      {previewData.kvis_protegidos_count} KVIs protegidos omitidos
+                    </span>
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleExportPreviewReport("pdf")}
+                  disabled={previewLoading || !previewData?.items?.length || exportingReport !== null}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 hover:bg-rose-100 flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  {exportingReport === "preview_pdf" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                  PDF Borrador
+                </button>
+                <button
+                  onClick={() => handleExportPreviewReport("xlsx")}
+                  disabled={previewLoading || !previewData?.items?.length || exportingReport !== null}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  {exportingReport === "preview_xlsx" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                  Excel Borrador
+                </button>
+                <button onClick={() => setPreviewModalOpen(false)} className="p-1.5 text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Cuerpo central scrolleable */}
+            <div className="flex-1 overflow-y-auto p-6">
+              {previewLoading ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-2 text-slate-500 text-xs">
+                  <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+                  Calculando precios psicológicos y filtrando productos KVI...
+                </div>
+              ) : !previewData?.items?.length ? (
+                <div className="py-12 text-center text-xs text-slate-500">
+                  No se encontraron SKUs modificables para los filtros actuales (verificá que no sean todos KVIs protegidos o que el ajuste sea suficiente para cambiar el redondeo).
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                        <th className="py-2 px-2">Inc.</th>
+                        <th className="py-2 px-2">Producto</th>
+                        <th className="py-2 px-2">Categoría</th>
+                        <th className="py-2 px-2 text-right">Costo</th>
+                        <th className="py-2 px-2 text-right">Actual</th>
+                        <th className="py-2 px-2 text-right w-36">Nuevo Precio</th>
+                        <th className="py-2 px-2 text-right">Margen</th>
+                        <th className="py-2 px-2 text-right">Impacto</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {previewData.items.map((it: any) => {
+                        const editState = previewEdits[it.product_id] || { checked: true, nuevo_precio: Number(it.precio_sugerido) }
+                        const costo = Number(it.costo_unitario || 0)
+                        const pAct = Number(it.precio_actual || 0)
+                        const pNew = editState.nuevo_precio
+                        const mNew = pNew > 0 ? (((pNew - costo) / pNew) * 100).toFixed(1) : "0.0"
+                        const impacto = Math.round((pNew - pAct) * Number(it.unidades_periodo || 0))
+                        return (
+                          <tr key={it.product_id} className={!editState.checked ? "opacity-45" : ""}>
+                            <td className="py-2 px-2">
+                              <input
+                                type="checkbox"
+                                checked={editState.checked}
+                                onChange={(e) => setPreviewEdits((prev) => ({
+                                  ...prev,
+                                  [it.product_id]: { ...editState, checked: e.target.checked }
+                                }))}
+                                className="accent-indigo-600 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-2 px-2 font-bold text-slate-800 dark:text-slate-200">
+                              {it.nombre}
+                            </td>
+                            <td className="py-2 px-2 text-slate-500">{it.categoria}</td>
+                            <td className="py-2 px-2 text-right font-mono text-slate-500">{formatPYG(costo)}</td>
+                            <td className="py-2 px-2 text-right font-mono text-slate-700 dark:text-slate-300">{formatPYG(pAct)}</td>
+                            <td className="py-2 px-2 text-right">
+                              <CurrencyInput
+                                currency="PYG"
+                                value={pNew}
+                                onChangeValue={(num) => setPreviewEdits((prev) => ({
+                                  ...prev,
+                                  [it.product_id]: { ...editState, nuevo_precio: num }
+                                }))}
+                                className="w-28 text-right px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400"
+                              />
+                            </td>
+                            <td className="py-2 px-2 text-right font-mono">
+                              <span className="text-slate-400">{it.margen_actual_pct}% → </span>
+                              <span className={`font-bold ${Number(mNew) >= it.margen_actual_pct ? "text-emerald-600" : "text-rose-600"}`}>
+                                {mNew}%
+                              </span>
+                            </td>
+                            <td className={`py-2 px-2 text-right font-mono font-bold ${impacto >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                              {impacto > 0 ? `+${formatPYG(impacto)}` : formatPYG(impacto)}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Pie de acciones fijo */}
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3">
+              <span className="text-xs text-slate-500">
+                Seleccionados:{" "}
+                <strong className="text-slate-900 dark:text-white">
+                  {Object.values(previewEdits).filter((e) => e.checked).length}
+                </strong>{" "}
+                SKUs
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setPreviewModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  onClick={handleApplyBatch}
+                  disabled={applyingBatch || previewLoading || !previewData?.items?.length}
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-md shadow-indigo-600/20 disabled:opacity-40 cursor-pointer"
+                >
+                  {applyingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  Confirmar y Aplicar Precios
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ══════════════ MODAL CANÓNICO: COMPROBANTE POST-APROBACIÓN ("ASÍ QUEDÓ") ══════════════ */}
+      {appliedReceipt && createPortal(
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-emerald-50/60 dark:bg-emerald-950/20">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    Remarcación Aplicada — Lote {appliedReceipt.batch_id}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {appliedReceipt.fecha_aplicacion} (America/Asuncion) · {appliedReceipt.total_actualizados} SKUs actualizados en catálogo
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => handleExportAppliedReport("pdf")}
+                  disabled={exportingReport !== null}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  {exportingReport === "applied_pdf" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  PDF Comprobante
+                </button>
+                <button
+                  onClick={() => handleExportAppliedReport("xlsx")}
+                  disabled={exportingReport !== null}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  {exportingReport === "applied_xlsx" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                  Excel Comprobante
+                </button>
+              </div>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-6">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold uppercase text-slate-400">
+                    <th className="py-2 px-2">Producto</th>
+                    <th className="py-2 px-2">Categoría</th>
+                    <th className="py-2 px-2 text-right">Precio Anterior</th>
+                    <th className="py-2 px-2 text-right">Precio Nuevo</th>
+                    <th className="py-2 px-2 text-right">Margen Ant.</th>
+                    <th className="py-2 px-2 text-right">Margen Nuevo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 font-mono">
+                  {(appliedReceipt.items || []).map((it: any) => (
+                    <tr key={it.product_id}>
+                      <td className="py-2 px-2 font-sans font-bold text-slate-800 dark:text-slate-200">{it.nombre}</td>
+                      <td className="py-2 px-2 font-sans text-slate-500">{it.categoria}</td>
+                      <td className="py-2 px-2 text-right text-slate-500">{formatPYG(it.precio_anterior)}</td>
+                      <td className="py-2 px-2 text-right font-bold text-emerald-600">{formatPYG(it.precio_nuevo)}</td>
+                      <td className="py-2 px-2 text-right text-slate-500">{it.margen_anterior_pct}%</td>
+                      <td className="py-2 px-2 text-right font-bold text-indigo-600">{it.margen_nuevo_pct}%</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pie fijo */}
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end">
+              <button
+                onClick={() => setAppliedReceipt(null)}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-slate-900 dark:bg-white text-white dark:text-slate-900 cursor-pointer"
+              >
+                Cerrar y Continuar
               </button>
             </div>
           </div>
