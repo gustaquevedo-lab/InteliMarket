@@ -122,7 +122,7 @@ async def get_top_customers_with_favorite_products(
 
     # 1. Filtro estricto por segmento RFM y Etiquetas Dinámicas
     seg_clean = (segmento or "").strip().lower()
-    if solo_inactivos or seg_clean in ("churn", "inactivos", "riesgo", "riesgo churn"):
+    if solo_inactivos or any(k in seg_clean for k in ("churn", "inactiv", "riesgo", "abandono")):
         filtros.append("""
             (
                 (cc.ultimo_consumo IS NULL OR (CURRENT_DATE - date(cc.ultimo_consumo)) >= :churn_dias)
@@ -131,7 +131,7 @@ async def get_top_customers_with_favorite_products(
         """)
         params["churn_dias"] = DIAS_CHURN_RIESGO
         params["min_gasto_churn"] = VIP_MIN_GASTO_GS
-    elif seg_clean in ("champions", "vip", "vip champions", "vip platino"):
+    elif any(k in seg_clean for k in ("champion", "vip")):
         filtros.append("""
             (
                 cc.total_gastado >= :vip_min
@@ -141,7 +141,7 @@ async def get_top_customers_with_favorite_products(
         """)
         params["vip_min"] = VIP_MIN_GASTO_GS
         params["churn_dias"] = DIAS_CHURN_RIESGO
-    elif seg_clean in ("frecuentes", "frecuente"):
+    elif "frecuent" in seg_clean:
         filtros.append("""(
             (cc.cantidad_compras >= 4 AND cc.total_gastado < :vip_min)
             OR cc.segmentos ILIKE :seg_tag_frec
