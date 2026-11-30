@@ -4208,6 +4208,12 @@ export const api = {
       client.get<any>("/v1/risk-agent/dashboard", { company_id: companyId || COMPANY_ID, dias: dias || 30 }),
     events: (params?: { dias?: number; nivel?: string; categoria?: string; cajero?: string; usuario?: string; accion?: string; solo_descuentos?: boolean; limit?: number; offset?: number; companyId?: string }) =>
       client.get<any[]>("/v1/risk-agent/events", { company_id: params?.companyId || COMPANY_ID, ...params }),
+    priceChanges: (params?: { dias?: number; usuario?: string; solo_alertas?: boolean; search?: string; limit?: number; offset?: number; companyId?: string }) =>
+      client.get<any>("/v1/risk-agent/price-changes", { company_id: params?.companyId || COMPANY_ID, ...params }),
+    promotions: (params?: { dias?: number; solo_alertas?: boolean; search?: string; companyId?: string }) =>
+      client.get<any[]>("/v1/risk-agent/promotions", { company_id: params?.companyId || COMPANY_ID, ...params }),
+    stockAndVoids: (params?: { dias?: number; usuario?: string; search?: string; limit?: number; companyId?: string }) =>
+      client.get<any[]>("/v1/risk-agent/stock-and-voids", { company_id: params?.companyId || COMPANY_ID, ...params }),
     chat: (data: { message: string; conversation_history?: any[]; company_id?: string }) =>
       client.post<{ reply: string; suggested_prompts?: string[] }>("/v1/risk-agent/chat", { company_id: data.company_id || COMPANY_ID, ...data }),
   },

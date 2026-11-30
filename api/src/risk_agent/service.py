@@ -16,6 +16,7 @@ from api.src.ai_agents_common import parse_periodo_dias
 from api.src.risk_agent.schemas import (
     RiskDashboard, RiskEventItem, RiskByCajero, RiskTrendPoint,
     AccionDisponible, ChatMessageResponse,
+    PriceChangeItem, PriceChangesResponse, PromoAuditItem, StockVoidAuditItem,
 )
 
 NIVEL_PESO = {"BAJO": 1.0, "MEDIO": 1.5, "ALTO": 3.0}
@@ -89,7 +90,7 @@ def _classify_event(accion: str, datos: dict) -> tuple[str, str, str, float | No
             desc += f" · Motivo: {motivo}"
 
         return (
-            datos.get("nivel_riesgo", "ALTO").replace("ALTO_RIESGO_FINANCIERO", "ALTO"),
+            "ALTO",
             "financiero",
             desc,
             monto_gs,
@@ -99,9 +100,17 @@ def _classify_event(accion: str, datos: dict) -> tuple[str, str, str, float | No
 
     if accion.startswith("supervisor_"):
         desc = datos.get("descripcion", accion.replace("supervisor_", "").replace("_", " ").capitalize())
+        is_high = accion in (
+            "supervisor_remove_item",
+            "supervisor_clear_cart",
+            "supervisor_reopen_payment",
+            "supervisor_reopen_invoice",
+            "supervisor_process_return",
+        )
+        default_lvl = "ALTO" if is_high else "MEDIO"
         return (
-            datos.get("nivel_riesgo", "MEDIO"),
-            datos.get("categoria_riesgo", "operativo"),
+            datos.get("nivel_riesgo", default_lvl),
+            datos.get("categoria_riesgo", "financiero" if is_high else "operativo"),
             desc,
             None,
             label,
@@ -193,6 +202,9 @@ async def _fetch_events(
     elif accion and accion.strip() and accion.upper() != "ALL":
         clauses.append("a.accion = :accion")
         params["accion"] = accion.strip()
+    else:
+        # Excluir lecturas rutinarias de etiqueta de balanza del panel principal para evitar ruido
+        clauses.append("a.accion <> 'peso_etiqueta_verificado'")
 
     if usuario and usuario.strip() and usuario.upper() != "ALL":
         u_val = f"%{usuario.strip()}%"
@@ -362,18 +374,49 @@ async def get_risk_dashboard(db: AsyncSession, company_id: str, dias: int = 30) 
 
     usuarios_disponibles = sorted(list(usuarios_set))
 
+    since = datetime.now(timezone.utc) - timedelta(days=dias)
+    # Conteos adicionales de módulos críticos (Precios, Promociones, Stock y Anulaciones)
+    q_extra = text("""
+        SELECT
+            (SELECT COUNT(*) FROM price_variation_logs WHERE created_at >= :since) AS total_cambios_precio,
+            (
+                SELECT COUNT(*) FROM price_variation_logs pvl
+                JOIN products p ON p.id = pvl.product_id
+                WHERE pvl.created_at >= :since
+                  AND COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0) > 0
+                  AND pvl.precio_nuevo < COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)
+            ) AS total_alertas_bajo_costo,
+            (SELECT COUNT(*) FROM promotions WHERE (created_at >= :since OR updated_at >= :since OR activo = true) AND (vende_bajo_costo = true OR COALESCE(porcentaje_aporte_tienda, 0) >= 50)) AS total_promos_riesgo,
+            (SELECT COUNT(*) FROM stock_adjustment_audit_logs WHERE created_at >= :since AND accion <> 'ejecutado') AS total_ajustes_stock,
+            (
+                (SELECT COUNT(*) FROM expenses WHERE anulado = true AND updated_at >= :since) +
+                (SELECT COUNT(*) FROM supplier_payment_orders WHERE estado = 'anulado' AND updated_at >= :since) +
+                (SELECT COUNT(*) FROM sales WHERE estado = 'cancelado' AND fecha >= :since)
+            ) AS total_anulaciones
+    """)
+    extra_row = (await db.execute(q_extra, {"since": since})).mappings().first() or {}
+    total_cambios_precio = int(extra_row.get("total_cambios_precio") or 0)
+    total_alertas_bajo_costo = int(extra_row.get("total_alertas_bajo_costo") or 0)
+    total_promos_riesgo = int(extra_row.get("total_promos_riesgo") or 0)
+    total_ajustes_stock = int(extra_row.get("total_ajustes_stock") or 0)
+    total_anulaciones = int(extra_row.get("total_anulaciones") or 0)
+
     if not rows:
-        resumen = f"Sin eventos de auditoría registrados en los últimos {dias} días."
+        resumen = f"Sin eventos críticos de caja registrados en los últimos {dias} días."
     else:
         top_cat = max(por_categoria.items(), key=lambda x: x[1])[0] if por_categoria else "sin datos"
         resumen = (
-            f"En los últimos {dias} días se registraron {len(rows)} eventos auditados: "
+            f"En los últimos {dias} días se auditaron {len(rows)} eventos relevantes en cajas (excluyendo lecturas rutinarias de balanza): "
             f"{total_alto} de riesgo alto, {total_medio} medio, {total_bajo} bajo. "
-            f"La categoría predominante es {top_cat}."
+            f"Categoría predominante: {top_cat}."
         )
         if total_descuentos > 0:
             monto_fmt = f"{int(monto_total_descuentos):,}".replace(",", ".")
-            resumen += f" Se autorizaron {total_descuentos} descuentos directos en caja por un total de ₲\u00A0{monto_fmt}."
+            resumen += f" Se aplicaron {total_descuentos} descuentos en caja por ₲\u00A0{monto_fmt}."
+        if total_cambios_precio > 0:
+            resumen += f" Se registraron {total_cambios_precio} cambios de precios ({total_alertas_bajo_costo} bajo costo)."
+        if total_ajustes_stock > 0 or total_anulaciones > 0:
+            resumen += f" Stock/Anulaciones: {total_ajustes_stock} ajustes de inventario y {total_anulaciones} anulaciones."
         if top_cajeros:
             lider = top_cajeros[0]
             resumen += f" {lider.cajero} concentra el mayor score de riesgo ({lider.score_riesgo}, {lider.eventos_alto} de nivel alto)."
@@ -386,6 +429,11 @@ async def get_risk_dashboard(db: AsyncSession, company_id: str, dias: int = 30) 
         total_bajo=total_bajo,
         total_descuentos=total_descuentos,
         monto_total_descuentos_pyg=monto_total_descuentos,
+        total_cambios_precio=total_cambios_precio,
+        total_alertas_bajo_costo=total_alertas_bajo_costo,
+        total_promos_riesgo=total_promos_riesgo,
+        total_ajustes_stock=total_ajustes_stock,
+        total_anulaciones=total_anulaciones,
         por_categoria=dict(por_categoria),
         por_accion=dict(por_accion),
         acciones_disponibles=acciones_disponibles,
@@ -502,3 +550,294 @@ async def chat_with_risk_agent(
         prompts = ["Ver descuentos en caja", "¿Quién tiene más riesgo?", "Ver eventos de riesgo alto"]
 
     return ChatMessageResponse(reply=reply, suggested_prompts=prompts)
+
+
+async def get_price_changes(
+    db: AsyncSession,
+    company_id: str,
+    dias: int = 30,
+    usuario: str | None = None,
+    solo_alertas: bool = False,
+    search: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> PriceChangesResponse:
+    since = datetime.now(timezone.utc) - timedelta(days=dias)
+    clauses = ["pvl.created_at >= :since"]
+    params: dict = {"since": since, "limit": limit, "offset": offset}
+
+    if usuario and usuario.strip() and usuario.upper() != "ALL":
+        clauses.append("COALESCE(pvl.usuario_nombre, u.nombre, '') ILIKE :usr")
+        params["usr"] = f"%{usuario.strip()}%"
+
+    if search and search.strip():
+        clauses.append("(pvl.product_nombre ILIKE :q OR COALESCE(pvl.product_sku, '') ILIKE :q OR COALESCE(pvl.categoria_nombre, '') ILIKE :q)")
+        params["q"] = f"%{search.strip()}%"
+
+    where_sql = " AND ".join(clauses)
+    q = text(f"""
+        SELECT
+            pvl.id::text AS id,
+            pvl.product_id::text AS product_id,
+            pvl.product_nombre,
+            pvl.product_sku,
+            pvl.categoria_nombre,
+            COALESCE(pvl.tipo, 'precio_venta') AS tipo,
+            COALESCE(pvl.precio_anterior, pvl.precio_minorista_anterior, 0) AS precio_anterior,
+            COALESCE(pvl.precio_nuevo, pvl.precio_minorista_nuevo, 0) AS precio_nuevo,
+            COALESCE(pvl.diferencia_monto, 0) AS diferencia_monto,
+            COALESCE(pvl.diferencia_pct, 0) AS diferencia_pct,
+            COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0) AS costo_referencia,
+            pvl.origen,
+            COALESCE(pvl.usuario_nombre, u.nombre, 'Sistema') AS usuario_nombre,
+            pvl.motivo,
+            pvl.created_at
+        FROM price_variation_logs pvl
+        LEFT JOIN products p ON p.id = pvl.product_id
+        LEFT JOIN users u ON u.id = pvl.usuario_id
+        WHERE {where_sql}
+        ORDER BY pvl.created_at DESC
+        LIMIT 1500
+    """)
+    rows = (await db.execute(q, params)).mappings().all()
+
+    items: list[PriceChangeItem] = []
+    total_bajo_costo = 0
+    total_margen_bajo = 0
+    total_subas = 0
+    total_bajas = 0
+    usuarios_set: set[str] = set()
+
+    for r in rows:
+        p_ant = float(r["precio_anterior"] or 0)
+        p_nvo = float(r["precio_nuevo"] or 0)
+        dif_m = float(r["diferencia_monto"] or (p_nvo - p_ant))
+        dif_p = float(r["diferencia_pct"] or (((p_nvo - p_ant) / p_ant * 100) if p_ant > 0 else 0))
+        costo = float(r["costo_referencia"] or 0)
+
+        margen_pct = round(((p_nvo - costo) / p_nvo * 100), 2) if (p_nvo > 0 and costo > 0) else None
+        bajo_costo = (costo > 0 and p_nvo > 0 and p_nvo < costo)
+        margen_bajo = (margen_pct is not None and not bajo_costo and margen_pct < 10.0)
+        alerta = bajo_costo or margen_bajo or (dif_p <= -15.0)
+
+        if bajo_costo:
+            total_bajo_costo += 1
+        if margen_bajo:
+            total_margen_bajo += 1
+        if dif_m > 0:
+            total_subas += 1
+        elif dif_m < 0:
+            total_bajas += 1
+
+        usr = r["usuario_nombre"] or "Sistema"
+        if usr != "Sistema":
+            usuarios_set.add(usr)
+
+        if solo_alertas and not alerta:
+            continue
+
+        items.append(PriceChangeItem(
+            id=r["id"],
+            product_id=r["product_id"],
+            product_nombre=r["product_nombre"] or "Producto",
+            product_sku=r["product_sku"],
+            categoria_nombre=r["categoria_nombre"],
+            tipo=r["tipo"],
+            precio_anterior=p_ant,
+            precio_nuevo=p_nvo,
+            diferencia_monto=dif_m,
+            diferencia_pct=round(dif_p, 2),
+            costo_referencia=costo,
+            margen_resultante_pct=margen_pct,
+            bajo_costo=bajo_costo,
+            margen_bajo=margen_bajo,
+            alerta=alerta,
+            origen=r["origen"],
+            usuario_nombre=usr,
+            motivo=r["motivo"],
+            created_at=r["created_at"].isoformat() if r["created_at"] else "",
+        ))
+
+    return PriceChangesResponse(
+        total=len(items),
+        total_bajo_costo=total_bajo_costo,
+        total_margen_bajo=total_margen_bajo,
+        total_subas=total_subas,
+        total_bajas=total_bajas,
+        usuarios_disponibles=sorted(list(usuarios_set)),
+        items=items[offset:offset + limit],
+    )
+
+
+async def get_promotions_audit(
+    db: AsyncSession,
+    company_id: str,
+    dias: int = 30,
+    solo_alertas: bool = False,
+    search: str | None = None,
+) -> list[PromoAuditItem]:
+    since = datetime.now(timezone.utc) - timedelta(days=dias)
+    clauses = ["(pr.created_at >= :since OR pr.updated_at >= :since OR pr.activo = true)"]
+    params: dict = {"since": since}
+    if search and search.strip():
+        clauses.append("(pr.nombre ILIKE :q OR COALESCE(pr.usuario_registro, '') ILIKE :q)")
+        params["q"] = f"%{search.strip()}%"
+
+    where_sql = " AND ".join(clauses)
+    q = text(f"""
+        SELECT
+            pr.id::text AS id,
+            pr.nombre,
+            COALESCE(pr.tipo, 'descuento') AS tipo,
+            pr.valor,
+            pr.precio_fijo_promocional,
+            pr.costo_unitario_referencia,
+            COALESCE(pr.vende_bajo_costo, false) AS vende_bajo_costo,
+            COALESCE(pr.porcentaje_aporte_proveedor, 0) AS porcentaje_aporte_proveedor,
+            COALESCE(pr.porcentaje_aporte_tienda, 0) AS porcentaje_aporte_tienda,
+            COALESCE(pr.usuario_registro, 'Sistema') AS usuario_registro,
+            pr.estado,
+            COALESCE(pr.activo, true) AS activo,
+            pr.valido_desde::text AS valido_desde,
+            pr.valido_hasta::text AS valido_hasta,
+            COALESCE(pr.usos_actuales, 0) AS usos_actuales,
+            pr.created_at
+        FROM promotions pr
+        WHERE {where_sql}
+        ORDER BY pr.created_at DESC
+        LIMIT 300
+    """)
+    rows = (await db.execute(q, params)).mappings().all()
+    out: list[PromoAuditItem] = []
+    for r in rows:
+        bajo = bool(r["vende_bajo_costo"])
+        aporte_tienda = float(r["porcentaje_aporte_tienda"] or 0)
+        alerta = bajo or (aporte_tienda >= 50.0 and bool(r["activo"]))
+        if solo_alertas and not alerta:
+            continue
+        out.append(PromoAuditItem(
+            id=r["id"],
+            nombre=r["nombre"],
+            tipo=r["tipo"],
+            valor=float(r["valor"]) if r["valor"] is not None else None,
+            precio_fijo_promocional=float(r["precio_fijo_promocional"]) if r["precio_fijo_promocional"] is not None else None,
+            costo_unitario_referencia=float(r["costo_unitario_referencia"]) if r["costo_unitario_referencia"] is not None else None,
+            vende_bajo_costo=bajo,
+            porcentaje_aporte_proveedor=float(r["porcentaje_aporte_proveedor"] or 0),
+            porcentaje_aporte_tienda=aporte_tienda,
+            usuario_registro=r["usuario_registro"],
+            estado=r["estado"],
+            activo=bool(r["activo"]),
+            valido_desde=r["valido_desde"],
+            valido_hasta=r["valido_hasta"],
+            usos_actuales=int(r["usos_actuales"] or 0),
+            alerta=alerta,
+            created_at=r["created_at"].isoformat() if r["created_at"] else "",
+        ))
+    return out
+
+
+async def get_stock_and_voids(
+    db: AsyncSession,
+    company_id: str,
+    dias: int = 30,
+    usuario: str | None = None,
+    search: str | None = None,
+    limit: int = 250,
+) -> list[StockVoidAuditItem]:
+    since = datetime.now(timezone.utc) - timedelta(days=dias)
+    params: dict = {"since": since}
+
+    q = text("""
+        SELECT
+            id::text AS id,
+            'stock' AS fuente,
+            accion,
+            COALESCE(user_nombre, 'Sistema') AS usuario_nombre,
+            rol_firmante AS rol_o_sector,
+            COALESCE(comentario, accion) AS descripcion,
+            NULL::numeric AS monto_gs,
+            CASE WHEN accion IN ('rechazado', 'anulado') THEN 'ALTO' ELSE 'MEDIO' END AS nivel_riesgo,
+            created_at
+        FROM stock_adjustment_audit_logs
+        WHERE created_at >= :since
+          AND accion <> 'ejecutado'
+
+        UNION ALL
+
+        SELECT
+            e.id::text AS id,
+            'gasto_anulado' AS fuente,
+            'Gasto Anulado' AS accion,
+            COALESCE(u.nombre, 'Administración') AS usuario_nombre,
+            COALESCE(e.proveedor, 'Gasto') AS rol_o_sector,
+            COALESCE(e.descripcion, 'Gasto anulado') AS descripcion,
+            e.monto AS monto_gs,
+            'ALTO' AS nivel_riesgo,
+            e.updated_at AS created_at
+        FROM expenses e
+        LEFT JOIN users u ON u.id = e.created_by
+        WHERE e.anulado = true AND e.updated_at >= :since
+
+        UNION ALL
+
+        SELECT
+            spo.id::text AS id,
+            'op_anulada' AS fuente,
+            'OP Anulada' AS accion,
+            'Tesorería' AS usuario_nombre,
+            COALESCE(s.razon_social, 'Proveedor') AS rol_o_sector,
+            CONCAT('Orden de Pago ', COALESCE(spo.numero, ''), ' anulada') AS descripcion,
+            spo.monto_total AS monto_gs,
+            'ALTO' AS nivel_riesgo,
+            spo.updated_at AS created_at
+        FROM supplier_payment_orders spo
+        LEFT JOIN suppliers s ON s.id = spo.supplier_id
+        WHERE spo.estado = 'anulado' AND spo.updated_at >= :since
+
+        UNION ALL
+
+        SELECT
+            sa.id::text AS id,
+            'venta_cancelada' AS fuente,
+            'Ticket Cancelado' AS accion,
+            COALESCE(u.nombre, 'Caja POS') AS usuario_nombre,
+            COALESCE(sa.numero_comprobante, 'POS') AS rol_o_sector,
+            CONCAT('Venta cancelada ', COALESCE(sa.numero_comprobante, '')) AS descripcion,
+            sa.total AS monto_gs,
+            'ALTO' AS nivel_riesgo,
+            sa.fecha AS created_at
+        FROM sales sa
+        LEFT JOIN users u ON u.id = sa.cajero_id
+        WHERE sa.estado = 'cancelado' AND sa.fecha >= :since
+
+        ORDER BY created_at DESC
+        LIMIT 500
+    """)
+    rows = (await db.execute(q, params)).mappings().all()
+    out: list[StockVoidAuditItem] = []
+    for r in rows:
+        usr = r["usuario_nombre"] or "Sistema"
+        desc = r["descripcion"] or ""
+        sector = r["rol_o_sector"] or ""
+        if usuario and usuario.strip() and usuario.upper() != "ALL":
+            if usuario.strip().lower() not in usr.lower():
+                continue
+        if search and search.strip():
+            sq = search.strip().lower()
+            if sq not in desc.lower() and sq not in usr.lower() and sq not in sector.lower():
+                continue
+        out.append(StockVoidAuditItem(
+            id=r["id"],
+            fuente=r["fuente"],
+            accion=r["accion"],
+            usuario_nombre=usr,
+            rol_o_sector=sector,
+            descripcion=desc,
+            monto_gs=float(r["monto_gs"]) if r["monto_gs"] is not None else None,
+            nivel_riesgo=r["nivel_riesgo"],
+            created_at=r["created_at"].isoformat() if r["created_at"] else "",
+        ))
+        if len(out) >= limit:
+            break
+    return out
