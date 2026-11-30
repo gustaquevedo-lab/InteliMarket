@@ -728,11 +728,11 @@ async def create_pos_promotion_record(
         INSERT INTO promotions (
             id, company_id, nombre, descripcion, tipo, valor, aplica_a,
             producto_ids, valido_desde, valido_hasta, activo, estado,
-            origen, usuario_registro, created_at, updated_at
+            base_calculo_pct, origen, usuario_registro, created_at, updated_at
         ) VALUES (
-            :pid, :cid, :nombre, :desc, :tipo, :valor, 'productos',
+            :pid, :cid, :nombre, :desc, :tipo, :valor, 'producto',
             :pids, :desde, :hasta, true, 'activa',
-            'cmo_agent', 'cmo_agent', NOW(), NOW()
+            'venta', 'cmo_agent', 'cmo_agent', NOW(), NOW()
         )
     """)
     await db.execute(q, {
@@ -746,6 +746,10 @@ async def create_pos_promotion_record(
         "desde": today,
         "hasta": hasta
     })
+    await db.execute(
+        text("UPDATE products SET updated_at = NOW() WHERE id = ANY(:pids)"),
+        {"pids": verified_uuids},
+    )
     await db.commit()
 
     # Emitir directiva hacia el Copiloto Comercial (CSO) informando de la promo activa en POS
