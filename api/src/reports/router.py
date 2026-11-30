@@ -740,3 +740,50 @@ async def export_sales_daily_consolidation_pdf(
     return _pdf_response(pdf_bytes, filename)
 
 
+@router.get("/sales/by-card-issuer")
+async def sales_by_card_issuer(
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    modalidad: str | None = Query(None),
+    branch_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_card_sales_by_issuer(db, user["company_id"], fecha_desde, fecha_hasta, modalidad, branch_id)
+
+
+@router.get("/export/sales-by-card-issuer.xlsx")
+async def export_sales_by_card_issuer_xlsx(
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    modalidad: str | None = Query(None),
+    branch_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    company_id = user["company_id"]
+    data = await service.get_card_sales_by_issuer(db, company_id, fecha_desde, fecha_hasta, modalidad, branch_id)
+    company = await _get_company_info(db, company_id)
+    xlsx_bytes = export_service.export_card_sales_by_issuer(data, fecha_desde, fecha_hasta, company)
+    filename = f"ventas_tarjetas_por_emisor_{fecha_desde or 'inicio'}_{fecha_hasta or 'hoy'}.xlsx"
+    return _excel_response(xlsx_bytes, filename)
+
+
+@router.get("/export/sales-by-card-issuer.pdf")
+async def export_sales_by_card_issuer_pdf(
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
+    modalidad: str | None = Query(None),
+    branch_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    company_id = user["company_id"]
+    data = await service.get_card_sales_by_issuer(db, company_id, fecha_desde, fecha_hasta, modalidad, branch_id)
+    company = await _get_company_info(db, company_id)
+    generated_by = user.get("user_nombre") or user.get("user_email") or "Auditoría Interna"
+    pdf_bytes = pdf_reports.generate_card_sales_by_issuer_pdf(company, data, fecha_desde, fecha_hasta, generated_by)
+    filename = f"ventas_tarjetas_por_emisor_{fecha_desde or 'inicio'}_{fecha_hasta or 'hoy'}.pdf"
+    return _pdf_response(pdf_bytes, filename)
+
+

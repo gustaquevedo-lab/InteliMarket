@@ -17,6 +17,7 @@ import PlanillaDetalleDiaTab from "./PlanillaDetalleDiaTab"
 import ConsolidadoDiarioTab from "./ConsolidadoDiarioTab"
 import ComprasVsVentasTab from "./ComprasVsVentasTab"
 import ComprasVsVentasCategoriaTab from "./ComprasVsVentasCategoriaTab"
+import CardIssuersReportTab from "./CardIssuersReportTab"
 
 const COLORS = ["#10b981", "#3b82f6", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4", "#64748b", "#14b8a6", "#f97316"]
 
@@ -31,6 +32,7 @@ export type TabKey =
   | "planilla_dia"
   | "consolidado_diario"
   | "medios_pago"
+  | "tarjetas_emisores"
   | "cajeras"
 
 export default function ReportsPage() {
@@ -587,7 +589,7 @@ export default function ReportsPage() {
           <button
             onClick={() => {
               setMainCat("caja_auditoria")
-              if (activeTab !== "planilla_dia" && activeTab !== "consolidado_diario" && activeTab !== "medios_pago" && activeTab !== "cajeras") {
+              if (activeTab !== "planilla_dia" && activeTab !== "consolidado_diario" && activeTab !== "medios_pago" && activeTab !== "tarjetas_emisores" && activeTab !== "cajeras") {
                 setActiveTab("planilla_dia")
               }
             }}
@@ -703,6 +705,17 @@ export default function ReportsPage() {
               >
                 <CreditCard className="w-3.5 h-3.5" />
                 Medios de Pago & Gaveta
+              </button>
+              <button
+                onClick={() => setActiveTab("tarjetas_emisores")}
+                className={`flex items-center gap-2 px-3.5 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer whitespace-nowrap ${
+                  activeTab === "tarjetas_emisores"
+                    ? "bg-purple-600 text-white shadow-sm"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                }`}
+              >
+                <Building2 className="w-3.5 h-3.5" />
+                Tarjetas por Banco / Emisor
               </button>
               <button
                 onClick={() => setActiveTab("cajeras")}
@@ -938,6 +951,10 @@ export default function ReportsPage() {
       )}
 
       {/* ── CONTENIDO TAB 2: MEDIOS DE PAGO & GAVETA ── */}
+      {activeTab === "tarjetas_emisores" && (
+        <CardIssuersReportTab fechaDesde={fechaDesde} fechaHasta={fechaHasta} />
+      )}
+
       {activeTab === "medios_pago" && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5">

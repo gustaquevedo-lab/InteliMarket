@@ -1254,5 +1254,89 @@ def generate_purchases_vs_sales_by_category_pdf(
     return buffer.getvalue()
 
 
+def generate_card_sales_by_issuer_pdf(
+    company: dict,
+    data: dict,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+    generated_by: str = "",
+) -> bytes:
+    """Genera reporte PDF de ventas con Tarjetas y QR agrupado por Banco / Emisor."""
+    buffer = io.BytesIO()
+    f_desde = fecha_desde.strftime("%d/%m/%Y") if fecha_desde else "Inicio"
+    f_hasta = fecha_hasta.strftime("%d/%m/%Y") if fecha_hasta else "Hoy"
+    periodo_str = f"{f_desde} al {f_hasta}"
+    fmt_num = lambda v: f"{float(v or 0):,.0f}".replace(",", ".")
+
+    doc, styles = _base_doc_landscape(buffer, f"Tarjetas por Emisor - {periodo_str}", company, generated_by)
+    elements = _company_header(
+        company, styles, "VENTAS CON TARJETAS Y QR POR BANCO / ENTIDAD EMISORA",
+        f"Período: {periodo_str} (Hora oficial America/Asuncion)",
+        generated_by,
+    )
+
+    res = data.get("resumen", {})
+    kpi_data = [[
+        Paragraph(f"<b>TOTAL TARJETAS & QR:</b><br/><font size=11 color='#0F172A'><b>{fmt_num(res.get('total_monto'))}</b></font>", styles["Normal"]),
+        Paragraph(f"<b>OPERACIONES:</b><br/><font size=11 color='#0F172A'><b>{res.get('total_operaciones', 0):,}</b></font>", styles["Normal"]),
+        Paragraph(f"<b>TARJETA CRÉDITO:</b><br/><font size=11 color='#1E40AF'><b>{fmt_num(res.get('total_credito'))}</b></font>", styles["Normal"]),
+        Paragraph(f"<b>TARJETA DÉBITO:</b><br/><font size=11 color='#047857'><b>{fmt_num(res.get('total_debito'))}</b></font>", styles["Normal"]),
+        Paragraph(f"<b>PAGOS QR:</b><br/><font size=11 color='#7C3AED'><b>{fmt_num(res.get('total_qr'))}</b></font>", styles["Normal"]),
+    ]]
+    kpi_table = Table(kpi_data, colWidths=[56 * mm, 40 * mm, 57 * mm, 57 * mm, 57 * mm])
+    kpi_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), HexColor("#F8FAFC")),
+        ("BOX", (0, 0), (-1, -1), 1, HexColor("#CBD5E1")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#E2E8F0")),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    elements.append(kpi_table)
+    elements.append(Spacer(1, 4 * mm))
+
+    rows = [["#", "Banco / Entidad Emisora", "Ops.", "Crédito", "Débito", "QR", "Total", "% Part."]]
+    for idx, em in enumerate(data.get("emisores", []), 1):
+        rows.append([
+            str(idx),
+            Paragraph(f"<b>{em['banco_emisor']}</b>", styles["Small"]),
+            f"{em['operaciones']:,}",
+            fmt_num(em["monto_credito"]),
+            fmt_num(em["monto_debito"]),
+            fmt_num(em["monto_qr"]),
+            fmt_num(em["total"]),
+            f"{em['participacion_pct']:.1f}%",
+        ])
+    rows.append([
+        "", Paragraph("<b>TOTAL GENERAL</b>", styles["Small"]),
+        f"{res.get('total_operaciones', 0):,}",
+        fmt_num(res.get("total_credito")),
+        fmt_num(res.get("total_debito")),
+        fmt_num(res.get("total_qr")),
+        fmt_num(res.get("total_monto")),
+        "100.0%",
+    ])
+
+    t = Table(rows, colWidths=[10 * mm, 75 * mm, 22 * mm, 36 * mm, 36 * mm, 36 * mm, 38 * mm, 18 * mm], repeatRows=1)
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_COLOR),
+        ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+        ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("ALIGN", (0, 0), (0, -1), "CENTER"),
+        ("ALIGN", (2, 0), (-1, -1), "RIGHT"),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [WHITE, GRAY_LIGHT]),
+        ("BOX", (0, 0), (-1, -1), 0.5, HexColor("#CBD5E1")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#E2E8F0")),
+        ("BACKGROUND", (0, -1), (-1, -1), HexColor("#E2E8F0")),
+        ("FONTNAME", (0, -1), (-1, -1), FONT_BOLD),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    elements.append(t)
+
+    _build(doc, elements)
+    return buffer.getvalue()
+
+
 
 

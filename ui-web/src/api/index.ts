@@ -3731,6 +3731,45 @@ export const api = {
       downloadAuthenticated("/api/reports/export/sales-daily-consolidation.xlsx", params, `consolidado_diario_ventas_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
     downloadSalesDailyConsolidationPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; branch_id?: string }) =>
       downloadAuthenticated("/api/reports/export/sales-daily-consolidation.pdf", params, `consolidado_diario_ventas_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
+    salesByCardIssuer: (params?: { fecha_desde?: string; fecha_hasta?: string; modalidad?: string; branch_id?: string }) =>
+      client.get<{
+        fecha_desde: string | null;
+        fecha_hasta: string | null;
+        modalidad: string;
+        resumen: {
+          total_monto: number;
+          total_operaciones: number;
+          ticket_promedio: number;
+          total_credito: number;
+          total_debito: number;
+          total_qr: number;
+          total_bancos_identificados: number;
+          total_sin_banco: number;
+          cantidad_emisores: number;
+        };
+        emisores: Array<{
+          banco_emisor: string;
+          operaciones: number;
+          total: number;
+          monto_credito: number;
+          monto_debito: number;
+          monto_qr: number;
+          ticket_promedio: number;
+          participacion_pct: number;
+          productos: Array<{
+            nombre_tarjeta: string;
+            modalidad: string;
+            proveedor: string;
+            operaciones: number;
+            total: number;
+            participacion_pct: number;
+          }>;
+        }>;
+      }>("/api/reports/sales/by-card-issuer", params),
+    downloadSalesByCardIssuerXlsx: (params?: { fecha_desde?: string; fecha_hasta?: string; modalidad?: string; branch_id?: string }) =>
+      downloadAuthenticated("/api/reports/export/sales-by-card-issuer.xlsx", params, `ventas_tarjetas_por_emisor_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
+    downloadSalesByCardIssuerPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; modalidad?: string; branch_id?: string }) =>
+      downloadAuthenticated("/api/reports/export/sales-by-card-issuer.pdf", params, `ventas_tarjetas_por_emisor_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
     salesBySupplierPaymentsSummary: (params: { supplier_id: string }) =>
       client.get<{ supplier_id: string; monto_pagado_mes: number; monto_pagado_historico: number }>("/api/reports/sales/by-supplier/payments-summary", params),
     purchasesVsSales: (params?: { fecha_desde?: string; fecha_hasta?: string; target_ratio_pct?: number; tipo_provision?: string }) =>

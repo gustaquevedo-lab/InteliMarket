@@ -2754,3 +2754,193 @@ async def get_purchases_vs_sales_by_category(
         "categorias": categorias,
         "productos": productos,
     }
+
+
+_CARD_ISSUER_PATTERNS: list[tuple[tuple[str, ...], str]] = [
+    (("INTERFISA",), "Interfisa Banco"),
+    (("FAMILIAR", "FAMILIA"), "Banco Familiar"),
+    (("ITAU", "ITAÚ"), "Banco Itaú"),
+    (("GNB",), "Banco GNB"),
+    (("CONTINENTAL",), "Banco Continental"),
+    (("BASA",), "Banco Basa"),
+    (("ATLAS",), "Banco Atlas"),
+    (("SUDAMERIS",), "Sudameris Bank"),
+    (("BNF",), "BNF"),
+    (("TU FINANCIERA",), "Tu Financiera"),
+    (("UENO",), "Ueno Bank"),
+    (("SOLAR",), "Solar Banco"),
+    (("ZETA",), "Zeta Banco"),
+    (("BANCOP",), "Bancop"),
+    (("FIC ", "FIC S.A"), "FIC S.A.E.C.A."),
+    (("FINLATINA",), "Finlatina"),
+    (("UNIVERSITARIA", "COOP.UNIV"), "Coop. Universitaria"),
+    (("COOMECIPAR",), "Coop. Coomecipar"),
+    (("8 DE MARZO",), "Coop. 8 de Marzo"),
+    (("CAJA MUTUAL",), "Caja Mutual"),
+    (("CABAL DIMO", "DIMO"), "Cabal / Dimo"),
+    (("TIGO MONEY",), "Tigo Money"),
+    (("PERSONAL PAY",), "Personal Pay"),
+    (("CREDISIMPLE",), "Credisimple"),
+]
+
+
+def _normalize_card_issuer(nombre_tarjeta: Optional[str]) -> str:
+    if not nombre_tarjeta:
+        return "Sin Banco Identificado (Internacional / Dinelco)"
+    up = " ".join(nombre_tarjeta.upper().split())
+    for keywords, label in _CARD_ISSUER_PATTERNS:
+        if any(k in up for k in keywords):
+            return label
+    return "Sin Banco Identificado (Internacional / Dinelco)"
+
+
+async def get_card_sales_by_issuer(
+    db: AsyncSession,
+    company_id: str,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+    modalidad: Optional[str] = None,
+    branch_id: Optional[str] = None,
+) -> dict:
+    """Reporte de ventas con Tarjetas y QR agrupado por Banco / Entidad Emisora
+    con desglose por modalidad (Crédito, Débito, QR) y producto de tarjeta."""
+    cid = uuid.UUID(str(company_id))
+    conditions = [
+        "s.company_id = :cid",
+        "COALESCE(s.cancelado, false) = false",
+        "sp.forma_pago IN ('TARJETA CREDITO', 'TARJETA DEBITO', 'QR', 'TARJETA_BANCARD')",
+    ]
+    params: dict = {"cid": cid}
+
+    if fecha_desde:
+        conditions.append("(s.fecha AT TIME ZONE 'America/Asuncion')::date >= :desde")
+        params["desde"] = fecha_desde
+    if fecha_hasta:
+        conditions.append("(s.fecha AT TIME ZONE 'America/Asuncion')::date <= :hasta")
+        params["hasta"] = fecha_hasta
+    if branch_id:
+        conditions.append("s.branch_id = :bid")
+        params["bid"] = uuid.UUID(str(branch_id))
+
+    mod_clean = (modalidad or "").strip().lower()
+    if mod_clean == "credito":
+        conditions.append("sp.forma_pago IN ('TARJETA CREDITO', 'TARJETA_BANCARD')")
+    elif mod_clean == "debito":
+        conditions.append("sp.forma_pago = 'TARJETA DEBITO'")
+    elif mod_clean == "qr":
+        conditions.append("sp.forma_pago = 'QR'")
+
+    q = f"""
+        SELECT
+            sp.forma_pago,
+            COALESCE(sp.proveedor, 'manual') AS proveedor,
+            COALESCE(sp.monto_pyg, sp.monto, 0) AS monto,
+            ptt.nombre_tarjeta,
+            ptt.issuer_id
+        FROM sale_payments sp
+        JOIN sales s ON s.id = sp.sale_id
+        LEFT JOIN pos_terminal_transactions ptt ON ptt.id = sp.terminal_transaction_id
+        WHERE {' AND '.join(conditions)}
+    """
+    rows = (await _exec(db, q, params)).all()
+
+    emisores_map: dict[str, dict] = {}
+    tot_monto = 0.0
+    tot_ops = 0
+    tot_credito = 0.0
+    tot_debito = 0.0
+    tot_qr = 0.0
+    tot_identificados = 0.0
+    tot_sin_banco = 0.0
+
+    for r in rows:
+        fp = r["forma_pago"]
+        prov = (r["proveedor"] or "manual").lower()
+        monto = float(r["monto"] or 0)
+        raw_nt = (r["nombre_tarjeta"] or "").strip()
+        emisor = _normalize_card_issuer(raw_nt)
+        prod_name = " ".join(raw_nt.split()) if raw_nt else f"{fp} ({prov.upper()})"
+
+        if fp == "QR":
+            mod_row = "qr"
+            tot_qr += monto
+        elif fp == "TARJETA DEBITO":
+            mod_row = "debito"
+            tot_debito += monto
+        else:
+            mod_row = "credito"
+            tot_credito += monto
+
+        tot_monto += monto
+        tot_ops += 1
+        if emisor.startswith("Sin Banco"):
+            tot_sin_banco += monto
+        else:
+            tot_identificados += monto
+
+        em_entry = emisores_map.setdefault(emisor, {
+            "banco_emisor": emisor,
+            "operaciones": 0,
+            "total": 0.0,
+            "monto_credito": 0.0,
+            "monto_debito": 0.0,
+            "monto_qr": 0.0,
+            "_productos": {},
+        })
+        em_entry["operaciones"] += 1
+        em_entry["total"] += monto
+        if mod_row == "credito":
+            em_entry["monto_credito"] += monto
+        elif mod_row == "debito":
+            em_entry["monto_debito"] += monto
+        else:
+            em_entry["monto_qr"] += monto
+
+        p_key = (prod_name, mod_row, prov)
+        p_entry = em_entry["_productos"].setdefault(p_key, {
+            "nombre_tarjeta": prod_name,
+            "modalidad": mod_row,
+            "proveedor": prov,
+            "operaciones": 0,
+            "total": 0.0,
+        })
+        p_entry["operaciones"] += 1
+        p_entry["total"] += monto
+
+    emisores = []
+    for em in emisores_map.values():
+        prods = []
+        for p in em.pop("_productos").values():
+            p["total"] = round(p["total"], 0)
+            p["participacion_pct"] = round((p["total"] / em["total"] * 100), 1) if em["total"] > 0 else 0.0
+            prods.append(p)
+        prods.sort(key=lambda x: x["total"], reverse=True)
+
+        em["total"] = round(em["total"], 0)
+        em["monto_credito"] = round(em["monto_credito"], 0)
+        em["monto_debito"] = round(em["monto_debito"], 0)
+        em["monto_qr"] = round(em["monto_qr"], 0)
+        em["ticket_promedio"] = round(em["total"] / em["operaciones"], 0) if em["operaciones"] > 0 else 0.0
+        em["participacion_pct"] = round((em["total"] / tot_monto * 100), 1) if tot_monto > 0 else 0.0
+        em["productos"] = prods
+        emisores.append(em)
+
+    emisores.sort(key=lambda x: x["total"], reverse=True)
+
+    return {
+        "fecha_desde": str(fecha_desde) if fecha_desde else None,
+        "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
+        "modalidad": mod_clean or "todos",
+        "resumen": {
+            "total_monto": round(tot_monto, 0),
+            "total_operaciones": tot_ops,
+            "ticket_promedio": round(tot_monto / tot_ops, 0) if tot_ops > 0 else 0.0,
+            "total_credito": round(tot_credito, 0),
+            "total_debito": round(tot_debito, 0),
+            "total_qr": round(tot_qr, 0),
+            "total_bancos_identificados": round(tot_identificados, 0),
+            "total_sin_banco": round(tot_sin_banco, 0),
+            "cantidad_emisores": len(emisores),
+        },
+        "emisores": emisores,
+    }

@@ -1612,3 +1612,118 @@ def export_purchases_vs_sales_by_category(
     return out.getvalue()
 
 
+def export_card_sales_by_issuer(
+    data: dict,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+    company_info: Optional[dict] = None,
+) -> bytes:
+    """Exporta ventas con Tarjetas y QR por Banco / Entidad Emisora a Excel (.xlsx)."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Resumen por Emisor"
+
+    razon_social = company_info.get("razon_social", "Extra Supermercado Mayorista") if company_info else "Extra Supermercado Mayorista"
+    ruc = company_info.get("ruc", "80150377-9") if company_info else "80150377-9"
+    f_desde = fecha_desde.strftime("%d/%m/%Y") if fecha_desde else "Inicio"
+    f_hasta = fecha_hasta.strftime("%d/%m/%Y") if fecha_hasta else "Hoy"
+
+    ws.cell(row=1, column=1, value=f"{razon_social} · RUC {ruc}").font = SUBTITLE_FONT
+    ws.cell(row=2, column=1, value=f"VENTAS CON TARJETAS Y QR POR BANCO / EMISOR ({f_desde} al {f_hasta})").font = TITLE_FONT
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=8)
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=8)
+
+    res = data.get("resumen", {})
+    ws.cell(
+        row=3,
+        column=1,
+        value=f"Total Cobrado: {res.get('total_monto', 0):,.0f}  |  Operaciones: {res.get('total_operaciones', 0):,}  |  Crédito: {res.get('total_credito', 0):,.0f}  |  Débito: {res.get('total_debito', 0):,.0f}  |  QR: {res.get('total_qr', 0):,.0f}".replace(",", "."),
+    ).font = BOLD_FONT
+    ws.merge_cells(start_row=3, start_column=1, end_row=3, end_column=8)
+
+    headers = ["#", "Banco / Entidad Emisora", "Operaciones", "Tarjeta Crédito", "Tarjeta Débito", "QR", "Total Cobrado", "Participación %"]
+    start_row = 5
+    for col_idx, h in enumerate(headers, 1):
+        c = ws.cell(row=start_row, column=col_idx, value=h)
+        c.font = HEADER_FONT
+        c.fill = HEADER_FILL
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+
+    emisores = data.get("emisores", [])
+    for idx, em in enumerate(emisores, 1):
+        r = start_row + idx
+        vals = [
+            idx,
+            em["banco_emisor"],
+            em["operaciones"],
+            em["monto_credito"],
+            em["monto_debito"],
+            em["monto_qr"],
+            em["total"],
+            f"{em['participacion_pct']:.1f}%",
+        ]
+        for col_idx, val in enumerate(vals, 1):
+            c = ws.cell(row=r, column=col_idx, value=val)
+            c.font = DATA_FONT
+            c.border = THIN_BORDER
+            if col_idx in (4, 5, 6, 7):
+                c.number_format = CURRENCY_FMT
+                c.alignment = Alignment(horizontal="right")
+            elif col_idx in (1, 3, 8):
+                c.alignment = Alignment(horizontal="center")
+
+    tot_row = start_row + len(emisores) + 1
+    tot_vals = ["", "TOTALES", res.get("total_operaciones", 0), res.get("total_credito", 0), res.get("total_debito", 0), res.get("total_qr", 0), res.get("total_monto", 0), "100.0%"]
+    for col_idx, val in enumerate(tot_vals, 1):
+        c = ws.cell(row=tot_row, column=col_idx, value=val)
+        c.font = BOLD_FONT
+        c.border = THIN_BORDER
+        if col_idx in (4, 5, 6, 7):
+            c.number_format = CURRENCY_FMT
+            c.alignment = Alignment(horizontal="right")
+        elif col_idx in (3, 8):
+            c.alignment = Alignment(horizontal="center")
+    _auto_width(ws)
+
+    # Hoja 2: Detalle por Producto de Tarjeta
+    ws_det = wb.create_sheet("Detalle por Tarjeta")
+    ws_det.cell(row=1, column=1, value=f"DETALLE POR PRODUCTO DE TARJETA / QR ({f_desde} al {f_hasta})").font = TITLE_FONT
+    ws_det.merge_cells(start_row=1, start_column=1, end_row=1, end_column=7)
+    det_headers = ["Banco / Emisor", "Tarjeta / Producto (POS)", "Modalidad", "Procesadora", "Operaciones", "Total Cobrado", "% dentro del Banco"]
+    for col_idx, h in enumerate(det_headers, 1):
+        c = ws_det.cell(row=3, column=col_idx, value=h)
+        c.font = HEADER_FONT
+        c.fill = HEADER_FILL
+        c.alignment = Alignment(horizontal="center", vertical="center")
+        c.border = THIN_BORDER
+
+    row_cursor = 4
+    for em in emisores:
+        for p in em.get("productos", []):
+            vals = [
+                em["banco_emisor"],
+                p["nombre_tarjeta"],
+                p["modalidad"].upper(),
+                p["proveedor"].upper(),
+                p["operaciones"],
+                p["total"],
+                f"{p['participacion_pct']:.1f}%",
+            ]
+            for col_idx, val in enumerate(vals, 1):
+                c = ws_det.cell(row=row_cursor, column=col_idx, value=val)
+                c.font = DATA_FONT
+                c.border = THIN_BORDER
+                if col_idx == 6:
+                    c.number_format = CURRENCY_FMT
+                    c.alignment = Alignment(horizontal="right")
+                elif col_idx in (3, 4, 5, 7):
+                    c.alignment = Alignment(horizontal="center")
+            row_cursor += 1
+    _auto_width(ws_det)
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
