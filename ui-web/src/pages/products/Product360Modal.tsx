@@ -2064,7 +2064,11 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
           {/* ════════════════════════════════════════════════════════════════════════
               TAB: HISTORIAL DE COMPRAS
              ════════════════════════════════════════════════════════════════════════ */}
-          {tab === "compras" && (
+          {tab === "compras" && (() => {
+            const visiblePurchases = (data.ultimas_compras || []).filter(
+              (oc: any) => String(oc.estado || "").toLowerCase() !== "borrador"
+            )
+            return (
             <div className="space-y-4">
               <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
                 <table className="w-full text-xs">
@@ -2072,7 +2076,7 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
                     <tr><th className="p-3 text-left">N° Orden</th><th className="p-3 text-left">Proveedor</th><th className="p-3 text-left">Fecha</th><th className="p-3 text-right">Cant.</th><th className="p-3 text-right">Costo Unit.</th><th className="p-3 text-right">Total</th><th className="p-3 text-center">Estado</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                    {(data.ultimas_compras || []).map((oc: any) => (
+                    {visiblePurchases.map((oc: any) => (
                       <tr key={oc.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
                         <td className="p-3 font-mono font-bold text-indigo-600">{oc.numero}</td>
                         <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">{oc.supplier_nombre || "—"}</td>
@@ -2083,12 +2087,13 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
                         <td className="p-3 text-center"><span className="px-2 py-0.5 rounded text-[9px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-500 uppercase">{oc.estado}</span></td>
                       </tr>
                     ))}
-                    {!(data.ultimas_compras?.length) && <tr><td colSpan={7} className="p-8 text-center text-slate-400">Sin compras registradas</td></tr>}
+                    {!visiblePurchases.length && <tr><td colSpan={7} className="p-8 text-center text-slate-400">Sin compras registradas</td></tr>}
                   </tbody>
                 </table>
               </div>
             </div>
-          )}
+            )
+          })()}
 
           {/* ════════════════════════════════════════════════════════════════════════
               TAB: HISTORIAL DE VENTAS

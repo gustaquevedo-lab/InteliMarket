@@ -5,7 +5,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.commissions.schemas import (
     CommissionRuleCreate, CommissionRuleUpdate, CommissionRuleResponse,
-    SalesCommissionResponse, CommissionSummary,
+    SalesCommissionResponse, CommissionSummary, CommissionBatchPayRequest,
 )
 from api.src.commissions import service
 
@@ -52,11 +52,12 @@ async def list_commissions(
     company_id: str,
     vendedor_id: str | None = Query(None),
     estado: str | None = Query(None),
+    sector: str | None = Query(None),
     limit: int = Query(200, le=1000),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_commissions(db, company_id, vendedor_id, estado, limit=limit, offset=offset)
+    return await service.list_commissions(db, company_id, vendedor_id, estado, sector=sector, limit=limit, offset=offset)
 
 
 @router.post("/commissions/{commission_id}/pay", response_model=SalesCommissionResponse)
@@ -67,9 +68,22 @@ async def pay_commission(commission_id: str, db: AsyncSession = Depends(get_db))
     return result
 
 
+@router.post("/companies/{company_id}/commissions/pay-batch")
+async def pay_commissions_batch(
+    company_id: str,
+    body: CommissionBatchPayRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.pay_commissions_batch(db, company_id, body)
+
+
 @router.get("/companies/{company_id}/commissions/summary")
-async def commission_summary(company_id: str, db: AsyncSession = Depends(get_db)):
-    return await service.get_commission_summary(db, company_id)
+async def commission_summary(
+    company_id: str,
+    sector: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.get_commission_summary(db, company_id, sector=sector)
 
 
 @router.post("/companies/{company_id}/commissions/calculate-batch")

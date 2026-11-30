@@ -8,7 +8,8 @@ from api.src.auth.middleware import require_auth
 from api.src.finance_agent import service
 from api.src.finance_agent.schemas import (
     TriggerRunRequest, FinanceAgentRunResponse, FinanceRecommendationResponse, DecisionRequest, BulkDecisionRequest,
-    LiquidityControlTower, InterAgentSyncResponse, CashFlowForecastResponse, FinanceChatRequest, FinanceChatResponse, FinanceBusinessRuleCreate, FinanceBusinessRuleResponse
+    LiquidityControlTower, InterAgentSyncResponse, CashFlowForecastResponse, FinanceChatRequest, FinanceChatResponse, FinanceBusinessRuleCreate, FinanceBusinessRuleResponse,
+    FinanceCardDetailResponse
 )
 
 router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"])
@@ -21,6 +22,16 @@ async def get_control_tower(
 ):
     """Retorna la posición consolidada de tesorería, liquidez, bancos, cuentas por pagar y cuentas por cobrar."""
     return await service.get_liquidity_control_tower(db, company_id)
+
+
+@router.get("/card-detail", response_model=FinanceCardDetailResponse)
+async def get_card_detail(
+    card_type: str = Query(..., description="deficit_crediticio | cheques_vencer | control_crediticio | piso_margen | objetivos_liquidez"),
+    company_id: str = Query("00000000-0000-0000-0000-000000000010"),
+    db: AsyncSession = Depends(get_db)
+):
+    """Retorna el desglose en vivo desde la BD para las tarjetas interactivas del tablero CFO."""
+    return await service.get_finance_card_detail(db, company_id, card_type)
 
 
 @router.get("/inter-agent/sync", response_model=InterAgentSyncResponse)

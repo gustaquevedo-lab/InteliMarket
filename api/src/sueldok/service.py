@@ -16,6 +16,7 @@ from api.src.sueldok.schemas import (
     SYNC_EVENTS,
     PayrollPaymentOrderCreate,
     SettlementCreate,
+    SettlementUpdate,
     PayrollDossierCreate,
 )
 

@@ -89,6 +89,7 @@ export default function MarketingAgentPage() {
 
   // Filtros de Audiencias y Etiquetas Dinámicas
   const [selectedRfmSegment, setSelectedRfmSegment] = useState<string | null>(null)
+  const [onlyInactive8d, setOnlyInactive8d] = useState(false)
   const [searchCustomer, setSearchCustomer] = useState("")
   const [audienceTags, setAudienceTags] = useState<any[]>([])
   const [selectedTag, setSelectedTag] = useState<string>("todos")
@@ -96,6 +97,14 @@ export default function MarketingAgentPage() {
   const [showTagModal, setShowTagModal] = useState(false)
   const [newTagForm, setNewTagForm] = useState({ tag_name: "", producto_keyword: "", barrio: "", min_gasto: "" })
   const [savingTag, setSavingTag] = useState(false)
+
+  // Acciones personalizadas por campaña y cliente RFM
+  const [campaignActions, setCampaignActions] = useState<Record<string, { tipo_accion: "porcentaje" | "dos_por_uno" | "cupon_whatsapp"; descuento_pct: number }>>({})
+  const [customerDiscounts, setCustomerDiscounts] = useState<Record<string, number>>({})
+  const [customerCustomActions, setCustomerCustomActions] = useState<Record<string, string>>({})
+  const [generatedCoupons, setGeneratedCoupons] = useState<Record<string, { codigo: string; message: string }>>({})
+  const [ticketSuggestions, setTicketSuggestions] = useState<Record<string, any[]>>({})
+  const [loadingSuggestionsId, setLoadingSuggestionsId] = useState<string | null>(null)
 
   // Formulario de Nueva Regla de Memoria
   const [newRuleText, setNewRuleText] = useState("")
@@ -175,13 +184,14 @@ export default function MarketingAgentPage() {
   }, [loadInitialData])
 
   // Cargar Clientes RFM con Filtro
-  const fetchRfmCustomers = useCallback(async (segmento?: string, search?: string) => {
+  const fetchRfmCustomers = useCallback(async (segmento?: string, search?: string, minDias?: number) => {
     setLoadingRfm(true)
     try {
       const res = await api.marketingAgent.customersRfm({
         companyId,
         segmento: segmento || undefined,
         search: search?.trim() || undefined,
+        min_dias_inactivo: minDias,
         limit: 30
       })
       setRfmCustomers(res || [])
@@ -204,10 +214,10 @@ export default function MarketingAgentPage() {
 
   useEffect(() => {
     if (tab === "audiencias") {
-      fetchRfmCustomers(selectedRfmSegment || undefined, searchCustomer)
+      fetchRfmCustomers(selectedRfmSegment || undefined, searchCustomer, onlyInactive8d ? 8 : undefined)
       fetchAudienceTags()
     }
-  }, [tab, fetchRfmCustomers, fetchAudienceTags])
+  }, [tab, fetchRfmCustomers, fetchAudienceTags, onlyInactive8d])
 
   // Cargar Promociones con Pulso Comercial de IA
   const fetchPromotionsPulse = useCallback(async () => {
@@ -286,10 +296,12 @@ export default function MarketingAgentPage() {
 
   // Acción Individual: Enviar Oferta Personalizada por WhatsApp
   const handleOpenWhatsApp = (c: any) => {
-    const textMsg = encodeURIComponent(c.whatsapp_mensaje_sugerido || `¡Hola ${c.nombre}! Te esperamos en Extra Supermercado.`)
+    const gen = generatedCoupons[c.id]
+    const rawMsg = gen?.message || c.whatsapp_mensaje_sugerido || `¡Hola ${c.nombre}! Te esperamos en Extra Supermercado.`
+    const textMsg = encodeURIComponent(rawMsg)
     const rawPhone = c.telefono ? String(c.telefono).replace(/\D/g, "") : ""
     if (!rawPhone) {
-      navigator.clipboard.writeText(c.whatsapp_mensaje_sugerido || "")
+      navigator.clipboard.writeText(rawMsg)
       toast.warning("Sin Teléfono Registrado", `Mensaje copiado al portapapeles para ${c.nombre}.`)
       return
     }
@@ -297,31 +309,55 @@ export default function MarketingAgentPage() {
     window.open(`https://wa.me/${fullPhone}?text=${textMsg}`, "_blank")
   }
 
-  // Acción Individual: Enviar Cupón / Oferta por WhatsApp API (Evolution) o Portapapeles
+  // Acción Individual: Persistir cupón real en promotions y enviar por WhatsApp
   const handleCreatePersonalCoupon = async (c: any) => {
+    const pct = customerDiscounts[c.id] ?? 15
+    const customAction = (customerCustomActions[c.id] || "").trim()
     const favProd = c.productos_favoritos?.[0]?.producto_nombre || "tus compras habituales"
-    const msg =
-      c.whatsapp_mensaje_sugerido ||
-      `¡Hola ${c.nombre}! En Extra Supermercado tenemos un beneficio especial para vos en ${favProd}. Presentá tu cédula ${c.documento} en caja.`
+    const baseMsg = customAction
+      ? `¡Hola ${c.nombre}! En Extra Supermercado te regalamos ${pct}% OFF (${customAction}) en ${favProd}.`
+      : `¡Hola ${c.nombre}! En Extra Supermercado te regalamos ${pct}% OFF en tu próxima compra (${favProd}).`
 
     const rawPhone = c.telefono ? String(c.telefono).replace(/\D/g, "") : ""
-    if (!rawPhone) {
-      navigator.clipboard.writeText(msg)
-      toast.warning("Sin Teléfono Registrado", `No hay teléfono para ${c.nombre}. Mensaje copiado al portapapeles.`)
-      return
-    }
-
-    const fullPhone = rawPhone.startsWith("595") ? rawPhone : `595${rawPhone.replace(/^0/, "")}`
+    const fullPhone = rawPhone ? (rawPhone.startsWith("595") ? rawPhone : `595${rawPhone.replace(/^0/, "")}`) : ""
     try {
-      await api.marketingAgent.sendCoupon({
-        phone: fullPhone,
+      const res = await api.marketingAgent.sendCoupon({
+        company_id: companyId,
+        phone: fullPhone || undefined,
         customer_name: c.nombre,
-        message: msg,
-        cupon: `VIP-${c.documento}`
+        message: baseMsg,
+        descuento_pct: pct,
+        dias_vigencia: 7,
+        enviar_whatsapp: !!fullPhone,
       })
-      toast.success("Mensaje Enviado vía WhatsApp", `Se despachó la oferta personalizada a ${c.nombre} (${fullPhone}).`)
+      const codigo = res?.codigo_cupon || "EXTRA-VIP"
+      const finalMsg = res?.message || baseMsg
+      setGeneratedCoupons(prev => ({ ...prev, [c.id]: { codigo, message: finalMsg } }))
+      navigator.clipboard?.writeText(finalMsg).catch(() => {})
+      if (res?.whatsapp_sent) {
+        toast.success(`Cupón ${codigo} Creado y Enviado`, `${pct}% OFF activo en caja y enviado por WhatsApp a ${c.nombre}.`)
+      } else {
+        toast.success(`Cupón ${codigo} Activo en Caja`, `${pct}% OFF guardado en promotions. Mensaje listo y copiado al portapapeles.`)
+      }
     } catch (e: any) {
-      toast.error("Error al enviar por WhatsApp API", e?.message || "Verificá la conexión de Evolution API o usá el botón WhatsApp.")
+      toast.error("Error al generar cupón", e?.message || "No se pudo crear el cupón.")
+    }
+  }
+
+  const handleSuggestByTicket = async (c: any) => {
+    setLoadingSuggestionsId(c.id)
+    try {
+      const items = await api.marketingAgent.suggestedProductsByTicket({
+        companyId,
+        ticket_promedio_gs: c.ticket_promedio_gs || 0,
+        customer_id: c.id,
+        limit: 4,
+      })
+      setTicketSuggestions(prev => ({ ...prev, [c.id]: items || [] }))
+    } catch (e: any) {
+      toast.error("Error al sugerir productos", e?.message)
+    } finally {
+      setLoadingSuggestionsId(null)
     }
   }
 
@@ -581,16 +617,22 @@ export default function MarketingAgentPage() {
   const handleExecuteSuggestion = async (camp: any) => {
     try {
       const prodIds: string[] = Array.isArray(camp.producto_ids) ? camp.producto_ids : []
+      const actionCfg = campaignActions[camp.id]
+      const tipoAccion = actionCfg?.tipo_accion || (prodIds.length > 0 ? "porcentaje" : "cupon_whatsapp")
+      const descuentoPct = actionCfg?.descuento_pct ?? camp.descuento_sugerido_pct ?? 15.0
       const res = await api.marketingAgent.launchCampaign({
         company_id: companyId,
         campaign_id: camp.id,
         segmento: camp.segmento,
-        crear_en_pos: prodIds.length > 0,
-        descuento_pct: camp.descuento_sugerido_pct || 15.0,
+        crear_en_pos: prodIds.length > 0 || tipoAccion === "cupon_whatsapp",
+        tipo_accion: tipoAccion,
+        descuento_pct: descuentoPct,
         producto_ids: prodIds,
         message: camp.motivo || camp.titulo
       })
-      if (res?.promocion_pos_activada) {
+      if (res?.codigo_cupon) {
+        toast.success(`Cupón ${res.codigo_cupon} Generado`, res?.mensaje)
+      } else if (res?.promocion_pos_activada) {
         toast.success("Promoción Activada en POS", res?.mensaje || `Se activó la promoción para ${camp.producto_destacado}.`)
       } else {
         toast.info("Campaña Procesada", res?.mensaje || `Segmento objetivo: ${camp.cantidad_clientes} clientes.`)
@@ -1085,20 +1127,59 @@ export default function MarketingAgentPage() {
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                        <div className="flex items-center justify-between text-xs font-mono">
-                          <span className="text-slate-400">Descuento Sugerido:</span>
-                          <b className="text-purple-600 dark:text-purple-400 font-black text-sm">
-                            {camp.descuento_sugerido_pct}% OFF
-                          </b>
-                        </div>
+                        {(() => {
+                          const hasProducts = Array.isArray(camp.producto_ids) && camp.producto_ids.length > 0
+                          const cfg = campaignActions[camp.id] || {
+                            tipo_accion: hasProducts ? "porcentaje" : "cupon_whatsapp",
+                            descuento_pct: camp.descuento_sugerido_pct ?? 15,
+                          }
+                          return (
+                            <>
+                              <div className="flex items-center gap-2">
+                                <select
+                                  value={cfg.tipo_accion}
+                                  onChange={e => setCampaignActions(prev => ({
+                                    ...prev,
+                                    [camp.id]: { ...cfg, tipo_accion: e.target.value as any }
+                                  }))}
+                                  className="flex-1 text-[11px] font-bold rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-slate-800 dark:text-slate-200"
+                                >
+                                  {hasProducts && <option value="porcentaje">Descuento % en POS</option>}
+                                  {hasProducts && <option value="dos_por_uno">Promo 2x1 / Liquidación</option>}
+                                  <option value="cupon_whatsapp">Cupón WhatsApp (EXTRA-XXXX)</option>
+                                </select>
+                                {cfg.tipo_accion !== "dos_por_uno" && (
+                                  <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2 py-1">
+                                    <input
+                                      type="number"
+                                      min={1}
+                                      max={80}
+                                      value={cfg.descuento_pct}
+                                      onChange={e => setCampaignActions(prev => ({
+                                        ...prev,
+                                        [camp.id]: { ...cfg, descuento_pct: Math.max(1, Math.min(80, Number(e.target.value) || 0)) }
+                                      }))}
+                                      className="w-10 text-right text-xs font-mono font-black bg-transparent text-purple-600 dark:text-purple-400 focus:outline-none"
+                                    />
+                                    <span className="text-[10px] font-bold text-slate-400">%</span>
+                                  </div>
+                                )}
+                              </div>
 
-                        <button
-                          onClick={() => handleExecuteSuggestion(camp)}
-                          className="w-full py-2.5 rounded-2xl text-xs font-extrabold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
-                        >
-                          <Zap className="w-3.5 h-3.5" />
-                          Activar en Cajas POS (1-Clic)
-                        </button>
+                              <button
+                                onClick={() => handleExecuteSuggestion(camp)}
+                                className="w-full py-2.5 rounded-2xl text-xs font-extrabold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+                              >
+                                <Zap className="w-3.5 h-3.5" />
+                                {cfg.tipo_accion === "cupon_whatsapp"
+                                  ? "Generar Cupón WhatsApp Real"
+                                  : cfg.tipo_accion === "dos_por_uno"
+                                  ? "Activar Promo 2x1 en POS"
+                                  : `Activar ${cfg.descuento_pct}% OFF en POS`}
+                              </button>
+                            </>
+                          )
+                        })()}
                       </div>
                     </div>
                   ))}
@@ -1135,7 +1216,7 @@ export default function MarketingAgentPage() {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               {dashboard?.segmentos?.map((seg: any) => {
                 const segKey = seg.id === "vip_champions" ? "champions" :
-                               seg.id === "vip_inactivos" ? "churn" :
+                               (seg.id === "vip_churn_risk" || seg.id === "vip_inactivos") ? "churn" :
                                seg.id === "frecuentes" ? "frecuentes" : "ocasionales"
                 const isSelected = selectedRfmSegment === segKey
 
@@ -1147,7 +1228,7 @@ export default function MarketingAgentPage() {
                       const next = isSelected ? null : segKey
                       setSelectedRfmSegment(next)
                       setSelectedTag("todos")
-                      fetchRfmCustomers(next || undefined, searchCustomer)
+                      fetchRfmCustomers(next || undefined, searchCustomer, onlyInactive8d ? 8 : undefined)
                     }}
                     className={`text-left rounded-3xl p-4 shadow-sm space-y-2.5 transition cursor-pointer border ${
                       isSelected
@@ -1273,7 +1354,22 @@ export default function MarketingAgentPage() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !onlyInactive8d
+                    setOnlyInactive8d(next)
+                    fetchRfmCustomers(selectedRfmSegment || undefined, searchCustomer, next ? 8 : undefined)
+                  }}
+                  className={`px-3 py-2 rounded-xl text-xs font-extrabold transition cursor-pointer border ${
+                    onlyInactive8d
+                      ? "bg-rose-600 text-white border-rose-600 shadow-xs"
+                      : "bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800 hover:bg-rose-100"
+                  }`}
+                >
+                  +8 días sin compra
+                </button>
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3" />
                   <input
@@ -1420,11 +1516,46 @@ export default function MarketingAgentPage() {
                             <b className="font-mono text-slate-900 dark:text-white">{formatPYG(c.total_gastado_gs)}</b>
                           </div>
                           <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-500">Ticket Promedio:</span>
+                            <b className="font-mono text-purple-700 dark:text-purple-300">{formatPYG(c.ticket_promedio_gs)}</b>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px]">
                             <span className="text-slate-500">Última Compra en Cajas:</span>
                             <span className={`font-bold ${esChurn ? "text-rose-600 font-extrabold" : "text-emerald-600"}`}>
                               {esChurn ? `⚠️ Inactivo hace ${c.dias_inactivo} días` : `hace ${c.dias_inactivo} días`}
                             </span>
                           </div>
+                        </div>
+
+                        {/* PRODUCTOS SUGERIDOS POR TICKET PROMEDIO */}
+                        <div className="space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleSuggestByTicket(c)}
+                            disabled={loadingSuggestionsId === c.id}
+                            className="w-full py-1.5 px-2.5 rounded-xl text-[10px] font-bold bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-800/60 flex items-center justify-center gap-1 transition cursor-pointer"
+                          >
+                            {loadingSuggestionsId === c.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Sparkles className="w-3 h-3" />
+                            )}
+                            Sugerir Productos por Ticket ({formatPYG(c.ticket_promedio_gs)})
+                          </button>
+                          {ticketSuggestions[c.id] && ticketSuggestions[c.id].length > 0 && (
+                            <div className="p-2 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200/60 dark:border-indigo-900/50 space-y-1">
+                              {ticketSuggestions[c.id].map((sp: any) => (
+                                <div key={sp.product_id} className="flex items-center justify-between text-[10px] gap-2">
+                                  <span className="truncate text-slate-700 dark:text-slate-200 font-medium">
+                                    • {sp.nombre}
+                                  </span>
+                                  <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                                    {formatPYG(sp.precio_venta_gs)}
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                         </div>
 
                         {/* TOP PRODUCTOS FAVORITOS */}
@@ -1453,13 +1584,43 @@ export default function MarketingAgentPage() {
                           <span className="text-[10px] font-black uppercase text-purple-900 dark:text-purple-200 flex items-center gap-1">
                             <Sparkles className="w-3 h-3 text-purple-600" /> Acción IA Individual
                           </span>
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-200/80 dark:bg-purple-900/80 text-purple-900 dark:text-purple-200">
-                            Personalizada
-                          </span>
+                          {generatedCoupons[c.id] ? (
+                            <span className="text-[10px] font-mono font-black px-2 py-0.5 rounded bg-emerald-600 text-white">
+                              🎟️ {generatedCoupons[c.id].codigo}
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-purple-200/80 dark:bg-purple-900/80 text-purple-900 dark:text-purple-200">
+                              Personalizada
+                            </span>
+                          )}
                         </div>
                         <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 leading-snug">
                           {c.accion_sugerida_ia || "Generar beneficio para incentivar ticket"}
                         </p>
+                        <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 rounded-xl px-2 py-1">
+                            <input
+                              type="number"
+                              min={1}
+                              max={80}
+                              value={customerDiscounts[c.id] ?? 15}
+                              onChange={e => setCustomerDiscounts(prev => ({
+                                ...prev,
+                                [c.id]: Math.max(1, Math.min(80, Number(e.target.value) || 0))
+                              }))}
+                              className="w-9 text-right text-[11px] font-mono font-black bg-transparent text-purple-700 dark:text-purple-300 focus:outline-none"
+                              title="Porcentaje de descuento para el cupón"
+                            />
+                            <span className="text-[10px] font-bold text-slate-400">%</span>
+                          </div>
+                          <input
+                            type="text"
+                            placeholder="Acción personalizada (opcional)..."
+                            value={customerCustomActions[c.id] || ""}
+                            onChange={e => setCustomerCustomActions(prev => ({ ...prev, [c.id]: e.target.value }))}
+                            className="flex-1 text-[11px] rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 px-2.5 py-1 text-slate-800 dark:text-slate-200 focus:outline-none"
+                          />
+                        </div>
                         <div className="pt-1 flex items-center gap-2">
                           <button
                             onClick={() => handleOpenWhatsApp(c)}
@@ -1472,7 +1633,7 @@ export default function MarketingAgentPage() {
                           <button
                             onClick={() => handleCreatePersonalCoupon(c)}
                             className="flex-1 py-1.5 px-2.5 rounded-xl text-[11px] font-extrabold bg-purple-600 hover:bg-purple-700 text-white flex items-center justify-center gap-1 transition shadow-xs cursor-pointer"
-                            title="Crear cupón nominativo en cajas registradoras"
+                            title="Crear cupón real en promotions + mensaje WhatsApp"
                           >
                             <Zap className="w-3.5 h-3.5" />
                             Cupón POS

@@ -286,35 +286,48 @@ async def list_returns(
 
 async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) -> Return | None:
     return_obj = await get_return(db, return_id)
-    if not return_obj or return_obj.estado not in ("pendiente", "Pendiente"):
+    if not return_obj or (return_obj.estado or "").strip().lower() != "pendiente":
         return None
 
-    return_obj.estado = "aprobado"
-    return_obj.aprobado_por = data.aprobado_por
-    return_obj.fecha_aprobacion = datetime.now(timezone.utc)
-    if data.warehouse_id:
-        return_obj.warehouse_id = data.warehouse_id
+    approver_id = uuid.UUID(str(data.aprobado_por)) if data.aprobado_por else None
+    wh_uuid = data.warehouse_id or return_obj.warehouse_id
+    if not wh_uuid:
+        from api.src.inventory.models import Warehouse
+        wh_res = await db.execute(
+            select(Warehouse.id)
+            .where(Warehouse.company_id == return_obj.company_id, Warehouse.activo == True)
+            .order_by(Warehouse.es_principal.desc())
+            .limit(1)
+        )
+        wh_uuid = wh_res.scalar_one_or_none()
+    if not wh_uuid:
+        raise ValueError("No hay depósito activo configurado para reponer el stock de la devolución.")
 
-    warehouse_id = str(data.warehouse_id or return_obj.warehouse_id or "")
+    return_obj.estado = "aprobado"
+    if approver_id:
+        return_obj.aprobado_por = approver_id
+    return_obj.fecha_aprobacion = datetime.now(timezone.utc)
+    return_obj.warehouse_id = wh_uuid
 
     items_result = await db.execute(select(ReturnItem).where(ReturnItem.return_id == return_obj.id))
     return_items = list(items_result.scalars().all())
     for item in return_items:
-        qty = int(item.cantidad)
+        qty = Decimal(str(item.cantidad or 0))
+        if qty <= Decimal("0"):
+            continue
         stock_result = await db.execute(
             select(Stock).where(
                 Stock.product_id == item.product_id,
-                Stock.warehouse_id == warehouse_id,
+                Stock.warehouse_id == wh_uuid,
             ).limit(1)
         )
         stock = stock_result.scalar_one_or_none()
         if stock:
-            stock.cantidad += qty
+            stock.cantidad = Decimal(str(stock.cantidad or 0)) + qty
             stock.updated_at = datetime.now(timezone.utc)
         else:
             stock = Stock(
-                company_id=return_obj.company_id,
-                warehouse_id=warehouse_id,
+                warehouse_id=wh_uuid,
                 product_id=item.product_id,
                 cantidad=qty,
             )
@@ -322,14 +335,14 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
 
         movement = InventoryMovement(
             company_id=return_obj.company_id,
-            warehouse_id=warehouse_id,
+            warehouse_id=wh_uuid,
             product_id=item.product_id,
             variant_id=item.variant_id,
             tipo="entrada_devolucion",
             cantidad=qty,
             referencia_type="return",
             referencia_id=return_obj.id,
-            user_id=data.aprobado_por,
+            user_id=approver_id,
         )
         db.add(movement)
 
@@ -353,7 +366,12 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
         if m:
             punto_emision = m.group(2)
 
-    if not punto_emision:
+    if return_obj.nota_credito_id:
+        nc_existing = await db.execute(
+            select(NotaCreditoDebito.numero).where(NotaCreditoDebito.id == return_obj.nota_credito_id)
+        )
+        nota_credito_numero = nc_existing.scalar_one_or_none()
+    elif not punto_emision:
         nota_credito_error = "La venta original no tiene un número fiscal con punto de emisión reconocible."
     else:
         try:
@@ -404,7 +422,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                 iva_5=return_obj.iva_5 or 0,
                 total=return_obj.total or 0,
                 estado="emitido",
-                user_id=data.aprobado_por,
+                user_id=approver_id,
             )
             db.add(nota)
             await db.flush()
@@ -501,7 +519,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
 
 async def reject_return(db: AsyncSession, return_id: str, motivo: str) -> Return | None:
     return_obj = await get_return(db, return_id)
-    if not return_obj or return_obj.estado not in ("pendiente", "Pendiente"):
+    if not return_obj or (return_obj.estado or "").strip().lower() != "pendiente":
         return None
     return_obj.estado = "rechazado"
     return_obj.observaciones = (return_obj.observaciones or "") + f"\nRechazo: {motivo}"

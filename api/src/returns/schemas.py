@@ -93,5 +93,9 @@ class ReturnWithItems(ReturnResponse):
 
 
 class ReturnApprove(BaseModel):
-    aprobado_por: UUID
+    aprobado_por: Optional[str] = None
     warehouse_id: Optional[UUID] = None
+
+
+class ReturnReject(BaseModel):
+    motivo: Optional[str] = None

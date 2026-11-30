@@ -7,6 +7,7 @@ from decimal import Decimal
 import zoneinfo
 from typing import Optional, List, Dict, Any
 
+from fastapi import HTTPException
 from sqlalchemy import select, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +22,7 @@ from api.src.finance_agent.schemas import (
     FinanceAgentSettingResponse, FinanceAgentSettingUpdate,
     InterAgentDirectiveCreate, InterAgentDirectiveResponse,
     InterAgentDirectiveUpdateStatus, CashFlowSimulationRequest,
-    CashFlowSimulationResponse
+    CashFlowSimulationResponse, FinanceCardDetailResponse
 )
 
 
@@ -156,41 +157,94 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
     d15 = today + timedelta(days=15)
     d30 = today + timedelta(days=30)
 
-    # 4.1 Cheques emitidos pendientes de cobro
+    # 4.1 Cheques emitidos pendientes de cobro (incluye 'pendiente' y 'entregado', excluye cobrado/anulado/rechazado)
     q_cheques = text("""
         SELECT 
-            COALESCE(SUM(CASE WHEN fecha_pago <= :today THEN monto ELSE 0 END), 0) as ch_inmediatos,
-            COALESCE(SUM(CASE WHEN fecha_pago > :today AND fecha_pago <= :d7 THEN monto ELSE 0 END), 0) as ch_7d,
-            COALESCE(SUM(CASE WHEN fecha_pago > :today AND fecha_pago <= :d15 THEN monto ELSE 0 END), 0) as ch_15d,
-            COALESCE(SUM(CASE WHEN fecha_pago > :today AND fecha_pago <= :d30 THEN monto ELSE 0 END), 0) as ch_30d,
-            COALESCE(SUM(monto), 0) as ch_total,
+            COALESCE(SUM(CASE WHEN COALESCE(fecha_pago, fecha_emision) <= :today THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ) ELSE 0 END), 0) as ch_inmediatos,
+            COALESCE(SUM(CASE WHEN COALESCE(fecha_pago, fecha_emision) > :today AND COALESCE(fecha_pago, fecha_emision) <= :d7 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ) ELSE 0 END), 0) as ch_7d,
+            COALESCE(SUM(CASE WHEN COALESCE(fecha_pago, fecha_emision) > :today AND COALESCE(fecha_pago, fecha_emision) <= :d15 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ) ELSE 0 END), 0) as ch_15d,
+            COALESCE(SUM(CASE WHEN COALESCE(fecha_pago, fecha_emision) > :today AND COALESCE(fecha_pago, fecha_emision) <= :d30 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ) ELSE 0 END), 0) as ch_30d,
+            COALESCE(SUM(
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ), 0) as ch_total,
             COUNT(*) as ch_count,
-            COUNT(CASE WHEN fecha_pago <= :today THEN 1 END) as ch_inmediatos_count
+            COUNT(CASE WHEN COALESCE(fecha_pago, fecha_emision) > :today THEN 1 END) as ch_vencer_count,
+            COALESCE(SUM(CASE WHEN COALESCE(fecha_pago, fecha_emision) > :today THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN monto * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN monto * :tasa_brl
+                     ELSE monto END
+            ) ELSE 0 END), 0) as ch_vencer_gs
         FROM cheques
-        WHERE company_id = :cid AND tipo_cheque = 'emitido' AND estado = 'pendiente'
+        WHERE company_id = :cid AND tipo_cheque = 'emitido' AND estado IN ('pendiente', 'entregado')
     """)
-    r_ch = (await db.execute(q_cheques, {"cid": company_id, "today": today, "d7": d7, "d15": d15, "d30": d30})).fetchone()
+    r_ch = (await db.execute(q_cheques, {
+        "cid": company_id, "today": today, "d7": d7, "d15": d15, "d30": d30,
+        "tasa_usd": tasa_usd, "tasa_brl": tasa_brl
+    })).fetchone()
     ch_inmediatos = float(r_ch[0]) if r_ch and r_ch[0] else 0.0
     ch_7d = float(r_ch[1]) if r_ch and r_ch[1] else 0.0
     ch_15d = float(r_ch[2]) if r_ch and r_ch[2] else 0.0
     ch_30d = float(r_ch[3]) if r_ch and r_ch[3] else 0.0
     ch_total = float(r_ch[4]) if r_ch and r_ch[4] else 0.0
     ch_count = int(r_ch[5]) if r_ch and r_ch[5] else 0
+    ch_vencer_count = int(r_ch[6]) if r_ch and r_ch[6] else 0
+    ch_vencer_gs = float(r_ch[7]) if r_ch and r_ch[7] else 0.0
 
     # 4.2 Facturas de proveedores pendientes
     q_ap = text("""
         SELECT 
-            COALESCE(SUM(CASE WHEN fecha_vencimiento < :today THEN saldo_pendiente ELSE 0 END), 0) as ap_mora,
-            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d7 THEN saldo_pendiente ELSE 0 END), 0) as ap_7d,
-            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d15 THEN saldo_pendiente ELSE 0 END), 0) as ap_15d,
-            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d30 THEN saldo_pendiente ELSE 0 END), 0) as ap_30d,
-            COALESCE(SUM(saldo_pendiente), 0) as ap_total,
+            COALESCE(SUM(CASE WHEN fecha_vencimiento < :today THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN saldo_pendiente * :tasa_brl
+                     ELSE saldo_pendiente END
+            ) ELSE 0 END), 0) as ap_mora,
+            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d7 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN saldo_pendiente * :tasa_brl
+                     ELSE saldo_pendiente END
+            ) ELSE 0 END), 0) as ap_7d,
+            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d15 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN saldo_pendiente * :tasa_brl
+                     ELSE saldo_pendiente END
+            ) ELSE 0 END), 0) as ap_15d,
+            COALESCE(SUM(CASE WHEN fecha_vencimiento >= :today AND fecha_vencimiento <= :d30 THEN (
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN saldo_pendiente * :tasa_brl
+                     ELSE saldo_pendiente END
+            ) ELSE 0 END), 0) as ap_30d,
+            COALESCE(SUM(
+                CASE WHEN UPPER(COALESCE(moneda, 'PYG')) = 'USD' THEN saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(moneda, 'PYG')) = 'BRL' THEN saldo_pendiente * :tasa_brl
+                     ELSE saldo_pendiente END
+            ), 0) as ap_total,
             COUNT(CASE WHEN saldo_pendiente > 0 THEN 1 END) as total_facturas,
             COUNT(CASE WHEN fecha_vencimiento < :today AND saldo_pendiente > 0 THEN 1 END) as facturas_mora_count
         FROM supplier_invoices
-        WHERE company_id = :cid AND estado IN ('pendiente', 'parcial')
+        WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
     """)
-    r_ap = (await db.execute(q_ap, {"cid": company_id, "today": today, "d7": d7, "d15": d15, "d30": d30})).fetchone()
+    r_ap = (await db.execute(q_ap, {
+        "cid": company_id, "today": today, "d7": d7, "d15": d15, "d30": d30,
+        "tasa_usd": tasa_usd, "tasa_brl": tasa_brl
+    })).fetchone()
     ap_mora = float(r_ap[0]) if r_ap and r_ap[0] else 0.0
     ap_7d = float(r_ap[1]) if r_ap and r_ap[1] else 0.0
     ap_15d = float(r_ap[2]) if r_ap and r_ap[2] else 0.0
@@ -293,6 +347,8 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
         deuda_cheques_en_fecha_cobro_gs=ch_inmediatos,
         deuda_cheques_proximos_30d_gs=ch_30d,
         deuda_cheques_count=ch_count,
+        cheques_emitidos_vencer_count=ch_vencer_count,
+        cheques_emitidos_vencer_gs=ch_vencer_gs,
         deuda_facturas_proveedores_total_gs=ap_total,
         deuda_facturas_vencidas_mora_gs=ap_mora,
         deuda_facturas_proximos_30d_gs=ap_30d,
@@ -1409,3 +1465,347 @@ async def count_recommendations_by_tipo(db: AsyncSession, company_id: str, statu
 
 async def bulk_decide_recommendations(db: AsyncSession, ids, approve, approved_by, comments):
     return len(ids)
+
+
+# ── DETALLE EN VIVO PARA TARJETAS INTERACTIVAS DEL TABLERO CFO ──────────────────
+
+async def get_finance_card_detail(
+    db: AsyncSession, company_id: str, card_type: str
+) -> FinanceCardDetailResponse:
+    """Retorna resumen y filas reales desde la BD para las tarjetas cliqueables del tablero CFO."""
+    tz = zoneinfo.ZoneInfo("America/Asuncion")
+    today = datetime.now(tz).date()
+    tasa_brl, tasa_usd = await get_effective_exchange_rates(db)
+
+    if card_type == "deficit_crediticio":
+        tower = await get_liquidity_control_tower(db, company_id)
+        q_inv = text("""
+            SELECT
+                si.numero_factura,
+                COALESCE(s.razon_social, s.nombre_fantasia, 'Proveedor') as proveedor,
+                si.fecha_vencimiento,
+                (:today - si.fecha_vencimiento) as dias_mora,
+                CASE WHEN UPPER(COALESCE(si.moneda, 'PYG')) = 'USD' THEN si.saldo_pendiente * :tasa_usd
+                     WHEN UPPER(COALESCE(si.moneda, 'PYG')) = 'BRL' THEN si.saldo_pendiente * :tasa_brl
+                     ELSE si.saldo_pendiente END as monto_gs,
+                si.estado
+            FROM supplier_invoices si
+            LEFT JOIN suppliers s ON si.supplier_id = s.id
+            WHERE si.company_id = :cid
+              AND si.estado IN ('pendiente', 'parcial')
+              AND si.saldo_pendiente > 0
+              AND si.fecha_vencimiento < :today
+            ORDER BY si.fecha_vencimiento ASC
+            LIMIT 50
+        """)
+        rows_inv = (await db.execute(q_inv, {
+            "cid": company_id, "today": today, "tasa_usd": tasa_usd, "tasa_brl": tasa_brl
+        })).fetchall()
+
+        q_ch = text("""
+            SELECT
+                c.numero,
+                COALESCE(s.razon_social, s.nombre_fantasia, c.beneficiario, 'Proveedor') as proveedor,
+                COALESCE(c.fecha_pago, c.fecha_emision) as fecha_vto,
+                (:today - COALESCE(c.fecha_pago, c.fecha_emision)) as dias_mora,
+                CASE WHEN UPPER(COALESCE(c.moneda, 'PYG')) = 'USD' THEN c.monto * :tasa_usd
+                     WHEN UPPER(COALESCE(c.moneda, 'PYG')) = 'BRL' THEN c.monto * :tasa_brl
+                     ELSE c.monto END as monto_gs,
+                c.estado
+            FROM cheques c
+            LEFT JOIN suppliers s ON c.supplier_id = s.id
+            WHERE c.company_id = :cid
+              AND c.tipo_cheque = 'emitido'
+              AND c.estado IN ('pendiente', 'entregado')
+              AND COALESCE(c.fecha_pago, c.fecha_emision) <= :today
+            ORDER BY COALESCE(c.fecha_pago, c.fecha_emision) ASC
+            LIMIT 50
+        """)
+        rows_ch = (await db.execute(q_ch, {
+            "cid": company_id, "today": today, "tasa_usd": tasa_usd, "tasa_brl": tasa_brl
+        })).fetchall()
+
+        filas = []
+        for r in rows_ch:
+            filas.append({
+                "tipo": "Cheque Exigible",
+                "documento": f"CHQ {r[0]}",
+                "entidad": str(r[1]),
+                "vencimiento": r[2].strftime("%d/%m/%Y") if r[2] else "—",
+                "dias_mora": max(int(r[3] or 0), 0),
+                "monto_gs": float(r[4] or 0),
+            })
+        for r in rows_inv:
+            filas.append({
+                "tipo": "Factura Vencida",
+                "documento": str(r[0]),
+                "entidad": str(r[1]),
+                "vencimiento": r[2].strftime("%d/%m/%Y") if r[2] else "—",
+                "dias_mora": max(int(r[3] or 0), 0),
+                "monto_gs": float(r[4] or 0),
+            })
+        filas.sort(key=lambda x: x["monto_gs"], reverse=True)
+
+        return FinanceCardDetailResponse(
+            card_type=card_type,
+            titulo="Déficit Crediticio y Pasivos Exigibles Inmediatos",
+            subtitulo="Facturas de proveedores vencidas y cheques emitidos en fecha de cobro vs. liquidez disponible",
+            resumen={
+                "liquidez_total_gs": tower.liquidez_total_gs,
+                "deuda_exigible_inmediata_gs": tower.deuda_exigible_inmediata_gs,
+                "deficit_cobertura_inmediata_gs": tower.deficit_cobertura_inmediata_gs,
+                "total_items": len(filas),
+            },
+            columnas=[
+                {"key": "tipo", "label": "Instrumento", "format": "badge"},
+                {"key": "documento", "label": "Documento", "format": "text"},
+                {"key": "entidad", "label": "Proveedor / Beneficiario", "format": "text"},
+                {"key": "vencimiento", "label": "Vencimiento", "format": "text"},
+                {"key": "dias_mora", "label": "Días Mora", "format": "int"},
+                {"key": "monto_gs", "label": "Monto Exigible", "format": "pyg"},
+            ],
+            filas=filas[:60],
+        )
+
+    if card_type == "cheques_vencer":
+        q_vencer = text("""
+            SELECT
+                c.numero,
+                COALESCE(c.beneficiario, s.razon_social, s.nombre_fantasia, 'Proveedor') as beneficiario,
+                COALESCE(c.banco_emisor, 'Banco') as banco,
+                COALESCE(c.fecha_pago, c.fecha_emision) as fecha_vto,
+                (COALESCE(c.fecha_pago, c.fecha_emision) - :today) as dias_restantes,
+                c.estado,
+                CASE WHEN UPPER(COALESCE(c.moneda, 'PYG')) = 'USD' THEN c.monto * :tasa_usd
+                     WHEN UPPER(COALESCE(c.moneda, 'PYG')) = 'BRL' THEN c.monto * :tasa_brl
+                     ELSE c.monto END as monto_gs
+            FROM cheques c
+            LEFT JOIN suppliers s ON c.supplier_id = s.id
+            WHERE c.company_id = :cid
+              AND c.tipo_cheque = 'emitido'
+              AND c.estado IN ('pendiente', 'entregado')
+              AND COALESCE(c.fecha_pago, c.fecha_emision) > :today
+            ORDER BY COALESCE(c.fecha_pago, c.fecha_emision) ASC
+            LIMIT 100
+        """)
+        rows = (await db.execute(q_vencer, {
+            "cid": company_id, "today": today, "tasa_usd": tasa_usd, "tasa_brl": tasa_brl
+        })).fetchall()
+
+        filas = []
+        total_gs = 0.0
+        prox_7d_gs = 0.0
+        prox_30d_gs = 0.0
+        for r in rows:
+            monto = float(r[6] or 0)
+            dias = int(r[4] or 0)
+            total_gs += monto
+            if dias <= 7:
+                prox_7d_gs += monto
+            if dias <= 30:
+                prox_30d_gs += monto
+            filas.append({
+                "numero": str(r[0]),
+                "beneficiario": str(r[1]),
+                "banco": str(r[2]),
+                "vencimiento": r[3].strftime("%d/%m/%Y") if r[3] else "—",
+                "dias_restantes": dias,
+                "estado": str(r[5]).capitalize(),
+                "monto_gs": monto,
+            })
+
+        return FinanceCardDetailResponse(
+            card_type=card_type,
+            titulo="Cheques Emitidos a Vencer",
+            subtitulo="Cheques diferidos emitidos a proveedores con vencimiento futuro pendientes de cobro",
+            resumen={
+                "total_a_vencer_gs": total_gs,
+                "cantidad_cheques": len(filas),
+                "proximos_7d_gs": prox_7d_gs,
+                "proximos_30d_gs": prox_30d_gs,
+            },
+            columnas=[
+                {"key": "numero", "label": "N° Cheque", "format": "text"},
+                {"key": "beneficiario", "label": "Beneficiario", "format": "text"},
+                {"key": "banco", "label": "Banco Emisor", "format": "text"},
+                {"key": "vencimiento", "label": "Fecha Pago", "format": "text"},
+                {"key": "dias_restantes", "label": "Días p/ Vencer", "format": "int"},
+                {"key": "estado", "label": "Estado", "format": "badge"},
+                {"key": "monto_gs", "label": "Importe", "format": "pyg"},
+            ],
+            filas=filas,
+        )
+
+    if card_type == "control_crediticio":
+        q_ar = text("""
+            SELECT
+                COALESCE(c.razon_social, c.nombre_fantasia, 'Cliente') as cliente,
+                COALESCE(c.limite_credito, 0) as limite_credito,
+                SUM(ar.saldo_pendiente) as deuda_actual,
+                MAX(GREATEST(COALESCE(ar.dias_mora, 0), COALESCE((:today - ar.fecha_vencimiento), 0))) as dias_mora_max,
+                COUNT(*) as docs_count
+            FROM accounts_receivable ar
+            LEFT JOIN customers c ON ar.customer_id = c.id
+            WHERE ar.company_id = :cid
+              AND ar.estado = 'pendiente'
+              AND ar.saldo_pendiente > 0
+            GROUP BY ar.customer_id, c.razon_social, c.nombre_fantasia, c.limite_credito
+            ORDER BY dias_mora_max DESC, SUM(ar.saldo_pendiente) DESC
+            LIMIT 60
+        """)
+        rows = (await db.execute(q_ar, {"cid": company_id, "today": today})).fetchall()
+
+        filas = []
+        total_deuda = 0.0
+        total_mora = 0.0
+        morosos_count = 0
+        for r in rows:
+            limite = float(r[1] or 0)
+            deuda = float(r[2] or 0)
+            mora = max(int(r[3] or 0), 0)
+            total_deuda += deuda
+            if mora > 0:
+                total_mora += deuda
+                morosos_count += 1
+            if limite > 0 and deuda > limite:
+                estado_cred = "Límite Excedido"
+            elif mora > 0:
+                estado_cred = "En Mora"
+            else:
+                estado_cred = "Vigente"
+            filas.append({
+                "cliente": str(r[0]),
+                "docs_count": int(r[4] or 0),
+                "limite_credito_gs": limite,
+                "deuda_actual_gs": deuda,
+                "dias_mora_max": mora,
+                "estado": estado_cred,
+            })
+
+        return FinanceCardDetailResponse(
+            card_type=card_type,
+            titulo="Control Crediticio y Cartera de Clientes (AR)",
+            subtitulo="Clientes con saldo pendiente a crédito, exposición frente a límite asignado y días de mora",
+            resumen={
+                "cartera_total_gs": total_deuda,
+                "cartera_morosa_gs": total_mora,
+                "clientes_con_saldo": len(filas),
+                "clientes_en_mora": morosos_count,
+            },
+            columnas=[
+                {"key": "cliente", "label": "Cliente", "format": "text"},
+                {"key": "docs_count", "label": "Docs", "format": "int"},
+                {"key": "limite_credito_gs", "label": "Límite Crédito", "format": "pyg"},
+                {"key": "deuda_actual_gs", "label": "Saldo Deudor", "format": "pyg"},
+                {"key": "dias_mora_max", "label": "Días Mora", "format": "int"},
+                {"key": "estado", "label": "Estado", "format": "badge"},
+            ],
+            filas=filas,
+        )
+
+    if card_type == "piso_margen":
+        from api.src.sales_agent import service as sa_service
+        sa_cfg = await sa_service.get_company_settings(db, company_id)
+        min_pct = float(sa_cfg.get("min_pct") or 20.0)
+
+        q_prod = text("""
+            SELECT
+                p.nombre,
+                COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) as costo,
+                p.precio_venta,
+                ROUND(((p.precio_venta - COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) / p.precio_venta * 100)::numeric, 1) as margen_pct
+            FROM products p
+            WHERE p.company_id = :cid
+              AND p.activo = true
+              AND p.precio_venta > 0
+              AND COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) > 0
+              AND COALESCE(p.tipo_producto, 'producto') NOT IN ('insumo', 'materia_prima', 'servicio')
+              AND COALESCE(p.tipo, 'producto') NOT IN ('insumo', 'materia_prima', 'servicio')
+              AND ((p.precio_venta - COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) / p.precio_venta * 100) < :min_pct
+            ORDER BY margen_pct ASC, p.precio_venta DESC
+            LIMIT 60
+        """)
+        rows = (await db.execute(q_prod, {"cid": company_id, "min_pct": min_pct})).fetchall()
+
+        filas = []
+        for r in rows:
+            costo = float(r[1] or 0)
+            precio = float(r[2] or 0)
+            margen = float(r[3] or 0)
+            precio_objetivo = costo / max(1.0 - (min_pct / 100.0), 0.01)
+            brecha_unit = max(precio_objetivo - precio, 0.0)
+            filas.append({
+                "producto": str(r[0]),
+                "costo_gs": costo,
+                "precio_venta_gs": precio,
+                "margen_pct": margen,
+                "piso_exigido_pct": min_pct,
+                "brecha_unit_gs": brecha_unit,
+            })
+
+        return FinanceCardDetailResponse(
+            card_type=card_type,
+            titulo="Productos por Debajo del Piso de Margen Exigido",
+            subtitulo=f"Artículos activos cuyo margen bruto sobre precio de venta es inferior al {min_pct:.1f}% exigido",
+            resumen={
+                "piso_exigido_pct": min_pct,
+                "productos_bajo_piso": len(filas),
+            },
+            columnas=[
+                {"key": "producto", "label": "Producto", "format": "text"},
+                {"key": "costo_gs", "label": "Costo", "format": "pyg"},
+                {"key": "precio_venta_gs", "label": "Precio Venta", "format": "pyg"},
+                {"key": "margen_pct", "label": "Margen %", "format": "pct"},
+                {"key": "piso_exigido_pct", "label": "Piso %", "format": "pct"},
+                {"key": "brecha_unit_gs", "label": "Ajuste Sugerido", "format": "pyg"},
+            ],
+            filas=filas,
+        )
+
+    if card_type == "objetivos_liquidez":
+        tower = await get_liquidity_control_tower(db, company_id)
+        filas = []
+        for b in tower.desglose_bancos:
+            filas.append({
+                "origen": "Cuenta Bancaria",
+                "entidad": b.banco,
+                "referencia": b.numero_cuenta or "S/N",
+                "moneda": b.moneda,
+                "saldo_gs": b.saldo_gs,
+            })
+        filas.append({
+            "origen": "Bóveda Central",
+            "entidad": "Bóveda Central de Tesorería",
+            "referencia": "Efectivo en custodia + traspasos abiertos",
+            "moneda": "PYG",
+            "saldo_gs": tower.boveda_central_gs,
+        })
+        filas.append({
+            "origen": "Salón POS",
+            "entidad": "Cajas POS en Salón",
+            "referencia": "Aperturas y cobros en efectivo de turnos activos",
+            "moneda": "PYG",
+            "saldo_gs": tower.cajas_pos_gs,
+        })
+
+        return FinanceCardDetailResponse(
+            card_type=card_type,
+            titulo="Objetivos de Liquidez — Saldos Reales por Cuenta y Bóveda",
+            subtitulo="Desglose consolidado de cuentas bancarias activas, bóveda central y cajas POS abiertas",
+            resumen={
+                "liquidez_total_gs": tower.liquidez_total_gs,
+                "bancos_total_gs": tower.bancos_total_gs,
+                "boveda_central_gs": tower.boveda_central_gs,
+                "cajas_pos_gs": tower.cajas_pos_gs,
+            },
+            columnas=[
+                {"key": "origen", "label": "Origen", "format": "badge"},
+                {"key": "entidad", "label": "Cuenta / Caja", "format": "text"},
+                {"key": "referencia", "label": "N° Cuenta / Detalle", "format": "text"},
+                {"key": "moneda", "label": "Moneda", "format": "text"},
+                {"key": "saldo_gs", "label": "Saldo Equivalente", "format": "pyg"},
+            ],
+            filas=filas,
+        )
+
+    raise HTTPException(status_code=400, detail=f"Tipo de tarjeta no soportado: {card_type}")

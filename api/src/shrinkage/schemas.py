@@ -1,7 +1,23 @@
-from pydantic import BaseModel, ConfigDict
-from typing import Optional, Any
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Optional, Any, Literal
 from datetime import date, datetime
 import uuid
+
+
+class RegisterShrinkageRequest(BaseModel):
+    warehouse_id: str
+    product_id: str
+    cantidad: float = Field(..., gt=0)
+    motivo: Literal[
+        "caducidad_vencimiento",
+        "rotura_manipulacion",
+        "deshidratacion_frio",
+        "perdida_desconocida",
+    ]
+    sector: Optional[str] = None
+    observaciones: Optional[str] = ""
+    lot_id: Optional[str] = None
+    company_id: Optional[str] = None
 
 
 # ── ShrinkageRecord ──────────────────────────────────────────────

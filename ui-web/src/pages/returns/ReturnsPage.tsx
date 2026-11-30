@@ -331,12 +331,13 @@ export default function ReturnsPage() {
   }, [returns, search, filterStatus])
 
   const returnKpis = useMemo(() => {
+    const norm = (s?: string) => (s || "pendiente").trim().toLowerCase()
     const total = returns.length
-    const pendientes = returns.filter(r => r.estado === "pendiente").length
-    const aprobadas = returns.filter(r => r.estado === "aprobado").length
-    const rechazadas = returns.filter(r => r.estado === "rechazado").length
+    const pendientes = returns.filter(r => norm(r.estado) === "pendiente").length
+    const aprobadas = returns.filter(r => norm(r.estado) === "aprobado" || norm(r.estado) === "aprobada").length
+    const rechazadas = returns.filter(r => norm(r.estado) === "rechazado" || norm(r.estado) === "rechazada").length
     const montoTotal = returns.reduce((a, b) => a + Number(b.total || 0), 0)
-    const montoAprobado = returns.filter(r => r.estado === "aprobado").reduce((a, b) => a + Number(b.total || 0), 0)
+    const montoAprobado = returns.filter(r => norm(r.estado) === "aprobado" || norm(r.estado) === "aprobada").reduce((a, b) => a + Number(b.total || 0), 0)
     return { total, pendientes, aprobadas, rechazadas, montoTotal, montoAprobado }
   }, [returns])
 
@@ -482,11 +483,16 @@ export default function ReturnsPage() {
     if (!ok) return
     setProcessing(r.id)
     try {
-      await api.returns.approve(r.id, "supervisor")
+      let approverId: string | undefined
+      try {
+        const rawUser = localStorage.getItem("user")
+        if (rawUser) approverId = JSON.parse(rawUser)?.id || undefined
+      } catch {}
+      await api.returns.approve(r.id, approverId)
       toast.success("Devolución Aprobada", `Devolución ${r.numero} aprobada — Stock restaurado al inventario`)
       fetchCustomerReturns()
-    } catch {
-      toast.error("Error", "No se pudo aprobar la devolución")
+    } catch (err: any) {
+      toast.error("Error", err?.message || "No se pudo aprobar la devolución")
     } finally {
       setProcessing(null)
     }
@@ -504,8 +510,8 @@ export default function ReturnsPage() {
       setRejectModal(null)
       setRejectReason("")
       fetchCustomerReturns()
-    } catch {
-      toast.error("Error", "No se pudo rechazar la devolución")
+    } catch (err: any) {
+      toast.error("Error", err?.message || "No se pudo rechazar la devolución")
     } finally {
       setProcessing(null)
     }
@@ -841,7 +847,7 @@ export default function ReturnsPage() {
                                 )}
                               </button>
 
-                              {r.estado === "pendiente" && (
+                              {(r.estado || "pendiente").trim().toLowerCase() === "pendiente" && (
                                 <>
                                   <button
                                     onClick={() => handleApprove(r)}

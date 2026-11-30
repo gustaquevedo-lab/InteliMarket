@@ -4,7 +4,7 @@ import {
   Percent, Users, RefreshCw, Check, AlertCircle, Edit, Trash2,
   TrendingUp, Award, FileText, Zap, ChevronRight, Sparkles, Filter
 } from "lucide-react"
-import { api, type CommissionRule, type SalesCommission, type TenantUser } from "../../api"
+import { api, API_BASE, COMPANY_ID, type CommissionRule, type SalesCommission, type TenantUser } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
@@ -24,6 +24,7 @@ type RuleForm = {
 type CommissionSummary = {
   vendedor_id: string | null
   vendedor_nombre: string
+  sector?: string
   total_ventas: number
   total_comisiones: number
   cantidad_operaciones: number
@@ -54,9 +55,11 @@ export default function CommissionsPage() {
 
   const [search, setSearch] = useState("")
   const [statusFilter, setStatusFilter] = useState("todos")
+  const [sectorFilter, setSectorFilter] = useState("todos")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [calculating, setCalculating] = useState(false)
+  const [payingBatch, setPayingBatch] = useState(false)
 
   // Modales
   const [showRuleModal, setShowRuleModal] = useState(false)
@@ -123,6 +126,39 @@ export default function CommissionsPage() {
     return { totalComisiones, pendientePago, pagadas, vendedoresActivos }
   }, [commissions, summary])
 
+  const availableSectors = useMemo(() => {
+    const set = new Set<string>()
+    summary.forEach(s => { if (s.sector) set.add(s.sector) })
+    commissions.forEach((c: any) => { if (c.sector) set.add(c.sector) })
+    return Array.from(set).sort()
+  }, [summary, commissions])
+
+  const filteredSummary = useMemo(() => {
+    return summary.filter(s => {
+      if (sectorFilter !== "todos" && (s.sector || "General") !== sectorFilter) return false
+      if (search.trim() && !(s.vendedor_nombre || "").toLowerCase().includes(search.trim().toLowerCase())) return false
+      return true
+    })
+  }, [summary, sectorFilter, search])
+
+  const filteredCommissions = useMemo(() => {
+    return commissions.filter((c: any) => {
+      if (sectorFilter !== "todos" && (c.sector || "General") !== sectorFilter) return false
+      if (statusFilter === "pendiente" && c.estado === "pagada") return false
+      if (statusFilter === "pagada" && c.estado !== "pagada") return false
+      if (search.trim()) {
+        const q = search.trim().toLowerCase()
+        const hay = `${c.vendedor_nombre || ""} ${c.sale_numero || ""} ${c.sector || ""}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [commissions, sectorFilter, statusFilter, search])
+
+  const pendingForSelectedSector = useMemo(() => {
+    return filteredSummary.reduce((sum, s) => sum + Number(s.pendiente_pago || 0), 0)
+  }, [filteredSummary])
+
   const handlePayCommission = async (id: string) => {
     setPayingId(id)
     try {
@@ -133,6 +169,41 @@ export default function CommissionsPage() {
       toast.error("Error", "No se pudo registrar el pago")
     } finally {
       setPayingId(null)
+    }
+  }
+
+  const handlePayBatch = async (opts: { sector?: string; vendedor_id?: string; label: string; monto: number }) => {
+    if (opts.monto <= 0) return
+    const ok = await confirm({
+      title: "Confirmar Pago de Comisiones",
+      message: `¿Registrar el pago de todas las comisiones pendientes de ${opts.label} por ${formatPYG(opts.monto)}?`,
+      confirmText: "Confirmar Pago",
+      variant: "info",
+    })
+    if (!ok) return
+
+    setPayingBatch(true)
+    try {
+      const token = localStorage.getItem("access_token")
+      const res = await fetch(`${API_BASE}/v1/companies/${COMPANY_ID}/commissions/pay-batch`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          ...(opts.sector ? { sector: opts.sector } : {}),
+          ...(opts.vendedor_id ? { vendedor_id: opts.vendedor_id } : {}),
+        }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      const data = await res.json()
+      toast.success("Pago Registrado", `Se pagaron ${data.pagadas || 0} comisiones por ${formatPYG(data.monto_total || 0)}`)
+      fetchData()
+    } catch {
+      toast.error("Error", "No se pudo procesar el pago agrupado de comisiones")
+    } finally {
+      setPayingBatch(false)
     }
   }
 
@@ -288,6 +359,68 @@ export default function CommissionsPage() {
         })}
       </div>
 
+      {/* 🔍 FILTRO POR SECTOR Y BÚSQUEDA (Resumen y Listado) */}
+      {(activeTab === "summary" || activeTab === "commissions") && (
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={search}
+                onChange={e => setSearch(e.target.value)}
+                placeholder="Buscar vendedor o comprobante..."
+                className="pl-9 pr-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs w-60 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+              />
+            </div>
+
+            <div className="flex items-center gap-2">
+              <Filter className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={sectorFilter}
+                onChange={e => setSectorFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+              >
+                <option value="todos">Todos los Sectores</option>
+                {availableSectors.map(sec => (
+                  <option key={sec} value={sec}>{sec}</option>
+                ))}
+              </select>
+            </div>
+
+            {activeTab === "commissions" && (
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-500/30"
+              >
+                <option value="todos">Todos los Estados</option>
+                <option value="pendiente">Pendientes</option>
+                <option value="pagada">Pagadas</option>
+              </select>
+            )}
+          </div>
+
+          {pendingForSelectedSector > 0 && (
+            <button
+              onClick={() =>
+                handlePayBatch({
+                  sector: sectorFilter !== "todos" ? sectorFilter : undefined,
+                  label: sectorFilter !== "todos" ? `sector ${sectorFilter}` : "todos los sectores",
+                  monto: pendingForSelectedSector,
+                })
+              }
+              disabled={payingBatch}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-2 shadow-sm transition self-start md:self-auto"
+            >
+              {payingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle className="w-3.5 h-3.5" />}
+              <span>
+                {sectorFilter !== "todos" ? `Pagar Sector (${sectorFilter})` : "Pagar Todas las Pendientes"} · {formatPYG(pendingForSelectedSector)}
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ══════════════════════ TAB 1: RESUMEN POR VENDEDOR ══════════════════════ */}
       {activeTab === "summary" && (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm">
@@ -296,32 +429,39 @@ export default function CommissionsPage() {
               <thead className="bg-slate-50 dark:bg-slate-800/80 uppercase text-[10px] font-black tracking-wider text-slate-400 border-b border-slate-200 dark:border-slate-800">
                 <tr>
                   <th className="p-4">Vendedor / Cajero</th>
+                  <th className="p-4">Sector</th>
                   <th className="p-4 text-center">Operaciones</th>
-                  <th className="p-4 text-right">Total Ventas (₲)</th>
+                  <th className="p-4 text-right">Total Ventas</th>
                   <th className="p-4 text-right">Comisión Acumulada</th>
                   <th className="p-4 text-right">Pendiente Pago</th>
                   <th className="p-4 text-center">Rendimiento</th>
+                  <th className="p-4 text-center">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="p-12 text-center text-slate-400">
+                    <td colSpan={8} className="p-12 text-center text-slate-400">
                       <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-amber-500" />
                       <span>Cargando comisiones por vendedor...</span>
                     </td>
                   </tr>
-                ) : summary.length === 0 ? (
+                ) : filteredSummary.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="p-12 text-center text-slate-400">
+                    <td colSpan={8} className="p-12 text-center text-slate-400">
                       No hay datos de comisiones acumuladas.
                     </td>
                   </tr>
                 ) : (
-                  summary.map((s, idx) => (
+                  filteredSummary.map((s, idx) => (
                     <tr key={idx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="p-4 font-bold text-slate-900 dark:text-white">
                         {s.vendedor_nombre || "Vendedor General"}
+                      </td>
+                      <td className="p-4">
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 whitespace-nowrap">
+                          {s.sector || "General"}
+                        </span>
                       </td>
                       <td className="p-4 text-center font-mono text-slate-600 dark:text-slate-300">
                         {s.cantidad_operaciones}
@@ -339,6 +479,23 @@ export default function CommissionsPage() {
                         <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
                           {s.total_ventas > 0 ? `${((s.total_comisiones / s.total_ventas) * 100).toFixed(1)}% tasa efec.` : "—"}
                         </span>
+                      </td>
+                      <td className="p-4 text-center">
+                        {s.pendiente_pago > 0 && s.vendedor_id && (
+                          <button
+                            onClick={() =>
+                              handlePayBatch({
+                                vendedor_id: s.vendedor_id!,
+                                label: `${s.vendedor_nombre} (${s.sector || "General"})`,
+                                monto: s.pendiente_pago,
+                              })
+                            }
+                            disabled={payingBatch}
+                            className="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] shadow-sm transition whitespace-nowrap"
+                          >
+                            Pagar
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -359,6 +516,7 @@ export default function CommissionsPage() {
                   <th className="p-4">Fecha</th>
                   <th className="p-4">Comprobante</th>
                   <th className="p-4">Vendedor</th>
+                  <th className="p-4">Sector</th>
                   <th className="p-4 text-right">Venta Base</th>
                   <th className="p-4 text-center">Tasa</th>
                   <th className="p-4 text-right">Comisión</th>
@@ -369,25 +527,30 @@ export default function CommissionsPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
                 {loading ? (
                   <tr>
-                    <td colSpan={8} className="p-12 text-center text-slate-400">
+                    <td colSpan={9} className="p-12 text-center text-slate-400">
                       <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-amber-500" />
                       <span>Cargando historial de comisiones...</span>
                     </td>
                   </tr>
-                ) : commissions.length === 0 ? (
+                ) : filteredCommissions.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="p-12 text-center text-slate-400">
+                    <td colSpan={9} className="p-12 text-center text-slate-400">
                       No hay comisiones registradas.
                     </td>
                   </tr>
                 ) : (
-                  commissions.map((c) => (
+                  filteredCommissions.map((c) => (
                     <tr key={c.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                       <td className="p-4 text-slate-500 font-mono text-[11px]">{formatDate((c as any).created_at || (c as any).fecha)}</td>
-                      <td className="p-4 font-mono font-bold text-blue-600 dark:text-blue-400">#{(c as any).sale?.numero || c.sale_id?.slice(0, 8)}</td>
+                      <td className="p-4 font-mono font-bold text-blue-600 dark:text-blue-400">#{(c as any).sale_numero || (c as any).sale?.numero || c.sale_id?.slice(0, 8)}</td>
                       <td className="p-4 font-bold text-slate-900 dark:text-white">{(c as any).vendedor?.nombre || (c as any).vendedor_nombre || "Vendedor"}</td>
-                      <td className="p-4 text-right font-mono font-bold text-slate-800 dark:text-slate-200">{formatPYG(Number((c as any).monto_base || 0))}</td>
-                      <td className="p-4 text-center font-mono font-bold text-slate-600 dark:text-slate-400">{(c as any).porcentaje_aplicado || 1.5}%</td>
+                      <td className="p-4">
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 whitespace-nowrap">
+                          {(c as any).sector || "General"}
+                        </span>
+                      </td>
+                      <td className="p-4 text-right font-mono font-bold text-slate-800 dark:text-slate-200">{formatPYG(Number((c as any).base_calculo ?? (c as any).monto_base ?? 0))}</td>
+                      <td className="p-4 text-center font-mono font-bold text-slate-600 dark:text-slate-400">{(c as any).porcentaje ?? (c as any).porcentaje_aplicado ?? 1.5}%</td>
                       <td className="p-4 text-right font-mono font-black text-amber-600 dark:text-amber-400">{formatPYG(Number(c.monto_comision || 0))}</td>
                       <td className="p-4 text-center">
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${

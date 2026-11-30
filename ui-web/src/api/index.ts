@@ -4150,6 +4150,8 @@ export const api = {
   financeAgent: {
     run: () => client.post<FinanceAgentRun>("/v1/finance-agent/run", { company_id: COMPANY_ID }),
     getControlTower: (companyId?: string) => client.get<any>("/v1/finance-agent/control-tower", { company_id: companyId || COMPANY_ID }),
+    cardDetail: (cardType: string, companyId?: string) =>
+      client.get<any>("/v1/finance-agent/card-detail", { card_type: cardType, company_id: companyId || COMPANY_ID }),
     getInterAgentSync: (companyId?: string) => client.get<any>("/v1/finance-agent/inter-agent/sync", { company_id: companyId || COMPANY_ID }),
     getCashFlowForecast: (companyId?: string) => client.get<any>("/v1/finance-agent/cash-flow-forecast", { company_id: companyId || COMPANY_ID }),
     chat: (data: { message: string; conversation_history?: any[]; company_id?: string; attachment_name?: string; attachment_type?: string; attachment_data?: string }) =>
@@ -4182,13 +4184,21 @@ export const api = {
         accion: data.accion,
         comentarios: data.comentarios
       }),
-    customersRfm: (params?: { companyId?: string; limit?: number; solo_inactivos?: boolean; segmento?: string; search?: string }) =>
+    customersRfm: (params?: { companyId?: string; limit?: number; solo_inactivos?: boolean; min_dias_inactivo?: number; segmento?: string; search?: string }) =>
       client.get<any[]>("/v1/marketing-agent/customers-rfm", {
         company_id: params?.companyId || COMPANY_ID,
         limit: params?.limit || 24,
         solo_inactivos: params?.solo_inactivos || false,
+        min_dias_inactivo: params?.min_dias_inactivo,
         segmento: params?.segmento,
         search: params?.search
+      }),
+    suggestedProductsByTicket: (params: { companyId?: string; ticket_promedio_gs: number; customer_id?: string; limit?: number }) =>
+      client.get<any[]>("/v1/marketing-agent/suggested-products-by-ticket", {
+        company_id: params.companyId || COMPANY_ID,
+        ticket_promedio_gs: params.ticket_promedio_gs,
+        customer_id: params.customer_id,
+        limit: params.limit || 5,
       }),
     promotionsPulse: (companyId?: string) =>
       client.get<any[]>("/v1/marketing-agent/promotions-pulse", { company_id: companyId || COMPANY_ID }),
@@ -4211,9 +4221,19 @@ export const api = {
       if (params.min_gasto) q.set("min_gasto", String(params.min_gasto))
       return client.post<any>(`/v1/marketing-agent/create-audience-tag?${q.toString()}`, {})
     },
-    sendCoupon: (data: { phone: string; message: string; customer_name?: string; cupon?: string }) =>
-      client.post<any>("/v1/marketing-agent/send-coupon", data),
-    launchCampaign: (data: { company_id?: string; campaign_id: string; segmento: string; message?: string; crear_en_pos?: boolean; descuento_pct?: number; producto_ids?: string[] }) =>
+    sendCoupon: (data: {
+      company_id?: string
+      phone?: string
+      message: string
+      customer_name?: string
+      cupon?: string
+      descuento_pct?: number
+      producto_ids?: string[]
+      dias_vigencia?: number
+      enviar_whatsapp?: boolean
+    }) =>
+      client.post<any>("/v1/marketing-agent/send-coupon", { company_id: data.company_id || COMPANY_ID, ...data }),
+    launchCampaign: (data: { company_id?: string; campaign_id: string; segmento: string; message?: string; crear_en_pos?: boolean; tipo_accion?: string; descuento_pct?: number; producto_ids?: string[]; dias_vigencia?: number }) =>
       client.post<any>("/v1/marketing-agent/launch-campaign", { company_id: data.company_id || COMPANY_ID, ...data }),
   },
   riskAgent: {

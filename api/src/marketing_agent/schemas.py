@@ -50,6 +50,7 @@ class PromotionPulseItem(BaseModel):
     nombre: str
     tipo: str
     descuento_pct: Optional[float] = None
+    codigo_cupon: Optional[str] = None
     activo: bool = True
     fecha_inicio: Optional[str] = None
     fecha_fin: Optional[str] = None
@@ -141,10 +142,15 @@ class ChatMessageResponse(BaseModel):
 
 
 class SendCouponRequest(BaseModel):
-    phone: str
+    company_id: Optional[str] = None
+    phone: Optional[str] = None
     customer_name: Optional[str] = None
     message: str
     cupon: Optional[str] = None
+    descuento_pct: float = 15.0
+    producto_ids: Optional[List[str]] = None
+    dias_vigencia: int = 7
+    enviar_whatsapp: bool = True
 
 
 class LaunchCampaignRequest(BaseModel):
@@ -153,8 +159,20 @@ class LaunchCampaignRequest(BaseModel):
     segmento: str
     message: Optional[str] = None
     crear_en_pos: bool = True
+    tipo_accion: Optional[str] = "porcentaje"  # porcentaje | dos_por_uno | cupon_whatsapp
     descuento_pct: Optional[float] = None
     producto_ids: Optional[List[str]] = None
+    dias_vigencia: int = 7
+
+
+class TicketProductSuggestion(BaseModel):
+    product_id: str
+    nombre: str
+    precio_venta_gs: float
+    categoria: Optional[str] = None
+    margen_pct: Optional[float] = None
+    stock_actual: float = 0.0
+    motivo: str
 
 
 class ApproveDirectiveRequest(BaseModel):

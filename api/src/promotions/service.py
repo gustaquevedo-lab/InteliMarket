@@ -558,7 +558,7 @@ async def resolve_product_promotions(
         select(Promotion).where(
             Promotion.company_id == cid,
             Promotion.activo == True,
-            Promotion.estado == "activa",
+            Promotion.estado.in_(["activa", "aprobada"]),
             Promotion.valido_desde <= today,
             Promotion.valido_hasta >= today,
             or_(*condiciones_aplica)
@@ -924,7 +924,7 @@ async def calculate_applicable(
         select(Promotion).where(
             Promotion.company_id == cid,
             Promotion.activo == True,
-            Promotion.estado == "activa",
+            Promotion.estado.in_(["activa", "aprobada"]),
             Promotion.valido_desde <= today,
             Promotion.valido_hasta >= today,
         )

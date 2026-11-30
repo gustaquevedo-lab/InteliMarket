@@ -1622,7 +1622,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
     total_stock = sum(float(s.get("cantidad") or 0) for s in stocks)
     total_reservado = sum(float(s.get("cantidad_reservada") or 0) for s in stocks)
 
-    # 2. Últimas Compras
+    # 2. Últimas Compras (excluir borradores)
     purchase_rows = await db.execute(
         text("""
             SELECT po.id, po.numero, po.fecha, po.estado, poi.cantidad, poi.precio_unitario, poi.total,
@@ -1631,6 +1631,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
             JOIN purchase_orders po ON po.id = poi.purchase_order_id
             LEFT JOIN suppliers s ON s.id = po.supplier_id
             WHERE poi.product_id = :p_id
+              AND LOWER(COALESCE(po.estado, '')) != 'borrador'
             ORDER BY po.fecha DESC
             LIMIT 15
         """),

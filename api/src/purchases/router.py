@@ -40,6 +40,7 @@ from api.src.purchases.schemas import (
     SupplierReturnCreateInput, SupplierReturnUpdateInput, SupplierReturnRejectInput, SupplierReturnCompleteInput, SupplierReturnAddNCInput,
     ProductSupplierComparisonResponse, SupplierPriceComparisonItem,
     ConsignmentSettlementCreate, ConsignmentSettlementResponse, ConsignmentSettlementPreview,
+    AdjustInvoiceTotalRequest,
 )
 from decimal import Decimal
 from datetime import date, datetime, timezone, timedelta

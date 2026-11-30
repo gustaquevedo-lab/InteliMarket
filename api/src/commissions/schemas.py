@@ -66,6 +66,7 @@ class SalesCommissionResponse(BaseModel):
     sale_numero: Optional[str] = None
     vendedor_id: Optional[UUID] = None
     vendedor_nombre: Optional[str] = None
+    sector: Optional[str] = None
     base_calculo: Decimal
     porcentaje: Decimal
     monto_comision: Decimal
@@ -82,7 +83,15 @@ class SalesCommissionResponse(BaseModel):
 class CommissionSummary(BaseModel):
     vendedor_id: Optional[str] = None
     vendedor_nombre: Optional[str] = None
+    sector: Optional[str] = None
     total_ventas: Decimal
     total_comisiones: Decimal
     cantidad_operaciones: int
     pendiente_pago: Decimal
+
+
+class CommissionBatchPayRequest(BaseModel):
+    sector: Optional[str] = None
+    vendedor_id: Optional[UUID] = None
+    commission_ids: Optional[list[UUID]] = None
+    fecha_pago: Optional[date] = None

@@ -8,6 +8,7 @@ from typing import Optional, List, Dict, Any
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.sueldok import service, schemas
+from api.src.sueldok.schemas import SettlementUpdate
 
 router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"])
 

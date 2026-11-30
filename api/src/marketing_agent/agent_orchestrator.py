@@ -84,6 +84,7 @@ TOOL_DEFINITIONS = [
                 "properties": {
                     "limit": {"type": "integer", "description": "Cantidad de clientes a recuperar (máx 20). Default: 6"},
                     "solo_inactivos": {"type": "boolean", "description": "True para filtrar clientes VIP/frecuentes con >= 20 días sin comprar."},
+                    "min_dias_inactivo": {"type": "integer", "description": "Mínimo de días sin comprar (ej: 8 para audiencia +8 días sin compra)."},
                     "segmento": {"type": "string", "description": "Segmento o etiqueta opcional: 'churn', 'champions', 'frecuentes', 'ocasionales' o nombre de etiqueta."},
                     "search": {"type": "string", "description": "Búsqueda opcional por nombre, documento o barrio."}
                 }
@@ -113,6 +114,41 @@ TOOL_DEFINITIONS = [
                     "motivo": {"type": "string", "description": "Justificación estratégica de la promoción."}
                 },
                 "required": ["nombre", "descuento_pct", "producto_ids"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_whatsapp_coupon",
+            "description": "Genera y persiste un cupón real en la tabla promotions (requiere_cupon=true, codigo EXTRA-XXXX, valido 7 días) para que rija automáticamente en caja y se envíe por WhatsApp.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "descuento_pct": {"type": "number", "description": "Porcentaje de descuento del cupón (ej: 15.0)."},
+                    "customer_name": {"type": "string", "description": "Nombre del cliente o segmento destinatario."},
+                    "codigo_cupon": {"type": "string", "description": "Código opcional (si se omite, genera EXTRA-XXXX)."},
+                    "producto_ids": {"type": "array", "items": {"type": "string"}, "description": "UUIDs opcionales de productos; si se omite aplica al carrito completo."},
+                    "dias_vigencia": {"type": "integer", "description": "Días de vigencia (default: 7)."},
+                    "motivo": {"type": "string", "description": "Motivo o campaña del cupón."}
+                },
+                "required": ["descuento_pct"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_suggested_products_by_ticket",
+            "description": "Sugiere productos reales del catálogo cuyo precio y categoría calzan con el ticket promedio de un cliente.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_promedio_gs": {"type": "number", "description": "Ticket promedio del cliente en Guaraníes."},
+                    "customer_id": {"type": "string", "description": "UUID opcional del cliente en cupones_clientes."},
+                    "limit": {"type": "integer", "description": "Cantidad máxima de productos a sugerir (default: 5)."}
+                },
+                "required": ["ticket_promedio_gs"]
             }
         }
     },
@@ -252,10 +288,12 @@ async def _execute_tool(db: AsyncSession, company_id: str, tool_name: str, args:
     elif tool_name == "get_customers_with_favorite_products":
         lim = min(20, max(1, int(args.get("limit", 6))))
         inactivos = bool(args.get("solo_inactivos", False))
+        min_dias = int(args["min_dias_inactivo"]) if args.get("min_dias_inactivo") is not None else None
         segmento = args.get("segmento")
         search = args.get("search")
         custs = await service.get_top_customers_with_favorite_products(
-            db, company_id, segmento=segmento, search=search, limit=lim, solo_inactivos=inactivos
+            db, company_id, segmento=segmento, search=search, limit=lim,
+            solo_inactivos=inactivos, min_dias_inactivo=min_dias
         )
         return [c.model_dump() for c in custs]
 
@@ -263,12 +301,32 @@ async def _execute_tool(db: AsyncSession, company_id: str, tool_name: str, args:
         return await service.create_pos_promotion_record(
             db, company_id,
             nombre=str(args.get("nombre", "Promoción Especial")),
-            tipo="porcentaje",
+            tipo=str(args.get("tipo", "porcentaje")),
             producto_ids=args.get("producto_ids", []),
             descuento_pct=float(args.get("descuento_pct", 10.0)),
             dias_vigencia=int(args.get("dias_vigencia", 7)),
             motivo=str(args.get("motivo", "Activada por CMO Virtual"))
         )
+
+    elif tool_name == "create_whatsapp_coupon":
+        return await service.create_whatsapp_coupon_promotion(
+            db, company_id,
+            descuento_pct=float(args.get("descuento_pct", 15.0)),
+            customer_name=args.get("customer_name"),
+            codigo_cupon=args.get("codigo_cupon"),
+            producto_ids=args.get("producto_ids"),
+            dias_vigencia=int(args.get("dias_vigencia", 7)),
+            motivo=str(args.get("motivo", "Cupón WhatsApp generado por CMO Virtual")),
+        )
+
+    elif tool_name == "get_suggested_products_by_ticket":
+        items = await service.get_suggested_products_by_ticket(
+            db, company_id,
+            ticket_promedio_gs=float(args.get("ticket_promedio_gs", 0)),
+            customer_id=args.get("customer_id"),
+            limit=int(args.get("limit", 5)),
+        )
+        return {"productos_sugeridos": items, "total": len(items)}
 
     elif tool_name == "publish_kiosk_banner":
         bid = str(uuid.uuid4())
@@ -324,6 +382,14 @@ def _build_action_outcome(t_name: str, t_args: Dict[str, Any], tool_res: Any) ->
             tipo="pos_promotion",
             titulo="Promoción Inyectada en POS",
             descripcion=f"{t_args.get('nombre')} ({t_args.get('descuento_pct')}% OFF)",
+            data=tool_res,
+            ejecutable=False
+        )
+    if t_name == "create_whatsapp_coupon":
+        return ActionOutcome(
+            tipo="whatsapp_coupon",
+            titulo=f"Cupón Real Creado: {tool_res.get('codigo_cupon')}",
+            descripcion=f"{tool_res.get('descuento_pct')}% OFF · Válido hasta {tool_res.get('valido_hasta')}",
             data=tool_res,
             ejecutable=False
         )

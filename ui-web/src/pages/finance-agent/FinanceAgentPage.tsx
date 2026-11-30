@@ -17,6 +17,27 @@ import { useAuth } from "../../context/AuthContext"
 import { formatPYG, formatDate } from "../../utils/format"
 
 type CFOActiveTab = "torre" | "inter_agente" | "flujo_caja" | "chat"
+type CardDetailType = "deficit_crediticio" | "cheques_vencer" | "control_crediticio" | "piso_margen" | "objetivos_liquidez"
+
+const SUMMARY_LABELS: Record<string, string> = {
+  liquidez_total_gs: "Liquidez Total",
+  deuda_exigible_inmediata_gs: "Deuda Exigible Inmediata",
+  deficit_cobertura_inmediata_gs: "Déficit de Cobertura",
+  total_items: "Comprobantes Exigibles",
+  total_a_vencer_gs: "Total a Vencer",
+  cantidad_cheques: "Cheques Pendientes",
+  proximos_7d_gs: "Vence en 7 Días",
+  proximos_30d_gs: "Vence en 30 Días",
+  cartera_total_gs: "Cartera Total (AR)",
+  cartera_morosa_gs: "Cartera en Mora",
+  clientes_con_saldo: "Clientes con Saldo",
+  clientes_en_mora: "Clientes en Mora",
+  piso_exigido_pct: "Piso Exigido",
+  productos_bajo_piso: "Productos Bajo Piso",
+  bancos_total_gs: "Total Bancos",
+  boveda_central_gs: "Bóveda Central",
+  cajas_pos_gs: "Cajas POS Abiertas",
+}
 
 interface ChatAttachment {
   file?: File
@@ -131,6 +152,11 @@ export default function FinanceAgentPage() {
   const [businessRules, setBusinessRules] = useState<any[]>([])
   const [newRuleText, setNewRuleText] = useState("")
 
+  // Modal de Detalle en Vivo de Tarjetas KPI / Directivas
+  const [detailModalOpen, setDetailModalOpen] = useState(false)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailData, setDetailData] = useState<any>(null)
+
   // Chat Multimodal State (Voz, Archivos, Memoria)
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
@@ -199,6 +225,30 @@ export default function FinanceAgentPage() {
   useEffect(() => {
     loadAllFinancialData()
   }, [])
+
+  const openCardDetail = async (cardType: CardDetailType) => {
+    setDetailModalOpen(true)
+    setDetailLoading(true)
+    setDetailData(null)
+    try {
+      const res = await api.financeAgent.cardDetail(cardType, companyId)
+      setDetailData(res)
+    } catch (err: any) {
+      toast.error("Error al cargar detalle en vivo")
+      console.error(err)
+      setDetailModalOpen(false)
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
+  const resolveDirectiveCardType = (dir: any): CardDetailType | null => {
+    const txt = `${dir?.codigo || ""} ${dir?.titulo || ""}`.toLowerCase()
+    if (txt.includes("objetivo de liquidez") || txt.includes("dir-cfo-001")) return "objetivos_liquidez"
+    if (txt.includes("piso de margen") || txt.includes("dir-cfo-002")) return "piso_margen"
+    if (txt.includes("control crediticio") || txt.includes("dir-cfo-003")) return "control_crediticio"
+    return null
+  }
 
   useEffect(() => {
     if (tab === "chat") {
@@ -510,24 +560,30 @@ export default function FinanceAgentPage() {
         </div>
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS REALES (NO MAQUILLAJE) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-800/80">
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mt-6 pt-6 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => openCardDetail("objetivos_liquidez")}
+            className="text-left space-y-1 bg-slate-900/60 hover:bg-slate-900/90 p-3.5 rounded-2xl border border-slate-800/80 hover:border-emerald-500/50 transition cursor-pointer group"
+          >
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Liquidez Disponible</span>
-              <span className="text-[10px] font-bold text-emerald-400">Real</span>
+              <span className="text-[10px] font-bold text-emerald-400 flex items-center gap-1">
+                Real <Eye className="w-3 h-3 opacity-60 group-hover:opacity-100" />
+              </span>
             </div>
-            <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
+            <p className="text-xl xl:text-2xl font-black font-mono tracking-tight text-emerald-400 whitespace-nowrap">
               {towerData ? formatPYG(towerData.liquidez_total_gs) : "-"}
             </p>
             <p className="text-[11px] text-slate-400">Bancos + Bóveda + Cajas Turno</p>
-          </div>
+          </button>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-rose-900/50">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-rose-300 uppercase tracking-wider">Pasivo Exigible Total</span>
               <span className="text-[10px] font-bold text-rose-400">Cheques + Facturas</span>
             </div>
-            <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
+            <p className="text-xl xl:text-2xl font-black font-mono tracking-tight text-rose-400 whitespace-nowrap">
               {towerData ? formatPYG(towerData.deuda_total_exigible_gs || towerData.ap_total_mes_gs) : "-"}
             </p>
             <p className="text-[11px] text-rose-400/80 truncate">
@@ -535,27 +591,51 @@ export default function FinanceAgentPage() {
             </p>
           </div>
 
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => openCardDetail("deficit_crediticio")}
+            className="text-left space-y-1 bg-slate-900/60 hover:bg-slate-900/90 p-3.5 rounded-2xl border border-slate-800/80 hover:border-rose-500/50 transition cursor-pointer group"
+          >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Posición Neta</span>
-              <span className={`text-[10px] font-bold ${(towerData?.posicion_financiera_neta_gs ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"}`}>
-                {(towerData?.posicion_financiera_neta_gs ?? 0) < 0 ? "Déficit" : "Superávit"}
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Déficit Crediticio</span>
+              <span className={`text-[10px] font-bold flex items-center gap-1 ${(towerData?.deficit_cobertura_inmediata_gs ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"}`}>
+                {(towerData?.deficit_cobertura_inmediata_gs ?? 0) > 0 ? "Déficit" : "Cubierto"}
+                <Eye className="w-3 h-3 opacity-60 group-hover:opacity-100" />
               </span>
             </div>
-            <p className={`text-2xl font-black font-mono tracking-tight ${(towerData?.posicion_financiera_neta_gs ?? 0) < 0 ? "text-rose-400" : "text-emerald-400"}`}>
-              {towerData ? formatPYG(towerData.posicion_financiera_neta_gs) : "-"}
+            <p className={`text-xl xl:text-2xl font-black font-mono tracking-tight whitespace-nowrap ${(towerData?.deficit_cobertura_inmediata_gs ?? 0) > 0 ? "text-rose-400" : "text-emerald-400"}`}>
+              {towerData ? formatPYG(towerData.deficit_cobertura_inmediata_gs ?? 0) : "-"}
             </p>
             <p className="text-[11px] text-slate-400 truncate">
               Inmediato: {towerData ? formatPYG(towerData.deuda_exigible_inmediata_gs) : "-"}
             </p>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openCardDetail("cheques_vencer")}
+            className="text-left space-y-1 bg-slate-900/60 hover:bg-slate-900/90 p-3.5 rounded-2xl border border-amber-900/50 hover:border-amber-500/60 transition cursor-pointer group"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider">Cheques Emitidos a Vencer</span>
+              <span className="text-[10px] font-bold text-amber-400 flex items-center gap-1">
+                Diferidos <Eye className="w-3 h-3 opacity-60 group-hover:opacity-100" />
+              </span>
+            </div>
+            <p className="text-xl xl:text-2xl font-black font-mono tracking-tight text-amber-400 whitespace-nowrap">
+              {towerData ? formatPYG(towerData.cheques_emitidos_vencer_gs ?? 0) : "-"}
+            </p>
+            <p className="text-[11px] text-amber-300/80 truncate">
+              {towerData ? `${towerData.cheques_emitidos_vencer_count ?? 0} cheques pendientes futuros` : "-"}
+            </p>
+          </button>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Estado de Tesorería</span>
               <span className="text-[10px] font-mono text-amber-400">Semáforo</span>
             </div>
-            <p className={`text-2xl font-black font-mono tracking-tight ${towerData?.estado_liquidez === "critico" ? "text-rose-500 animate-pulse" : towerData?.estado_liquidez === "precaucion" ? "text-amber-400" : "text-emerald-400"}`}>
+            <p className={`text-xl xl:text-2xl font-black font-mono tracking-tight ${towerData?.estado_liquidez === "critico" ? "text-rose-500 animate-pulse" : towerData?.estado_liquidez === "precaucion" ? "text-amber-400" : "text-emerald-400"}`}>
               {towerData?.estado_liquidez === "critico" ? "DÉFICIT CRÍTICO" : towerData?.estado_liquidez === "precaucion" ? "EN PRECAUCIÓN" : "ESTABLE"}
             </p>
             <p className="text-[11px] text-slate-400">
@@ -703,12 +783,19 @@ export default function FinanceAgentPage() {
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60">
-                  <span className="text-xs text-slate-600 dark:text-slate-400 font-medium">A Cobrar Clientes Vigentes (AR)</span>
-                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums font-mono">
-                    {towerData ? formatPYG(towerData.ar_vigente_gs) : "-"}
+                <button
+                  type="button"
+                  onClick={() => openCardDetail("control_crediticio")}
+                  className="w-full flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/30 border border-transparent hover:border-emerald-300 dark:hover:border-emerald-700 transition cursor-pointer"
+                >
+                  <span className="text-xs text-slate-600 dark:text-slate-400 font-medium flex items-center gap-1.5">
+                    Control Crediticio (AR)
+                    <Eye className="w-3.5 h-3.5 text-emerald-500" />
                   </span>
-                </div>
+                  <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400 tabular-nums font-mono whitespace-nowrap">
+                    {towerData ? formatPYG(towerData.ar_total_gs ?? towerData.ar_vigente_gs) : "-"}
+                  </span>
+                </button>
 
                 <div className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60">
                   <span className="text-xs text-slate-600 dark:text-slate-400 font-medium">Gastos Operativos Mes MTD</span>
@@ -741,9 +828,14 @@ export default function FinanceAgentPage() {
               </div>
             </div>
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 bg-white dark:bg-slate-900 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 shadow-sm">
+              <button
+                type="button"
+                onClick={() => openCardDetail("piso_margen")}
+                className="text-xs font-bold text-indigo-900 dark:text-indigo-200 bg-white dark:bg-slate-900 hover:border-rose-400 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 shadow-sm transition cursor-pointer inline-flex items-center gap-1.5"
+              >
                 Piso Exigido: <strong className="text-rose-600 dark:text-rose-400">{syncData?.meta_margen_minimo_exigido_pct || 20}%</strong>
-              </span>
+                <Eye className="w-3.5 h-3.5 text-rose-500" />
+              </button>
               <span className="text-xs font-bold text-indigo-900 dark:text-indigo-200 bg-white dark:bg-slate-900 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 shadow-sm">
                 Actual MTD: <strong className="text-amber-600 dark:text-amber-400">{syncData?.margen_actual_mes_pct || 16.9}%</strong>
               </span>
@@ -788,29 +880,41 @@ export default function FinanceAgentPage() {
           <div className="space-y-3">
             <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wider">Directivas Comerciales Emitidas por Tesorería</h4>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {syncData?.directivas_a_ventas ? syncData.directivas_a_ventas.map((dir: any, idx: number) => (
-                <div key={idx} className="bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3 flex flex-col justify-between hover:border-indigo-300 transition">
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                        {dir.codigo}
-                      </span>
-                      <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        dir.prioridad === "alta" ? "bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
-                      }`}>
-                        {dir.prioridad.toUpperCase()}
-                      </span>
+              {syncData?.directivas_a_ventas ? syncData.directivas_a_ventas.map((dir: any, idx: number) => {
+                const detailType = resolveDirectiveCardType(dir)
+                return (
+                  <div
+                    key={idx}
+                    onClick={() => detailType && openCardDetail(detailType)}
+                    className={`bg-white dark:bg-slate-900 rounded-3xl p-5 border border-slate-200 dark:border-slate-800 shadow-sm space-y-3 flex flex-col justify-between hover:border-indigo-400 transition ${detailType ? "cursor-pointer group" : ""}`}
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {dir.codigo}
+                        </span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                          dir.prioridad === "alta" ? "bg-rose-100 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300" : "bg-blue-100 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300"
+                        }`}>
+                          {dir.prioridad.toUpperCase()}
+                        </span>
+                      </div>
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white leading-snug">{dir.titulo}</h4>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{dir.mensaje}</p>
                     </div>
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-white leading-snug">{dir.titulo}</h4>
-                    <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">{dir.mensaje}</p>
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> {dir.accion}
+                      </span>
+                      {detailType && (
+                        <span className="text-[10px] font-bold text-slate-400 group-hover:text-indigo-500 flex items-center gap-1">
+                          <Eye className="w-3 h-3" /> Ver detalle
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> {dir.accion}
-                    </span>
-                  </div>
-                </div>
-              )) : null}
+                )
+              }) : null}
             </div>
           </div>
 
@@ -1326,6 +1430,158 @@ export default function FinanceAgentPage() {
                   <span className="hidden sm:inline">Enviar</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════ MODAL CANÓNICO DE DETALLE EN VIVO ══════════════════════ */}
+      {detailModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setDetailModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  {detailData?.titulo || "Cargando detalle en vivo..."}
+                </h3>
+                {detailData?.subtitulo && (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {detailData.subtitulo}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailModalOpen(false)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Cuerpo central con scroll */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {detailLoading ? (
+                <div className="flex flex-col items-center justify-center py-12 gap-3 text-slate-400">
+                  <Loader2 className="w-7 h-7 animate-spin text-emerald-500" />
+                  <span className="text-xs font-medium">Consultando registros reales en PostgreSQL...</span>
+                </div>
+              ) : detailData ? (
+                <>
+                  {detailData.resumen && Object.keys(detailData.resumen).length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {Object.entries(detailData.resumen).map(([key, val]: [string, any]) => {
+                        const formatted = key.endsWith("_gs")
+                          ? formatPYG(val)
+                          : key.endsWith("_pct")
+                          ? `${Number(val ?? 0).toFixed(1)}%`
+                          : Number(val ?? 0).toLocaleString("es-PY")
+                        return (
+                          <div key={key} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              {SUMMARY_LABELS[key] || key.replace(/_/g, " ")}
+                            </span>
+                            <span className="text-sm font-black font-mono text-slate-900 dark:text-white mt-1 block whitespace-nowrap">
+                              {formatted}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {detailData.filas && detailData.filas.length > 0 ? (
+                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold">
+                          <tr>
+                            {detailData.columnas?.map((col: any) => (
+                              <th
+                                key={col.key}
+                                className={`px-3.5 py-2.5 whitespace-nowrap ${
+                                  col.format === "pyg" || col.format === "int" || col.format === "pct" ? "text-right" : "text-left"
+                                }`}
+                              >
+                                {col.label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                          {detailData.filas.map((row: any, rIdx: number) => (
+                            <tr key={rIdx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                              {detailData.columnas?.map((col: any) => {
+                                const val = row[col.key]
+                                if (col.format === "pyg") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                      {formatPYG(val)}
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "pct") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                      {Number(val ?? 0).toFixed(1)}%
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "int") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                      {Number(val ?? 0).toLocaleString("es-PY")}
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "badge") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 whitespace-nowrap">
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                        {val ?? "—"}
+                                      </span>
+                                    </td>
+                                  )
+                                }
+                                return (
+                                  <td key={col.key} className="px-3.5 py-2.5 text-slate-800 dark:text-slate-200 font-medium">
+                                    {val ?? "—"}
+                                  </td>
+                                )
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="text-center py-10 text-xs text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/70 dark:border-slate-800">
+                      No se encontraron registros pendientes para esta categoría.
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            {/* Pie de acciones fijo */}
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {detailData?.filas ? `${detailData.filas.length} registros en vivo` : ""}
+              </span>
+              <button
+                type="button"
+                onClick={() => setDetailModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 dark:hover:bg-slate-700 transition cursor-pointer"
+              >
+                Cerrar
+              </button>
             </div>
           </div>
         </div>

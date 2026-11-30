@@ -37,6 +37,27 @@ import PackBarcodeModal, { PACK_PRESETS } from "./PackBarcodeModal"
 import VariantModal from "./VariantModal"
 import { useSearchParams } from "react-router-dom"
 
+function ProductThumbnail({ src, alt }: { src?: string | null; alt: string }) {
+  const [failed, setFailed] = useState(false)
+  useEffect(() => { setFailed(false) }, [src])
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={alt}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="w-9 h-9 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
+      />
+    )
+  }
+  return (
+    <div className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 border border-slate-200/70 dark:border-slate-700/70">
+      <Package className="w-4 h-4" />
+    </div>
+  )
+}
+
 export default function ProductsPage() {
   const toast = useToast()
   const confirm = useConfirm()
@@ -109,6 +130,7 @@ export default function ProductsPage() {
 
   // Datos principales
   const [products, setProducts] = useState<Product[]>([])
+  const [updatingCategoryId, setUpdatingCategoryId] = useState<string | null>(null)
   const [categories, setCategories] = useState<Category[]>([])
   const [variantsList, setVariantsList] = useState<ProductVariant[]>([])
   const [packBarcodesList, setPackBarcodesList] = useState<PackBarcode[]>([])
@@ -961,6 +983,47 @@ export default function ProductsPage() {
     }
   }
 
+  const handleInlineCategoryChange = async (p: Product, newCatId: string) => {
+    const normalizedId = newCatId || null
+    if ((p.categoria_id || null) === normalizedId) return
+    const prevCatId = p.categoria_id || null
+    const prevCat = p.categoria
+    const nextCat = categories.find((c) => c.id === normalizedId)
+    setUpdatingCategoryId(p.id)
+    setProducts((prev) =>
+      prev.map((item) =>
+        item.id === p.id
+          ? { ...item, categoria_id: normalizedId, categoria: nextCat }
+          : item
+      )
+    )
+    try {
+      const updated = await api.products.update(p.id, { categoria_id: normalizedId })
+      setProducts((prev) =>
+        prev.map((item) =>
+          item.id === p.id
+            ? { ...item, ...updated, categoria: updated.categoria ?? nextCat }
+            : item
+        )
+      )
+      toast.success(
+        "Categoría actualizada",
+        `"${p.nombre}" → ${nextCat?.nombre || "Sin categoría"}`
+      )
+    } catch (err: any) {
+      setProducts((prev) =>
+        prev.map((item) =>
+          item.id === p.id
+            ? { ...item, categoria_id: prevCatId, categoria: prevCat }
+            : item
+        )
+      )
+      toast.error("Error al actualizar categoría", err?.message || "No se pudo cambiar la categoría.")
+    } finally {
+      setUpdatingCategoryId((cur) => (cur === p.id ? null : cur))
+    }
+  }
+
   const handleEditClick = (p: Product) => {
     setEditingProduct(p)
     setCostoUnlocked(false)
@@ -1763,19 +1826,7 @@ export default function ProductsPage() {
                           {/* Producto & SKU */}
                           <td className="py-2 px-2.5 max-w-[210px]">
                             <div className="flex items-center gap-2">
-                              <div className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 transition-colors ${
-                                promoInfo
-                                  ? "bg-gradient-to-br from-amber-400 to-rose-600 text-white shadow-sm ring-2 ring-rose-400/50"
-                                  : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 group-hover:bg-indigo-100 dark:group-hover:bg-indigo-950/50 group-hover:text-indigo-600"
-                              }`}>
-                                {promoInfo ? (
-                                  <Flame className="w-4 h-4 text-white fill-amber-200 animate-bounce" />
-                                ) : esPesable ? (
-                                  <Scale className="w-3.5 h-3.5 text-amber-500" />
-                                ) : (
-                                  <Box className="w-3.5 h-3.5 text-indigo-500" />
-                                )}
-                              </div>
+                              <ProductThumbnail src={p.imagen_url} alt={p.nombre} />
                               <div className="min-w-0 flex-1">
                                 <div className="font-bold text-slate-900 dark:text-white truncate text-xs flex items-center gap-1.5">
                                   <span className="truncate" title={p.nombre}>{p.nombre}</span>
@@ -1866,10 +1917,24 @@ export default function ProductsPage() {
                           </td>
 
                           {/* Categoría */}
-                          <td className="py-2 px-1.5 max-w-[85px]">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 block truncate" title={p.categoria?.nombre || "Sin Categoría"}>
-                              {p.categoria?.nombre || "Sin Cat."}
-                            </span>
+                          <td className="py-2 px-1.5 min-w-[115px] max-w-[140px]" onClick={(e) => e.stopPropagation()}>
+                            <select
+                              value={p.categoria_id || ""}
+                              disabled={updatingCategoryId === p.id}
+                              onChange={(e) => handleInlineCategoryChange(p, e.target.value)}
+                              aria-label={`Categoría de ${p.nombre}`}
+                              title={p.categoria?.nombre || "Sin Categoría"}
+                              className={`w-full px-1.5 py-1 rounded-md text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 truncate cursor-pointer transition-opacity ${
+                                updatingCategoryId === p.id ? "opacity-50 cursor-wait" : ""
+                              }`}
+                            >
+                              <option value="">Sin Cat.</option>
+                              {categories.map((cat) => (
+                                <option key={cat.id} value={cat.id}>
+                                  {cat.nombre}
+                                </option>
+                              ))}
+                            </select>
                           </td>
 
                           {/* Último Proveedor de Compra */}

@@ -76,6 +76,8 @@ class LiquidityControlTower(BaseModel):
     deuda_cheques_en_fecha_cobro_gs: float = 0.0
     deuda_cheques_proximos_30d_gs: float = 0.0
     deuda_cheques_count: int = 0
+    cheques_emitidos_vencer_count: int = 0
+    cheques_emitidos_vencer_gs: float = 0.0
     deuda_facturas_proveedores_total_gs: float = 0.0
     deuda_facturas_vencidas_mora_gs: float = 0.0
     deuda_facturas_proximos_30d_gs: float = 0.0
@@ -295,4 +297,13 @@ class CashFlowSimulationResponse(BaseModel):
     dias_en_riesgo_simulado: int
     proyeccion_simulada: List[CashFlowDayForecast]
     conclusion_cfo: str
+
+
+class FinanceCardDetailResponse(BaseModel):
+    card_type: str
+    titulo: str
+    subtitulo: str
+    resumen: Dict[str, Any]
+    columnas: List[Dict[str, str]]
+    filas: List[Dict[str, Any]]
 

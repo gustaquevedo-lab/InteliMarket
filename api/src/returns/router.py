@@ -1,11 +1,12 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+import uuid
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
-from api.src.returns.schemas import ReturnCreate, ReturnResponse, ReturnWithItems, ReturnApprove
+from api.src.returns.schemas import ReturnCreate, ReturnResponse, ReturnWithItems, ReturnApprove, ReturnReject
 from api.src.returns import service, pdf_reports
 
 router = APIRouter(prefix="/api/v1", tags=["returns"], dependencies=[Depends(require_auth)])
@@ -113,20 +114,46 @@ async def export_customer_return_nota_credito_pdf_endpoint(
 
 
 @router.post("/returns/{return_id}/approve", response_model=ReturnResponse)
-async def approve_return(return_id: str, body: ReturnApprove, db: AsyncSession = Depends(get_db)):
-    result = await service.approve_return(db, return_id, body)
+async def approve_return(
+    return_id: str,
+    body: ReturnApprove | None = Body(None),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    raw_approver = body.aprobado_por if body else None
+    approver_uuid: str | None = None
+    if raw_approver:
+        try:
+            approver_uuid = str(uuid.UUID(str(raw_approver)))
+        except (ValueError, TypeError):
+            approver_uuid = None
+    if not approver_uuid and user.get("id"):
+        approver_uuid = str(uuid.UUID(str(user["id"])))
+    if not approver_uuid:
+        raise HTTPException(status_code=400, detail="No se pudo identificar al usuario aprobador")
+
+    payload = ReturnApprove(
+        aprobado_por=approver_uuid,
+        warehouse_id=body.warehouse_id if body else None,
+    )
+    try:
+        result = await service.approve_return(db, return_id, payload)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
-        raise HTTPException(status_code=400, detail="No se pudo aprobar la devolución")
+        raise HTTPException(status_code=400, detail="No se pudo aprobar la devolución (no existe o no está pendiente)")
     return result
 
 
 @router.post("/returns/{return_id}/reject", response_model=ReturnResponse)
 async def reject_return(
     return_id: str,
-    motivo: str = Query(...),
+    motivo: str | None = Query(None),
+    body: ReturnReject | None = Body(None),
     db: AsyncSession = Depends(get_db),
 ):
-    result = await service.reject_return(db, return_id, motivo)
+    final_motivo = (motivo or (body.motivo if body else None) or "").strip() or "Rechazado por supervisor"
+    result = await service.reject_return(db, return_id, final_motivo)
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo rechazar la devolución")
     return result

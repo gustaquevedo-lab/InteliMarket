@@ -9,7 +9,7 @@ from api.src.marketing_agent.schemas import (
     MarketingDashboard, ChatMessageRequest, ChatMessageResponse,
     SendCouponRequest, LaunchCampaignRequest, CustomerProfileDetail,
     TripartiteSyncResponse, LearnedRuleItem, ApproveDirectiveRequest,
-    PromotionPulseItem
+    PromotionPulseItem, TicketProductSuggestion
 )
 
 router = APIRouter(prefix="/api/v1/marketing-agent", tags=["marketing-agent"], dependencies=[Depends(require_auth)])
@@ -28,11 +28,27 @@ async def get_customers_rfm(
     search: Optional[str] = Query(None),
     limit: int = Query(24, ge=1, le=100),
     solo_inactivos: bool = Query(False),
+    min_dias_inactivo: Optional[int] = Query(None, ge=0),
     db: AsyncSession = Depends(get_db)
 ):
     """Clientes reales con filtrado estricto por segmento RFM, búsqueda libre y acciones individuales IA."""
     return await service.get_top_customers_with_favorite_products(
-        db, company_id, segmento=segmento, search=search, limit=limit, solo_inactivos=solo_inactivos
+        db, company_id, segmento=segmento, search=search, limit=limit,
+        solo_inactivos=solo_inactivos, min_dias_inactivo=min_dias_inactivo
+    )
+
+
+@router.get("/suggested-products-by-ticket", response_model=List[TicketProductSuggestion])
+async def get_suggested_products_by_ticket(
+    company_id: str = Query(...),
+    ticket_promedio_gs: float = Query(..., ge=0),
+    customer_id: Optional[str] = Query(None),
+    limit: int = Query(5, ge=1, le=15),
+    db: AsyncSession = Depends(get_db),
+):
+    """Sugiere productos reales cuyo precio y categoría calzan con el ticket promedio del cliente."""
+    return await service.get_suggested_products_by_ticket(
+        db, company_id, ticket_promedio_gs=ticket_promedio_gs, customer_id=customer_id, limit=limit
     )
 
 
@@ -115,27 +131,84 @@ async def chat(body: ChatMessageRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/send-coupon")
-async def send_coupon(body: SendCouponRequest):
-    """Envía un cupón nominativo por WhatsApp vía Evolution API."""
-    from api.src.whatsapp.evolution_client import evolution_client
-    res = await evolution_client.send_text_message(body.phone, body.message, delay_ms=1000)
-    return res
+async def send_coupon(body: SendCouponRequest, db: AsyncSession = Depends(get_db)):
+    """Persiste un cupón real en promotions y lo despacha por WhatsApp vía Evolution API si hay teléfono."""
+    from sqlalchemy import text as _text
+
+    cid = body.company_id
+    if not cid:
+        row = (await db.execute(_text("SELECT id FROM companies LIMIT 1"))).first()
+        cid = str(row[0]) if row else None
+
+    promo_res = None
+    if cid:
+        promo_res = await service.create_whatsapp_coupon_promotion(
+            db,
+            cid,
+            descuento_pct=body.descuento_pct,
+            customer_name=body.customer_name,
+            codigo_cupon=body.cupon,
+            producto_ids=body.producto_ids,
+            dias_vigencia=body.dias_vigencia,
+            motivo=f"Cupón WhatsApp CMO para {body.customer_name or 'cliente'}",
+        )
+
+    codigo_real = promo_res["codigo_cupon"] if promo_res else (body.cupon or "EXTRA-VIP")
+    final_msg = body.message
+    if codigo_real and codigo_real not in final_msg:
+        final_msg = f"{final_msg}\n\n🎟️ Código de cupón en caja: *{codigo_real}* ({body.descuento_pct:g}% OFF, válido por {body.dias_vigencia} días)."
+
+    whatsapp_res = None
+    whatsapp_sent = False
+    whatsapp_error = None
+    if body.enviar_whatsapp and body.phone:
+        try:
+            from api.src.whatsapp.evolution_client import evolution_client
+            whatsapp_res = await evolution_client.send_text_message(body.phone, final_msg, delay_ms=1000)
+            whatsapp_sent = True
+        except Exception as exc:
+            whatsapp_error = str(exc)
+
+    return {
+        "success": True,
+        "promotion_id": promo_res.get("promotion_id") if promo_res else None,
+        "codigo_cupon": codigo_real,
+        "descuento_pct": body.descuento_pct,
+        "valido_hasta": promo_res.get("valido_hasta") if promo_res else None,
+        "message": final_msg,
+        "whatsapp_sent": whatsapp_sent,
+        "whatsapp_error": whatsapp_error,
+        "evolution": whatsapp_res,
+    }
 
 
 @router.post("/launch-campaign")
 async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depends(get_db)):
-    """Crea la promoción en el POS físico si corresponde y reporta el segmento objetivo real."""
+    """Crea la promoción o cupón en el POS físico si corresponde y reporta el segmento objetivo real."""
     promo_res = None
     promocion_pos_activada = False
+    accion = (body.tipo_accion or "porcentaje").strip().lower()
 
-    if body.crear_en_pos and body.producto_ids and body.descuento_pct:
+    if accion == "cupon_whatsapp":
+        promo_res = await service.create_whatsapp_coupon_promotion(
+            db,
+            body.company_id,
+            descuento_pct=body.descuento_pct or 15.0,
+            customer_name=body.segmento,
+            producto_ids=body.producto_ids,
+            dias_vigencia=body.dias_vigencia,
+            motivo=body.message or f"Cupón WhatsApp campaña {body.segmento}",
+        )
+        promocion_pos_activada = bool(promo_res.get("success"))
+    elif body.crear_en_pos and body.producto_ids and (accion == "dos_por_uno" or body.descuento_pct):
         promo_res = await service.create_pos_promotion_record(
             db,
             body.company_id,
-            nombre=f"Campaña: {body.segmento}",
-            tipo="porcentaje",
+            nombre=f"Campaña {'2x1 ' if accion == 'dos_por_uno' else ''}: {body.segmento}",
+            tipo="dos_por_uno" if accion == "dos_por_uno" else "porcentaje",
             producto_ids=body.producto_ids,
-            descuento_pct=body.descuento_pct,
+            descuento_pct=0.0 if accion == "dos_por_uno" else float(body.descuento_pct or 15.0),
+            dias_vigencia=body.dias_vigencia,
             motivo=body.message or f"Lanzada desde CMO Virtual para segmento {body.segmento}",
         )
         promocion_pos_activada = bool(promo_res.get("success"))
@@ -143,11 +216,13 @@ async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depend
     rfm = await service.get_real_rfm_segments(db, body.company_id)
     target = rfm.get("vip_inactivos" if "vip" in body.segmento.lower() else "frecuentes", [])
 
-    if body.crear_en_pos and not promocion_pos_activada:
+    if accion == "cupon_whatsapp" and promocion_pos_activada:
+        msg_estado = f"Cupón {promo_res.get('codigo_cupon')} ({promo_res.get('descuento_pct'):g}% OFF) creado en caja. Segmento objetivo: {len(target)} clientes."
+    elif body.crear_en_pos and not promocion_pos_activada:
         msg_estado = (
             promo_res.get("error")
             if promo_res
-            else f"Segmento objetivo identificado ({len(target)} clientes). Esta campaña no incluye SKUs específicos para activar descuento automático en POS; podés enviar cupones desde Audiencias o crear la promo con un producto desde el Copiloto."
+            else f"Segmento objetivo identificado ({len(target)} clientes). Elegí 'Cupón WhatsApp' o seleccioná productos para activar en POS."
         )
     elif promocion_pos_activada:
         msg_estado = f"Promoción activada en POS ({promo_res.get('nombre')}). Segmento objetivo: {len(target)} clientes."
@@ -160,5 +235,6 @@ async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depend
         "clientes_alcanzados": len(target),
         "promocion_pos_activada": promocion_pos_activada,
         "promotion_id": promo_res.get("promotion_id") if promo_res else None,
+        "codigo_cupon": promo_res.get("codigo_cupon") if promo_res else None,
         "mensaje": msg_estado,
     }

@@ -12,6 +12,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import json
 import logging
+import secrets
 import uuid
 import zoneinfo
 from typing import Optional, List, Dict, Any
@@ -29,7 +30,7 @@ from api.src.marketing_agent.schemas import (
 logger = logging.getLogger("cmo_marketing_service")
 PARAGUAY_TZ = zoneinfo.ZoneInfo("America/Asuncion")
 
-VIP_MIN_GASTO_GS = 1_500_000  # Gs. 1.5M gasto acumulado para VIP en retail
+VIP_MIN_GASTO_GS = 1_500_000  # ₲ 1.500.000 gasto acumulado para VIP en retail
 DIAS_CHURN_RIESGO = 20        # > 20 días sin comprar en retail = riesgo de fuga
 
 
@@ -112,13 +113,19 @@ async def get_top_customers_with_favorite_products(
     segmento: Optional[str] = None,
     search: Optional[str] = None,
     limit: int = 24,
-    solo_inactivos: bool = False
+    solo_inactivos: bool = False,
+    min_dias_inactivo: Optional[int] = None
 ) -> List[CustomerProfileDetail]:
     """Recupera clientes reales con filtrado estricto por segmento RFM, búsqueda y hábitos de compra."""
     now = datetime.now(PARAGUAY_TZ)
-    
+    today = now.date()
+
     filtros = ["cc.company_id = :cid", "cc.activo = true"]
-    params: Dict[str, Any] = {"cid": company_id, "lim": limit}
+    params: Dict[str, Any] = {"cid": company_id, "lim": limit, "today": today}
+
+    if min_dias_inactivo is not None and min_dias_inactivo > 0:
+        filtros.append("(cc.ultimo_consumo IS NULL OR (CAST(:today AS date) - date(cc.ultimo_consumo)) >= :min_dias)")
+        params["min_dias"] = min_dias_inactivo
 
     # 1. Filtro estricto por segmento RFM y Etiquetas Dinámicas
     seg_clean = (segmento or "").strip().lower()
@@ -283,15 +290,19 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
     """Obtiene todas las promociones con diagnóstico de IA, productos afectados, ventas reales en cajas
     y ordenamiento estricto: vigentes primero en orden de próximo vencimiento."""
     now = datetime.now(PARAGUAY_TZ)
+    today = now.date()
     q = text("""
         SELECT 
             p.id, p.nombre, p.tipo, p.valor, p.valido_desde, p.valido_hasta, 
-            p.producto_ids, COALESCE(p.usos_actuales, 0) as usos, p.activo, p.descripcion
+            p.producto_ids, COALESCE(p.usos_actuales, 0) as usos, p.activo, p.descripcion,
+            p.codigo_cupon
         FROM promotions p
         WHERE p.company_id = :cid
         ORDER BY 
             CASE 
-                WHEN p.activo = true AND (p.valido_hasta IS NULL OR p.valido_hasta >= CURRENT_DATE) THEN 0
+                WHEN p.activo = true
+                     AND (p.valido_desde IS NULL OR p.valido_desde <= :today)
+                     AND (p.valido_hasta IS NULL OR p.valido_hasta >= :today) THEN 0
                 WHEN p.activo = true THEN 1
                 ELSE 2
             END,
@@ -299,7 +310,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
             p.created_at DESC
         LIMIT 35
     """)
-    rows = (await db.execute(q, {"cid": company_id})).fetchall()
+    rows = (await db.execute(q, {"cid": company_id, "today": today})).fetchall()
     
     result = []
     for r in rows:
@@ -312,6 +323,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
         p_ids = r[6] or []
         usos = int(r[7] or 0)
         activo = bool(r[8])
+        codigo_cupon = str(r[10]) if r[10] else None
         
         # Obtener nombres de productos afectados
         prod_names = []
@@ -371,7 +383,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
                 pass
             
         # Calcular pulso comercial y diagnóstico del CMO
-        monto_str = f"Gs. {int(monto_facturado):,}".replace(",", ".")
+        monto_str = f"₲\u00A0{int(monto_facturado):,}".replace(",", ".")
         if usos >= 20:
             nivel = "alta_traccion"
             label = "🔥 Alta Tracción"
@@ -393,6 +405,7 @@ async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> Lis
             nombre=nombre,
             tipo=tipo,
             descuento_pct=valor if tipo == "porcentaje" else None,
+            codigo_cupon=codigo_cupon,
             activo=activo,
             fecha_inicio=v_desde.strftime("%d/%m/%Y") if v_desde else None,
             fecha_fin=v_hasta.strftime("%d/%m/%Y") if v_hasta else None,
@@ -415,9 +428,16 @@ async def get_tripartite_sync_status(db: AsyncSession, company_id: str) -> Tripa
     cfo_sync = await get_inter_agent_sync(db, company_id)
     cfo_tower = await get_liquidity_control_tower(db, company_id)
     
-    # Promociones activas reales en BD
-    q_promos = text("SELECT COUNT(*) FROM promotions WHERE company_id = :cid AND (activo = true OR estado = 'activa')")
-    promos_activas = (await db.execute(q_promos, {"cid": company_id})).scalar() or 0
+    # Promociones activas reales en BD (vigentes hoy en hora Paraguay)
+    today = datetime.now(PARAGUAY_TZ).date()
+    q_promos = text("""
+        SELECT COUNT(*) FROM promotions
+        WHERE company_id = :cid
+          AND activo = true
+          AND (valido_desde IS NULL OR valido_desde <= :today)
+          AND (valido_hasta IS NULL OR valido_hasta >= :today)
+    """)
+    promos_activas = (await db.execute(q_promos, {"cid": company_id, "today": today})).scalar() or 0
     
     # Cupones emitidos / clientes impactados
     q_wa = text("SELECT COUNT(*) FROM cupon_tickets WHERE company_id = :cid AND whatsapp_enviado = true")
@@ -534,7 +554,7 @@ async def get_marketing_dashboard(db: AsyncSession, company_id: str) -> Marketin
             id="vip_champions",
             nombre="VIP Champions (Mayor Gasto)",
             cantidad=len(rfm["champions_vip"]),
-            criterio=f"Gasto histórico ≥ Gs. {VIP_MIN_GASTO_GS:,.0f} o 8+ compras",
+            criterio=f"Gasto histórico ≥ ₲\u00A0{VIP_MIN_GASTO_GS:,.0f} o 8+ compras".replace(",", "."),
             ticket_promedio_gs=sum(c["ticket_promedio"] for c in rfm["champions_vip"]) / max(1, len(rfm["champions_vip"])),
             gasto_total_gs=sum(c["total_gastado"] for c in rfm["champions_vip"])
         ),
@@ -735,13 +755,15 @@ async def create_pos_promotion_record(
             'venta', 'cmo_agent', 'cmo_agent', NOW(), NOW()
         )
     """)
+    promo_tipo = tipo or "porcentaje"
+    promo_valor = Decimal("0") if promo_tipo in ("dos_por_uno", "tres_por_dos") else Decimal(str(descuento_pct))
     await db.execute(q, {
         "pid": promo_id,
         "cid": company_id,
-        "nombre": nombre,
+        "nombre": nombre[:150],
         "desc": motivo,
-        "tipo": tipo or "porcentaje",
-        "valor": Decimal(str(descuento_pct)),
+        "tipo": promo_tipo,
+        "valor": promo_valor,
         "pids": verified_uuids,
         "desde": today,
         "hasta": hasta
@@ -779,6 +801,169 @@ async def create_pos_promotion_record(
         "valido_hasta": hasta.strftime("%Y-%m-%d"),
         "mensaje": f"Promoción activa en POS para {', '.join(verified_names[:3])} hasta el {hasta.strftime('%d/%m/%Y')}."
     }
+
+
+async def create_whatsapp_coupon_promotion(
+    db: AsyncSession,
+    company_id: str,
+    descuento_pct: float = 15.0,
+    customer_name: Optional[str] = None,
+    codigo_cupon: Optional[str] = None,
+    producto_ids: Optional[List[str]] = None,
+    dias_vigencia: int = 7,
+    motivo: str = "Cupón WhatsApp generado desde CMO Virtual",
+) -> Dict[str, Any]:
+    """Persiste un cupón real en promotions (requiere_cupon=true, origen='marketing_cmo') para uso en caja."""
+    today = datetime.now(PARAGUAY_TZ).date()
+    hasta = today + timedelta(days=max(1, dias_vigencia))
+
+    # Generar código único EXTRA-XXXX si no se proveyó uno válido
+    code = (codigo_cupon or "").strip().upper()[:50]
+    if not code:
+        code = f"EXTRA-{secrets.token_hex(2).upper()}"
+    for _ in range(5):
+        exists = (await db.execute(
+            text("SELECT 1 FROM promotions WHERE company_id = :cid AND UPPER(codigo_cupon) = :code LIMIT 1"),
+            {"cid": company_id, "code": code}
+        )).first()
+        if not exists:
+            break
+        code = f"EXTRA-{secrets.token_hex(2).upper()}"
+
+    verified_uuids: List[uuid.UUID] = []
+    for p in (producto_ids or []):
+        try:
+            verified_uuids.append(uuid.UUID(str(p).strip()))
+        except Exception:
+            pass
+    if verified_uuids:
+        rows = (await db.execute(
+            text("SELECT id FROM products WHERE company_id = :cid AND id = ANY(:pids) AND activo = true"),
+            {"cid": company_id, "pids": verified_uuids},
+        )).fetchall()
+        verified_uuids = [r[0] for r in rows]
+
+    promo_id = str(uuid.uuid4())
+    aplica_a = "producto" if verified_uuids else "carrito"
+    nombre_promo = f"Cupón {code}" + (f" - {customer_name}" if customer_name else "")
+
+    await db.execute(text("""
+        INSERT INTO promotions (
+            id, company_id, nombre, descripcion, tipo, valor, aplica_a,
+            producto_ids, requiere_cupon, codigo_cupon,
+            valido_desde, valido_hasta, activo, estado,
+            base_calculo_pct, origen, usuario_registro, created_at, updated_at
+        ) VALUES (
+            :pid, :cid, :nombre, :desc, 'porcentaje', :valor, :aplica_a,
+            :pids, true, :code,
+            :desde, :hasta, true, 'aprobada',
+            'venta', 'marketing_cmo', 'cmo_agent', NOW(), NOW()
+        )
+    """), {
+        "pid": promo_id,
+        "cid": company_id,
+        "nombre": nombre_promo[:150],
+        "desc": motivo,
+        "valor": Decimal(str(descuento_pct)),
+        "aplica_a": aplica_a,
+        "pids": verified_uuids or None,
+        "code": code,
+        "desde": today,
+        "hasta": hasta,
+    })
+    await db.commit()
+
+    return {
+        "success": True,
+        "promotion_id": promo_id,
+        "codigo_cupon": code,
+        "descuento_pct": float(descuento_pct),
+        "aplica_a": aplica_a,
+        "valido_desde": today.strftime("%Y-%m-%d"),
+        "valido_hasta": hasta.strftime("%Y-%m-%d"),
+        "mensaje": f"Cupón {code} ({descuento_pct:g}% OFF) activado en caja hasta el {hasta.strftime('%d/%m/%Y')}."
+    }
+
+
+async def get_suggested_products_by_ticket(
+    db: AsyncSession,
+    company_id: str,
+    ticket_promedio_gs: float,
+    customer_id: Optional[str] = None,
+    limit: int = 5,
+) -> List[Dict[str, Any]]:
+    """Sugiere productos reales del catálogo cuyo precio y categoría calzan con el ticket promedio del cliente."""
+    t_prom = max(0.0, float(ticket_promedio_gs or 0))
+    # Rango objetivo: entre 15% y 85% del ticket promedio (o 10.000 - 120.000 si no tiene ticket aún)
+    min_p = round(t_prom * 0.15) if t_prom > 20_000 else 10_000
+    max_p = round(t_prom * 0.85) if t_prom > 20_000 else 120_000
+    target_p = round(t_prom * 0.40) if t_prom > 20_000 else 45_000
+
+    # Categorías/productos que el cliente ya compró para priorizar afinidad sin repetir exactamente lo mismo
+    fav_keywords: List[str] = []
+    if customer_id:
+        try:
+            fav_rows = (await db.execute(text("""
+                SELECT DISTINCT split_part(UPPER(cti.descripcion), ' ', 1)
+                FROM cupon_ticket_items cti
+                JOIN cupon_tickets ct ON cti.ticket_id = ct.id
+                WHERE ct.cliente_id::text = :clid
+                LIMIT 5
+            """), {"clid": customer_id})).fetchall()
+            fav_keywords = [str(r[0]) for r in fav_rows if r[0] and len(str(r[0])) >= 4]
+        except Exception:
+            pass
+
+    q = text("""
+        SELECT
+            p.id,
+            p.nombre,
+            COALESCE(p.precio_venta, 0) AS precio_venta,
+            COALESCE(NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) AS costo,
+            COALESCE(c.nombre, 'General') AS categoria,
+            COALESCE(SUM(st.cantidad), 0) AS stock_actual
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.categoria_id
+        LEFT JOIN stock st ON st.product_id = p.id
+        WHERE p.company_id = :cid
+          AND p.activo = true
+          AND COALESCE(p.precio_venta, 0) BETWEEN :min_p AND :max_p
+          AND p.nombre NOT ILIKE '%insumo%'
+          AND p.nombre NOT ILIKE '%uso interno%'
+        GROUP BY p.id, p.nombre, p.precio_venta, p.costo_promedio, p.ultimo_costo, c.nombre
+        HAVING COALESCE(SUM(st.cantidad), 0) > 0
+        ORDER BY ABS(COALESCE(p.precio_venta, 0) - :target_p) ASC, COALESCE(SUM(st.cantidad), 0) DESC
+        LIMIT :lim
+    """)
+    rows = (await db.execute(q, {
+        "cid": company_id,
+        "min_p": min_p,
+        "max_p": max_p,
+        "target_p": target_p,
+        "lim": min(15, max(1, limit)),
+    })).fetchall()
+
+    items = []
+    for r in rows:
+        pv = float(r[2] or 0)
+        costo = float(r[3] or 0)
+        margen = round(((pv - costo) / pv) * 100, 1) if pv > 0 and costo > 0 else None
+        afinidad = any(kw in str(r[1]).upper() for kw in fav_keywords)
+        motivo = (
+            f"Afinidad con su historial y calza con su ticket promedio (₲ {int(t_prom):,})".replace(",", ".")
+            if afinidad
+            else f"Calza con su ticket promedio (₲ {int(t_prom):,}) · Stock disponible".replace(",", ".")
+        )
+        items.append({
+            "product_id": str(r[0]),
+            "nombre": str(r[1]),
+            "precio_venta_gs": pv,
+            "categoria": str(r[4]),
+            "margen_pct": margen,
+            "stock_actual": float(r[5] or 0),
+            "motivo": motivo,
+        })
+    return items
 
 
 async def record_learned_rule(
@@ -981,7 +1166,7 @@ async def create_custom_audience_tag(
     # Guardar la regla de creación de etiqueta en la memoria continua del CMO
     await record_learned_rule(
         db, company_id,
-        f"Etiqueta creada: '{clean_tag}' (Criterio: {producto_keyword or ''} {barrio or ''} {f'Gasto >= Gs. {min_gasto:,.0f}' if min_gasto else ''}) asignada a {len(cliente_ids_target)} clientes.",
+        f"Etiqueta creada: '{clean_tag}' (Criterio: {producto_keyword or ''} {barrio or ''} {f'Gasto >= ₲ {min_gasto:,.0f}'.replace(',', '.') if min_gasto else ''}) asignada a {len(cliente_ids_target)} clientes.",
         categoria="audiencias",
         origen="cmo_segmentacion"
     )

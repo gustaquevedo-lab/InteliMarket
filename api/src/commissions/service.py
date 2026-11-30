@@ -6,9 +6,49 @@ from sqlalchemy import select, func as sa_func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.commissions.models import CommissionRule, SalesCommission
-from api.src.commissions.schemas import CommissionRuleCreate, CommissionRuleUpdate
+from api.src.commissions.schemas import CommissionRuleCreate, CommissionRuleUpdate, CommissionBatchPayRequest
 from api.src.sales.models import Sale
 from api.src.auth.models import User
+from api.src.petty_cash.models import CostCenter, PettyCashFund
+
+
+ROLE_SECTOR_MAP = {
+    "cajero": "Cajas",
+    "vendedor": "Salón / Ventas",
+    "supervisor": "Supervisión",
+    "admin": "Administración",
+    "superadmin": "Administración",
+    "operador": "Operaciones",
+    "deposito": "Depósito",
+}
+
+
+def _map_role_to_sector(rol: str | None) -> str:
+    if not rol:
+        return "General"
+    key = rol.strip().lower()
+    return ROLE_SECTOR_MAP.get(key, rol.strip().replace("_", " ").title())
+
+
+async def _resolve_user_sectors(db: AsyncSession, company_id: str) -> dict[uuid.UUID, str]:
+    sectors: dict[uuid.UUID, str] = {}
+    u_res = await db.execute(select(User.id, User.rol))
+    for uid, rol in u_res.all():
+        sectors[uid] = _map_role_to_sector(rol)
+
+    cc_res = await db.execute(
+        select(PettyCashFund.custodio_id, CostCenter.nombre)
+        .join(CostCenter, PettyCashFund.cost_center_id == CostCenter.id)
+        .where(
+            PettyCashFund.company_id == company_id,
+            PettyCashFund.activo == True,
+            PettyCashFund.custodio_id.isnot(None),
+        )
+    )
+    for custodio_id, cc_nombre in cc_res.all():
+        if custodio_id and cc_nombre:
+            sectors[custodio_id] = cc_nombre
+    return sectors
 
 
 async def create_rule(db: AsyncSession, data: CommissionRuleCreate) -> dict:
@@ -92,8 +132,10 @@ async def delete_rule(db: AsyncSession, rule_id: str) -> bool:
 
 async def list_commissions(
     db: AsyncSession, company_id: str, vendedor_id: str | None = None,
-    estado: str | None = None, limit: int = 500, offset: int = 0,
+    estado: str | None = None, sector: str | None = None,
+    limit: int = 500, offset: int = 0,
 ) -> list[dict]:
+    user_sectors = await _resolve_user_sectors(db, company_id)
     query = (
         select(
             SalesCommission,
@@ -110,16 +152,26 @@ async def list_commissions(
         query = query.where(SalesCommission.vendedor_id == uuid.UUID(vendedor_id))
     if estado:
         query = query.where(SalesCommission.estado == estado)
-    query = query.order_by(SalesCommission.created_at.desc()).limit(limit).offset(offset)
+    query = query.order_by(SalesCommission.created_at.desc())
+    if not sector:
+        query = query.limit(limit).offset(offset)
     result = await db.execute(query)
 
+    sector_norm = sector.strip().lower() if sector and sector.strip() else None
     records = []
     for comm, v_name, s_num, r_name in result.all():
+        sec = user_sectors.get(comm.vendedor_id, "General") if comm.vendedor_id else "General"
+        if sector_norm and sec.strip().lower() != sector_norm:
+            continue
         d = {c.name: getattr(comm, c.name) for c in comm.__table__.columns}
         d["vendedor_nombre"] = v_name or "Vendedor General"
         d["sale_numero"] = s_num or (str(comm.sale_id)[:8] if comm.sale_id else "—")
         d["rule_nombre"] = r_name or "Regla General"
+        d["sector"] = sec
         records.append(d)
+
+    if sector_norm:
+        return records[offset : offset + limit]
     return records
 
 
@@ -139,14 +191,17 @@ async def pay_commission(db: AsyncSession, commission_id: str, fecha_pago: date 
 
     s_res = await db.execute(select(Sale.numero).where(Sale.id == comm.sale_id))
     s_num = s_res.scalar_one_or_none()
+    user_sectors = await _resolve_user_sectors(db, str(comm.company_id))
 
     d = {c.name: getattr(comm, c.name) for c in comm.__table__.columns}
     d["vendedor_nombre"] = v_nombre
     d["sale_numero"] = s_num
+    d["sector"] = user_sectors.get(comm.vendedor_id, "General") if comm.vendedor_id else "General"
     return d
 
 
-async def get_commission_summary(db: AsyncSession, company_id: str) -> list[dict]:
+async def get_commission_summary(db: AsyncSession, company_id: str, sector: str | None = None) -> list[dict]:
+    user_sectors = await _resolve_user_sectors(db, company_id)
     result = await db.execute(
         select(
             SalesCommission.vendedor_id,
@@ -161,9 +216,13 @@ async def get_commission_summary(db: AsyncSession, company_id: str) -> list[dict
     )
     rows = result.all()
 
+    sector_norm = sector.strip().lower() if sector and sector.strip() else None
     summary = []
     for row in rows:
         v_id = row.vendedor_id
+        sec = user_sectors.get(v_id, "General") if v_id else "General"
+        if sector_norm and sec.strip().lower() != sector_norm:
+            continue
         pending = await db.execute(
             select(sa_func.sum(SalesCommission.monto_comision)).where(
                 SalesCommission.company_id == company_id,
@@ -175,6 +234,7 @@ async def get_commission_summary(db: AsyncSession, company_id: str) -> list[dict
         summary.append({
             "vendedor_id": str(v_id) if v_id else None,
             "vendedor_nombre": row.vendedor_nombre or "Vendedor General",
+            "sector": sec,
             "total_ventas": float(row.total_ventas or 0),
             "total_comisiones": float(row.total_comisiones or 0),
             "cantidad_operaciones": row.cantidad,
@@ -182,6 +242,49 @@ async def get_commission_summary(db: AsyncSession, company_id: str) -> list[dict
         })
 
     return summary
+
+
+async def pay_commissions_batch(
+    db: AsyncSession, company_id: str, data: CommissionBatchPayRequest
+) -> dict:
+    """Marca como pagadas todas las comisiones pendientes filtradas por sector, vendedor o IDs."""
+    query = select(SalesCommission).where(
+        SalesCommission.company_id == company_id,
+        SalesCommission.estado.in_(["calculada", "pendiente"]),
+    )
+    if data.vendedor_id:
+        query = query.where(SalesCommission.vendedor_id == data.vendedor_id)
+    if data.commission_ids:
+        query = query.where(SalesCommission.id.in_(data.commission_ids))
+
+    result = await db.execute(query)
+    comms = list(result.scalars().all())
+
+    sector_norm = data.sector.strip().lower() if data.sector and data.sector.strip() else None
+    user_sectors = await _resolve_user_sectors(db, company_id) if sector_norm else {}
+
+    pago_date = data.fecha_pago or date.today()
+    paid_count = 0
+    total_monto = Decimal("0")
+
+    for comm in comms:
+        if sector_norm:
+            sec = user_sectors.get(comm.vendedor_id, "General") if comm.vendedor_id else "General"
+            if sec.strip().lower() != sector_norm:
+                continue
+        comm.estado = "pagada"
+        comm.fecha_pago = pago_date
+        paid_count += 1
+        total_monto += Decimal(str(comm.monto_comision or 0))
+
+    if paid_count > 0:
+        await db.flush()
+
+    return {
+        "pagadas": paid_count,
+        "monto_total": float(total_monto),
+        "sector": data.sector,
+    }
 
 
 async def calculate_batch_commissions(db: AsyncSession, company_id: str) -> dict:
