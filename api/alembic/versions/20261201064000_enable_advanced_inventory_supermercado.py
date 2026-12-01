@@ -18,16 +18,16 @@ def upgrade() -> None:
     op.execute(sa.text("""
         UPDATE tenants
         SET config = jsonb_set(
-            COALESCE(config, '{}'::jsonb),
+            COALESCE(config::jsonb, '{}'::jsonb),
             '{enabled_features}',
             (
-                COALESCE(config->'enabled_features', '[]'::jsonb)
+                COALESCE(config::jsonb->'enabled_features', '[]'::jsonb)
                 || '["advanced_inventory"]'::jsonb
             )
-        )
+        )::json
         WHERE (config->>'vertical_slug' = 'supermercado' OR id = '00000000-0000-0000-0000-000000000001')
-          AND config ? 'enabled_features'
-          AND NOT (config->'enabled_features' @> '["advanced_inventory"]'::jsonb);
+          AND config::jsonb ? 'enabled_features'
+          AND NOT (config::jsonb->'enabled_features' @> '["advanced_inventory"]'::jsonb);
     """))
 
 
@@ -35,17 +35,17 @@ def downgrade() -> None:
     op.execute(sa.text("""
         UPDATE tenants
         SET config = jsonb_set(
-            config,
+            config::jsonb,
             '{enabled_features}',
             COALESCE(
                 (
                     SELECT jsonb_agg(elem)
-                    FROM jsonb_array_elements(config->'enabled_features') AS elem
+                    FROM jsonb_array_elements(config::jsonb->'enabled_features') AS elem
                     WHERE elem::text <> '"advanced_inventory"'
                 ),
                 '[]'::jsonb
             )
-        )
+        )::json
         WHERE (config->>'vertical_slug' = 'supermercado' OR id = '00000000-0000-0000-0000-000000000001')
-          AND config ? 'enabled_features';
+          AND config::jsonb ? 'enabled_features';
     """))
