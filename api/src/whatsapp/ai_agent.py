@@ -741,8 +741,107 @@ class CustomerAIAgent:
         if not messages or messages[-1].get("content") != incoming_text:
             messages.append({"role": "user", "content": incoming_text})
 
-        # 4. Invocar a Ollama con Tools y medir latencia
+        # 4. Invocar a Gemini Flash (primario) o Ollama (fallback) con Tools
         start_time = time.perf_counter()
+        generated_pdf_bytes = None
+        generated_pdf_filename = None
+        tools_called = []
+        tools_trace = []
+        last_order_code = None
+        final_text = ""
+        model_used = self.ollama_model
+
+        gemini_key = getattr(self.settings, "gemini_api_key", "")
+        if gemini_key:
+            try:
+                from google import genai
+                from google.genai import types
+
+                client = genai.Client(api_key=gemini_key)
+                func_decls = [
+                    types.FunctionDeclaration(
+                        name=td["function"]["name"],
+                        description=td["function"]["description"],
+                        parameters_json_schema=td["function"]["parameters"],
+                    )
+                    for td in TOOLS_SCHEMA
+                ]
+                tools_cfg = [types.Tool(function_declarations=func_decls)]
+
+                g_contents: List[types.Content] = []
+                for m in messages[1:]:
+                    txt = (m.get("content") or "").strip()
+                    if not txt:
+                        continue
+                    g_role = "model" if m.get("role") == "assistant" else "user"
+                    g_contents.append(types.Content(role=g_role, parts=[types.Part(text=txt)]))
+
+                for _round in range(5):
+                    g_resp = await client.aio.models.generate_content(
+                        model="gemini-2.5-flash",
+                        contents=g_contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_prompt,
+                            tools=tools_cfg,
+                            temperature=0.3,
+                        ),
+                    )
+                    cand = g_resp.candidates[0] if g_resp.candidates else None
+                    if not cand or not cand.content:
+                        break
+                    g_contents.append(cand.content)
+                    f_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
+                    if not f_calls:
+                        final_text = g_resp.text or ""
+                        break
+                    resp_parts: List[types.Part] = []
+                    for fc in f_calls:
+                        fn_name = fc.name
+                        fn_args = dict(fc.args) if fc.args else {}
+                        logger.info(f"[AIAgent-Gemini] Ejecutando tool '{fn_name}' con args: {fn_args}")
+                        tool_result, pdf_b, pdf_fn = await self.execute_tool_call(fn_name, fn_args, conversation)
+                        tools_called.append(fn_name)
+                        tools_trace.append({"tool": fn_name, "args": fn_args, "result": tool_result})
+                        if fn_name == "finalizar_pedido" and tool_result.get("order_code"):
+                            last_order_code = tool_result.get("order_code")
+                        if pdf_b:
+                            generated_pdf_bytes = pdf_b
+                            generated_pdf_filename = pdf_fn
+                        resp_parts.append(types.Part.from_function_response(name=fn_name, response={"result": tool_result}))
+                    g_contents.append(types.Content(role="user", parts=resp_parts))
+
+                if final_text:
+                    model_used = "gemini-2.5-flash"
+            except Exception as g_err:
+                logger.warning(f"[AIAgent] Error en Gemini ({type(g_err).__name__}: {g_err}), probando Ollama...")
+                final_text = ""
+
+        if final_text:
+            final_text = re.sub(r"<think>.*?</think>\s*", "", final_text, flags=re.S).strip()
+            await self.db.commit()
+            latency_ms = int((time.perf_counter() - start_time) * 1000)
+            guardrails_passed = True
+            guardrails_notes = []
+            lower_resp = final_text.lower()
+            if any(kw in lower_resp for kw in ["costo de compra", "costo promedio", "margen de ganancia", "proveedor mayorista"]):
+                guardrails_passed = False
+                guardrails_notes.append("Advertencia: Posible mención a costos internos o márgenes.")
+            if any(kw in lower_resp for kw in ["password", "contraseña", "clave de acceso", "token secreto"]):
+                guardrails_passed = False
+                guardrails_notes.append("Alerta de seguridad: Mención de credenciales.")
+            return {
+                "text": final_text,
+                "pdf_bytes": generated_pdf_bytes,
+                "pdf_filename": generated_pdf_filename,
+                "order_code": last_order_code,
+                "latency_ms": latency_ms,
+                "model": model_used,
+                "tools_called": tools_called,
+                "tools_trace": tools_trace,
+                "guardrails_passed": guardrails_passed,
+                "guardrails_notes": "; ".join(guardrails_notes) if guardrails_notes else "OK: Sin filtraciones de datos sensibles",
+            }
+
         url = f"{self.ollama_base_url}/chat/completions"
         payload = {
             "model": self.ollama_model,
@@ -755,14 +854,8 @@ class CustomerAIAgent:
         if "qwen3" in (self.ollama_model or "").lower():
             payload["reasoning_effort"] = "none"
 
-        generated_pdf_bytes = None
-        generated_pdf_filename = None
-        tools_called = []
-        tools_trace = []
-        last_order_code = None
-
         try:
-            async with httpx.AsyncClient(timeout=90.0) as client:
+            async with httpx.AsyncClient(timeout=25.0) as client:
                 res = await client.post(url, json=payload)
                 if res.status_code != 200:
                     logger.error(f"[AIAgent] Error de Ollama HTTP {res.status_code}: {res.text}")
