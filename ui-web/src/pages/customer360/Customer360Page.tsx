@@ -144,7 +144,7 @@ export default function Customer360Page() {
   const [verifyingWhatsApp, setVerifyingWhatsApp] = useState<boolean>(false)
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
-  const [bulkMsg, setBulkMsg] = useState<string>("¡Hola {nombre}! 👋 En Extra Supermercado tenemos ofertas especiales esperándote esta semana. ¡Vení a aprovecharlas dictando tu cédula en caja!")
+  const [bulkMsg, setBulkMsg] = useState<string>("🎁 *¡Aprovechá beneficios exclusivos esta semana en Extra Supermercado!* {nombre}, tenemos ofertas especiales esperándote. ¡Presentá tu cédula en caja!")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
 
@@ -477,7 +477,7 @@ export default function Customer360Page() {
   }
 
   // Abrir Modal de Creación de Oferta (soporta 1 o varios productos preseleccionados)
-  const handleOpenCreateOfferModal = (prefillProd?: any, prefillList?: any[]) => {
+  const handleOpenCreateOfferModal = (prefillProd?: any, prefillList?: any[], prefillDiscountPct?: number) => {
     setOfferMode("frecuentes")
     setCatalogSearch("")
     setCatalogResults([])
@@ -488,14 +488,15 @@ export default function Customer360Page() {
       : (profile?.frequent_basket?.[0] ? [profile.frequent_basket[0]] : [])
     setOfferSelectedProducts(list)
     setOfferSelectedProduct(list[0] || null)
-    setOfferType(list.length > 1 ? "descuento_porcentaje" : "precio_fijo")
-    setOfferDiscountPct(15)
+    const pctToUse = prefillDiscountPct ?? offerDiscountPct ?? 15
+    setOfferType(prefillDiscountPct || list.length > 1 ? "descuento_porcentaje" : "precio_fijo")
+    setOfferDiscountPct(pctToUse)
     if (list[0]) {
       const p0 = list[0]
       const normal = Number(p0.precio_venta || p0.precio_normal || (p0.total ? p0.total / Math.max(1, p0.unidades) : 0))
       const costo = Number(p0.ultimo_costo || p0.costo_promedio || p0.costo || 0)
       const piso = costo > 0 ? Math.round(Math.max(costo * 1.05, 500)) : 0
-      setOfferPriceInput(normal > 0 ? Math.max(Math.round(normal * 0.85), piso) : 0)
+      setOfferPriceInput(normal > 0 ? Math.max(Math.round(normal * (1 - pctToUse / 100)), piso) : 0)
     } else {
       setOfferPriceInput(0)
     }
@@ -568,8 +569,8 @@ export default function Customer360Page() {
       setMsgLanguage(isPT ? "pt" : "es")
       const docTxt = profile.customer.ruc || "tu cédula"
       const waMsg = isPT
-        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos ${targets.length > 1 ? "ofertas exclusivas nos seus produtos favoritos" : "uma oferta exclusiva para você"}:\n${createdLines.join("\n")}\n\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa. Válido por ${offerValidityDays} dias.`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos ${targets.length > 1 ? "ofertas exclusivas en tus productos favoritos" : "una oferta exclusiva"}:\n${createdLines.join("\n")}\n\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja. Válido por ${offerValidityDays} días.`
+        ? `🎁 *Você ganhou ${targets.length > 1 ? "ofertas exclusivas" : "um preço exclusivo"} no Extra Supermercado!* ${primerNombre}, preparamos para você:\n${createdLines.join("\n")}\n\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa. Válido por ${offerValidityDays} dias.`
+        : `🎁 *¡Ganaste ${targets.length > 1 ? "ofertas exclusivas" : "un precio exclusivo"} en Extra Supermercado!* ${primerNombre}, te preparamos:\n${createdLines.join("\n")}\n\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja. Válido por ${offerValidityDays} días.`
       setCustomMsg(waMsg)
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
@@ -625,24 +626,24 @@ export default function Customer360Page() {
       const lines = formatProductLines()
       if (!lines) {
         return isPT
-          ? `Olá ${primerNombre}! 👋 No Extra Supermercado temos condições especiais esperando por você.\n\n${cierreCaja}`
-          : `¡Hola ${primerNombre}! 👋 En Extra Supermercado tenemos beneficios especiales esperándote.\n\n${cierreCaja}`
+          ? `🎁 *Você ganhou benefícios exclusivos no Extra Supermercado!* ${primerNombre}, temos condições especiais esperando por você.\n\n${cierreCaja}`
+          : `🎁 *¡Tenés beneficios exclusivos esperándote en Extra Supermercado!* ${primerNombre}, pasamos a contarte que ya están activos.\n\n${cierreCaja}`
       }
       return isPT
-        ? `Olá ${primerNombre}! 👋 Preparamos uma oferta exclusiva nos seus produtos favoritos do Extra Supermercado:\n${lines}\n\n${cierreCaja}`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos una oferta exclusiva en tus productos favoritos:\n${lines}\n\n${cierreCaja}`
+        ? `🎁 *Você ganhou preços exclusivos nos seus favoritos!* ${primerNombre}, no Extra Supermercado separamos:\n${lines}\n\n${cierreCaja}`
+        : `🎁 *¡Tenés precios exclusivos en tus favoritos!* ${primerNombre}, en Extra Supermercado preparamos:\n${lines}\n\n${cierreCaja}`
     }
     if (templateKey === "reactivacion") {
       const lines = formatProductLines()
       return isPT
-        ? `Olá ${primerNombre}! 👋 Sentimos sua falta no Extra Supermercado! Preparamos uma oferta especial para a sua volta:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreCaja}`
-        : `¡Hola ${primerNombre}! 👋 ¡Te extrañamos en Extra Supermercado! Preparamos una oferta especial para tu regreso:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreCaja}`
+        ? `🔥 *Você ganhou uma oferta especial para voltar ao Extra!* ${primerNombre}, sentimos sua falta e preparamos:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreCaja}`
+        : `🔥 *¡Ganaste una oferta especial para tu regreso!* ${primerNombre}, te extrañamos en Extra Supermercado y te preparamos:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreCaja}`
     }
     if (templateKey === "ofertas_activas") {
       if (activeOffers.length === 0) {
         return isPT
-          ? `Olá ${primerNombre}! No momento não há ofertas individuais ativas no seu CPF/RUC. Crie uma oferta acima para incluí-la aqui.`
-          : `¡Hola ${primerNombre}! Todavía no tenés ofertas individuales activas cargadas. Creá una desde el selector de canasta para incluirla aquí.`
+          ? `No momento não há ofertas individuais ativas para ${primerNombre}. Crie uma oferta acima para incluí-la aqui.`
+          : `Todavía no hay ofertas individuales activas para ${primerNombre}. Creá una desde el selector de canasta para incluirla aquí.`
       }
       const list = activeOffers.map(o => {
         const pNorm = Number(o.precio_normal || 0)
@@ -650,13 +651,13 @@ export default function Customer360Page() {
         return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""} · hasta ${formatDate(o.valido_hasta)}`
       }).join("\n")
       return isPT
-        ? `Olá ${primerNombre}! 🎁 Você tem *${activeOffers.length}* oferta(s) ativa(s):\n${list}\n\n${cierreCaja}`
-        : `¡Hola ${primerNombre}! 🎁 Tenés *${activeOffers.length}* oferta(s) activa(s):\n${list}\n\n${cierreCaja}`
+        ? `🎯 *Você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar!* ${primerNombre}, aproveite no caixa:\n${list}\n\n${cierreCaja}`
+        : `🎯 *¡Tenés ${activeOffers.length} oferta(s) activa(s) listas para usar!* ${primerNombre}, aprovechá en caja:\n${list}\n\n${cierreCaja}`
     }
     if (templateKey === "extraclub") {
       return isPT
-        ? `Olá ${primerNombre}! 🌟 Seu saldo atual no ExtraClub é de *${pts} pontos* (equivalentes a *${vales}* em compras).\n\n${cierreCaja}`
-        : `¡Hola ${primerNombre}! 🌟 Tu saldo actual en ExtraClub es de *${pts} puntos* (equivalentes a *${vales}* en vales de compra).\n\n${cierreCaja}`
+        ? `💰 *Você tem ${vales} (${pts} pontos) prontos para resgatar hoje!* ${primerNombre}, seu saldo no ExtraClub está liberado.\n\n${cierreCaja}`
+        : `💰 *¡Tenés ${vales} (${pts} puntos) listos para canjear hoy!* ${primerNombre}, tu saldo en ExtraClub ya está disponible.\n\n${cierreCaja}`
     }
     return ""
   }
@@ -1695,17 +1696,45 @@ export default function Customer360Page() {
                         <ShoppingBag className="w-3.5 h-3.5 text-purple-600" />
                         Canasta Frecuente del Cliente (seleccioná 1 o más productos para el mensaje u oferta):
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const picked = profile.frequent_basket.filter(b => selectedBasketIds.includes(b.product_id))
-                          handleOpenCreateOfferModal(picked[0], picked)
-                        }}
-                        className="px-3 py-1 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer"
-                      >
-                        <Gift className="w-3 h-3" />
-                        Crear Oferta "Te Extrañamos" ({selectedBasketIds.length || 1})
-                      </button>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800 rounded-xl px-1.5 py-0.5">
+                          {[10, 15, 20, 25].map(pct => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() => setOfferDiscountPct(pct)}
+                              className={`px-1.5 py-0.5 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                                offerDiscountPct === pct
+                                  ? "bg-purple-600 text-white"
+                                  : "text-purple-700 dark:text-purple-300 hover:bg-purple-100"
+                              }`}
+                            >
+                              {pct}%
+                            </button>
+                          ))}
+                          <input
+                            type="number"
+                            min={1}
+                            max={80}
+                            value={offerDiscountPct}
+                            onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
+                            className="w-9 text-right text-[10px] font-mono font-black bg-transparent text-purple-700 dark:text-purple-300 focus:outline-none"
+                            title="Porcentaje personalizado"
+                          />
+                          <span className="text-[10px] font-bold text-purple-400">%</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const picked = profile.frequent_basket.filter(b => selectedBasketIds.includes(b.product_id))
+                            handleOpenCreateOfferModal(picked[0], picked, offerDiscountPct)
+                          }}
+                          className="px-3 py-1 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer"
+                        >
+                          <Gift className="w-3 h-3" />
+                          Crear Oferta "Te Extrañamos" ({selectedBasketIds.length || 1} · {offerDiscountPct}%)
+                        </button>
+                      </div>
                     </div>
                     {profile.frequent_basket.length === 0 ? (
                       <p className="text-[11px] text-slate-400">Este cliente aún no tiene historial de productos frecuentes.</p>
@@ -2226,18 +2255,34 @@ export default function Customer360Page() {
                   </div>
 
                   {offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1 ? (
-                    <div className="space-y-1">
+                    <div className="space-y-2">
                       <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block">
                         Porcentaje de Descuento (% OFF con blindaje anti-costo +5%):
                       </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={80}
-                        value={offerDiscountPct}
-                        onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
-                        className="input w-full text-base font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
-                      />
+                      <div className="flex items-center gap-2">
+                        {[10, 15, 20, 25, 30].map(pct => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => setOfferDiscountPct(pct)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-black border transition cursor-pointer ${
+                              offerDiscountPct === pct
+                                ? "bg-purple-600 text-white border-purple-600"
+                                : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700"
+                            }`}
+                          >
+                            {pct}%
+                          </button>
+                        ))}
+                        <input
+                          type="number"
+                          min={1}
+                          max={80}
+                          value={offerDiscountPct}
+                          onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
+                          className="input w-20 text-center text-sm font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                        />
+                      </div>
                     </div>
                   ) : (
                     <div className="space-y-1">

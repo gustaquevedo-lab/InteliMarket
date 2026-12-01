@@ -856,8 +856,15 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
     last_purchase = s_row.last_purchase.isoformat() if s_row.last_purchase else None
 
     # Fallback si las ventas provienen de cupones / tickets legacy
-    clean_doc = "".join([c for c in str(customer.ci or customer.ruc or "") if c.isdigit()])
-    if total_tickets == 0 and clean_doc:
+    raw_ruc_base = str(customer.ruc or "").split("-")[0]
+    doc_candidates = list({
+        d for d in [
+            "".join(c for c in str(customer.ci or "") if c.isdigit()),
+            "".join(c for c in raw_ruc_base if c.isdigit()),
+            "".join(c for c in str(customer.ruc or "") if c.isdigit()),
+        ] if d
+    })
+    if total_tickets == 0 and doc_candidates:
         ct_q = await db.execute(text("""
             SELECT 
                 COUNT(ct.id) as total_tickets,
@@ -866,8 +873,8 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
                 MAX(COALESCE(ct.fecha_compra, ct.created_at)) as last_purchase
             FROM cupon_tickets ct
             JOIN cupones_clientes cc ON ct.cliente_id = cc.id
-            WHERE cc.documento = :doc
-        """), {"doc": clean_doc})
+            WHERE cc.documento = ANY(:docs)
+        """), {"docs": doc_candidates})
         ct_row = ct_q.fetchone()
         if ct_row and ct_row.total_tickets:
             total_tickets = int(ct_row.total_tickets or 0)
@@ -962,6 +969,39 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         }
         for r in top_prods_q.fetchall()
     ]
+
+    # Fallback canasta habitual desde cupon_ticket_items si el cliente solo tiene historial de cupones/legacy
+    if not frequent_basket and doc_candidates:
+        ct_prods_q = await db.execute(text("""
+            SELECT
+                COALESCE(cti.producto_id, p.id) as product_id,
+                COALESCE(p.nombre, cti.descripcion) as producto_nombre,
+                COALESCE(cat.nombre, 'General') as categoria,
+                COUNT(DISTINCT ct.id) as veces_comprado,
+                SUM(cti.cantidad) as cantidad_total,
+                SUM(cti.total) as monto_total
+            FROM cupon_ticket_items cti
+            JOIN cupon_tickets ct ON cti.ticket_id = ct.id
+            JOIN cupones_clientes cc ON ct.cliente_id = cc.id
+            LEFT JOIN products p ON (cti.producto_id = p.id OR (cti.producto_id IS NULL AND UPPER(p.nombre) = UPPER(cti.descripcion)))
+            LEFT JOIN product_categories cat ON p.categoria_id = cat.id
+            WHERE cc.documento = ANY(:docs)
+              AND COALESCE(cti.producto_id, p.id) IS NOT NULL
+            GROUP BY COALESCE(cti.producto_id, p.id), COALESCE(p.nombre, cti.descripcion), cat.nombre
+            ORDER BY COUNT(DISTINCT ct.id) DESC, SUM(cti.total) DESC
+            LIMIT 10
+        """), {"docs": doc_candidates})
+        frequent_basket = [
+            {
+                "product_id": str(r.product_id),
+                "producto": r.producto_nombre,
+                "categoria": r.categoria.strip() if r.categoria else "General",
+                "veces": int(r.veces_comprado),
+                "unidades": float(r.cantidad_total or 0),
+                "total": float(r.monto_total or 0),
+            }
+            for r in ct_prods_q.fetchall()
+        ]
 
     # 6. Recent Sales
     recent_sales_q = await db.execute(text("""
