@@ -56,7 +56,7 @@ async def send_cupon_whatsapp_confirmation(
     resolviendo prioritariamente la plantilla oficial 'cupon.sorteo' configurada por el usuario.
     """
     plural_cupon = "cupón" if cantidad_cupones == 1 else "cupones"
-    sorteo_txt = sorteo_nombre or "Gran Sorteo Aniversario Extra Supermercado"
+    sorteo_txt = sorteo_nombre or "GRAN SORTEO DE FIN DE AÑO"
 
     resolved_template = template
     if db and company_id:
@@ -85,8 +85,10 @@ async def send_cupon_whatsapp_confirmation(
         )
     else:
         mensaje = (
-            f"¡Hola *{nombre.strip()}*! 👋\n\n"
-            f"🎉 Registramos exitosamente tus *{cantidad_cupones} {plural_cupon}* para el *{sorteo_txt}* con tu Ticket *#{nro_ticket}* en *{nombre_fantasia}*.\n\n"
+            f"🎟️ *¡Sumaste cupones para el GRAN SORTEO DE FIN DE AÑO!*\n\n"
+            f"¡Hola *{nombre.strip()}*! 👋\n"
+            f"Registramos exitosamente *{cantidad_cupones} {plural_cupon}* con tu Ticket *#{nro_ticket}* en *{nombre_fantasia}*.\n"
+            f"🏆 Participás automáticamente del *GRAN SORTEO DE FIN DE AÑO*.\n\n"
             f"🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨"
         )
 
