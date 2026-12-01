@@ -776,12 +776,13 @@ class CustomerAIAgent:
                     g_role = "model" if m.get("role") == "assistant" else "user"
                     g_contents.append(types.Content(role=g_role, parts=[types.Part(text=txt)]))
 
+                sys_inst = messages[0].get("content", "") if messages and messages[0].get("role") == "system" else ""
                 for _round in range(5):
                     g_resp = await client.aio.models.generate_content(
                         model="gemini-2.5-flash",
                         contents=g_contents,
                         config=types.GenerateContentConfig(
-                            system_instruction=system_prompt,
+                            system_instruction=sys_inst,
                             tools=tools_cfg,
                             temperature=0.3,
                         ),
