@@ -567,6 +567,9 @@ async def resolve_product_promotions(
     promos = result.scalars().all()
 
     for p in promos:
+        # Excluir categorías explícitamente excluidas
+        if getattr(p, "excluir_categoria_ids", None) and categoria_id and categoria_id in p.excluir_categoria_ids:
+            continue
         # Verificar cupo de stock limite
         if p.limitar_unidades and p.stock_limite_unidades:
             if (p.unidades_vendidas_promo or Decimal("0")) >= p.stock_limite_unidades:
@@ -1029,6 +1032,9 @@ async def calculate_applicable(
                 continue
             try:
                 pid = uuid.UUID(item.producto_id)
+                excluir_cats = getattr(p, "excluir_categoria_ids", None) or []
+                if excluir_cats and item.categoria_id and uuid.UUID(item.categoria_id) in excluir_cats:
+                    continue
                 if p.aplica_a == "carrito":
                     aplica_items.append(item)
                 elif p.aplica_a == "producto" and p.producto_ids and pid in p.producto_ids:

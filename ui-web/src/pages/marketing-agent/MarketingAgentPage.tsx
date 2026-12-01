@@ -14,6 +14,7 @@ import { api, type KioskBanner } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { formatPYG } from "../../utils/format"
+import CurrencyInput from "../../components/CurrencyInput"
 import { Promotion360Modal } from "../marketing/Promotion360Modal"
 
 type Tab = "comando" | "audiencias" | "promociones_pos" | "kiosco" | "chat"
@@ -96,10 +97,26 @@ export default function MarketingAgentPage() {
     setSelectedDirective(dir)
     setDirectiveDetailData(null)
     const txt = `${dir?.codigo || ""} ${dir?.titulo || ""}`.toLowerCase()
+
+    // DIR-CFO-001 (Sobre-Stock) debe mostrar los productos reales en sobre-stock, no saldos bancarios
+    if (txt.includes("sobre-stock") || txt.includes("sobrestock") || txt.includes("dir-cfo-001")) {
+      setDirectiveDetailLoading(true)
+      try {
+        const res = await api.marketingAgent.overstockDetail(companyId)
+        setDirectiveDetailData(res)
+      } catch (err) {
+        console.error(err)
+        toast.error("No se pudo cargar el detalle de productos en sobre-stock")
+      } finally {
+        setDirectiveDetailLoading(false)
+      }
+      return
+    }
+
     let cardType: "control_crediticio" | "piso_margen" | "objetivos_liquidez" | null = null
     if (txt.includes("control crediticio") || txt.includes("dir-cfo-003")) cardType = "control_crediticio"
     else if (txt.includes("piso de margen") || txt.includes("dir-cfo-002")) cardType = "piso_margen"
-    else if (txt.includes("objetivo de liquidez") || txt.includes("dir-cfo-001")) cardType = "objetivos_liquidez"
+    else if (txt.includes("objetivo de liquidez")) cardType = "objetivos_liquidez"
 
     if (!cardType) return
     setDirectiveDetailLoading(true)
@@ -127,6 +144,23 @@ export default function MarketingAgentPage() {
 
   // Acciones personalizadas por campaña y cliente RFM
   const [campaignActions, setCampaignActions] = useState<Record<string, { tipo_accion: "porcentaje" | "dos_por_uno" | "cupon_whatsapp"; descuento_pct: number }>>({})
+  const [selectedCampaign, setSelectedCampaign] = useState<any>(null)
+  const [campaignAudience, setCampaignAudience] = useState<any[]>([])
+  const [loadingCampaignAudience, setLoadingCampaignAudience] = useState(false)
+  const [campaignCategories, setCampaignCategories] = useState<any[]>([])
+  const [campaignAudienceSearch, setCampaignAudienceSearch] = useState("")
+  const [launchingCampaign, setLaunchingCampaign] = useState(false)
+  const [campaignForm, setCampaignForm] = useState({
+    tipo_accion: "cupon_whatsapp" as "cupon_whatsapp" | "cupon_monto_fijo" | "porcentaje" | "monto_fijo" | "dos_por_uno",
+    descuento_pct: 15,
+    descuento_gs: 20000,
+    valor_maximo: 0,
+    monto_minimo_compra: 0,
+    dias_vigencia: 7,
+    codigo_cupon: "",
+    excluir_categoria_ids: [] as string[],
+    mensaje: "",
+  })
   const [customerDiscounts, setCustomerDiscounts] = useState<Record<string, number>>({})
   const [customerCustomActions, setCustomerCustomActions] = useState<Record<string, string>>({})
   const [generatedCoupons, setGeneratedCoupons] = useState<Record<string, { codigo: string; message: string }>>({})
@@ -640,22 +674,70 @@ export default function MarketingAgentPage() {
     }
   }
 
-  // Ejecutar Acción Rápida de Campaña desde el Dashboard
-  const handleExecuteSuggestion = async (camp: any) => {
+  // Abrir Modal de Campaña con Audiencia Real y Configuración Completa
+  const openCampaignModal = async (camp: any) => {
+    const hasProducts = Array.isArray(camp.producto_ids) && camp.producto_ids.length > 0
+    const actionCfg = campaignActions[camp.id]
+    const defaultTipo = (actionCfg?.tipo_accion || (hasProducts ? "porcentaje" : "cupon_whatsapp")) as any
+    const defaultPct = actionCfg?.descuento_pct ?? camp.descuento_sugerido_pct ?? 15
+
+    setSelectedCampaign(camp)
+    setCampaignAudienceSearch("")
+    setCampaignAudience([])
+    setCampaignForm({
+      tipo_accion: defaultTipo,
+      descuento_pct: defaultPct,
+      descuento_gs: 20000,
+      valor_maximo: 0,
+      monto_minimo_compra: 0,
+      dias_vigencia: 7,
+      codigo_cupon: "",
+      excluir_categoria_ids: [],
+      mensaje: camp.motivo || camp.titulo || "",
+    })
+
+    setLoadingCampaignAudience(true)
     try {
+      const segParam = String(camp.segmento || "").toLowerCase().includes("vip") ? "churn" : "frecuentes"
+      const [audRes, catsRes] = await Promise.allSettled([
+        api.marketingAgent.customersRfm({ companyId, segmento: segParam, limit: 50 }),
+        campaignCategories.length > 0 ? Promise.resolve(campaignCategories) : api.categories.list(),
+      ])
+      if (audRes.status === "fulfilled") setCampaignAudience(audRes.value || [])
+      if (catsRes.status === "fulfilled") setCampaignCategories(catsRes.value || [])
+    } catch {
+      setCampaignAudience([])
+    } finally {
+      setLoadingCampaignAudience(false)
+    }
+  }
+
+  // Confirmar y Ejecutar Campaña desde el Modal
+  const handleExecuteSuggestion = async () => {
+    if (!selectedCampaign || launchingCampaign) return
+    setLaunchingCampaign(true)
+    try {
+      const camp = selectedCampaign
       const prodIds: string[] = Array.isArray(camp.producto_ids) ? camp.producto_ids : []
-      const actionCfg = campaignActions[camp.id]
-      const tipoAccion = actionCfg?.tipo_accion || (prodIds.length > 0 ? "porcentaje" : "cupon_whatsapp")
-      const descuentoPct = actionCfg?.descuento_pct ?? camp.descuento_sugerido_pct ?? 15.0
+      const tipoAccion = campaignForm.tipo_accion
+      const isCoupon = tipoAccion === "cupon_whatsapp" || tipoAccion === "cupon_monto_fijo"
+      const isFixed = tipoAccion === "monto_fijo" || tipoAccion === "cupon_monto_fijo"
+
       const res = await api.marketingAgent.launchCampaign({
         company_id: companyId,
         campaign_id: camp.id,
         segmento: camp.segmento,
-        crear_en_pos: prodIds.length > 0 || tipoAccion === "cupon_whatsapp",
+        crear_en_pos: prodIds.length > 0 || isCoupon,
         tipo_accion: tipoAccion,
-        descuento_pct: descuentoPct,
+        descuento_pct: isFixed ? undefined : campaignForm.descuento_pct,
+        descuento_gs: isFixed ? campaignForm.descuento_gs : undefined,
+        valor_maximo: campaignForm.valor_maximo > 0 ? campaignForm.valor_maximo : undefined,
+        monto_minimo_compra: campaignForm.monto_minimo_compra > 0 ? campaignForm.monto_minimo_compra : undefined,
+        excluir_categoria_ids: campaignForm.excluir_categoria_ids.length > 0 ? campaignForm.excluir_categoria_ids : undefined,
+        codigo_cupon: isCoupon && campaignForm.codigo_cupon.trim() ? campaignForm.codigo_cupon.trim().toUpperCase() : undefined,
+        dias_vigencia: campaignForm.dias_vigencia,
         producto_ids: prodIds,
-        message: camp.motivo || camp.titulo
+        message: campaignForm.mensaje.trim() || camp.motivo || camp.titulo,
       })
       if (res?.codigo_cupon) {
         toast.success(`Cupón ${res.codigo_cupon} Generado`, res?.mensaje)
@@ -664,9 +746,12 @@ export default function MarketingAgentPage() {
       } else {
         toast.info("Campaña Procesada", res?.mensaje || `Segmento objetivo: ${camp.cantidad_clientes} clientes.`)
       }
+      setSelectedCampaign(null)
       loadInitialData()
     } catch (e: any) {
       toast.error("Error al ejecutar campaña", e?.message)
+    } finally {
+      setLaunchingCampaign(false)
     }
   }
 
@@ -1131,7 +1216,16 @@ export default function MarketingAgentPage() {
                   {campanas.map((camp: any) => (
                     <div
                       key={camp.id}
-                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:border-purple-300 dark:hover:border-purple-800/60 transition group"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openCampaignModal(camp)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          openCampaignModal(camp)
+                        }
+                      }}
+                      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 shadow-sm space-y-3 flex flex-col justify-between hover:border-purple-400 dark:hover:border-purple-600 hover:shadow-md transition group cursor-pointer"
                     >
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1166,59 +1260,22 @@ export default function MarketingAgentPage() {
                       </div>
 
                       <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
-                        {(() => {
-                          const hasProducts = Array.isArray(camp.producto_ids) && camp.producto_ids.length > 0
-                          const cfg = campaignActions[camp.id] || {
-                            tipo_accion: hasProducts ? "porcentaje" : "cupon_whatsapp",
-                            descuento_pct: camp.descuento_sugerido_pct ?? 15,
-                          }
-                          return (
-                            <>
-                              <div className="flex items-center gap-2">
-                                <select
-                                  value={cfg.tipo_accion}
-                                  onChange={e => setCampaignActions(prev => ({
-                                    ...prev,
-                                    [camp.id]: { ...cfg, tipo_accion: e.target.value as any }
-                                  }))}
-                                  className="flex-1 text-[11px] font-bold rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-slate-800 dark:text-slate-200"
-                                >
-                                  {hasProducts && <option value="porcentaje">Descuento % en POS</option>}
-                                  {hasProducts && <option value="dos_por_uno">Promo 2x1 / Liquidación</option>}
-                                  <option value="cupon_whatsapp">Cupón WhatsApp (EXTRA-XXXX)</option>
-                                </select>
-                                {cfg.tipo_accion !== "dos_por_uno" && (
-                                  <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2 py-1">
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      max={80}
-                                      value={cfg.descuento_pct}
-                                      onChange={e => setCampaignActions(prev => ({
-                                        ...prev,
-                                        [camp.id]: { ...cfg, descuento_pct: Math.max(1, Math.min(80, Number(e.target.value) || 0)) }
-                                      }))}
-                                      className="w-10 text-right text-xs font-mono font-black bg-transparent text-purple-600 dark:text-purple-400 focus:outline-none"
-                                    />
-                                    <span className="text-[10px] font-bold text-slate-400">%</span>
-                                  </div>
-                                )}
-                              </div>
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>Descuento sugerido: <strong className="text-purple-600 dark:text-purple-400 font-mono">{camp.descuento_sugerido_pct ?? 15}%</strong></span>
+                          <span className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400">Ver clientes y reglas →</span>
+                        </div>
 
-                              <button
-                                onClick={() => handleExecuteSuggestion(camp)}
-                                className="w-full py-2.5 rounded-2xl text-xs font-extrabold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
-                              >
-                                <Zap className="w-3.5 h-3.5" />
-                                {cfg.tipo_accion === "cupon_whatsapp"
-                                  ? "Generar Cupón WhatsApp Real"
-                                  : cfg.tipo_accion === "dos_por_uno"
-                                  ? "Activar Promo 2x1 en POS"
-                                  : `Activar ${cfg.descuento_pct}% OFF en POS`}
-                              </button>
-                            </>
-                          )
-                        })()}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openCampaignModal(camp)
+                          }}
+                          className="w-full py-2.5 rounded-2xl text-xs font-extrabold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white flex items-center justify-center gap-1.5 shadow-sm transition cursor-pointer"
+                        >
+                          <Users className="w-3.5 h-3.5" />
+                          Ver Clientes y Configurar
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1228,6 +1285,7 @@ export default function MarketingAgentPage() {
           </div>
         </div>
       )}
+
 
       {/* TAB 2: AUDIENCIAS & RFM REAL */}
       {tab === "audiencias" && (
@@ -1687,6 +1745,7 @@ export default function MarketingAgentPage() {
           </div>
         </div>
       )}
+
 
       {/* TAB 3: PROMOCIONES EN CAJAS POS CON PULSO IA & VISIÓN 360 */}
       {tab === "promociones_pos" && (
@@ -2403,6 +2462,7 @@ export default function MarketingAgentPage() {
         </div>
       )}
 
+
       {/* MODAL PROMOTION 360 INTEGRADO */}
       {selectedPromo360Id && (
         <Promotion360Modal
@@ -2595,6 +2655,305 @@ export default function MarketingAgentPage() {
                   className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 dark:hover:bg-slate-700 transition cursor-pointer"
                 >
                   Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CANÓNICO DE CONFIGURACIÓN DE CAMPAÑA, EXCLUSIÓN DE CATEGORÍAS Y AUDIENCIA REAL */}
+      {selectedCampaign && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedCampaign(null)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-purple-100 text-purple-800 dark:bg-purple-950/80 dark:text-purple-300">
+                    {selectedCampaign.segmento}
+                  </span>
+                  {selectedCampaign.origen_directiva && (
+                    <span className="font-mono font-bold text-[10px] px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300">
+                      {selectedCampaign.origen_directiva}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white mt-1">
+                  {selectedCampaign.titulo}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {selectedCampaign.descripcion || selectedCampaign.motivo}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCampaign(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-6">
+              {/* 1. REGLAS Y CONFIGURACIÓN DEL BENEFICIO */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Tipo de Beneficio
+                  </label>
+                  <select
+                    value={campaignForm.tipo_accion}
+                    onChange={(e) => setCampaignForm(f => ({ ...f, tipo_accion: e.target.value as any }))}
+                    className="w-full px-3 py-2 text-xs font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  >
+                    <option value="cupon_whatsapp">Cupón WhatsApp (% Descuento)</option>
+                    <option value="cupon_monto_fijo">Cupón WhatsApp (Monto Fijo ₲)</option>
+                    {Array.isArray(selectedCampaign.producto_ids) && selectedCampaign.producto_ids.length > 0 && (
+                      <>
+                        <option value="porcentaje">Descuento % directo en POS</option>
+                        <option value="monto_fijo">Descuento Monto Fijo ₲ en POS</option>
+                        <option value="dos_por_uno">Promo 2x1 en POS</option>
+                      </>
+                    )}
+                  </select>
+                </div>
+
+                {campaignForm.tipo_accion !== "dos_por_uno" && (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      {campaignForm.tipo_accion === "monto_fijo" || campaignForm.tipo_accion === "cupon_monto_fijo"
+                        ? "Descuento Fijo (₲)"
+                        : "Porcentaje de Descuento (%)"}
+                    </label>
+                    {campaignForm.tipo_accion === "monto_fijo" || campaignForm.tipo_accion === "cupon_monto_fijo" ? (
+                      <CurrencyInput
+                        value={campaignForm.descuento_gs}
+                        onChangeValue={(val: number) => setCampaignForm(f => ({ ...f, descuento_gs: Number(val || 0) }))}
+                        className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                    ) : (
+                      <input
+                        type="number"
+                        min={1}
+                        max={80}
+                        value={campaignForm.descuento_pct}
+                        onChange={(e) => setCampaignForm(f => ({ ...f, descuento_pct: Math.max(1, Math.min(80, Number(e.target.value) || 0)) }))}
+                        className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                      />
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Vigencia (Días)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={90}
+                    value={campaignForm.dias_vigencia}
+                    onChange={(e) => setCampaignForm(f => ({ ...f, dias_vigencia: Math.max(1, Math.min(90, Number(e.target.value) || 1)) }))}
+                    className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Compra Mínima (₲, opcional)
+                  </label>
+                  <CurrencyInput
+                    value={campaignForm.monto_minimo_compra}
+                    onChangeValue={(val: number) => setCampaignForm(f => ({ ...f, monto_minimo_compra: Number(val || 0) }))}
+                    className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Tope Máximo Descuento (₲, opcional)
+                  </label>
+                  <CurrencyInput
+                    value={campaignForm.valor_maximo}
+                    onChangeValue={(val: number) => setCampaignForm(f => ({ ...f, valor_maximo: Number(val || 0) }))}
+                    className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+
+                {(campaignForm.tipo_accion === "cupon_whatsapp" || campaignForm.tipo_accion === "cupon_monto_fijo") && (
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Código de Cupón (vacío = automático)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Ej: EXTRA-VIP20"
+                      value={campaignForm.codigo_cupon}
+                      onChange={(e) => setCampaignForm(f => ({ ...f, codigo_cupon: e.target.value.toUpperCase() }))}
+                      className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white uppercase"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* 2. EXCLUSIÓN DE CATEGORÍAS DE PRODUCTOS */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                    Excluir Categorías de Productos ({campaignForm.excluir_categoria_ids.length} excluidas)
+                  </label>
+                  {campaignForm.excluir_categoria_ids.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCampaignForm(f => ({ ...f, excluir_categoria_ids: [] }))}
+                      className="text-[11px] font-bold text-purple-600 hover:underline cursor-pointer"
+                    >
+                      Limpiar exclusiones
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-3 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
+                  {campaignCategories.length === 0 ? (
+                    <span className="text-xs text-slate-400">Cargando categorías del catálogo...</span>
+                  ) : (
+                    campaignCategories.map((cat: any) => {
+                      const excluded = campaignForm.excluir_categoria_ids.includes(cat.id)
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() =>
+                            setCampaignForm(f => ({
+                              ...f,
+                              excluir_categoria_ids: excluded
+                                ? f.excluir_categoria_ids.filter(id => id !== cat.id)
+                                : [...f.excluir_categoria_ids, cat.id],
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition cursor-pointer ${
+                            excluded
+                              ? "bg-rose-100 border-rose-300 text-rose-800 dark:bg-rose-950/60 dark:border-rose-700 dark:text-rose-200"
+                              : "bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-300"
+                          }`}
+                        >
+                          {excluded ? "✕ " : ""}{cat.nombre}
+                        </button>
+                      )
+                    })
+                  )}
+                </div>
+              </div>
+
+              {/* 3. LISTA REAL DE CLIENTES DEL SEGMENTO */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div>
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                      Lista Real de Clientes del Segmento ({selectedCampaign.cantidad_clientes?.toLocaleString("es-PY")} en total · mostrando top {campaignAudience.length})
+                    </h4>
+                  </div>
+                  <div className="relative w-64">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      placeholder="Filtrar por nombre, CI o barrio..."
+                      value={campaignAudienceSearch}
+                      onChange={(e) => setCampaignAudienceSearch(e.target.value)}
+                      className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                {loadingCampaignAudience ? (
+                  <div className="flex items-center justify-center py-8 gap-2 text-xs text-slate-400">
+                    <Loader2 className="w-5 h-5 animate-spin text-purple-500" />
+                    Cargando clientes reales desde PostgreSQL...
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 max-h-64 overflow-y-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-bold sticky top-0">
+                        <tr>
+                          <th className="px-3 py-2">Cliente</th>
+                          <th className="px-3 py-2">Cédula / RUC</th>
+                          <th className="px-3 py-2">Teléfono</th>
+                          <th className="px-3 py-2 text-right">Gasto Total</th>
+                          <th className="px-3 py-2 text-right">Inactivo</th>
+                          <th className="px-3 py-2">Producto Favorito</th>
+                          <th className="px-3 py-2 text-right">Acción</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                        {campaignAudience
+                          .filter(c => {
+                            const q = campaignAudienceSearch.trim().toLowerCase()
+                            if (!q) return true
+                            return (
+                              c.nombre?.toLowerCase().includes(q) ||
+                              c.documento?.toLowerCase().includes(q) ||
+                              c.barrio?.toLowerCase().includes(q)
+                            )
+                          })
+                          .map((c: any) => (
+                            <tr key={c.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                              <td className="px-3 py-2 font-bold text-slate-900 dark:text-white">{c.nombre}</td>
+                              <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-300">{c.documento}</td>
+                              <td className="px-3 py-2 font-mono text-slate-600 dark:text-slate-300">{c.telefono || "—"}</td>
+                              <td className="px-3 py-2 text-right font-mono font-bold whitespace-nowrap">{formatPYG(c.total_gastado_gs)}</td>
+                              <td className="px-3 py-2 text-right font-mono whitespace-nowrap">{c.dias_inactivo ?? 0}d</td>
+                              <td className="px-3 py-2 text-slate-600 dark:text-slate-300 max-w-[180px] truncate">
+                                {c.productos_favoritos?.[0]?.producto_nombre || "—"}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenWhatsApp(c)}
+                                  className="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 text-[10px] font-bold cursor-pointer"
+                                >
+                                  WhatsApp
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Pie fijo con confirmación explícita */}
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Nada se crea ni se envía hasta que confirmes aquí.
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedCampaign(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-800 dark:text-slate-200 transition cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExecuteSuggestion}
+                  disabled={launchingCampaign}
+                  className="px-5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 disabled:opacity-50 text-white flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                >
+                  {launchingCampaign ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Zap className="w-3.5 h-3.5" />}
+                  {campaignForm.tipo_accion === "cupon_whatsapp" || campaignForm.tipo_accion === "cupon_monto_fijo"
+                    ? "Confirmar y Crear Cupón en POS"
+                    : "Confirmar y Activar en POS"}
                 </button>
               </div>
             </div>

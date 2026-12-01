@@ -24,6 +24,7 @@ class Promotion(Base):
     aplica_a = Column(String(20), nullable=False)
     producto_ids = Column(ARRAY(UUID))  # when aplica_a=producto
     categoria_ids = Column(ARRAY(UUID))  # when aplica_a=categoria
+    excluir_categoria_ids = Column(ARRAY(UUID))  # categorías excluidas (ej. en aplica_a=carrito)
 
     # Origen & Justificación Comercial (Trade Marketing)
     # corto_vencimiento | accion_proveedor | iniciativa_propia

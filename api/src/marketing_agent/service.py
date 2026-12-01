@@ -708,7 +708,10 @@ async def approve_or_reject_directive(
 async def create_pos_promotion_record(
     db: AsyncSession, company_id: str, nombre: str, tipo: str,
     producto_ids: List[str], descuento_pct: float, dias_vigencia: int = 7,
-    motivo: str = "Creada por Gerente de Marketing IA"
+    motivo: str = "Creada por Gerente de Marketing IA",
+    valor_maximo: Optional[float] = None,
+    monto_minimo_compra: Optional[float] = None,
+    excluir_categoria_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Crea e inserta una promoción real en la tabla promotions para impacto inmediato en caja."""
     valid_uuids: List[uuid.UUID] = []
@@ -723,6 +726,13 @@ async def create_pos_promotion_record(
             "success": False,
             "error": "No se recibieron product_id válidos del catálogo. Busque primero los productos reales antes de activar la promoción."
         }
+
+    excluir_uuids: List[uuid.UUID] = []
+    for c in (excluir_categoria_ids or []):
+        try:
+            excluir_uuids.append(uuid.UUID(str(c).strip()))
+        except Exception:
+            pass
 
     # Verificar que existan en products y pertenezcan a la empresa
     q_check = text("""
@@ -746,12 +756,12 @@ async def create_pos_promotion_record(
 
     q = text("""
         INSERT INTO promotions (
-            id, company_id, nombre, descripcion, tipo, valor, aplica_a,
-            producto_ids, valido_desde, valido_hasta, activo, estado,
+            id, company_id, nombre, descripcion, tipo, valor, valor_maximo, monto_minimo_compra,
+            aplica_a, producto_ids, excluir_categoria_ids, valido_desde, valido_hasta, activo, estado,
             base_calculo_pct, origen, usuario_registro, created_at, updated_at
         ) VALUES (
-            :pid, :cid, :nombre, :desc, :tipo, :valor, 'producto',
-            :pids, :desde, :hasta, true, 'activa',
+            :pid, :cid, :nombre, :desc, :tipo, :valor, :vmax, :mmin,
+            'producto', :pids, :exc_cats, :desde, :hasta, true, 'activa',
             'venta', 'cmo_agent', 'cmo_agent', NOW(), NOW()
         )
     """)
@@ -764,7 +774,10 @@ async def create_pos_promotion_record(
         "desc": motivo,
         "tipo": promo_tipo,
         "valor": promo_valor,
+        "vmax": Decimal(str(valor_maximo)) if valor_maximo else None,
+        "mmin": Decimal(str(monto_minimo_compra)) if monto_minimo_compra else None,
         "pids": verified_uuids,
+        "exc_cats": excluir_uuids if excluir_uuids else None,
         "desde": today,
         "hasta": hasta
     })
@@ -803,6 +816,46 @@ async def create_pos_promotion_record(
     }
 
 
+async def get_overstock_directive_detail(db: AsyncSession, company_id: str) -> Dict[str, Any]:
+    """Devuelve los productos reales en sobre-stock del CFO para mostrar en el modal de DIR-CFO-001."""
+    cfo_sync = await get_inter_agent_sync(db, company_id)
+    insumo_keywords = ("insumo", "p/insumo", "bolsa interna", "uso interno", "materia prima")
+    opps = [
+        o for o in cfo_sync.oportunidades_flash_stock
+        if not any(k in o.producto.lower() for k in insumo_keywords)
+    ]
+    total_inmov = sum(float(o.monto_inmovilizado_gs) for o in opps)
+    total_recaud = sum(float(o.recaudacion_estimada_gs) for o in opps)
+    return {
+        "titulo": "Productos en Sobre-Stock a Monetizar (CFO)",
+        "subtitulo": "Inventario real de venta al público con mayor capital inmovilizado detectado por Finanzas.",
+        "resumen": {
+            "productos_detectados": len(opps),
+            "capital_inmovilizado_gs": total_inmov,
+            "recaudacion_estimada_gs": total_recaud,
+            "margen_piso_pct": float(cfo_sync.meta_margen_minimo_exigido_pct or 20.0),
+        },
+        "columnas": [
+            {"key": "producto", "label": "Producto", "format": "text"},
+            {"key": "stock_actual", "label": "Stock Actual", "format": "int"},
+            {"key": "monto_inmovilizado_gs", "label": "Capital Inmovilizado", "format": "pyg"},
+            {"key": "descuento_sugerido_pct", "label": "Desc. Sugerido", "format": "pct"},
+            {"key": "recaudacion_estimada_gs", "label": "Recaudación Est.", "format": "pyg"},
+        ],
+        "filas": [
+            {
+                "product_id": str(o.product_id),
+                "producto": o.producto,
+                "stock_actual": float(o.stock_actual),
+                "monto_inmovilizado_gs": float(o.monto_inmovilizado_gs),
+                "descuento_sugerido_pct": float(o.descuento_sugerido_pct),
+                "recaudacion_estimada_gs": float(o.recaudacion_estimada_gs),
+            }
+            for o in opps
+        ],
+    }
+
+
 async def create_whatsapp_coupon_promotion(
     db: AsyncSession,
     company_id: str,
@@ -812,6 +865,11 @@ async def create_whatsapp_coupon_promotion(
     producto_ids: Optional[List[str]] = None,
     dias_vigencia: int = 7,
     motivo: str = "Cupón WhatsApp generado desde CMO Virtual",
+    tipo_beneficio: str = "porcentaje",
+    descuento_gs: Optional[float] = None,
+    valor_maximo: Optional[float] = None,
+    monto_minimo_compra: Optional[float] = None,
+    excluir_categoria_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Persiste un cupón real en promotions (requiere_cupon=true, origen='marketing_cmo') para uso en caja."""
     today = datetime.now(PARAGUAY_TZ).date()
@@ -843,19 +901,29 @@ async def create_whatsapp_coupon_promotion(
         )).fetchall()
         verified_uuids = [r[0] for r in rows]
 
+    excluir_uuids: List[uuid.UUID] = []
+    for c in (excluir_categoria_ids or []):
+        try:
+            excluir_uuids.append(uuid.UUID(str(c).strip()))
+        except Exception:
+            pass
+
     promo_id = str(uuid.uuid4())
     aplica_a = "producto" if verified_uuids else "carrito"
     nombre_promo = f"Cupón {code}" + (f" - {customer_name}" if customer_name else "")
+    es_monto_fijo = tipo_beneficio == "monto_fijo" and descuento_gs and descuento_gs > 0
+    tipo_col = "monto_fijo" if es_monto_fijo else "porcentaje"
+    valor_col = Decimal(str(descuento_gs)) if es_monto_fijo else Decimal(str(descuento_pct))
 
     await db.execute(text("""
         INSERT INTO promotions (
-            id, company_id, nombre, descripcion, tipo, valor, aplica_a,
-            producto_ids, requiere_cupon, codigo_cupon,
+            id, company_id, nombre, descripcion, tipo, valor, valor_maximo, monto_minimo_compra,
+            aplica_a, producto_ids, excluir_categoria_ids, requiere_cupon, codigo_cupon,
             valido_desde, valido_hasta, activo, estado,
             base_calculo_pct, origen, usuario_registro, created_at, updated_at
         ) VALUES (
-            :pid, :cid, :nombre, :desc, 'porcentaje', :valor, :aplica_a,
-            :pids, true, :code,
+            :pid, :cid, :nombre, :desc, :tipo_col, :valor, :vmax, :mmin,
+            :aplica_a, :pids, :exc_cats, true, :code,
             :desde, :hasta, true, 'aprobada',
             'venta', 'marketing_cmo', 'cmo_agent', NOW(), NOW()
         )
@@ -864,24 +932,32 @@ async def create_whatsapp_coupon_promotion(
         "cid": company_id,
         "nombre": nombre_promo[:150],
         "desc": motivo,
-        "valor": Decimal(str(descuento_pct)),
+        "tipo_col": tipo_col,
+        "valor": valor_col,
+        "vmax": Decimal(str(valor_maximo)) if valor_maximo else None,
+        "mmin": Decimal(str(monto_minimo_compra)) if monto_minimo_compra else None,
         "aplica_a": aplica_a,
         "pids": verified_uuids or None,
+        "exc_cats": excluir_uuids or None,
         "code": code,
         "desde": today,
         "hasta": hasta,
     })
     await db.commit()
 
+    desc_label = f"₲ {int(descuento_gs):,d}".replace(",", ".") + " OFF" if es_monto_fijo else f"{descuento_pct:g}% OFF"
     return {
         "success": True,
         "promotion_id": promo_id,
         "codigo_cupon": code,
-        "descuento_pct": float(descuento_pct),
+        "tipo": tipo_col,
+        "descuento_pct": float(descuento_pct) if not es_monto_fijo else 0.0,
+        "descuento_gs": float(descuento_gs) if es_monto_fijo else 0.0,
         "aplica_a": aplica_a,
+        "categorias_excluidas": len(excluir_uuids),
         "valido_desde": today.strftime("%Y-%m-%d"),
         "valido_hasta": hasta.strftime("%Y-%m-%d"),
-        "mensaje": f"Cupón {code} ({descuento_pct:g}% OFF) activado en caja hasta el {hasta.strftime('%d/%m/%Y')}."
+        "mensaje": f"Cupón {code} ({desc_label}) activado en caja hasta el {hasta.strftime('%d/%m/%Y')}."
     }
 
 

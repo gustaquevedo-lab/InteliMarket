@@ -182,6 +182,12 @@ async def send_coupon(body: SendCouponRequest, db: AsyncSession = Depends(get_db
     }
 
 
+@router.get("/overstock-detail")
+async def get_overstock_detail(company_id: str = Query(...), db: AsyncSession = Depends(get_db)):
+    """Detalle real de productos en sobre-stock del CFO para la directiva DIR-CFO-001."""
+    return await service.get_overstock_directive_detail(db, company_id)
+
+
 @router.post("/launch-campaign")
 async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depends(get_db)):
     """Crea la promoción o cupón en el POS físico si corresponde y reporta el segmento objetivo real."""
@@ -189,35 +195,46 @@ async def launch_campaign(body: LaunchCampaignRequest, db: AsyncSession = Depend
     promocion_pos_activada = False
     accion = (body.tipo_accion or "porcentaje").strip().lower()
 
-    if accion == "cupon_whatsapp":
+    if accion in ("cupon_whatsapp", "cupon_monto_fijo"):
         promo_res = await service.create_whatsapp_coupon_promotion(
             db,
             body.company_id,
             descuento_pct=body.descuento_pct or 15.0,
             customer_name=body.segmento,
+            codigo_cupon=body.codigo_cupon,
             producto_ids=body.producto_ids,
             dias_vigencia=body.dias_vigencia,
             motivo=body.message or f"Cupón WhatsApp campaña {body.segmento}",
+            tipo_beneficio="monto_fijo" if accion == "cupon_monto_fijo" else "porcentaje",
+            descuento_gs=body.descuento_gs,
+            valor_maximo=body.valor_maximo,
+            monto_minimo_compra=body.monto_minimo_compra,
+            excluir_categoria_ids=body.excluir_categoria_ids,
         )
         promocion_pos_activada = bool(promo_res.get("success"))
-    elif body.crear_en_pos and body.producto_ids and (accion == "dos_por_uno" or body.descuento_pct):
+    elif body.crear_en_pos and body.producto_ids and (accion == "dos_por_uno" or body.descuento_pct or body.descuento_gs):
+        promo_tipo = "dos_por_uno" if accion == "dos_por_uno" else ("monto_fijo" if accion == "monto_fijo" else "porcentaje")
+        promo_val = float(body.descuento_gs or 0) if promo_tipo == "monto_fijo" else (0.0 if promo_tipo == "dos_por_uno" else float(body.descuento_pct or 15.0))
         promo_res = await service.create_pos_promotion_record(
             db,
             body.company_id,
             nombre=f"Campaña {'2x1 ' if accion == 'dos_por_uno' else ''}: {body.segmento}",
-            tipo="dos_por_uno" if accion == "dos_por_uno" else "porcentaje",
+            tipo=promo_tipo,
             producto_ids=body.producto_ids,
-            descuento_pct=0.0 if accion == "dos_por_uno" else float(body.descuento_pct or 15.0),
+            descuento_pct=promo_val,
             dias_vigencia=body.dias_vigencia,
             motivo=body.message or f"Lanzada desde CMO Virtual para segmento {body.segmento}",
+            valor_maximo=body.valor_maximo,
+            monto_minimo_compra=body.monto_minimo_compra,
+            excluir_categoria_ids=body.excluir_categoria_ids,
         )
         promocion_pos_activada = bool(promo_res.get("success"))
 
     rfm = await service.get_real_rfm_segments(db, body.company_id)
     target = rfm.get("vip_inactivos" if "vip" in body.segmento.lower() else "frecuentes", [])
 
-    if accion == "cupon_whatsapp" and promocion_pos_activada:
-        msg_estado = f"Cupón {promo_res.get('codigo_cupon')} ({promo_res.get('descuento_pct'):g}% OFF) creado en caja. Segmento objetivo: {len(target)} clientes."
+    if accion in ("cupon_whatsapp", "cupon_monto_fijo") and promocion_pos_activada:
+        msg_estado = promo_res.get("mensaje") or f"Cupón {promo_res.get('codigo_cupon')} creado en caja. Segmento objetivo: {len(target)} clientes."
     elif body.crear_en_pos and not promocion_pos_activada:
         msg_estado = (
             promo_res.get("error")

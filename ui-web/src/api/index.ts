@@ -4276,7 +4276,24 @@ export const api = {
       enviar_whatsapp?: boolean
     }) =>
       client.post<any>("/v1/marketing-agent/send-coupon", { company_id: data.company_id || COMPANY_ID, ...data }),
-    launchCampaign: (data: { company_id?: string; campaign_id: string; segmento: string; message?: string; crear_en_pos?: boolean; tipo_accion?: string; descuento_pct?: number; producto_ids?: string[]; dias_vigencia?: number }) =>
+    overstockDetail: (companyId?: string) =>
+      client.get<any>("/v1/marketing-agent/overstock-detail", { company_id: companyId || COMPANY_ID }),
+    launchCampaign: (data: {
+      company_id?: string
+      campaign_id: string
+      segmento: string
+      message?: string
+      crear_en_pos?: boolean
+      tipo_accion?: string
+      descuento_pct?: number
+      descuento_gs?: number
+      valor_maximo?: number
+      monto_minimo_compra?: number
+      excluir_categoria_ids?: string[]
+      codigo_cupon?: string
+      producto_ids?: string[]
+      dias_vigencia?: number
+    }) =>
       client.post<any>("/v1/marketing-agent/launch-campaign", { company_id: data.company_id || COMPANY_ID, ...data }),
   },
   riskAgent: {

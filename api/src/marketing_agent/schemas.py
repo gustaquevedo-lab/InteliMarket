@@ -159,8 +159,13 @@ class LaunchCampaignRequest(BaseModel):
     segmento: str
     message: Optional[str] = None
     crear_en_pos: bool = True
-    tipo_accion: Optional[str] = "porcentaje"  # porcentaje | dos_por_uno | cupon_whatsapp
+    tipo_accion: Optional[str] = "porcentaje"  # porcentaje | monto_fijo | dos_por_uno | cupon_whatsapp | cupon_monto_fijo
     descuento_pct: Optional[float] = None
+    descuento_gs: Optional[float] = None
+    valor_maximo: Optional[float] = None
+    monto_minimo_compra: Optional[float] = None
+    excluir_categoria_ids: Optional[List[str]] = None
+    codigo_cupon: Optional[str] = None
     producto_ids: Optional[List[str]] = None
     dias_vigencia: int = 7
 
