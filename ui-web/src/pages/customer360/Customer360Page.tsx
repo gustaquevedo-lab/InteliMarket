@@ -14,6 +14,7 @@ import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
+import QRCode from "qrcode"
 
 type Tab = "perfil" | "canasta_habitual" | "scoring_rfm" | "ofertas_personalizadas" | "campanias_retencion"
 type BehaviorFilter = "todos" | "brasil" | "paraguay" | "vip" | "ofertas_activas" | "riesgo_fuga"
@@ -131,9 +132,14 @@ export default function Customer360Page() {
   const [loadingOffers, setLoadingOffers] = useState(false)
   const [showCreateOfferModal, setShowCreateOfferModal] = useState(false)
   const [offerSelectedProduct, setOfferSelectedProduct] = useState<any>(null)
+  const [offerSelectedProducts, setOfferSelectedProducts] = useState<any[]>([])
+  const [offerType, setOfferType] = useState<"precio_fijo" | "descuento_porcentaje">("precio_fijo")
+  const [offerDiscountPct, setOfferDiscountPct] = useState<number>(15)
   const [offerPriceInput, setOfferPriceInput] = useState<number>(0)
   const [offerValidityDays, setOfferValidityDays] = useState<number>(7)
   const [submittingOffer, setSubmittingOffer] = useState(false)
+  const [selectedBasketIds, setSelectedBasketIds] = useState<string[]>([])
+  const [qrDataUrl, setQrDataUrl] = useState<string>("")
 
   // Selector dual de producto para ofertas
   const [offerMode, setOfferMode] = useState<"frecuentes" | "catalogo">("frecuentes")
@@ -157,7 +163,7 @@ export default function Customer360Page() {
   const [sentSuccess, setSentSuccess] = useState(false)
   const [msgLanguage, setMsgLanguage] = useState<"es" | "pt">("es")
   const [copiedMsg, setCopiedMsg] = useState(false)
-  const [activeTemplate, setActiveTemplate] = useState<"oferta" | "reactivacion" | "extraclub" | "feria" | "libre">("oferta")
+  const [activeTemplate, setActiveTemplate] = useState<"oferta" | "reactivacion" | "ofertas_activas" | "extraclub" | "libre">("oferta")
 
   // Debounce para búsqueda remota
   useEffect(() => {
@@ -298,6 +304,9 @@ export default function Customer360Page() {
         if (!isCancelled) {
           setProfile(res)
           loadOffers(selectedCustomerId)
+          setSelectedBasketIds(res.frequent_basket?.[0]?.product_id ? [res.frequent_basket[0].product_id] : [])
+          const qrPayload = res.customer.ruc ? `CLIENTE:${res.customer.ruc}` : `CLIENTE:${res.customer.id}`
+          QRCode.toDataURL(qrPayload, { width: 180, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""))
           
           // Generar mensaje sugerido respetando idioma (Portugués para Brasil, Español para PY)
           const isPT = res.customer.idioma === 'pt' || res.customer.telefono?.startsWith("+55")
@@ -425,83 +434,127 @@ export default function Customer360Page() {
     }
   }
 
-  // Seleccionar producto para la oferta (sea frecuente o de catálogo)
-  const handleSelectProductForOffer = (prod: any) => {
-    setOfferSelectedProduct(prod)
-    if (prod) {
-      const normal = Number(prod.precio_venta || prod.precio_normal || (prod.total ? prod.total / Math.max(1, prod.unidades) : 10000))
-      const costo = Number(prod.ultimo_costo || prod.costo_promedio || prod.costo || normal * 0.7)
-      const piso = Math.round(Math.max(costo * 1.05, 1000))
-      // Sugerir 15% OFF respetando piso de costo
-      const suggested = Math.max(Math.round(normal * 0.85), piso)
-      setOfferPriceInput(suggested)
-    } else {
+  // Seleccionar / alternar producto para la oferta (sea frecuente o de catálogo)
+  const handleSelectProductForOffer = (prod: any, multiToggle = false) => {
+    if (!prod) {
+      setOfferSelectedProduct(null)
+      setOfferSelectedProducts([])
       setOfferPriceInput(0)
+      return
     }
+    const pid = prod.product_id || prod.id
+    if (multiToggle) {
+      setOfferSelectedProducts(prev => {
+        const exists = prev.some(x => (x.product_id || x.id) === pid)
+        const next = exists ? prev.filter(x => (x.product_id || x.id) !== pid) : [...prev, prod]
+        setOfferSelectedProduct(next[0] || null)
+        return next
+      })
+    } else {
+      setOfferSelectedProduct(prod)
+      setOfferSelectedProducts([prod])
+    }
+    const normal = Number(prod.precio_venta || prod.precio_normal || (prod.total ? prod.total / Math.max(1, prod.unidades) : 0))
+    const costo = Number(prod.ultimo_costo || prod.costo_promedio || prod.costo || 0)
+    const piso = costo > 0 ? Math.round(Math.max(costo * 1.05, 500)) : 0
+    const suggested = normal > 0 ? Math.max(Math.round(normal * 0.85), piso) : 0
+    setOfferPriceInput(suggested)
   }
 
-  // Abrir Modal de Creación de Oferta
-  const handleOpenCreateOfferModal = (prefillProd?: any) => {
+  // Abrir Modal de Creación de Oferta (soporta 1 o varios productos preseleccionados)
+  const handleOpenCreateOfferModal = (prefillProd?: any, prefillList?: any[]) => {
     setOfferMode("frecuentes")
     setCatalogSearch("")
     setCatalogResults([])
-    const prod = prefillProd || (profile?.frequent_basket && profile.frequent_basket[0]) || null
-    handleSelectProductForOffer(prod)
+    const list = prefillList && prefillList.length > 0
+      ? prefillList
+      : prefillProd
+      ? [prefillProd]
+      : (profile?.frequent_basket?.[0] ? [profile.frequent_basket[0]] : [])
+    setOfferSelectedProducts(list)
+    setOfferSelectedProduct(list[0] || null)
+    setOfferType(list.length > 1 ? "descuento_porcentaje" : "precio_fijo")
+    setOfferDiscountPct(15)
+    if (list[0]) {
+      const p0 = list[0]
+      const normal = Number(p0.precio_venta || p0.precio_normal || (p0.total ? p0.total / Math.max(1, p0.unidades) : 0))
+      const costo = Number(p0.ultimo_costo || p0.costo_promedio || p0.costo || 0)
+      const piso = costo > 0 ? Math.round(Math.max(costo * 1.05, 500)) : 0
+      setOfferPriceInput(normal > 0 ? Math.max(Math.round(normal * 0.85), piso) : 0)
+    } else {
+      setOfferPriceInput(0)
+    }
     setOfferValidityDays(7)
     setShowCreateOfferModal(true)
   }
 
-  // Acción: Confirmar Creación de Oferta con Blindaje Anti-Costo y Generación de Mensaje
+  // Acción: Confirmar Creación de Oferta (1 o múltiples productos) con Blindaje Anti-Costo
   const handleConfirmCreateOffer = async () => {
-    if (!profile?.customer?.id || !offerSelectedProduct) {
-      toast.warning("Datos incompletos", "Seleccione un producto para la oferta.")
+    const targets = offerSelectedProducts.length > 0 ? offerSelectedProducts : (offerSelectedProduct ? [offerSelectedProduct] : [])
+    if (!profile?.customer?.id || targets.length === 0) {
+      toast.warning("Datos incompletos", "Seleccione al menos un producto para la oferta.")
       return
     }
 
-    const normal = Number(offerSelectedProduct.precio_venta || offerSelectedProduct.precio_normal || (offerSelectedProduct.total ? offerSelectedProduct.total / Math.max(1, offerSelectedProduct.unidades) : offerPriceInput * 1.2))
-    const costo = Number(offerSelectedProduct.ultimo_costo || offerSelectedProduct.costo_promedio || offerSelectedProduct.costo || 0)
-    const safetyFloor = Math.round(Math.max(costo * 1.05, 500))
-
-    if (costo > 0 && offerPriceInput < safetyFloor) {
-      toast.error(
-        "🚫 Venta Bajo Costo Prohibida",
-        `El precio propuesto (Gs. ${offerPriceInput.toLocaleString("es-PY")}) perfora el costo de compra (Piso mínimo seguro: Gs. ${safetyFloor.toLocaleString("es-PY")}).`
-      )
-      return
+    if (offerType === "precio_fijo" && targets.length === 1) {
+      const prod = targets[0]
+      const costo = Number(prod.ultimo_costo || prod.costo_promedio || prod.costo || 0)
+      const safetyFloor = Math.round(Math.max(costo * 1.05, 500))
+      if (costo > 0 && offerPriceInput < safetyFloor) {
+        toast.error(
+          "🚫 Venta Bajo Costo Prohibida",
+          `El precio propuesto (Gs. ${offerPriceInput.toLocaleString("es-PY")}) perfora el costo de compra (Piso mínimo seguro: Gs. ${safetyFloor.toLocaleString("es-PY")}).`
+        )
+        return
+      }
     }
 
     setSubmittingOffer(true)
     try {
-      const isPT = profile.customer.idioma === 'pt' || profile.customer.telefono?.startsWith("+55")
+      const isPT = profile.customer.idioma === "pt" || profile.customer.telefono?.startsWith("+55")
       const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
-      const prodName = offerSelectedProduct.producto || offerSelectedProduct.nombre || "Producto Especial"
-      const ahorro = Math.max(0, normal - offerPriceInput)
-      const ahorroPct = normal > 0 ? Math.round((ahorro / normal) * 100) : 0
-      
-      const promoTitle = isPT ? `Oferta Especial: ${prodName}` : `Promo Te Extrañamos: ${prodName}`
-      const promoDesc = isPT
-        ? `Preço especial de Gs. ${offerPriceInput.toLocaleString('es-PY')} para ${primerNombre}. Ativação direta no caixa ao informar documento.`
-        : `Precio exclusivo de Gs. ${offerPriceInput.toLocaleString('es-PY')} para ${primerNombre}. Activación directa en caja con cédula o RUC.`
+      const createdLines: string[] = []
+      const createdIds: string[] = []
 
-      const res = await api.customer360.createOffer({
-        customer_id: profile.customer.id,
-        product_id: offerSelectedProduct.product_id || offerSelectedProduct.id,
-        titulo: promoTitle,
-        descripcion: promoDesc,
-        tipo: "precio_fijo",
-        valor: offerPriceInput,
-        dias_validez: offerValidityDays,
-      })
+      for (const prod of targets) {
+        const pid = prod.product_id || prod.id
+        const prodName = prod.producto || prod.nombre || "Producto"
+        const normal = Number(prod.precio_venta || prod.precio_normal || (prod.total ? prod.total / Math.max(1, prod.unidades) : 0))
+        const isPct = offerType === "descuento_porcentaje" || targets.length > 1
+        const val = isPct ? offerDiscountPct : offerPriceInput
+        const promoTitle = isPT ? `Oferta Especial: ${prodName}` : `Promo Te Extrañamos: ${prodName}`
+        const promoDesc = isPct
+          ? (isPT ? `Desconto exclusivo de ${val}% OFF para ${primerNombre}.` : `Descuento exclusivo de ${val}% OFF para ${primerNombre}.`)
+          : (isPT ? `Preço especial de Gs. ${val.toLocaleString("es-PY")} para ${primerNombre}.` : `Precio exclusivo de Gs. ${val.toLocaleString("es-PY")} para ${primerNombre}.`)
 
-      toast.success("🎉 ¡Oferta Creada y Activa en Caja!", `Precio especial asignado. Margen: ${res.margen_estimado_pct}%. Mensaje preparado en WhatsApp.`)
+        const res = await api.customer360.createOffer({
+          customer_id: profile.customer.id,
+          product_id: pid,
+          titulo: promoTitle,
+          descripcion: promoDesc,
+          tipo: isPct ? "descuento_porcentaje" : "precio_fijo",
+          valor: val,
+          dias_validez: offerValidityDays,
+        })
+        createdIds.push(pid)
+        const pOf = Number(res?.precio_oferta || (isPct ? Math.round(normal * (1 - val / 100)) : val))
+        const pctTxt = normal > 0 && pOf < normal ? ` (${Math.round(((normal - pOf) / normal) * 100)}% OFF)` : (isPct ? ` (${val}% OFF)` : "")
+        createdLines.push(`• *${prodName}*: *Gs. ${pOf.toLocaleString("es-PY")}*${normal > 0 ? ` (Normal: ~Gs. ${Math.round(normal).toLocaleString("es-PY")}~)` : ""}${pctTxt}`)
+      }
+
+      toast.success(
+        `🎉 ¡${targets.length} Oferta${targets.length > 1 ? "s" : ""} Activa${targets.length > 1 ? "s" : ""} en Caja!`,
+        "Precios especiales asignados y mensaje listo en el Hub IntelliZapp."
+      )
       setShowCreateOfferModal(false)
-      loadOffers(profile.customer.id)
+      setSelectedBasketIds(createdIds)
+      await loadOffers(profile.customer.id)
 
-      // Actualizar mensaje de WhatsApp en el Hub con precio normal y precio oferta
       setMsgLanguage(isPT ? "pt" : "es")
+      const docTxt = profile.customer.ruc || "tu cédula"
       const waMsg = isPT
-        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos um preço exclusivo no seu produto preferido *${prodName}*: por apenas *Gs. ${offerPriceInput.toLocaleString('es-PY')}* (Preço normal: ~Gs. ${normal.toLocaleString('es-PY')}~. Economia de *Gs. ${ahorro.toLocaleString('es-PY')}* - ${ahorroPct}% OFF!). É só informar seu documento no caixa! Válido por ${offerValidityDays} dias.`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos un precio exclusivo en tu producto preferido *${prodName}*: a solo *Gs. ${offerPriceInput.toLocaleString('es-PY')}* (Precio normal: ~Gs. ${normal.toLocaleString('es-PY')}~. ¡Ahorrás *Gs. ${ahorro.toLocaleString('es-PY')}* - ${ahorroPct}% OFF!). Solo tenés que dictar tu cédula o RUC en caja. Válido por ${offerValidityDays} dias.`
+        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos ${targets.length > 1 ? "ofertas exclusivas nos seus produtos favoritos" : "uma oferta exclusiva para você"}:\n${createdLines.join("\n")}\n\nInforme seu documento (${docTxt}) no caixa para aproveitar! Válido por ${offerValidityDays} dias.`
+        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos ${targets.length > 1 ? "ofertas exclusivas en tus productos favoritos" : "una oferta exclusiva"}:\n${createdLines.join("\n")}\n\nSolo dictá tu cédula (${docTxt}) en caja para aprovechar. Válido por ${offerValidityDays} días.`
       setCustomMsg(waMsg)
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
@@ -512,41 +565,80 @@ export default function Customer360Page() {
     }
   }
 
-  // Generador dinámico de plantillas para WhatsApp
-  const generateTemplateMessage = (templateKey: "oferta" | "reactivacion" | "extraclub" | "feria" | "libre", lang: "es" | "pt") => {
+  // Generador dinámico de plantillas para WhatsApp (100% basado en datos reales del cliente)
+  const generateTemplateMessage = (
+    templateKey: "oferta" | "reactivacion" | "ofertas_activas" | "extraclub" | "libre",
+    lang: "es" | "pt",
+    overrideBasketIds?: string[]
+  ) => {
     if (!profile) return ""
     const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
     const isPT = lang === "pt"
-    
-    // Buscar oferta activa o producto frecuente
-    const activeOffer = customerOffers.find(o => o.is_active)
-    const favProd = activeOffer?.producto_nombre || profile.customer.ia_analisis?.producto_sugerido_promo || profile.frequent_basket[0]?.producto || (isPT ? "nossos produtos" : "nuestros productos")
-    const pNormal = activeOffer?.precio_normal || (profile.frequent_basket[0] ? (profile.frequent_basket[0].total / Math.max(1, profile.frequent_basket[0].unidades)) : 35000)
-    const pOferta = activeOffer?.precio_oferta || Math.round(pNormal * 0.85)
-    const ahorro = Math.max(0, pNormal - pOferta)
-    const ahorroPct = pNormal > 0 ? Math.round((ahorro / pNormal) * 100) : 15
+    const activeOffers = customerOffers.filter(o => o.is_active)
+    const ids = overrideBasketIds ?? selectedBasketIds
+    const selectedBasket = profile.frequent_basket.filter(b => ids.includes(b.product_id))
+    const basketToUse = selectedBasket.length > 0 ? selectedBasket : profile.frequent_basket.slice(0, 1)
+
+    const formatProductLines = () => {
+      if (activeOffers.length > 0 && selectedBasket.length === 0) {
+        return activeOffers.map(o => {
+          const pNorm = Number(o.precio_normal || 0)
+          const pOf = Number(o.precio_oferta || 0)
+          const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+          return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""}${pct}`
+        }).join("\n")
+      }
+      return basketToUse.map(b => {
+        const matchOffer = activeOffers.find(o => o.product_id === b.product_id)
+        const pUnit = Math.round(b.total / Math.max(1, b.unidades))
+        if (matchOffer) {
+          const pOf = Number(matchOffer.precio_oferta || 0)
+          return `• *${b.producto}*: *Gs. ${pOf.toLocaleString("es-PY")}* (Normal: ~Gs. ${pUnit.toLocaleString("es-PY")}~)`
+        }
+        return `• *${b.producto}* (Habitual: Gs. ${pUnit.toLocaleString("es-PY")})`
+      }).join("\n")
+    }
+
     const pts = profile.loyalty.total_points.toLocaleString("es-PY")
     const vales = formatPYG(profile.loyalty.redeemable_value_pyg)
+    const diasInactivo = profile.rfm.days_since
+    const docTxt = profile.customer.ruc || (isPT ? "seu documento" : "tu cédula")
 
     if (templateKey === "oferta") {
+      const lines = formatProductLines()
+      if (!lines) {
+        return isPT
+          ? `Olá ${primerNombre}! 👋 No Extra Supermercado temos condições especiais esperando por você. Informe ${docTxt} no caixa!`
+          : `¡Hola ${primerNombre}! 👋 En Extra Supermercado tenemos beneficios especiales esperándote. ¡Presentá ${docTxt} en caja!`
+      }
       return isPT
-        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos uma oferta exclusiva no seu produto preferido *${favProd}*: por apenas *Gs. ${pOferta.toLocaleString('es-PY')}* (Preço normal: ~Gs. ${pNormal.toLocaleString('es-PY')}~. Economia de *Gs. ${ahorro.toLocaleString('es-PY')}* - ${ahorroPct}% OFF!). É só informar seu documento no caixa! Válido por 7 dias.`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos un precio exclusivo en tu producto preferido *${favProd}*: a solo *Gs. ${pOferta.toLocaleString('es-PY')}* (Precio normal: ~Gs. ${pNormal.toLocaleString('es-PY')}~. ¡Ahorrás *Gs. ${ahorro.toLocaleString('es-PY')}* - ${ahorroPct}% OFF!). Solo tenés que dictar tu cédula o RUC en caja. Válido por 7 dias.`
+        ? `Olá ${primerNombre}! 👋 Preparamos uma seleção especial nos seus produtos favoritos do Extra Supermercado:\n${lines}\n\nInforme ${docTxt} no caixa para aproveitar!`
+        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado preparamos una selección especial en tus favoritos:\n${lines}\n\n¡Solo dictá ${docTxt} en caja para aprovechar!`
     }
     if (templateKey === "reactivacion") {
+      const lines = formatProductLines()
+      const diasTxt = diasInactivo > 0 ? (isPT ? ` (faz ${diasInactivo} dias que não nos visita)` : ` (hace ${diasInactivo} días no nos visitás)`) : ""
       return isPT
-        ? `Olá ${primerNombre}! 👋 Sentimos sua falta no Extra Supermercado! Para celebrar sua volta, preparamos um desconto especial no seu favorito *${favProd}*: de ~Gs. ${pNormal.toLocaleString('es-PY')}~ por apenas *Gs. ${pOferta.toLocaleString('es-PY')}*. Esperamos você esta semana no Extra!`
-        : `¡Hola ${primerNombre}! 👋 ¡Te extrañamos en Extra Supermercado! Para celebrar tu regreso, te preparamos un descuento especial en tu favorito *${favProd}*: de ~Gs. ${pNormal.toLocaleString('es-PY')}~ a solo *Gs. ${pOferta.toLocaleString('es-PY')}*. ¡Te esperamos esta semana en Extra!`
+        ? `Olá ${primerNombre}! 👋 Sentimos sua falta no Extra Supermercado${diasTxt}! Selecionamos seus favoritos para a sua volta:\n${lines || "• Produtos da sua cesta habitual"}\n\nEsperamos você com seu documento (${docTxt}) no caixa!`
+        : `¡Hola ${primerNombre}! 👋 ¡Te extrañamos en Extra Supermercado${diasTxt}! Preparamos tus favoritos para tu regreso:\n${lines || "• Productos de tu canasta habitual"}\n\n¡Te esperamos dictando tu cédula (${docTxt}) en caja!`
+    }
+    if (templateKey === "ofertas_activas") {
+      if (activeOffers.length === 0) {
+        return isPT
+          ? `Olá ${primerNombre}! No momento não há ofertas individuais ativas no seu CPF/RUC. Crie uma oferta acima para incluí-la aqui.`
+          : `¡Hola ${primerNombre}! Todavía no tenés ofertas individuales activas cargadas. Creá una desde el selector de canasta para incluirla aquí.`
+      }
+      const list = activeOffers.map(o =>
+        `• *${o.producto_nombre}*: *Gs. ${Number(o.precio_oferta).toLocaleString("es-PY")}* (hasta ${formatDate(o.valido_hasta)})`
+      ).join("\n")
+      return isPT
+        ? `Olá ${primerNombre}! 🎁 Você tem *${activeOffers.length}* oferta(s) ativa(s) vinculada(s) ao seu documento (${docTxt}):\n${list}\n\nAproveite diretamente no caixa!`
+        : `¡Hola ${primerNombre}! 🎁 Tenés *${activeOffers.length}* oferta(s) activa(s) vinculada(s) a tu cédula (${docTxt}):\n${list}\n\n¡Aprovechalas directamente en caja!`
     }
     if (templateKey === "extraclub") {
       return isPT
         ? `Olá ${primerNombre}! 🌟 Seu saldo atual no ExtraClub é de *${pts} pontos* (equivalentes a *${vales}* em compras). Você pode resgatar hoje mesmo no caixa com seu documento!`
         : `¡Hola ${primerNombre}! 🌟 Tu saldo actual en ExtraClub es de *${pts} puntos* (equivalentes a *${vales}* en vales de compra). ¡Podés canjearlos hoy mismo en caja presentando tu cédula!`
-    }
-    if (templateKey === "feria") {
-      return isPT
-        ? `Olá ${primerNombre}! 🥩 Te esperamos neste fim de semana no Extra Supermercado com as melhores ofertas na Feira de Carnes Frescas e Hortifruti de fronteira! Venha aproveitar a qualidade e preços de Extra.`
-        : `¡Hola ${primerNombre}! 🥩 ¡Te esperamos este fin de semana en Extra Supermercado con las mejores ofertas en carnes premium y frescos de frontera! Vení a disfrutar de la calidad y los mejores precios.`
     }
     return ""
   }
@@ -1421,18 +1513,105 @@ export default function Customer360Page() {
                     </div>
                   </div>
 
+                  {/* CONTEXTO REAL DEL CLIENTE */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                    <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block">Inactividad</span>
+                      <strong className={`text-xs font-mono font-black ${profile.rfm.days_since > 30 ? "text-rose-600" : "text-emerald-600"}`}>
+                        {profile.rfm.days_since} días
+                      </strong>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block">Segmento RFM</span>
+                      <strong className="text-xs font-black text-slate-900 dark:text-white truncate block">{profile.rfm.segment}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block">Ticket Promedio</span>
+                      <strong className="text-xs font-mono font-black text-slate-900 dark:text-white">{formatPYG(profile.rfm.total_spent / Math.max(1, profile.rfm.total_tickets))}</strong>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block">ExtraClub</span>
+                      <strong className="text-xs font-mono font-black text-cyan-600">{profile.loyalty.total_points.toLocaleString("es-PY")} pts</strong>
+                    </div>
+                    <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <span className="text-[9px] font-bold uppercase text-slate-400 block">Ofertas Activas</span>
+                      <strong className="text-xs font-mono font-black text-purple-600">{customerOffers.filter(o => o.is_active).length} vigentes</strong>
+                    </div>
+                  </div>
+
+                  {/* SELECTOR MULTI-PRODUCTO DE CANASTA FRECUENTE + CREACIÓN RÁPIDA DE OFERTA */}
+                  <div className="p-3.5 rounded-2xl bg-purple-50/40 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/40 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[10px] font-black text-purple-900 dark:text-purple-200 uppercase tracking-wider flex items-center gap-1.5">
+                        <ShoppingBag className="w-3.5 h-3.5 text-purple-600" />
+                        Canasta Frecuente del Cliente (seleccioná 1 o más productos para el mensaje u oferta):
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const picked = profile.frequent_basket.filter(b => selectedBasketIds.includes(b.product_id))
+                          handleOpenCreateOfferModal(picked[0], picked)
+                        }}
+                        className="px-3 py-1 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-extrabold flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <Gift className="w-3 h-3" />
+                        Crear Oferta "Te Extrañamos" ({selectedBasketIds.length || 1})
+                      </button>
+                    </div>
+                    {profile.frequent_basket.length === 0 ? (
+                      <p className="text-[11px] text-slate-400">Este cliente aún no tiene historial de productos frecuentes.</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {profile.frequent_basket.slice(0, 12).map((b) => {
+                          const isChecked = selectedBasketIds.includes(b.product_id)
+                          const unitP = Math.round(b.total / Math.max(1, b.unidades))
+                          const hasOffer = customerOffers.some(o => o.is_active && o.product_id === b.product_id)
+                          return (
+                            <button
+                              key={b.product_id}
+                              type="button"
+                              onClick={() => {
+                                const nextIds = isChecked
+                                  ? selectedBasketIds.filter(id => id !== b.product_id)
+                                  : [...selectedBasketIds, b.product_id]
+                                setSelectedBasketIds(nextIds)
+                                if (activeTemplate !== "libre") {
+                                  setCustomMsg(generateTemplateMessage(activeTemplate, msgLanguage, nextIds))
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                                isChecked
+                                  ? "bg-purple-600 border-purple-600 text-white shadow-xs"
+                                  : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-purple-400"
+                              }`}
+                            >
+                              <span>{isChecked ? "✓" : "+"}</span>
+                              <span className="truncate max-w-[180px]">{b.producto}</span>
+                              <span className={`font-mono text-[10px] ${isChecked ? "text-purple-100" : "text-slate-400"}`}>
+                                {formatPYG(unitP)}
+                              </span>
+                              {hasOffer && (
+                                <span className="px-1 py-0.2 rounded bg-emerald-500 text-white text-[9px] font-black">OFERTA</span>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
                   {/* PLANTILLAS ESPECIALIZADAS */}
                   <div className="space-y-1.5">
                     <span className="text-[10px] font-black text-gray-400 uppercase tracking-wider block">
-                      Seleccionar Plantilla de Comunicación:
+                      Seleccionar Plantilla según Tipo de Oferta:
                     </span>
                     <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                       {[
-                        { id: "oferta", title: "Oferta 1-a-1", desc: "Precio regular vs especial", icon: Percent, color: "text-purple-600" },
-                        { id: "reactivacion", title: "Te Extrañamos", desc: "Gancho en producto favorito", icon: HeartHandshake, color: "text-amber-500" },
-                        { id: "extraclub", title: "Puntos ExtraClub", desc: "Saldo y vales de compra", icon: Sparkles, color: "text-cyan-600" },
-                        { id: "feria", title: "Feria Frescos", desc: "Carnes y fin de semana", icon: Flame, color: "text-red-500" },
-                        { id: "libre", title: "Redacción Libre", desc: "Mensaje abierto con tokens", icon: MessageSquareText, color: "text-emerald-600" },
+                        { id: "oferta", title: "Oferta 1-a-1", desc: "Productos seleccionados", icon: Percent, color: "text-purple-600" },
+                        { id: "reactivacion", title: "Te Extrañamos", desc: `${profile.rfm.days_since}d sin comprar`, icon: HeartHandshake, color: "text-amber-500" },
+                        { id: "ofertas_activas", title: "Ofertas Vigentes", desc: `${customerOffers.filter(o => o.is_active).length} activas en caja`, icon: Gift, color: "text-rose-500" },
+                        { id: "extraclub", title: "Puntos ExtraClub", desc: "Saldo y vales reales", icon: Sparkles, color: "text-cyan-600" },
+                        { id: "libre", title: "Redacción Libre", desc: "Mensaje con tokens reales", icon: MessageSquareText, color: "text-emerald-600" },
                       ].map((tpl) => (
                         <button
                           key={tpl.id}
@@ -1444,7 +1623,7 @@ export default function Customer360Page() {
                             }
                             setSentSuccess(false)
                           }}
-                          className={`p-2.5 rounded-2xl border text-left transition space-y-1 ${
+                          className={`p-2.5 rounded-2xl border text-left transition space-y-1 cursor-pointer ${
                             activeTemplate === tpl.id
                               ? "bg-cyan-50 dark:bg-cyan-950/40 border-cyan-500 dark:border-cyan-500 shadow-xs"
                               : "bg-gray-50/70 dark:bg-slate-800/50 border-gray-200 dark:border-slate-700/80 hover:border-gray-300"
@@ -1460,24 +1639,30 @@ export default function Customer360Page() {
                     </div>
                   </div>
 
-                  {/* TOKENS DINÁMICOS DE INSERCIÓN RÁPIDA */}
+                  {/* TOKENS DINÁMICOS DE INSERCIÓN RÁPIDA (100% DATOS REALES) */}
                   <div className="flex items-center gap-1.5 flex-wrap bg-gray-50 dark:bg-slate-800/40 p-2.5 rounded-2xl border border-gray-100 dark:border-slate-800">
                     <span className="text-[10px] font-black text-gray-400 uppercase flex items-center gap-1 mr-1">
-                      <Tag className="w-3 h-3 text-cyan-600" /> Insertar Token:
+                      <Tag className="w-3 h-3 text-cyan-600" /> Insertar Dato Real:
                     </span>
                     {[
                       { label: "{primer_nombre}", val: (profile.customer.razon_social || "").split(",")[0].split(" ")[0] },
-                      { label: "{producto}", val: customerOffers[0]?.producto_nombre || profile.frequent_basket[0]?.producto || "Producto Favorito" },
-                      { label: "{precio_regular}", val: customerOffers[0] ? formatPYG(customerOffers[0].precio_normal) : "Gs. 35.000" },
-                      { label: "{precio_especial}", val: customerOffers[0] ? formatPYG(customerOffers[0].precio_oferta) : "Gs. 28.000" },
-                      { label: "{puntos_club}", val: `${profile.loyalty.total_points.toLocaleString("es-PY")} pts` },
-                      { label: "{validez}", val: "7 días" },
-                    ].map((tk) => (
+                      { label: "{cedula}", val: profile.customer.ruc || "S/D" },
+                      { label: "{dias_inactivo}", val: `${profile.rfm.days_since} días` },
+                      {
+                        label: "{productos_seleccionados}",
+                        val: profile.frequent_basket
+                          .filter(b => selectedBasketIds.includes(b.product_id))
+                          .map(b => `*${b.producto}*`)
+                          .join(", ") || profile.frequent_basket[0]?.producto || ""
+                      },
+                      { label: "{ticket_promedio}", val: formatPYG(profile.rfm.total_spent / Math.max(1, profile.rfm.total_tickets)) },
+                      { label: "{puntos_club}", val: `${profile.loyalty.total_points.toLocaleString("es-PY")} pts (${formatPYG(profile.loyalty.redeemable_value_pyg)})` },
+                    ].filter(tk => tk.val).map((tk) => (
                       <button
                         key={tk.label}
                         type="button"
-                        onClick={() => setCustomMsg(prev => `${prev} ${tk.val}`)}
-                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-[10px] font-mono font-bold text-gray-700 dark:text-gray-300 hover:border-cyan-500 hover:text-cyan-600 transition shadow-2xs"
+                        onClick={() => setCustomMsg(prev => `${prev}${prev ? " " : ""}${tk.val}`)}
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 text-[10px] font-mono font-bold text-gray-700 dark:text-gray-300 hover:border-cyan-500 hover:text-cyan-600 transition shadow-2xs cursor-pointer"
                         title={`Inserta: ${tk.val}`}
                       >
                         {tk.label}
@@ -1631,6 +1816,22 @@ export default function Customer360Page() {
                           </div>
                         </div>
                       </div>
+                      {qrDataUrl && (
+                        <div className="mt-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 flex items-center gap-3 w-full max-w-[320px]">
+                          <img src={qrDataUrl} alt="QR Cliente" className="w-16 h-16 rounded-lg bg-white p-1 border border-slate-200 shrink-0" />
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <span className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block">QR Identificación en Caja</span>
+                            <span className="text-[10px] font-mono text-slate-400 block truncate">CI/RUC: {profile.customer.ruc || "S/D"}</span>
+                            <a
+                              href={qrDataUrl}
+                              download={`qr-${profile.customer.ruc || profile.customer.id}.png`}
+                              className="inline-block text-[10px] font-bold text-purple-600 hover:underline"
+                            >
+                              Descargar PNG
+                            </a>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1707,21 +1908,26 @@ export default function Customer360Page() {
                     <p className="text-center text-xs text-gray-400 py-4">No hay canasta habitual registrada para este cliente.</p>
                   ) : (
                     profile.frequent_basket.map((p) => {
-                      const isSelected = (offerSelectedProduct?.product_id || offerSelectedProduct?.id) === p.product_id
+                      const isSelected = offerSelectedProducts.some(x => (x.product_id || x.id) === p.product_id)
                       return (
                         <button
                           key={p.product_id}
                           type="button"
-                          onClick={() => handleSelectProductForOffer(p)}
-                          className={`w-full text-left p-2.5 rounded-xl transition flex items-center justify-between text-xs border ${
+                          onClick={() => handleSelectProductForOffer(p, true)}
+                          className={`w-full text-left p-2.5 rounded-xl transition flex items-center justify-between text-xs border cursor-pointer ${
                             isSelected
                               ? "bg-purple-50 dark:bg-purple-950/50 border-purple-500 shadow-xs"
                               : "bg-gray-50 dark:bg-slate-800/40 border-gray-100 dark:border-slate-800 hover:border-gray-200"
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-gray-900 dark:text-white truncate">{p.producto}</p>
-                            <span className="text-[10px] text-gray-400">Comprado {p.veces} veces · {p.unidades.toFixed(1)} u.</span>
+                          <div className="min-w-0 flex-1 flex items-center gap-2">
+                            <span className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black shrink-0 ${isSelected ? "bg-purple-600 text-white" : "bg-gray-200 dark:bg-slate-700 text-gray-500"}`}>
+                              {isSelected ? "✓" : "+"}
+                            </span>
+                            <div className="min-w-0">
+                              <p className="font-bold text-gray-900 dark:text-white truncate">{p.producto}</p>
+                              <span className="text-[10px] text-gray-400">Comprado {p.veces} veces · {p.unidades.toFixed(1)} u.</span>
+                            </div>
                           </div>
                           <div className="text-right ml-2 shrink-0">
                             <span className="font-mono font-bold text-xs text-purple-600 dark:text-purple-400">
@@ -1826,38 +2032,80 @@ export default function Customer360Page() {
                     </div>
                   </div>
 
-                  {/* INPUT CANÓNICO DE PRECIO ESPECIAL (REGLA #10: CURRENCYINPUT) */}
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-xs">
-                      <label className="font-bold text-gray-700 dark:text-gray-300">
-                        Precio Especial para este Cliente (Gs.):
-                      </label>
-                      <div className="flex items-center gap-2">
-                        {ahorro > 0 && (
-                          <span className="text-[11px] font-black text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md">
-                            Ahorra {formatPYG(ahorro)} ({ahorroPct}% OFF)
-                          </span>
-                        )}
-                        <span className={`font-mono font-black text-[11px] px-2 py-0.5 rounded-md ${
-                          isBelowCost
-                            ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
-                            : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                        }`}>
-                          Margen: ~{estimatedMarginPct}%
-                        </span>
-                      </div>
-                    </div>
-
-                    <CurrencyInput
-                      value={offerPriceInput}
-                      onChangeValue={(numVal) => setOfferPriceInput(numVal)}
-                      currency="PYG"
-                      prefix="Gs."
-                      className={`input w-full text-base font-mono font-black bg-white dark:bg-slate-900 ${
-                        isBelowCost ? "border-red-500 text-red-600 focus:ring-red-500" : "border-gray-200 dark:border-slate-700"
+                  {/* TIPO DE OFERTA & INPUT CANÓNICO (REGLA #10: CURRENCYINPUT) */}
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={offerSelectedProducts.length > 1}
+                      onClick={() => setOfferType("precio_fijo")}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                        offerType === "precio_fijo" && offerSelectedProducts.length <= 1
+                          ? "bg-purple-600 text-white border-purple-600"
+                          : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700 disabled:opacity-40"
                       }`}
-                    />
+                    >
+                      Precio Fijo (₲)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOfferType("descuento_porcentaje")}
+                      className={`py-2 px-3 rounded-xl text-xs font-bold border transition ${
+                        offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1
+                          ? "bg-purple-600 text-white border-purple-600"
+                          : "bg-gray-50 dark:bg-slate-800 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700"
+                      }`}
+                    >
+                      Descuento (%) {offerSelectedProducts.length > 1 ? `· ${offerSelectedProducts.length} prods` : ""}
+                    </button>
                   </div>
+
+                  {offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1 ? (
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block">
+                        Porcentaje de Descuento (% OFF con blindaje anti-costo +5%):
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={80}
+                        value={offerDiscountPct}
+                        onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
+                        className="input w-full text-base font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <label className="font-bold text-gray-700 dark:text-gray-300">
+                          Precio Especial para este Cliente (Gs.):
+                        </label>
+                        <div className="flex items-center gap-2">
+                          {ahorro > 0 && (
+                            <span className="text-[11px] font-black text-emerald-600 bg-emerald-50 dark:bg-emerald-950/60 px-2 py-0.5 rounded-md">
+                              Ahorra {formatPYG(ahorro)} ({ahorroPct}% OFF)
+                            </span>
+                          )}
+                          <span className={`font-mono font-black text-[11px] px-2 py-0.5 rounded-md ${
+                            isBelowCost
+                              ? "bg-red-100 text-red-700 dark:bg-red-950/60 dark:text-red-300"
+                              : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          }`}>
+                            Margen: ~{estimatedMarginPct}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <CurrencyInput
+                        value={offerPriceInput}
+                        onChangeValue={(numVal) => setOfferPriceInput(numVal)}
+                        currency="PYG"
+                        prefix="Gs."
+                        className={`input w-full text-base font-mono font-black bg-white dark:bg-slate-900 ${
+                          isBelowCost ? "border-red-500 text-red-600 focus:ring-red-500" : "border-gray-200 dark:border-slate-700"
+                        }`}
+                      />
+                    </div>
+                  )}
 
                   {isBelowCost && (
                     <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300 text-[11px] flex items-center gap-2">
