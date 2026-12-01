@@ -199,7 +199,9 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
       : typeof error.message === "string"
       ? error.message
       : JSON.stringify(error.detail || error)
-    throw new Error(detailMsg || `HTTP ${response.status}`)
+    const errObj = new Error(detailMsg || `HTTP ${response.status}`) as Error & { status?: number }
+    errObj.status = response.status
+    throw errObj
   }
   if (response.status === 204) return undefined as T
   return response.json()
@@ -3238,8 +3240,10 @@ export const api = {
         client.patch<CustomerLostDemand>("/v1/purchases/lost-demand/" + id, data),
     },
 
-    orders: () => client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`),
-    listPOs: () => client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`),
+    orders: (params?: { supplier_id?: string; estado?: string; estados?: string }) =>
+      client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`, params),
+    listPOs: (params?: { supplier_id?: string; estado?: string; estados?: string }) =>
+      client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`, params),
     getMonthlyThreshold: () => client.get<MonthlyPurchaseThreshold>(`/v1/companies/${COMPANY_ID}/monthly-threshold`),
     getOrder: (id: string) => client.get<PurchaseOrder>(`/v1/purchase-orders/${id}`),
     getOrderItems: (id: string) => client.get<PurchaseOrderItem[]>(`/v1/purchase-orders/${id}/items`),

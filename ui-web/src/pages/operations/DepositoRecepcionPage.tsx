@@ -46,6 +46,14 @@ const PRESET_AVERIAS = [
 
 const STORAGE_PREFIX = "deposito_receipt_draft_"
 const STORAGE_ACTIVE_PO_KEY = "deposito_active_po_id"
+const RECEIVABLE_PO_STATES = ["confirmado", "enviada", "enviado", "parcial"]
+const AUTO_REFRESH_INTERVAL_MS = 45_000
+
+const isReceivablePOState = (estado?: string | null): boolean =>
+  RECEIVABLE_PO_STATES.includes(String(estado || "").toLowerCase())
+
+const isNotFoundError = (err: any): boolean =>
+  err?.status === 404 || String(err?.message || "").toLowerCase().includes("no encontrada")
 
 const saveDraftToStorage = (po: PurchaseOrder, items: ReceptionItemDraft[], ref: string, obs: string) => {
   if (!po?.id) return
@@ -88,8 +96,7 @@ const isDraftOutOfSync = (draft: any, serverPO: any): boolean => {
   if (!draft || !serverPO) return true
 
   // Si la orden ya no es recepcionable en Compras (ej. completada, recibida o cancelada)
-  const estado = String(serverPO.estado || "").toLowerCase()
-  if (["completado", "cancelado", "recibido", "cerrado"].includes(estado)) {
+  if (!isReceivablePOState(serverPO.estado)) {
     return true
   }
 
@@ -208,13 +215,15 @@ export default function DepositoRecepcionPage() {
   // ---------------------------------------------------------------------------
   // 1. CARGA DE ÓRDENES PENDIENTES
   // ---------------------------------------------------------------------------
-  const fetchOrders = useCallback(async () => {
+  const lastFetchAtRef = useRef(0)
+
+  const fetchOrders = useCallback(async (silent = false) => {
     if (!user) return
-    setLoadingOrders(true)
+    if (!silent) setLoadingOrders(true)
     try {
-      const res = await api.purchases.listPOs()
+      const res = await api.purchases.listPOs({ estados: RECEIVABLE_PO_STATES.join(",") })
       const pending = (res || []).filter(
-        (o) => ["confirmado", "enviada", "enviado", "parcial"].includes(o.estado || "")
+        (o) => isReceivablePOState(o.estado)
       )
       // Ordenar por última actualización/creación de modo que órdenes modificadas o creadas recientemente aparezcan primero
       pending.sort((a, b) => {
@@ -223,6 +232,7 @@ export default function DepositoRecepcionPage() {
         return timeB - timeA
       })
       setOrders(pending)
+      lastFetchAtRef.current = Date.now()
     } catch (err: any) {
       const isAuthError =
         err?.status === 401 ||
@@ -233,11 +243,13 @@ export default function DepositoRecepcionPage() {
       if (isAuthError) {
         toast.warning("Sesión Expirada", "Su sesión ha vencido. Por favor, vuelva a ingresar.")
         logout()
+      } else if (silent) {
+        console.warn("[Deposito] Auto-actualización de órdenes omitida:", err)
       } else {
         toast.error("Error de conexión", "No se pudieron obtener las órdenes pendientes.")
       }
     } finally {
-      setLoadingOrders(false)
+      if (!silent) setLoadingOrders(false)
     }
   }, [user, toast, logout])
 
@@ -254,7 +266,7 @@ export default function DepositoRecepcionPage() {
       const draft = loadDraftFromStorage(activePoId)
       if (draft && draft.po && Array.isArray(draft.itemsDraft) && draft.itemsDraft.length > 0) {
         api.purchases.getOrder(activePoId).then((freshPO) => {
-          if (!freshPO || ["completado", "cancelado", "recibido", "cerrado"].includes((freshPO.estado || "").toLowerCase())) {
+          if (!freshPO || !isReceivablePOState(freshPO.estado)) {
             clearDraftFromStorage(activePoId)
             fetchOrders()
             return
@@ -283,7 +295,16 @@ export default function DepositoRecepcionPage() {
               `Continuando orden ${draft.po.numero || "activa"}. Lotes y fechas protegidos contra recargas.`
             )
           }
-        }).catch(() => {
+        }).catch((err: any) => {
+          if (isNotFoundError(err)) {
+            clearDraftFromStorage(activePoId)
+            toast.warning(
+              "Orden Eliminada en Compras",
+              `La orden ${draft.po.numero || ""} fue eliminada o anulada en Compras. Se descartó el borrador local.`
+            )
+            fetchOrders()
+            return
+          }
           const validatedItems = draft.itemsDraft.map((it: any, idx: number) => ({
             ...it,
             draft_id: it.draft_id || `${it.product_id || "prod"}-${idx}-${Date.now()}`,
@@ -361,6 +382,31 @@ export default function DepositoRecepcionPage() {
     }
   }, [user, fetchOrders])
 
+  // Mantener lista de muelle sincronizada al volver a enfocar la ventana o periódicamente
+  useEffect(() => {
+    if (!user || viewState !== "orders") return
+
+    const refreshIfStale = () => {
+      if (document.visibilityState === "visible" && Date.now() - lastFetchAtRef.current > 10_000) {
+        fetchOrders(true)
+      }
+    }
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchOrders(true)
+      }
+    }, AUTO_REFRESH_INTERVAL_MS)
+
+    window.addEventListener("focus", refreshIfStale)
+    document.addEventListener("visibilitychange", refreshIfStale)
+    return () => {
+      window.clearInterval(intervalId)
+      window.removeEventListener("focus", refreshIfStale)
+      document.removeEventListener("visibilitychange", refreshIfStale)
+    }
+  }, [user, viewState, fetchOrders])
+
   const toggleExpandPO = async (poId: string, e: React.MouseEvent) => {
     e.stopPropagation()
     if (expandedPOId === poId) {
@@ -386,14 +432,42 @@ export default function DepositoRecepcionPage() {
   // ---------------------------------------------------------------------------
   const handleSelectPO = async (po: PurchaseOrder, forceFresh = false) => {
     try {
-      soundAlerts.playScanSuccess()
-      setSelectedPO(po)
+      // 1. Verificar estado real en servidor antes de abrir descarga (evita abrir OCs anuladas o eliminadas)
+      let fullPO: PurchaseOrder | null = null
+      let getOrderErr: any = null
+      try {
+        fullPO = await api.purchases.getOrder(po.id!)
+      } catch (err: any) {
+        getOrderErr = err
+      }
 
-      // 1. Obtener la cabecera completa y la lista de ítems detallada desde el servidor
-      const [fullPO, detailedItems] = await Promise.all([
-        api.purchases.getOrder(po.id!).catch(() => null),
-        api.purchases.getOrderItems(po.id!).catch(() => []),
-      ])
+      if (getOrderErr && isNotFoundError(getOrderErr)) {
+        if (po.id) clearDraftFromStorage(po.id)
+        setSelectedPO(null)
+        toast.error(
+          "Orden Eliminada en Compras",
+          `La orden ${po.numero || ""} ya no existe en el servidor. Se actualizó el listado.`
+        )
+        fetchOrders()
+        return
+      }
+
+      if (fullPO && !isReceivablePOState(fullPO.estado)) {
+        if (po.id) clearDraftFromStorage(po.id)
+        setSelectedPO(null)
+        toast.warning(
+          "Orden No Disponible para Recepción",
+          `La orden ${fullPO.numero || po.numero || ""} se encuentra en estado "${fullPO.estado}" y no puede recepcionarse.`
+        )
+        fetchOrders()
+        return
+      }
+
+      soundAlerts.playScanSuccess()
+      const detailedItems = await api.purchases.getOrderItems(po.id!).catch((err) => {
+        console.warn("[Deposito] No se pudieron cargar ítems detallados:", err)
+        return []
+      })
       const activePO = fullPO || po
       setSelectedPO(activePO)
 
@@ -1506,7 +1580,7 @@ export default function DepositoRecepcionPage() {
                   Camiones & Órdenes Pendientes ({filteredOrders.length})
                 </span>
                 <button
-                  onClick={fetchOrders}
+                  onClick={() => fetchOrders()}
                   disabled={loadingOrders}
                   className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 font-bold hover:underline cursor-pointer"
                 >

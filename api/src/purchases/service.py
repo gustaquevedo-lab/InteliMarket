@@ -358,12 +358,19 @@ async def list_purchase_orders(
     company_id: str,
     supplier_id: str | None = None,
     estado: str | None = None,
+    estados: str | None = None,
 ) -> list[PurchaseOrder]:
+    """Lista órdenes de compra de la empresa filtrando opcionalmente por proveedor o uno/varios estados."""
     query = select(PurchaseOrder).where(PurchaseOrder.company_id == uuid.UUID(company_id))
     if supplier_id:
         query = query.where(PurchaseOrder.supplier_id == uuid.UUID(supplier_id))
-    if estado:
-        query = query.where(PurchaseOrder.estado == estado)
+    raw_states = estados or estado
+    if raw_states:
+        state_list = [s.strip() for s in raw_states.split(",") if s.strip()]
+        if len(state_list) == 1:
+            query = query.where(PurchaseOrder.estado == state_list[0])
+        elif len(state_list) > 1:
+            query = query.where(PurchaseOrder.estado.in_(state_list))
     query = query.order_by(func.coalesce(PurchaseOrder.updated_at, PurchaseOrder.fecha).desc())
     result = await db.execute(query)
     orders = list(result.scalars().all())

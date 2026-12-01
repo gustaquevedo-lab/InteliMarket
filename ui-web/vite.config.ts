@@ -74,6 +74,14 @@ export default defineConfig({
         clientsClaim: true,
         runtimeCaching: [
           {
+            // Órdenes de compra y recepciones siempre en vivo: evita mostrar OCs anuladas o perder OCs recién autorizadas
+            urlPattern: ({ url }) =>
+              url.origin === self.location.origin &&
+              (url.pathname.includes('/purchase-orders') || url.pathname.includes('/purchase-receipts')),
+            handler: 'NetworkOnly',
+            method: 'GET',
+          },
+          {
             urlPattern: ({ url }) => url.pathname.startsWith('/api/') && url.origin === self.location.origin,
             handler: 'NetworkFirst',
             method: 'GET',
