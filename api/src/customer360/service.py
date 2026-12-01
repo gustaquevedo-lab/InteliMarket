@@ -1025,16 +1025,16 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
     ]
 
     # Si no tiene ventas directas, traer tickets de cupones
-    if len(recent_sales) == 0 and clean_doc:
+    if len(recent_sales) == 0 and doc_candidates:
         ct_recent = await db.execute(text("""
             SELECT ct.id, ct.nro_ticket, COALESCE(ct.fecha_compra, ct.created_at) as fecha, 
                    ct.monto_compra, 'confirmado' as estado
             FROM cupon_tickets ct
             JOIN cupones_clientes cc ON ct.cliente_id = cc.id
-            WHERE cc.documento = :doc
+            WHERE cc.documento = ANY(:docs)
             ORDER BY COALESCE(ct.fecha_compra, ct.created_at) DESC
             LIMIT 10
-        """), {"doc": clean_doc})
+        """), {"docs": doc_candidates})
         for r in ct_recent.fetchall():
             recent_sales.append({
                 "id": str(r.id),
