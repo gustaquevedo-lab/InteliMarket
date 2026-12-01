@@ -322,3 +322,73 @@ async def list_customer_offers(
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error al obtener ofertas: {str(e)}")
 
+
+@router.post("/verify-whatsapp")
+async def verify_whatsapp_numbers_batch(
+    limit: int = Query(100, ge=10, le=500),
+    offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Verifica contra Evolution API qué clientes tienen WhatsApp activo y descarta los inactivos (whatsapp_valido=false)."""
+    from sqlalchemy import text
+    from api.src.whatsapp.evolution_client import evolution_client, normalize_phone_e164
+
+    cid = str(user["company_id"])
+    # 1. Descartar de inmediato clientes sin teléfono cargado
+    await db.execute(
+        text("UPDATE customers SET whatsapp_valido = false WHERE company_id = :cid AND (telefono IS NULL OR LENGTH(TRIM(telefono)) < 6)"),
+        {"cid": cid},
+    )
+    await db.commit()
+
+    # 2. Verificar lote con teléfono en Evolution API
+    rows = (
+        await db.execute(
+            text("""
+                SELECT id, telefono
+                FROM customers
+                WHERE company_id = :cid AND activo = true AND telefono IS NOT NULL AND LENGTH(TRIM(telefono)) >= 6
+                ORDER BY updated_at DESC NULLS LAST, id
+                LIMIT :lim OFFSET :off
+            """),
+            {"cid": cid, "lim": limit, "off": offset},
+        )
+    ).fetchall()
+
+    phone_to_ids: dict[str, list] = {}
+    for r in rows:
+        norm = normalize_phone_e164(str(r[1]))
+        if not norm:
+            await db.execute(text("UPDATE customers SET whatsapp_valido = false WHERE id = :id"), {"id": r[0]})
+            continue
+        phone_to_ids.setdefault(norm, []).append(r[0])
+
+    activos = 0
+    inactivos = 0
+    nums_list = list(phone_to_ids.keys())
+    for i in range(0, len(nums_list), 50):
+        chunk = nums_list[i:i + 50]
+        res_map = await evolution_client.check_whatsapp_numbers(chunk)
+        for num in chunk:
+            if num not in res_map:
+                continue
+            exists = bool(res_map[num])
+            for cust_id in phone_to_ids[num]:
+                await db.execute(
+                    text("UPDATE customers SET whatsapp_valido = :v WHERE id = :id"),
+                    {"v": exists, "id": cust_id},
+                )
+                if exists:
+                    activos += 1
+                else:
+                    inactivos += 1
+    await db.commit()
+
+    return {
+        "verificados": activos + inactivos,
+        "activos": activos,
+        "inactivos_descartados": inactivos,
+        "lote_consultado": len(rows),
+    }
+

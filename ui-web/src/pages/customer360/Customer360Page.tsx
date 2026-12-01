@@ -17,7 +17,7 @@ import CurrencyInput from "../../components/CurrencyInput"
 import QRCode from "qrcode"
 
 type Tab = "perfil" | "canasta_habitual" | "scoring_rfm" | "ofertas_personalizadas" | "campanias_retencion"
-type BehaviorFilter = "todos" | "brasil" | "paraguay" | "vip" | "ofertas_activas" | "riesgo_fuga"
+type BehaviorFilter = "todos" | "whatsapp_activo" | "brasil" | "paraguay" | "vip" | "ofertas_activas" | "inactivos_30" | "inactivos_60" | "riesgo_fuga" | "sin_whatsapp"
 
 interface Customer360Profile {
   customer: {
@@ -141,6 +141,12 @@ export default function Customer360Page() {
   const [selectedBasketIds, setSelectedBasketIds] = useState<string[]>([])
   const [qrDataUrl, setQrDataUrl] = useState<string>("")
   const [attachQr, setAttachQr] = useState<boolean>(true)
+  const [verifyingWhatsApp, setVerifyingWhatsApp] = useState<boolean>(false)
+  const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
+  const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
+  const [bulkMsg, setBulkMsg] = useState<string>("¡Hola {nombre}! 👋 En Extra Supermercado tenemos ofertas especiales esperándote esta semana. ¡Vení a aprovecharlas dictando tu cédula en caja!")
+  const [bulkSending, setBulkSending] = useState<boolean>(false)
+  const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
 
   // Selector dual de producto para ofertas
   const [offerMode, setOfferMode] = useState<"frecuentes" | "catalogo">("frecuentes")
@@ -206,7 +212,11 @@ export default function Customer360Page() {
         exclude_proveedores: true
       }
 
-      if (behaviorFilter === "brasil") {
+      if (behaviorFilter === "whatsapp_activo") {
+        params.whatsapp_only = true
+      } else if (behaviorFilter === "sin_whatsapp") {
+        params.sin_whatsapp = true
+      } else if (behaviorFilter === "brasil") {
         params.country = "brasil"
       } else if (behaviorFilter === "paraguay") {
         params.country = "paraguay"
@@ -214,6 +224,10 @@ export default function Customer360Page() {
         params.extra_club_only = true
       } else if (behaviorFilter === "ofertas_activas") {
         params.has_offers_only = true
+      } else if (behaviorFilter === "inactivos_30") {
+        params.inactivos_dias = 30
+      } else if (behaviorFilter === "inactivos_60") {
+        params.inactivos_dias = 60
       }
 
       if (selectedArchetypeFilter) {
@@ -554,8 +568,8 @@ export default function Customer360Page() {
       setMsgLanguage(isPT ? "pt" : "es")
       const docTxt = profile.customer.ruc || "tu cédula"
       const waMsg = isPT
-        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos ${targets.length > 1 ? "ofertas exclusivas nos seus produtos favoritos" : "uma oferta exclusiva para você"}:\n${createdLines.join("\n")}\n\nInforme seu documento (${docTxt}) no caixa para aproveitar! Válido por ${offerValidityDays} dias.`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos ${targets.length > 1 ? "ofertas exclusivas en tus productos favoritos" : "una oferta exclusiva"}:\n${createdLines.join("\n")}\n\nSolo dictá tu cédula (${docTxt}) en caja para aprovechar. Válido por ${offerValidityDays} días.`
+        ? `Olá ${primerNombre}! 👋 No Extra Supermercado preparamos ${targets.length > 1 ? "ofertas exclusivas nos seus produtos favoritos" : "uma oferta exclusiva para você"}:\n${createdLines.join("\n")}\n\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa. Válido por ${offerValidityDays} dias.`
+        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos ${targets.length > 1 ? "ofertas exclusivas en tus productos favoritos" : "una oferta exclusiva"}:\n${createdLines.join("\n")}\n\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja. Válido por ${offerValidityDays} días.`
       setCustomMsg(waMsg)
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
@@ -602,26 +616,27 @@ export default function Customer360Page() {
 
     const pts = profile.loyalty.total_points.toLocaleString("es-PY")
     const vales = formatPYG(profile.loyalty.redeemable_value_pyg)
-    const diasInactivo = profile.rfm.days_since
-    const docTxt = profile.customer.ruc || (isPT ? "seu documento" : "tu cédula")
+    const docTxt = profile.customer.ruc || (isPT ? "seu documento" : "tu número de cédula")
+    const cierreCaja = isPT
+      ? `Apresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa.`
+      : `Presentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja.`
 
     if (templateKey === "oferta") {
       const lines = formatProductLines()
       if (!lines) {
         return isPT
-          ? `Olá ${primerNombre}! 👋 No Extra Supermercado temos condições especiais esperando por você. Informe ${docTxt} no caixa!`
-          : `¡Hola ${primerNombre}! 👋 En Extra Supermercado tenemos beneficios especiales esperándote. ¡Presentá ${docTxt} en caja!`
+          ? `Olá ${primerNombre}! 👋 No Extra Supermercado temos condições especiais esperando por você.\n\n${cierreCaja}`
+          : `¡Hola ${primerNombre}! 👋 En Extra Supermercado tenemos beneficios especiales esperándote.\n\n${cierreCaja}`
       }
       return isPT
-        ? `Olá ${primerNombre}! 👋 Preparamos uma seleção especial nos seus produtos favoritos do Extra Supermercado:\n${lines}\n\nInforme ${docTxt} no caixa para aproveitar!`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado preparamos una selección especial en tus favoritos:\n${lines}\n\n¡Solo dictá ${docTxt} en caja para aprovechar!`
+        ? `Olá ${primerNombre}! 👋 Preparamos uma oferta exclusiva nos seus produtos favoritos do Extra Supermercado:\n${lines}\n\n${cierreCaja}`
+        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te preparamos una oferta exclusiva en tus productos favoritos:\n${lines}\n\n${cierreCaja}`
     }
     if (templateKey === "reactivacion") {
       const lines = formatProductLines()
-      const diasTxt = diasInactivo > 0 ? (isPT ? ` (faz ${diasInactivo} dias que não nos visita)` : ` (hace ${diasInactivo} días no nos visitás)`) : ""
       return isPT
-        ? `Olá ${primerNombre}! 👋 Sentimos sua falta no Extra Supermercado${diasTxt}! Selecionamos seus favoritos para a sua volta:\n${lines || "• Produtos da sua cesta habitual"}\n\nEsperamos você com seu documento (${docTxt}) no caixa!`
-        : `¡Hola ${primerNombre}! 👋 ¡Te extrañamos en Extra Supermercado${diasTxt}! Preparamos tus favoritos para tu regreso:\n${lines || "• Productos de tu canasta habitual"}\n\n¡Te esperamos dictando tu cédula (${docTxt}) en caja!`
+        ? `Olá ${primerNombre}! 👋 Sentimos sua falta no Extra Supermercado! Preparamos uma oferta especial para a sua volta:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreCaja}`
+        : `¡Hola ${primerNombre}! 👋 ¡Te extrañamos en Extra Supermercado! Preparamos una oferta especial para tu regreso:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreCaja}`
     }
     if (templateKey === "ofertas_activas") {
       if (activeOffers.length === 0) {
@@ -629,17 +644,19 @@ export default function Customer360Page() {
           ? `Olá ${primerNombre}! No momento não há ofertas individuais ativas no seu CPF/RUC. Crie uma oferta acima para incluí-la aqui.`
           : `¡Hola ${primerNombre}! Todavía no tenés ofertas individuales activas cargadas. Creá una desde el selector de canasta para incluirla aquí.`
       }
-      const list = activeOffers.map(o =>
-        `• *${o.producto_nombre}*: *Gs. ${Number(o.precio_oferta).toLocaleString("es-PY")}* (hasta ${formatDate(o.valido_hasta)})`
-      ).join("\n")
+      const list = activeOffers.map(o => {
+        const pNorm = Number(o.precio_normal || 0)
+        const pOf = Number(o.precio_oferta || 0)
+        return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""} · hasta ${formatDate(o.valido_hasta)}`
+      }).join("\n")
       return isPT
-        ? `Olá ${primerNombre}! 🎁 Você tem *${activeOffers.length}* oferta(s) ativa(s) vinculada(s) ao seu documento (${docTxt}):\n${list}\n\nAproveite diretamente no caixa!`
-        : `¡Hola ${primerNombre}! 🎁 Tenés *${activeOffers.length}* oferta(s) activa(s) vinculada(s) a tu cédula (${docTxt}):\n${list}\n\n¡Aprovechalas directamente en caja!`
+        ? `Olá ${primerNombre}! 🎁 Você tem *${activeOffers.length}* oferta(s) ativa(s):\n${list}\n\n${cierreCaja}`
+        : `¡Hola ${primerNombre}! 🎁 Tenés *${activeOffers.length}* oferta(s) activa(s):\n${list}\n\n${cierreCaja}`
     }
     if (templateKey === "extraclub") {
       return isPT
-        ? `Olá ${primerNombre}! 🌟 Seu saldo atual no ExtraClub é de *${pts} pontos* (equivalentes a *${vales}* em compras). Você pode resgatar hoje mesmo no caixa com seu documento!`
-        : `¡Hola ${primerNombre}! 🌟 Tu saldo actual en ExtraClub es de *${pts} puntos* (equivalentes a *${vales}* en vales de compra). ¡Podés canjearlos hoy mismo en caja presentando tu cédula!`
+        ? `Olá ${primerNombre}! 🌟 Seu saldo atual no ExtraClub é de *${pts} pontos* (equivalentes a *${vales}* em compras).\n\n${cierreCaja}`
+        : `¡Hola ${primerNombre}! 🌟 Tu saldo actual en ExtraClub es de *${pts} puntos* (equivalentes a *${vales}* en vales de compra).\n\n${cierreCaja}`
     }
     return ""
   }
@@ -667,6 +684,55 @@ export default function Customer360Page() {
         </span>
       )
     })
+  }
+
+  // Verificar lote de números WhatsApp contra Evolution API y descartar inactivos
+  const handleVerifyWhatsApp = async () => {
+    if (verifyingWhatsApp) return
+    setVerifyingWhatsApp(true)
+    try {
+      const res = await api.customer360.verifyWhatsApp(200, 0)
+      toast.success(
+        "Verificación WhatsApp Completada",
+        `${res.activos} activos · ${res.inactivos_descartados} inactivos descartados (de ${res.lote_consultado} revisados).`
+      )
+      loadCustomers(true)
+      loadDashboard()
+    } catch (e: any) {
+      toast.error("Error al verificar WhatsApp", e?.message || "Verificá la conexión con Evolution API.")
+    } finally {
+      setVerifyingWhatsApp(false)
+    }
+  }
+
+  // Envío Masivo WhatsApp al grupo de clientes marcados (solo activos con WhatsApp válido)
+  const handleSendBulkWhatsApp = async () => {
+    if (bulkSending || !bulkMsg.trim()) return
+    const selectedCusts = customers.filter(
+      c => bulkSelectedIds.includes(c.id) && c.telefono && c.telefono.trim().length >= 6 && (c as any).whatsapp_valido !== false
+    )
+    if (selectedCusts.length === 0) {
+      toast.warning("Sin destinatarios válidos", "Ninguno de los clientes marcados tiene WhatsApp activo.")
+      return
+    }
+    setBulkSending(true)
+    setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
+    let sent = 0
+    let failed = 0
+    for (const c of selectedCusts) {
+      const primerNombre = (c.razon_social || "Cliente").split(",")[0].split(" ")[0]
+      const msgPersonalizado = bulkMsg.replace(/\{nombre\}/gi, primerNombre)
+      try {
+        await api.whatsapp.sendTestMessage({ phone: c.telefono!, message: msgPersonalizado })
+        sent++
+      } catch {
+        failed++
+      }
+      setBulkProgress({ sent, failed, total: selectedCusts.length })
+      await new Promise(r => setTimeout(r, 700))
+    }
+    setBulkSending(false)
+    toast.success("Envío Masivo Finalizado", `${sent} mensajes enviados${failed > 0 ? `, ${failed} fallidos` : ""}.`)
   }
 
   // Acción: Enviar WhatsApp IntelliZapp
@@ -760,37 +826,41 @@ export default function Customer360Page() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* COLUMNA IZQUIERDA: BUSCADOR, FILTROS CONDUCTUALES & LISTA */}
         <div className="lg:col-span-4 space-y-3">
-          <div className="card p-3 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs space-y-2.5">
+          <div className="card p-3.5 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs space-y-3">
+            {/* CAMPO DE BÚSQUEDA MÁS GRANDE */}
             <div className="relative">
-              <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+              <Search className="w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 text-cyan-600" />
               <input 
                 type="text" 
                 value={searchCust} 
                 onChange={e => setSearchCust(e.target.value)}
-                placeholder="Buscar por Nombre, Cédula, RUC, Tel o Tarjeta..." 
-                className="input text-xs pl-9 pr-7 w-full bg-gray-50 dark:bg-slate-800/50 border-gray-200 dark:border-slate-700" 
+                placeholder="Buscar cliente por Nombre, Cédula, RUC, Teléfono o Tarjeta..." 
+                className="input text-sm py-3 pl-11 pr-9 w-full rounded-2xl bg-gray-50 dark:bg-slate-800/60 border-2 border-gray-200 dark:border-slate-700 focus:border-cyan-500 font-medium" 
               />
               {searchCust && (
-                <button onClick={() => setSearchCust("")} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs text-gray-400 hover:text-gray-600">
+                <button onClick={() => setSearchCust("")} className="absolute right-3 top-1/2 -translate-y-1/2 text-base font-bold text-gray-400 hover:text-gray-600 cursor-pointer">
                   ×
                 </button>
               )}
             </div>
 
-            {/* FILTROS RÁPIDOS MULTIDIMENSIONALES */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-[10px] font-extrabold scrollbar-none">
+            {/* FILTROS DIVERSOS MULTIDIMENSIONALES */}
+            <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-extrabold">
               {[
                 { id: "todos", label: "Todos" },
-                { id: "brasil", label: "🇧🇷 Brasil (PT)" },
-                { id: "paraguay", label: "🇵🇾 Paraguay (ES)" },
-                { id: "vip", label: "⭐ Socios Club" },
+                { id: "whatsapp_activo", label: "✅ WhatsApp Activo" },
+                { id: "paraguay", label: "🇵🇾 Paraguay" },
+                { id: "brasil", label: "🇧🇷 Brasil" },
+                { id: "vip", label: "⭐ ExtraClub" },
                 { id: "ofertas_activas", label: "🎁 Con Ofertas" },
-                { id: "riesgo_fuga", label: "⚠️ Riesgo Fuga" },
+                { id: "inactivos_30", label: "⏳ Inactivos +30d" },
+                { id: "inactivos_60", label: "🚨 Inactivos +60d" },
+                { id: "sin_whatsapp", label: "🚫 Sin WhatsApp" },
               ].map((bf) => (
                 <button
                   key={bf.id}
                   onClick={() => setBehaviorFilter(bf.id as BehaviorFilter)}
-                  className={`px-2.5 py-1 rounded-lg transition whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1.5 rounded-lg transition whitespace-nowrap cursor-pointer ${
                     behaviorFilter === bf.id
                       ? "bg-cyan-600 text-white shadow-xs"
                       : "bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
@@ -800,6 +870,55 @@ export default function Customer360Page() {
                 </button>
               ))}
             </div>
+
+            {/* VERIFICACIÓN WHATSAPP + SELECCIÓN MASIVA */}
+            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-gray-100 dark:border-slate-800/80">
+              <button
+                type="button"
+                onClick={handleVerifyWhatsApp}
+                disabled={verifyingWhatsApp}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-extrabold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                {verifyingWhatsApp ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                <span>{verifyingWhatsApp ? "Verificando..." : "Verificar WhatsApp Activos"}</span>
+              </button>
+
+              <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const validIds = filteredCustomers.filter(c => c.telefono && (c as any).whatsapp_valido !== false).map(c => c.id)
+                    setBulkSelectedIds(validIds)
+                  }}
+                  className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 cursor-pointer"
+                >
+                  Marcar válidos ({filteredCustomers.filter(c => c.telefono && (c as any).whatsapp_valido !== false).length})
+                </button>
+                {bulkSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBulkSelectedIds([])}
+                    className="px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                  >
+                    Limpiar ({bulkSelectedIds.length})
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {bulkSelectedIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkProgress(null)
+                  setShowBulkModal(true)
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-black flex items-center justify-center gap-2 shadow-sm cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>Envío Masivo WhatsApp ({bulkSelectedIds.length} marcados)</span>
+              </button>
+            )}
 
             {/* BOTÓN Y PANEL DE FILTROS AVANZADOS (DRAWER) */}
             <div className="pt-1 border-t border-gray-100 dark:border-slate-800/80">
@@ -882,17 +1001,32 @@ export default function Customer360Page() {
               <>
                 {filteredCustomers.map((c) => {
                   const isSelected = c.id === selectedCustomerId
+                  const isBulkChecked = bulkSelectedIds.includes(c.id)
                   const isBR = (c as any).idioma === 'pt' || c.telefono?.startsWith("+55")
+                  const waInactivo = !c.telefono || c.telefono.trim().length < 6 || (c as any).whatsapp_valido === false
                   return (
-                    <button 
-                      key={c.id} 
+                    <div
+                      key={c.id}
                       onClick={() => setSelectedCustomerId(c.id)}
-                      className={`w-full text-left p-3 rounded-2xl transition flex items-center justify-between gap-2.5 text-xs ${
+                      className={`w-full text-left p-3 rounded-2xl transition flex items-center justify-between gap-2 text-xs cursor-pointer ${
                         isSelected 
                           ? "bg-gradient-to-r from-cyan-500/10 via-blue-500/10 to-indigo-500/10 border-2 border-cyan-500 dark:border-cyan-500 shadow-md" 
                           : "hover:bg-gray-50 dark:hover:bg-slate-800/60 border border-transparent"
                       }`}
                     >
+                      <input
+                        type="checkbox"
+                        checked={isBulkChecked}
+                        disabled={waInactivo}
+                        onClick={e => e.stopPropagation()}
+                        onChange={(e) => {
+                          setBulkSelectedIds(prev =>
+                            e.target.checked ? [...prev, c.id] : prev.filter(id => id !== c.id)
+                          )
+                        }}
+                        title={waInactivo ? "Sin WhatsApp activo" : "Marcar para envío masivo"}
+                        className="rounded text-emerald-600 shrink-0 cursor-pointer disabled:opacity-30"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <p className={`font-extrabold truncate text-xs ${isSelected ? "text-cyan-700 dark:text-cyan-300 font-black" : "text-gray-900 dark:text-white"}`}>
@@ -907,6 +1041,15 @@ export default function Customer360Page() {
                               🇵🇾 ES
                             </span>
                           )}
+                          {waInactivo ? (
+                            <span className="px-1.5 py-0.2 rounded text-[8px] font-black bg-rose-500/10 text-rose-600 border border-rose-500/20 shrink-0">
+                              Sin WA
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.2 rounded text-[8px] font-black bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 shrink-0">
+                              WA ✓
+                            </span>
+                          )}
                         </div>
                         <div className="flex items-center gap-2 text-[10px] text-gray-400 font-mono mt-1 flex-wrap">
                           <span>DOC: {c.ruc || c.ci || "S/D"}</span>
@@ -915,7 +1058,7 @@ export default function Customer360Page() {
                         </div>
                       </div>
                       <ChevronRight className={`w-4 h-4 shrink-0 transition-transform ${isSelected ? "text-cyan-600 translate-x-1" : "text-gray-300"}`} />
-                    </button>
+                    </div>
                   )
                 })}
 
@@ -1800,9 +1943,17 @@ export default function Customer360Page() {
                               </span>
                             </div>
 
-                            {/* BURBUJA DE MENSAJE SALIENTE */}
-                            <div className="self-end max-w-[92%] bg-[#D9FDD3] dark:bg-[#005c4b] text-gray-900 dark:text-white p-2.5 rounded-2xl rounded-tr-xs shadow-xs text-[11px] leading-relaxed relative">
-                              <div>{renderFormattedWhatsAppText(customMsg)}</div>
+                            {/* BURBUJA DE MENSAJE SALIENTE (CON IMAGEN QR SI ESTÁ ACTIVA) */}
+                            <div className="self-end max-w-[92%] bg-[#D9FDD3] dark:bg-[#005c4b] text-gray-900 dark:text-white p-2 rounded-2xl rounded-tr-xs shadow-xs text-[11px] leading-relaxed relative space-y-1.5">
+                              {attachQr && qrDataUrl && (
+                                <div className="bg-white rounded-xl p-2 flex flex-col items-center justify-center border border-emerald-200/60">
+                                  <img src={qrDataUrl} alt="QR en vista previa" className="w-28 h-28 object-contain" />
+                                  <span className="text-[9px] font-mono font-bold text-slate-500 mt-0.5">
+                                    CI/RUC: {profile.customer.ruc || "S/D"}
+                                  </span>
+                                </div>
+                              )}
+                              <div className="px-0.5">{renderFormattedWhatsAppText(customMsg)}</div>
                               <div className="flex items-center justify-end gap-1 text-[8px] text-gray-500 dark:text-emerald-200/80 font-mono mt-1 text-right">
                                 <span>12:00</span>
                                 <span className="text-sky-500 font-bold">✓✓</span>
@@ -2183,6 +2334,73 @@ export default function Customer360Page() {
                     <span>Activar Oferta & Preparar WhatsApp</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CANÓNICO DE ENVÍO MASIVO WHATSAPP */}
+      {showBulkModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50" onClick={() => !bulkSending && setShowBulkModal(false)}>
+          <div
+            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-black text-gray-900 dark:text-white flex items-center gap-2">
+                  <Send className="w-4 h-4 text-emerald-600" />
+                  Envío Masivo WhatsApp ({bulkSelectedIds.length} clientes marcados)
+                </h3>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Solo se enviará a clientes con WhatsApp activo. Usá {"{nombre}"} para personalizar.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={bulkSending}
+                onClick={() => setShowBulkModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <textarea
+                rows={6}
+                value={bulkMsg}
+                onChange={e => setBulkMsg(e.target.value)}
+                disabled={bulkSending}
+                className="input w-full text-xs leading-relaxed bg-gray-50 dark:bg-slate-800 p-3.5 rounded-xl border border-gray-200 dark:border-slate-700"
+                placeholder="Escribí el mensaje de atracción o invitación..."
+              />
+
+              {bulkProgress && (
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  Progreso: {bulkProgress.sent + bulkProgress.failed} / {bulkProgress.total} ({bulkProgress.sent} enviados, {bulkProgress.failed} errores)
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={bulkSending}
+                onClick={() => setShowBulkModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Cerrar
+              </button>
+              <button
+                type="button"
+                disabled={bulkSending || !bulkMsg.trim()}
+                onClick={handleSendBulkWhatsApp}
+                className="px-5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center gap-1.5 cursor-pointer"
+              >
+                {bulkSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+                {bulkSending ? "Enviando..." : "Enviar Campaña Masiva"}
               </button>
             </div>
           </div>

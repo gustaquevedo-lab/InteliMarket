@@ -755,6 +755,28 @@ class EvolutionClient:
 
         return await self.send_text_message(normalized, "\n".join(fallback_lines), instance_name=instance, delay_ms=delay_ms)
 
+    async def check_whatsapp_numbers(
+        self,
+        numbers: List[str],
+        instance_name: Optional[str] = None,
+    ) -> Dict[str, bool]:
+        """Verifica en Evolution API cuáles números normalizados tienen cuenta WhatsApp activa."""
+        instance = instance_name or self.default_instance
+        url = f"{self.base_url}/chat/whatsappNumbers/{instance}"
+        clean_nums = [n for n in (normalize_phone_e164(x) for x in numbers) if n]
+        if not clean_nums:
+            return {}
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                res = await client.post(url, json={"numbers": clean_nums}, headers=self._headers())
+                if res.status_code in (200, 201):
+                    data = res.json()
+                    if isinstance(data, list):
+                        return {str(item.get("number", "")): bool(item.get("exists")) for item in data if item.get("number")}
+        except Exception as e:
+            logger.warning(f"Error verificando números WhatsApp en Evolution: {e}")
+        return {}
+
 
 # Singleton
 evolution_client = EvolutionClient()

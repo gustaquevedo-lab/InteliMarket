@@ -142,6 +142,9 @@ async def list_customers(
     country: str | None = None,
     extra_club_only: bool = False,
     has_offers_only: bool = False,
+    whatsapp_only: bool = False,
+    sin_whatsapp: bool = False,
+    inactivos_dias: int | None = None,
     archetype: str | None = None,
 ) -> list[Customer]:
     query = select(Customer).where(Customer.company_id == company_id)
@@ -202,6 +205,35 @@ async def list_customers(
     # Filtro por Arquetipo conductual
     if archetype:
         query = query.where(Customer.arquetipo == archetype)
+
+    # Filtro por WhatsApp activo / descartados
+    if whatsapp_only:
+        query = query.where(
+            and_(
+                Customer.whatsapp_valido.is_(True),
+                func.length(func.trim(func.coalesce(Customer.telefono, ""))) >= 6,
+            )
+        )
+    elif sin_whatsapp:
+        query = query.where(
+            or_(
+                Customer.whatsapp_valido.is_(False),
+                func.length(func.trim(func.coalesce(Customer.telefono, ""))) < 6,
+            )
+        )
+
+    # Filtro por Inactividad en compras (últimos X días sin ventas confirmadas)
+    if inactivos_dias and inactivos_dias > 0:
+        from datetime import timedelta, timezone
+        from api.src.sales.models import Sale
+        cutoff_dt = datetime.now(timezone.utc) - timedelta(days=inactivos_dias)
+        active_recent_subq = select(Sale.customer_id).where(
+            Sale.company_id == company_id,
+            Sale.customer_id.isnot(None),
+            Sale.estado.in_(["confirmado", "completado", "completada"]),
+            Sale.created_at >= cutoff_dt,
+        ).distinct()
+        query = query.where(not_(Customer.id.in_(active_recent_subq)))
 
     # Filtro de Clientes con ofertas activas en caja
     if has_offers_only:

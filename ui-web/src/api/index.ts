@@ -2613,7 +2613,7 @@ export const api = {
     dashboard: () => client.get<any>("/v1/supermer/inventory/dashboard"),
   },
   customers: {
-    list: (params?: { search?: string; tipo?: string; activo?: boolean; exclude_proveedores?: boolean; updated_since?: string; country?: string; extra_club_only?: boolean; has_offers_only?: boolean; archetype?: string; limit?: number; offset?: number }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
+    list: (params?: { search?: string; tipo?: string; activo?: boolean; exclude_proveedores?: boolean; updated_since?: string; country?: string; extra_club_only?: boolean; has_offers_only?: boolean; whatsapp_only?: boolean; sin_whatsapp?: boolean; inactivos_dias?: number; archetype?: string; limit?: number; offset?: number }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
     get: (id: string) => client.get<Customer>(`/v1/customers/${id}`),
     get360: (id: string) => client.get<any>(`/v1/customer360/profile/${id}`),
     lookupRuc: (doc: string) => client.get<{ ruc: string; ci: string; dv: string; nombre: string; razon_social: string; telefono?: string; email?: string; encontrado_en_db: boolean; fuente: string }>(`/v1/customers/lookup-ruc/${doc}`),
@@ -6155,6 +6155,7 @@ export const api = {
     notifyRecovery: (companyId: string, campaignId: string) => client.post<any>(`/v1/customer360/recovery/${campaignId}/notify`, { company_id: companyId }),
     redeemRecovery: (companyId: string, campaignId: string, data: any) => client.post<any>(`/v1/customer360/recovery/${campaignId}/redeem`, { ...data, company_id: companyId }),
     bulkCompute: (companyId: string) => client.post<any>("/v1/customer360/bulk-compute", { company_id: companyId }),
+    verifyWhatsApp: (limit = 150, offset = 0) => client.post<{ verificados: number; activos: number; inactivos_descartados: number; lote_consultado: number }>(`/v1/customer360/verify-whatsapp?limit=${limit}&offset=${offset}`, {}),
     reanalyzeProfile: (customerId: string) => client.post<any>(`/v1/customer360/profile/${customerId}/reanalyze`),
     updateTags: (customerId: string, tags: string[]) => client.patch<any>(`/v1/customer360/customers/${customerId}/tags`, { tags }),
     updateArchetype: (customerId: string, arquetipo: string) => client.patch<any>(`/v1/customer360/customers/${customerId}/archetype`, { arquetipo }),
