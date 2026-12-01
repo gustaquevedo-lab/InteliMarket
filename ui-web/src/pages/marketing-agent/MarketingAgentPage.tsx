@@ -87,6 +87,33 @@ export default function MarketingAgentPage() {
   const [loadingPromosPulse, setLoadingPromosPulse] = useState(false)
   const [selectedPromo360Id, setSelectedPromo360Id] = useState<string | null>(null)
 
+  // Modal de Detalle en Vivo para Directivas Inter-Gerenciales (CFO -> CMO)
+  const [selectedDirective, setSelectedDirective] = useState<any>(null)
+  const [directiveDetailData, setDirectiveDetailData] = useState<any>(null)
+  const [directiveDetailLoading, setDirectiveDetailLoading] = useState(false)
+
+  const openDirectiveDetail = async (dir: any) => {
+    setSelectedDirective(dir)
+    setDirectiveDetailData(null)
+    const txt = `${dir?.codigo || ""} ${dir?.titulo || ""}`.toLowerCase()
+    let cardType: "control_crediticio" | "piso_margen" | "objetivos_liquidez" | null = null
+    if (txt.includes("control crediticio") || txt.includes("dir-cfo-003")) cardType = "control_crediticio"
+    else if (txt.includes("piso de margen") || txt.includes("dir-cfo-002")) cardType = "piso_margen"
+    else if (txt.includes("objetivo de liquidez") || txt.includes("dir-cfo-001")) cardType = "objetivos_liquidez"
+
+    if (!cardType) return
+    setDirectiveDetailLoading(true)
+    try {
+      const res = await api.financeAgent.cardDetail(cardType, companyId)
+      setDirectiveDetailData(res)
+    } catch (err) {
+      console.error(err)
+      toast.error("No se pudo cargar el detalle en vivo de la directiva")
+    } finally {
+      setDirectiveDetailLoading(false)
+    }
+  }
+
   // Filtros de Audiencias y Etiquetas Dinámicas
   const [selectedRfmSegment, setSelectedRfmSegment] = useState<string | null>(null)
   const [onlyInactive8d, setOnlyInactive8d] = useState(false)
@@ -1012,7 +1039,16 @@ export default function MarketingAgentPage() {
                   {dashboard.sync_tripartito.directivas_activas.map((dir: any) => (
                     <div
                       key={dir.id}
-                      className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2 flex flex-col justify-between text-xs"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openDirectiveDetail(dir)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          openDirectiveDetail(dir)
+                        }
+                      }}
+                      className="p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 space-y-2 flex flex-col justify-between text-xs cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500 hover:shadow-md transition-all"
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between">
@@ -1035,12 +1071,15 @@ export default function MarketingAgentPage() {
                         </p>
                       </div>
                       {dir.accion_sugerida && (
-                        <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
-                          <CheckCircle className="w-3 h-3" /> {dir.accion_sugerida}
+                        <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 flex items-center justify-between gap-1">
+                          <span className="flex items-center gap-1">
+                            <CheckCircle className="w-3 h-3 shrink-0" /> {dir.accion_sugerida}
+                          </span>
+                          <span className="text-[9px] text-slate-400 font-semibold shrink-0">Ver detalle →</span>
                         </div>
                       )}
                       {dir.estado === "emitida" && (
-                        <div className="pt-2 flex items-center gap-1.5">
+                        <div className="pt-2 flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
                           <button
                             onClick={() => handleDirectiveDecision(dir.id, "aprobar_y_ejecutar")}
                             className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold transition cursor-pointer"
@@ -2374,6 +2413,193 @@ export default function MarketingAgentPage() {
             loadInitialData()
           }}
         />
+      )}
+
+      {/* MODAL CANÓNICO DE DETALLE DE DIRECTIVA INTER-GERENCIAL */}
+      {selectedDirective && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setSelectedDirective(null)}
+        >
+          <div
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-bold text-[10px] px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300">
+                    {selectedDirective.codigo}
+                  </span>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                    {directiveDetailData?.titulo || selectedDirective.titulo}
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  {directiveDetailData?.subtitulo || selectedDirective.mensaje}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDirective(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition cursor-pointer"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/60 text-xs text-slate-700 dark:text-slate-300 space-y-1">
+                <p className="font-semibold">{selectedDirective.mensaje}</p>
+                {selectedDirective.accion_sugerida && (
+                  <p className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                    Acción sugerida: {selectedDirective.accion_sugerida}
+                  </p>
+                )}
+              </div>
+
+              {directiveDetailLoading ? (
+                <div className="flex flex-col items-center justify-center py-10 gap-3 text-slate-400">
+                  <Loader2 className="w-7 h-7 animate-spin text-indigo-500" />
+                  <span className="text-xs font-medium">Consultando registros reales en PostgreSQL...</span>
+                </div>
+              ) : directiveDetailData ? (
+                <>
+                  {directiveDetailData.resumen && Object.keys(directiveDetailData.resumen).length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                      {Object.entries(directiveDetailData.resumen).map(([key, val]: [string, any]) => {
+                        const formatted = key.endsWith("_gs")
+                          ? formatPYG(val)
+                          : key.endsWith("_pct")
+                          ? `${Number(val ?? 0).toFixed(1)}%`
+                          : Number(val ?? 0).toLocaleString("es-PY")
+                        return (
+                          <div key={key} className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-800">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                              {key.replace(/_/g, " ")}
+                            </span>
+                            <span className="text-sm font-black font-mono text-slate-900 dark:text-white mt-1 block whitespace-nowrap">
+                              {formatted}
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  {directiveDetailData.filas && directiveDetailData.filas.length > 0 ? (
+                    <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-bold">
+                          <tr>
+                            {directiveDetailData.columnas?.map((col: any) => (
+                              <th
+                                key={col.key}
+                                className={`px-3.5 py-2.5 whitespace-nowrap ${
+                                  col.format === "pyg" || col.format === "int" || col.format === "pct" ? "text-right" : "text-left"
+                                }`}
+                              >
+                                {col.label}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                          {directiveDetailData.filas.map((row: any, rIdx: number) => (
+                            <tr key={rIdx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                              {directiveDetailData.columnas?.map((col: any) => {
+                                const val = row[col.key]
+                                if (col.format === "pyg") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                      {formatPYG(val)}
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "pct") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                      {Number(val ?? 0).toFixed(1)}%
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "int") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 text-right font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                      {Number(val ?? 0).toLocaleString("es-PY")}
+                                    </td>
+                                  )
+                                }
+                                if (col.format === "badge") {
+                                  return (
+                                    <td key={col.key} className="px-3.5 py-2.5 whitespace-nowrap">
+                                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                        {val ?? "—"}
+                                      </span>
+                                    </td>
+                                  )
+                                }
+                                return (
+                                  <td key={col.key} className="px-3.5 py-2.5 text-slate-800 dark:text-slate-200 font-medium">
+                                    {val ?? "—"}
+                                  </td>
+                                )
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="text-center py-8 text-xs text-slate-400 bg-slate-50 dark:bg-slate-800/40 rounded-xl border border-slate-200/70 dark:border-slate-800">
+                      No se encontraron registros pendientes para esta directiva.
+                    </div>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                {directiveDetailData?.filas ? `${directiveDetailData.filas.length} registros en vivo` : ""}
+              </span>
+              <div className="flex items-center gap-2">
+                {selectedDirective.estado === "emitida" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDirectiveDecision(selectedDirective.id, "aprobar_y_ejecutar")
+                        setSelectedDirective(null)
+                      }}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition cursor-pointer"
+                    >
+                      Aprobar y Ejecutar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDirectiveDecision(selectedDirective.id, "rechazar")
+                        setSelectedDirective(null)
+                      }}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-rose-100 text-slate-700 hover:text-rose-700 dark:bg-slate-800 dark:text-slate-200 transition cursor-pointer"
+                    >
+                      Rechazar
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedDirective(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 dark:hover:bg-slate-700 transition cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

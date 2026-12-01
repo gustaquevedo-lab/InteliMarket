@@ -903,14 +903,15 @@ async def get_suggested_products_by_ticket(
     fav_keywords: List[str] = []
     if customer_id:
         try:
-            fav_rows = (await db.execute(text("""
-                SELECT DISTINCT split_part(UPPER(cti.descripcion), ' ', 1)
-                FROM cupon_ticket_items cti
-                JOIN cupon_tickets ct ON cti.ticket_id = ct.id
-                WHERE ct.cliente_id::text = :clid
-                LIMIT 5
-            """), {"clid": customer_id})).fetchall()
-            fav_keywords = [str(r[0]) for r in fav_rows if r[0] and len(str(r[0])) >= 4]
+            async with db.begin_nested():
+                fav_rows = (await db.execute(text("""
+                    SELECT DISTINCT split_part(UPPER(cti.descripcion), ' ', 1)
+                    FROM cupon_ticket_items cti
+                    JOIN cupon_tickets ct ON cti.ticket_id = ct.id
+                    WHERE ct.cliente_id::text = :clid
+                    LIMIT 5
+                """), {"clid": customer_id})).fetchall()
+                fav_keywords = [str(r[0]) for r in fav_rows if r[0] and len(str(r[0])) >= 4]
         except Exception:
             pass
 
@@ -923,9 +924,9 @@ async def get_suggested_products_by_ticket(
             COALESCE(c.nombre, 'General') AS categoria,
             COALESCE(SUM(st.cantidad), 0) AS stock_actual
         FROM products p
-        LEFT JOIN categories c ON c.id = p.categoria_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
         LEFT JOIN stock st ON st.product_id = p.id
-        WHERE p.company_id = :cid
+        WHERE p.company_id = CAST(:cid AS uuid)
           AND p.activo = true
           AND COALESCE(p.precio_venta, 0) BETWEEN :min_p AND :max_p
           AND p.nombre NOT ILIKE '%insumo%'
