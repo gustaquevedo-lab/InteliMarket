@@ -779,7 +779,7 @@ class CustomerAIAgent:
                 sys_inst = messages[0].get("content", "") if messages and messages[0].get("role") == "system" else ""
                 for _round in range(5):
                     g_resp = await client.aio.models.generate_content(
-                        model="gemini-2.5-flash",
+                        model="gemini-3.5-flash-lite",
                         contents=g_contents,
                         config=types.GenerateContentConfig(
                             system_instruction=sys_inst,
@@ -812,7 +812,7 @@ class CustomerAIAgent:
                     g_contents.append(types.Content(role="user", parts=resp_parts))
 
                 if final_text:
-                    model_used = "gemini-2.5-flash"
+                    model_used = "gemini-3.5-flash-lite"
             except Exception as g_err:
                 logger.warning(f"[AIAgent] Error en Gemini ({type(g_err).__name__}: {g_err}), probando Ollama...")
                 final_text = ""

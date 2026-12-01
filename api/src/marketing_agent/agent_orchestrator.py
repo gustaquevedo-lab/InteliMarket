@@ -25,7 +25,7 @@ from api.src.marketing_agent.schemas import ChatMessageResponse, ActionOutcome
 
 logger = logging.getLogger("cmo_agent_orchestrator")
 
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def _strip_think_tags(content: str) -> str:
