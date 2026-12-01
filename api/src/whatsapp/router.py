@@ -393,10 +393,20 @@ async def test_send_message(
     tenant_id = UUID(user["tenant_id"])
     phone = body.get("phone")
     message = body.get("message") or "Mensaje de prueba desde Extra Supermercado (InteliMarket)"
+    media_url = body.get("media_url")
     if not phone:
         raise HTTPException(status_code=400, detail="El campo 'phone' es obligatorio")
 
-    result = await evolution_client.send_text_message(phone, message)
+    if media_url:
+        result = await evolution_client.send_media_message(
+            phone,
+            media_url,
+            caption=message,
+            file_name="qr-extra.png",
+            media_type="image",
+        )
+    else:
+        result = await evolution_client.send_text_message(phone, message)
     if not result.get("success"):
         raise HTTPException(status_code=500, detail=result.get("detail", "Error al enviar mensaje"))
 

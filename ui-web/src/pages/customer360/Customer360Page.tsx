@@ -140,6 +140,7 @@ export default function Customer360Page() {
   const [submittingOffer, setSubmittingOffer] = useState(false)
   const [selectedBasketIds, setSelectedBasketIds] = useState<string[]>([])
   const [qrDataUrl, setQrDataUrl] = useState<string>("")
+  const [attachQr, setAttachQr] = useState<boolean>(true)
 
   // Selector dual de producto para ofertas
   const [offerMode, setOfferMode] = useState<"frecuentes" | "catalogo">("frecuentes")
@@ -674,13 +675,18 @@ export default function Customer360Page() {
       toast.error("El cliente no posee un número de teléfono registrado.")
       return
     }
+    const activeCount = customerOffers.filter(o => o.is_active).length
+    if (["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate) && activeCount === 0) {
+      toast.warning("Sin oferta activa en caja", "Recordá crear primero la oferta desde 'Crear Oferta Te Extrañamos' para que aplique en caja.")
+    }
     setSendingMsg(true)
     try {
       await api.whatsapp.sendTestMessage({
         phone: profile.customer.telefono,
         message: customMsg,
+        media_url: attachQr && qrDataUrl ? qrDataUrl : undefined,
       })
-      toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito a ${profile.customer.telefono}`)
+      toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
       setSentSuccess(true)
     } catch (e: any) {
       const cleanPhone = profile.customer.telefono.replace(/[^0-9]/g, "")
@@ -1822,6 +1828,15 @@ export default function Customer360Page() {
                           <div className="min-w-0 flex-1 space-y-1">
                             <span className="text-[10px] font-black uppercase text-slate-600 dark:text-slate-300 block">QR Identificación en Caja</span>
                             <span className="text-[10px] font-mono text-slate-400 block truncate">CI/RUC: {profile.customer.ruc || "S/D"}</span>
+                            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={attachQr}
+                                onChange={e => setAttachQr(e.target.checked)}
+                                className="rounded text-purple-600"
+                              />
+                              Adjuntar QR al enviar WhatsApp
+                            </label>
                             <a
                               href={qrDataUrl}
                               download={`qr-${profile.customer.ruc || profile.customer.id}.png`}
