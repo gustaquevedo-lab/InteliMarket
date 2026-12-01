@@ -751,7 +751,7 @@ class CustomerAIAgent:
         final_text = ""
         model_used = self.ollama_model
 
-        gemini_key = getattr(self.settings, "gemini_api_key", "")
+        gemini_key = getattr(get_settings(), "gemini_api_key", "")
         if gemini_key:
             try:
                 from google import genai
