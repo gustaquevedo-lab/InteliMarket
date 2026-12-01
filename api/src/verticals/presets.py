@@ -203,6 +203,8 @@ VERTICALS: dict[str, VerticalPreset] = {
             "intelientregas",
             # Retail Hub — centro de mando de rentabilidad
             "retail", "pyg_diario", "shrinkage", "demand_forecast",
+            # Inventario Avanzado — ubicaciones, picking, conteo cíclico, consignación
+            "advanced_inventory",
         ],
         config_defaults={
             "iva_default": 10,
