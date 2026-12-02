@@ -5,12 +5,17 @@ soportando normalización de números Paraguay (595) / Brasil (55), generación 
 consulta de estado de sesión, y envío transaccional de texto y archivos multimedia.
 """
 
+import asyncio
 import base64
+from datetime import datetime, time as dt_time
 import logging
 import mimetypes
 from pathlib import Path
+import random
 import re
-from typing import Any, Dict, Optional
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 import httpx
 
 from api.src.config import settings
@@ -143,6 +148,37 @@ def normalize_phone_e164(phone: Optional[str]) -> Optional[str]:
     return cleaned
 
 
+def apply_spintax(text: str) -> str:
+    """Resuelve bloques spintax '{opción1|opción2}' de forma aleatoria para evitar mensajes idénticos."""
+    if not text or "{" not in text or "|" not in text:
+        return text
+    pattern = re.compile(r"\{([^{}]*\|[^{}]*)\}")
+    result = text
+    for _ in range(5):
+        new_result = pattern.sub(lambda m: random.choice(m.group(1).split("|")), result)
+        if new_result == result:
+            break
+        result = new_result
+    return result
+
+
+def compute_human_typing_ms(text: str) -> int:
+    """Calcula duración realista de 'escribiendo...' proporcional al largo del mensaje (1.8s a 9s)."""
+    length = len(text or "")
+    return min(9000, max(1800, int(length * random.uniform(22.0, 35.0))))
+
+
+async def human_campaign_pause(sent_in_batch: int) -> None:
+    """Pausa anti-baneo con jitter gaussiano (16–50s) y descanso largo cada 15 envíos."""
+    if sent_in_batch > 0 and sent_in_batch % 15 == 0:
+        cooldown = random.uniform(120.0, 210.0)
+        logger.info(f"[Anti-Ban] Cooldown de {cooldown:.1f}s tras {sent_in_batch} mensajes de campaña.")
+        await asyncio.sleep(cooldown)
+    else:
+        jitter = max(16.0, min(50.0, random.gauss(28.0, 8.0)))
+        await asyncio.sleep(jitter)
+
+
 class EvolutionClient:
     """Cliente HTTP asíncrono para Evolution API."""
 
@@ -150,6 +186,9 @@ class EvolutionClient:
         self.base_url = (getattr(settings, "evolution_api_url", None) or "http://100.72.38.119:8085").rstrip("/")
         self.api_key = getattr(settings, "evolution_api_key", None) or "c616d81834c74317ad473380a10d35d84d6eacd08a7c467a6e7d79f29c0340d4"
         self.default_instance = getattr(settings, "evolution_instance_name", None) or "extra_supermercado"
+        self._wa_exists_cache: Dict[str, Tuple[bool, float]] = {}
+        self._daily_campaign_counts: Dict[str, int] = {}
+        self.daily_campaign_limit: int = 120
 
     def _headers(self) -> Dict[str, str]:
         return {
@@ -411,10 +450,11 @@ class EvolutionClient:
         phone: str,
         text: str,
         instance_name: Optional[str] = None,
-        delay_ms: int = 1200,
+        delay_ms: Optional[int] = None,
+        verify_active: bool = True,
     ) -> Dict[str, Any]:
         """
-        Envía un mensaje de texto plano con presencia 'composing' y delay humanizado anti-spam.
+        Verifica WhatsApp activo (con caché) y envía mensaje de texto con presencia 'composing' y delay humano.
         """
         normalized = normalize_phone_e164(phone)
         if not normalized:
@@ -425,13 +465,24 @@ class EvolutionClient:
             }
 
         instance = instance_name or self.default_instance
+        if verify_active:
+            active = await self.is_whatsapp_active(normalized, instance_name=instance)
+            if active is False:
+                logger.info(f"[Anti-Ban] Envío omitido: '{normalized}' no tiene WhatsApp activo.")
+                return {
+                    "success": False,
+                    "status": "sin_whatsapp_activo",
+                    "detail": f"El número {normalized} no tiene WhatsApp activo",
+                }
+
+        effective_delay = compute_human_typing_ms(text) if delay_ms is None else delay_ms
         url = f"{self.base_url}/message/sendText/{instance}"
 
         payload = {
             "number": normalized,
             "text": text,
             "options": {
-                "delay": delay_ms,
+                "delay": effective_delay,
                 "presence": "composing",
                 "linkPreview": False,
             },
@@ -500,9 +551,10 @@ class EvolutionClient:
         file_name: Optional[str] = None,
         media_type: Optional[str] = None,
         instance_name: Optional[str] = None,
+        verify_active: bool = True,
     ) -> Dict[str, Any]:
         """
-        Envía un archivo multimedia (PDF, imagen, video, audio) vía Evolution API.
+        Verifica WhatsApp activo y envía multimedia (PDF, imagen, video, audio) con presencia humana.
         Soporta rutas locales /uploads/... leyéndolas como base64 directo para mayor fiabilidad.
         """
         normalized = normalize_phone_e164(phone)
@@ -510,10 +562,19 @@ class EvolutionClient:
             return {
                 "success": False,
                 "status": "error_numero_invalido",
-                "detail": f"Número '{phone}' no válido",
+                "detail": f"Número '{phone}' no es válido",
             }
 
         instance = instance_name or self.default_instance
+        if verify_active:
+            active = await self.is_whatsapp_active(normalized, instance_name=instance)
+            if active is False:
+                logger.info(f"[Anti-Ban] Multimedia omitido: '{normalized}' no tiene WhatsApp activo.")
+                return {
+                    "success": False,
+                    "status": "sin_whatsapp_activo",
+                    "detail": f"El número {normalized} no tiene WhatsApp activo",
+                }
         url = f"{self.base_url}/message/sendMedia/{instance}"
 
         # Preparar payload de multimedia
@@ -569,6 +630,10 @@ class EvolutionClient:
             "mediaType": final_media_type,
             "caption": caption or "",
             "fileName": final_file_name,
+            "options": {
+                "delay": random.randint(2000, 4000),
+                "presence": "composing",
+            },
         }
 
         try:
@@ -776,6 +841,67 @@ class EvolutionClient:
         except Exception as e:
             logger.warning(f"Error verificando números WhatsApp en Evolution: {e}")
         return {}
+
+    async def is_whatsapp_active(
+        self,
+        phone: str,
+        instance_name: Optional[str] = None,
+    ) -> Optional[bool]:
+        """Verifica con caché (24h activos / 6h inactivos) si el número tiene WhatsApp activo."""
+        normalized = normalize_phone_e164(phone)
+        if not normalized:
+            return False
+
+        now_ts = time.monotonic()
+        cached = self._wa_exists_cache.get(normalized)
+        if cached is not None:
+            exists, ts = cached
+            ttl = 86400.0 if exists else 21600.0
+            if (now_ts - ts) < ttl:
+                return exists
+
+        res_map = await self.check_whatsapp_numbers([normalized], instance_name=instance_name)
+        if not res_map:
+            return None
+
+        exists = res_map.get(normalized)
+        if exists is None:
+            norm_digits = re.sub(r"\D", "", normalized)
+            for k, v in res_map.items():
+                if re.sub(r"\D", "", str(k)) == norm_digits:
+                    exists = bool(v)
+                    break
+
+        if exists is not None:
+            self._wa_exists_cache[normalized] = (bool(exists), now_ts)
+            return bool(exists)
+        return None
+
+    def check_campaign_guardrails(
+        self,
+        instance_name: Optional[str] = None,
+        enforce_business_hours: bool = True,
+    ) -> Tuple[bool, str]:
+        """Valida horario comercial Paraguay (07:30-21:00) y tope diario anti-baneo para campañas."""
+        now_py = datetime.now(ZoneInfo("America/Asuncion"))
+        if enforce_business_hours:
+            cur_t = now_py.time()
+            if not (dt_time(7, 30) <= cur_t <= dt_time(21, 0)):
+                return False, "Fuera de horario comercial (07:30–21:00 America/Asuncion) para envíos masivos."
+
+        instance = instance_name or self.default_instance
+        day_key = f"{instance}:{now_py.strftime('%Y-%m-%d')}"
+        used = self._daily_campaign_counts.get(day_key, 0)
+        if used >= self.daily_campaign_limit:
+            return False, f"Tope diario anti-baneo alcanzado ({used}/{self.daily_campaign_limit}) para '{instance}'."
+        return True, ""
+
+    def record_campaign_send(self, instance_name: Optional[str] = None) -> None:
+        """Incrementa el contador diario de envíos de campaña para la instancia."""
+        now_py = datetime.now(ZoneInfo("America/Asuncion"))
+        instance = instance_name or self.default_instance
+        day_key = f"{instance}:{now_py.strftime('%Y-%m-%d')}"
+        self._daily_campaign_counts[day_key] = self._daily_campaign_counts.get(day_key, 0) + 1
 
 
 # Singleton

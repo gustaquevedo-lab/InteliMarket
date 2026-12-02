@@ -210,9 +210,16 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
     if not campaign:
         return {"sent": 0, "errors": 0}
 
-    # Configuración de Evolution API
-    from api.src.whatsapp.evolution_client import evolution_client
-    import asyncio
+    # Configuración de Evolution API y guardrails anti-baneo
+    from api.src.whatsapp.evolution_client import (
+        evolution_client,
+        apply_spintax,
+        human_campaign_pause,
+    )
+
+    allowed, guard_reason = evolution_client.check_campaign_guardrails()
+    if not allowed:
+        return {"sent": 0, "errors": 0, "paused": True, "detail": guard_reason}
 
     # Resolve template
     template_content = campaign.message_template
@@ -244,19 +251,34 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
 
     sent = 0
     errors = 0
+    consecutive_errors = 0
     for rec in pending:
+        allowed, guard_reason = evolution_client.check_campaign_guardrails()
+        if not allowed:
+            campaign.error_message = guard_reason
+            break
+
         try:
-            # Replace variables in template
+            # Replace variables and spintax in template
             content = template_content
             if rec.contact_name:
                 content = content.replace("{cliente}", rec.contact_name)
             if rec.customer_id:
                 content = content.replace("{cliente_id}", str(rec.customer_id))
+            content = apply_spintax(content)
 
-            evo_resp = await evolution_client.send_text_message(rec.contact_phone, content, delay_ms=1000)
+            evo_resp = await evolution_client.send_text_message(rec.contact_phone, content)
             if not evo_resp.get("success"):
+                if evo_resp.get("status") == "sin_whatsapp_activo":
+                    rec.status = CampaignRecipientStatus.failed.value
+                    rec.error_message = "Número sin WhatsApp activo (omitido)"
+                    errors += 1
+                    await db.flush()
+                    continue
                 raise RuntimeError(evo_resp.get("detail", "Error enviando vía Evolution API"))
 
+            evolution_client.record_campaign_send()
+            consecutive_errors = 0
             rec.status = CampaignRecipientStatus.sent.value
             rec.sent_at = datetime.now(timezone.utc)
             rec.error_message = None
@@ -275,12 +297,16 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
                 command="campaign",
             )
             db.add(msg)
-            # Delay de 1 segundo entre envíos para respetar límites de WhatsApp
-            await asyncio.sleep(1.0)
+            await human_campaign_pause(sent)
         except Exception as e:
             rec.status = CampaignRecipientStatus.failed.value
             rec.error_message = str(e)[:500]
             errors += 1
+            consecutive_errors += 1
+            if consecutive_errors >= 5:
+                campaign.error_message = "Campaña pausada automáticamente por errores consecutivos (circuit breaker anti-baneo)."
+                await db.flush()
+                break
 
         await db.flush()
 

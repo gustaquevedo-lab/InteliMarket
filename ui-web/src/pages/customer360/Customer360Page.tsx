@@ -720,20 +720,45 @@ export default function Customer360Page() {
     setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
     let sent = 0
     let failed = 0
-    for (const c of selectedCusts) {
+    let consecutiveErrors = 0
+    const resolveSpintax = (txt: string) =>
+      txt.replace(/\{([^{}]*\|[^{}]*)\}/g, (_, opts: string) => {
+        const parts = opts.split("|")
+        return parts[Math.floor(Math.random() * parts.length)] ?? ""
+      })
+
+    for (let idx = 0; idx < selectedCusts.length; idx++) {
+      const c = selectedCusts[idx]
       const primerNombre = (c.razon_social || "Cliente").split(",")[0].split(" ")[0]
-      const msgPersonalizado = bulkMsg.replace(/\{nombre\}/gi, primerNombre)
+      const msgPersonalizado = resolveSpintax(bulkMsg.replace(/\{nombre\}/gi, primerNombre))
+      let skippedInactive = false
       try {
         await api.whatsapp.sendTestMessage({ phone: c.telefono!, message: msgPersonalizado })
         sent++
-      } catch {
+        consecutiveErrors = 0
+      } catch (err: any) {
         failed++
+        const msgErr = String(err?.message || err?.detail || "")
+        if (msgErr.includes("sin WhatsApp activo") || err?.status === 422) {
+          skippedInactive = true
+        } else {
+          consecutiveErrors++
+        }
       }
       setBulkProgress({ sent, failed, total: selectedCusts.length })
-      await new Promise(r => setTimeout(r, 700))
+      if (consecutiveErrors >= 5) {
+        toast.warning("Envío pausado por seguridad", "Se detectaron 5 errores seguidos. Pausado para proteger la línea de WhatsApp.")
+        break
+      }
+      if (!skippedInactive && idx < selectedCusts.length - 1) {
+        const pauseMs = sent > 0 && sent % 15 === 0
+          ? 90000 + Math.floor(Math.random() * 45000)
+          : 16000 + Math.floor(Math.random() * 20000)
+        await new Promise(r => setTimeout(r, pauseMs))
+      }
     }
     setBulkSending(false)
-    toast.success("Envío Masivo Finalizado", `${sent} mensajes enviados${failed > 0 ? `, ${failed} fallidos` : ""}.`)
+    toast.success("Envío Masivo Finalizado", `${sent} mensajes enviados${failed > 0 ? `, ${failed} omitidos/fallidos` : ""}.`)
   }
 
   // Acción: Enviar WhatsApp IntelliZapp
@@ -2421,6 +2446,10 @@ export default function Customer360Page() {
                 className="input w-full text-xs leading-relaxed bg-gray-50 dark:bg-slate-800 p-3.5 rounded-xl border border-gray-200 dark:border-slate-700"
                 placeholder="Escribí el mensaje de atracción o invitación..."
               />
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Protección anti-baneo activa: verifica WhatsApp activo antes de enviar, soporta variación <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{"{Hola|Buenas}"}</code> y aplica pausas aleatorias (16–36s, descanso cada 15 mensajes).
+              </p>
 
               {bulkProgress && (
                 <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200">

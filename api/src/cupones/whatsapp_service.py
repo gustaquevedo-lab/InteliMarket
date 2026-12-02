@@ -92,7 +92,7 @@ async def send_cupon_whatsapp_confirmation(
             f"🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨"
         )
 
-    res = await evolution_client.send_text_message(telefono, mensaje, delay_ms=1200)
+    res = await evolution_client.send_text_message(telefono, mensaje)
     if res.get("success"):
         logger.info(f"WhatsApp de cupón enviado a {telefono} (Ticket #{nro_ticket})")
         return {"success": True, "status": "enviado", "response": res.get("data")}
