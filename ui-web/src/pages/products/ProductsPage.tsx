@@ -7,7 +7,7 @@ import {
   Filter, Calendar, Clock, RefreshCw, Box, ExternalLink, ArrowRight,
   HelpCircle, Info, BookOpen, Gift, Check, Palette, Cpu, Zap, Copy,
   Lock, Unlock, Calculator, Boxes, Truck, FileText, Image as ImageIcon,
-  Wheat, Wrench, Ban, Power, ToggleLeft, ToggleRight, Flame
+  Wheat, Wrench, Ban, Power, ToggleLeft, ToggleRight, Flame, Settings2
 } from "lucide-react"
 import {
   api,
@@ -35,6 +35,7 @@ import Product360Modal from "./Product360Modal"
 import ProductSearchPicker from "./ProductSearchPicker"
 import PackBarcodeModal, { PACK_PRESETS } from "./PackBarcodeModal"
 import VariantModal from "./VariantModal"
+import { TaxonomyManagerModal, type TaxonomyTab } from "./TaxonomyManagerModal"
 import { useSearchParams } from "react-router-dom"
 
 function ProductThumbnail({ src, alt }: { src?: string | null; alt: string }) {
@@ -184,6 +185,7 @@ export default function ProductsPage() {
 
   type QuickAddType = "section" | "category" | "representative" | "brand" | null
   const [quickAddType, setQuickAddType] = useState<QuickAddType>(null)
+  const [taxonomyManagerTab, setTaxonomyManagerTab] = useState<TaxonomyTab | null>(null)
   const [quickAddName, setQuickAddName] = useState("")
   const [quickAddContact, setQuickAddContact] = useState("")
   const [quickAddPhone, setQuickAddPhone] = useState("")
@@ -3184,18 +3186,29 @@ export default function ProductsPage() {
                         <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                           Sección
                         </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setQuickAddType(quickAddType === "section" ? null : "section")
-                            setQuickAddName("")
-                          }}
-                          className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
-                          title="Crear sección rápida"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Nueva</span>
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setTaxonomyManagerTab("sections")}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-indigo-600 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
+                            title="Editar o eliminar secciones"
+                          >
+                            <Settings2 className="w-3 h-3" />
+                            <span>Gestionar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddType(quickAddType === "section" ? null : "section")
+                              setQuickAddName("")
+                            }}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
+                            title="Crear sección rápida"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Nueva</span>
+                          </button>
+                        </div>
                       </div>
 
                       {quickAddType === "section" && (
@@ -3254,18 +3267,29 @@ export default function ProductsPage() {
                         <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                           Categoría / Línea
                         </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setQuickAddType(quickAddType === "category" ? null : "category")
-                            setQuickAddName("")
-                          }}
-                          className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
-                          title="Crear categoría rápida"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Nueva</span>
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setTaxonomyManagerTab("categories")}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-indigo-600 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
+                            title="Editar o eliminar categorías"
+                          >
+                            <Settings2 className="w-3 h-3" />
+                            <span>Gestionar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddType(quickAddType === "category" ? null : "category")
+                              setQuickAddName("")
+                            }}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
+                            title="Crear categoría rápida"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Nueva</span>
+                          </button>
+                        </div>
                       </div>
 
                       {quickAddType === "category" && (
@@ -3471,18 +3495,29 @@ export default function ProductsPage() {
                         <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
                           Marca
                         </label>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setQuickAddType(quickAddType === "brand" ? null : "brand")
-                            setQuickAddName("")
-                          }}
-                          className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
-                          title="Crear marca rápida"
-                        >
-                          <Plus className="w-3 h-3" />
-                          <span>Nueva</span>
-                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setTaxonomyManagerTab("brands")}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 dark:text-slate-300 hover:text-indigo-600 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 transition-colors"
+                            title="Editar o eliminar marcas"
+                          >
+                            <Settings2 className="w-3 h-3" />
+                            <span>Gestionar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setQuickAddType(quickAddType === "brand" ? null : "brand")
+                              setQuickAddName("")
+                            }}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-600 dark:text-indigo-400 hover:text-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 px-2 py-0.5 rounded-lg border border-indigo-200 dark:border-indigo-800 transition-colors"
+                            title="Crear marca rápida"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Nueva</span>
+                          </button>
+                        </div>
                       </div>
 
                       {quickAddType === "brand" && (
@@ -4346,6 +4381,28 @@ export default function ProductsPage() {
           )}
         </form>
       </Modal>
+
+      <TaxonomyManagerModal
+        isOpen={taxonomyManagerTab !== null}
+        initialTab={taxonomyManagerTab || "sections"}
+        sections={sections}
+        categories={categories}
+        brands={brands}
+        representatives={representatives}
+        onClose={() => setTaxonomyManagerTab(null)}
+        onSectionsChange={setSections}
+        onCategoriesChange={setCategories}
+        onBrandsChange={setBrands}
+        onItemDeleted={(type, id) => {
+          if (type === "sections" && form.section_id === id) {
+            setForm((prev) => ({ ...prev, section_id: "" }))
+          } else if (type === "categories" && form.categoria_id === id) {
+            setForm((prev) => ({ ...prev, categoria_id: "" }))
+          } else if (type === "brands" && form.brand_id === id) {
+            setForm((prev) => ({ ...prev, brand_id: "" }))
+          }
+        }}
+      />
     </div>
   )
 }

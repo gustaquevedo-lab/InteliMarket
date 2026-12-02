@@ -13,7 +13,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.products.schemas import (
     ProductCreate, ProductUpdate, ProductResponse, PaginatedProductResponse,
-    CategoryCreate, CategoryResponse, CategorySafeDeletePayload,
+    CategoryCreate, CategoryUpdate, CategoryResponse, CategorySafeDeletePayload,
     RepresentativeCreate, RepresentativeUpdate, RepresentativeResponse,
     SupplierRepresentativesPayload,
     ProductSectionCreate, ProductSectionUpdate, ProductSectionResponse,
@@ -53,6 +53,19 @@ async def create_category(body: CategoryCreate, db: AsyncSession = Depends(get_d
 @router.get("/companies/{company_id}/categories", response_model=list[CategoryResponse])
 async def list_categories(company_id: str, db: AsyncSession = Depends(get_db)):
     return await service.list_categories(db, company_id)
+
+
+@router.put("/categories/{category_id}", response_model=CategoryResponse)
+@router.patch("/categories/{category_id}", response_model=CategoryResponse)
+async def update_category(
+    category_id: uuid.UUID,
+    body: CategoryUpdate,
+    company_id: Optional[uuid.UUID] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    cid = _get_company_uuid(user, company_id)
+    return await service.update_category(db, category_id=category_id, company_id=cid, data=body)
 
 
 @router.get("/categories/{category_id}/product-count")

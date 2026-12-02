@@ -23,6 +23,7 @@ from api.src.products.schemas import (
     ProductCreate,
     ProductUpdate,
     CategoryCreate,
+    CategoryUpdate,
     RepresentativeCreate,
     RepresentativeUpdate,
     ProductSectionCreate,
@@ -46,11 +47,47 @@ async def create_category(db: AsyncSession, data: CategoryCreate) -> ProductCate
     cat = ProductCategory(
         company_id=data.company_id,
         parent_id=data.parent_id,
-        nombre=data.nombre,
+        section_id=data.section_id,
+        nombre=data.nombre.strip(),
         codigo=data.codigo,
         activo=True,
     )
     db.add(cat)
+    await db.flush()
+    await db.refresh(cat)
+    return cat
+
+
+async def update_category(
+    db: AsyncSession,
+    category_id: UUID | str,
+    company_id: UUID | str,
+    data: CategoryUpdate,
+) -> ProductCategory:
+    cid = _ensure_uuid(category_id)
+    comp_id = _ensure_uuid(company_id)
+    res = await db.execute(
+        select(ProductCategory).where(
+            ProductCategory.id == cid,
+            ProductCategory.company_id == comp_id,
+        )
+    )
+    cat = res.scalar_one_or_none()
+    if not cat:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Categoría no encontrada",
+        )
+    if data.nombre is not None:
+        cat.nombre = data.nombre.strip()
+    if "codigo" in data.model_fields_set:
+        cat.codigo = data.codigo
+    if "parent_id" in data.model_fields_set:
+        cat.parent_id = data.parent_id
+    if "section_id" in data.model_fields_set:
+        cat.section_id = data.section_id
+    if data.activo is not None:
+        cat.activo = data.activo
     await db.flush()
     await db.refresh(cat)
     return cat
@@ -546,7 +583,7 @@ async def update_brand(
         raise HTTPException(status_code=404, detail="Marca no encontrada")
     if data.nombre is not None:
         brand.nombre = data.nombre.strip()
-    if data.representative_id is not None:
+    if "representative_id" in data.model_fields_set:
         brand.representative_id = data.representative_id
     if data.activo is not None:
         brand.activo = data.activo

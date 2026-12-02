@@ -96,6 +96,14 @@ class CategoryCreate(BaseModel):
     codigo: Optional[str] = Field(default=None, max_length=20)
 
 
+class CategoryUpdate(BaseModel):
+    nombre: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    codigo: Optional[str] = Field(default=None, max_length=20)
+    parent_id: Optional[UUID] = None
+    section_id: Optional[UUID] = None
+    activo: Optional[bool] = None
+
+
 class CategoryResponse(BaseModel):
     id: UUID
     company_id: UUID
