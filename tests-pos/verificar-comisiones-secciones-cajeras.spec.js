@@ -17,7 +17,7 @@ test.describe('Módulo de Comisiones - Metas por Sección y Productos en Caja', 
       }));
     }, TOKEN);
 
-    await page.goto('/comisiones', { waitUntil: 'domcontentloaded', timeout: 35000 });
+    await page.goto('/commissions', { waitUntil: 'domcontentloaded', timeout: 35000 });
     await expect(page.locator('h1:has-text("Comisiones por Ventas & Rendimiento")')).toBeVisible({ timeout: 15000 });
 
     // Verificar las 5 pestañas principales
