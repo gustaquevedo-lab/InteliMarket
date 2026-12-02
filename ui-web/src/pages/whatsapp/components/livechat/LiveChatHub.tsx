@@ -598,7 +598,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                       )}
                       {isBot && !isPending && (
                         <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-md bg-indigo-100 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300">
-                          🤖 Bot Qwen 2.5
+                          🤖 Bot IA
                         </span>
                       )}
                       {c.department && c.department !== "general" && (
@@ -667,7 +667,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                       </span>
                     ) : (
                       <span className="text-indigo-600 dark:text-indigo-400 font-bold flex items-center gap-1 text-[11px]">
-                        <Bot className="w-3 h-3" /> Modo Autónomo: Bot IA (Qwen 2.5)
+                        <Bot className="w-3 h-3" /> Modo Autónomo: Bot IA (Gemini 3.5 + Qwen 3)
                       </span>
                     )}
                   </div>
@@ -809,7 +809,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                             {isBotMsg ? (
                               <div className="flex items-center gap-1.5">
                                 <span className="flex items-center gap-1 text-indigo-200">
-                                  <Bot className="w-3 h-3" /> ExtraBot IA (Qwen 2.5)
+                                  <Bot className="w-3 h-3" /> ExtraBot IA
                                 </span>
                                 <button
                                   type="button"

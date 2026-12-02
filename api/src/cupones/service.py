@@ -569,7 +569,7 @@ async def get_or_create_config(db: AsyncSession, company_id: UUID) -> CuponConfi
             monto_por_cupon=50000,
             sorteo_nombre="Gran Sorteo Aniversario Extra Supermercado",
             whatsapp_mensaje_template="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
-            disparo_whatsapp_activo=True,
+            disparo_whatsapp_activo=False,
             activo=True
         )
         db.add(cfg)

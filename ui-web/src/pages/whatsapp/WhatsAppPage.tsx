@@ -212,13 +212,15 @@ interface GatewayStatus {
   gateway_url?: string
 }
 
-type TabType = "connection" | "conversations" | "chatbot" | "simulator" | "campaigns" | "automations" | "templates" | "stats" | "gateway"
+type TabType = "conversations" | "chatbot" | "campaigns" | "automations" | "connection"
 
 export default function WhatsAppPage() {
-  const [tab, setTab] = useState<TabType>("connection")
+  const [tab, setTab] = useState<TabType>("conversations")
   const [stats, setStats] = useState<WhatsAppStats | null>(null)
   const toast = useToast()
   const { user } = useAuth()
+  const [cuponWaActive, setCuponWaActive] = useState<boolean | null>(null)
+  const [togglingCuponWa, setTogglingCuponWa] = useState(false)
 
   // ── 1. Gateway Connection State ──
   const [status, setStatus] = useState<GatewayStatus | null>(null)
@@ -383,7 +385,24 @@ export default function WhatsAppPage() {
     fetchTemplates()
     fetchChatbotConfig()
     fetchStats()
+    api.cupones.getConfig().then((cfg) => setCuponWaActive(Boolean(cfg?.disparo_whatsapp_activo))).catch(() => {})
   }, [])
+
+  const handleToggleCuponWhatsApp = async (next: boolean) => {
+    setTogglingCuponWa(true)
+    try {
+      await api.cupones.updateConfig({ disparo_whatsapp_activo: next })
+      setCuponWaActive(next)
+      toast.success(
+        next ? "Envío automático de cupones activado" : "Envío automático de cupones desactivado",
+        next ? "Cada compra con cupón notificará al cliente por WhatsApp." : "Ya no se enviarán mensajes automáticos por compra de cupones."
+      )
+    } catch (e: any) {
+      toast.error("Error actualizando configuración de cupones", e?.message || "")
+    } finally {
+      setTogglingCuponWa(false)
+    }
+  }
 
   useEffect(() => {
     if (tab === "conversations") {
@@ -393,11 +412,12 @@ export default function WhatsAppPage() {
       fetchBotFlow()
     } else if (tab === "campaigns") {
       fetchCampaigns()
+      fetchTemplates()
     } else if (tab === "automations") {
       fetchRules()
-    } else if (tab === "templates") {
-      fetchTemplates()
-    } else if (tab === "stats") {
+      api.cupones.getConfig().then((cfg) => setCuponWaActive(Boolean(cfg?.disparo_whatsapp_activo))).catch(() => {})
+    } else if (tab === "connection") {
+      fetchGatewayStatus()
       fetchStats()
     }
   }, [tab])
@@ -1178,7 +1198,7 @@ export default function WhatsAppPage() {
       })
       if (res && res.crafted_content) {
         setTemplateForm((prev) => ({ ...prev, content: res.crafted_content }))
-        toast.success("Mensaje redactado con IA", `Generado con éxito usando ${res.model_used || "Qwen 2.5"}`)
+        toast.success("Mensaje redactado con IA", `Generado con éxito usando ${res.model_used || "Gemini 3.5"}`)
         setAiInstruction("")
       }
     } catch (err: any) {
@@ -1332,11 +1352,20 @@ export default function WhatsAppPage() {
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 📱 Instancia: extra_supermercado
               </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-teal-300">
-                🤖 {chatbotConfig?.auto_reply ? "ExtraBot IA Activo" : "Bot Pausado"}
-              </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-300">
-                ⚡ {analytics.activeRulesCount} Reglas Automáticas
+              <button
+                type="button"
+                onClick={() => handleToggleAutoReply(!chatbotConfig?.auto_reply)}
+                className={`px-3 py-1 rounded-lg border font-mono text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 ${
+                  chatbotConfig?.auto_reply
+                    ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30"
+                    : "bg-amber-500/20 border-amber-400/50 text-amber-200 hover:bg-amber-500/30"
+                }`}
+                title="Hacé clic para activar o pausar el Agente IA en WhatsApp"
+              >
+                <span>{chatbotConfig?.auto_reply ? "🤖 Agente IA: ACTIVO" : "⏸ Agente IA: PAUSADO"}</span>
+              </button>
+              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-indigo-300">
+                ⚡ Gemini 3.5 + Qwen 3
               </span>
             </div>
           </div>
@@ -1418,37 +1447,9 @@ export default function WhatsAppPage() {
         </div>
       </div>
 
-      {/* 📘 GUÍAS DIDÁCTICAS DUALES */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 flex items-start gap-3 text-xs text-emerald-950 dark:text-emerald-300">
-          <Sparkles className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-extrabold uppercase text-[11px] tracking-wider text-emerald-950 dark:text-emerald-200 mb-0.5">
-              Pasarela Evolution API & Mensajería Directa
-            </p>
-            <p className="text-emerald-800 dark:text-emerald-400 leading-relaxed">
-              Conexión directa vía WebSocket en el puerto <code>:8085</code> con la instancia <code>extra_supermercado</code>. Permite despachar tickets térmicos digitales al cerrar ventas en caja, avisos de acreditación de pagos y promociones masivas sin costo por mensaje.
-            </p>
-          </div>
-        </div>
-
-        <div className="p-4 rounded-2xl bg-teal-50 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-900/40 flex items-start gap-3 text-xs text-teal-950 dark:text-teal-300">
-          <Bot className="w-5 h-5 text-teal-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-extrabold uppercase text-[11px] tracking-wider text-teal-950 dark:text-teal-200 mb-0.5">
-              ExtraBot IA & Fidelidad ExtraClub
-            </p>
-            <p className="text-teal-800 dark:text-teal-400 leading-relaxed">
-              El motor conversacional responde automáticamente con precios vigentes en Guaraníes (<i>Gs.</i>), existencias en góndola (<i>StockLot</i>), horarios de atención y consulta de saldo de puntos para socios del programa <b>ExtraClub</b> en tiempo real.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
-      <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
+      {/* 🧭 NAVEGACIÓN LIMPIA EN 5 PESTAÑAS */}
+      <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-1.5 shadow-sm">
         {[
-          { key: "connection", label: "Conexión QR", icon: Smartphone, count: null, unread: 0 },
           {
             key: "conversations",
             label: "Chat en Vivo",
@@ -1456,13 +1457,10 @@ export default function WhatsAppPage() {
             count: conversations.length,
             unread: conversations.reduce((s, c) => s + (c.unread_agent_count || 0), 0),
           },
-          { key: "chatbot", label: "Agente IA (InteliZapp)", icon: Bot, count: null, unread: 0 },
-          { key: "simulator", label: "🧪 Laboratorio IA", icon: Sparkles, count: null, unread: 0 },
-          { key: "campaigns", label: "Campañas Masivas", icon: Megaphone, count: campaigns.length, unread: 0 },
+          { key: "chatbot", label: "Agente IA & Lab", icon: Bot, count: null, unread: 0 },
+          { key: "campaigns", label: "Campañas & Plantillas", icon: Megaphone, count: campaigns.length, unread: 0 },
           { key: "automations", label: "Automatizaciones", icon: Zap, count: rules.length, unread: 0 },
-          { key: "templates", label: "Plantillas Oficiales", icon: FileText, count: templates.length, unread: 0 },
-          { key: "stats", label: "Estadísticas", icon: BarChart3, count: null, unread: 0 },
-          { key: "gateway", label: "Servidor & Gateway", icon: Server, count: null, unread: 0 },
+          { key: "connection", label: "Conexión & Sistema", icon: Smartphone, count: null, unread: 0 },
         ].map((t) => {
           const Icon = t.icon
           const active = tab === t.key
@@ -1737,9 +1735,9 @@ export default function WhatsAppPage() {
                 }`}
               >
                 <Bot className="w-4 h-4 text-emerald-300" />
-                <span>Agente IA Conversacional (Qwen 2.5 7B)</span>
+                <span>Agente IA Conversacional (Gemini 3.5 + Qwen 3)</span>
                 <span className="bg-emerald-500/30 text-emerald-100 text-[10px] px-1.5 py-0.5 rounded-full font-black uppercase tracking-wider">
-                  IntelliZapp Local
+                  Híbrido
                 </span>
               </button>
               <button
@@ -1793,7 +1791,7 @@ export default function WhatsAppPage() {
                     <div>
                       <div className="flex items-center gap-2.5">
                         <h3 className="text-base font-black tracking-tight text-white">
-                          Motor de IA Local Qwen 2.5 7B Instruct
+                          Motor IA Híbrido (Gemini 3.5 Flash Lite + Qwen 3)
                         </h3>
                         {aiAgentStatus?.online ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-500/25 text-emerald-300 border border-emerald-400/30">
@@ -1828,9 +1826,9 @@ export default function WhatsAppPage() {
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mt-4 pt-4 border-t border-emerald-500/20 text-xs">
                   <div className="bg-slate-900/60 rounded-xl p-3 border border-slate-700/50">
-                    <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">Modelo Activo</span>
-                    <span className="font-mono font-black text-emerald-300 text-sm">qwen2.5:7b-instruct</span>
-                    <span className="text-[10px] text-slate-400 block mt-0.5">Bilingüe Español / Portugués nativo</span>
+                    <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">Modelo Primario / Fallback</span>
+                    <span className="font-mono font-black text-emerald-300 text-sm">gemini-3.5-flash-lite</span>
+                    <span className="text-[10px] text-slate-400 block mt-0.5">Fallback local: {(aiAgentStatus as any)?.active_model || "qwen3:4b"} • ES / PT</span>
                   </div>
                   <div className="bg-slate-900/60 rounded-xl p-3 border border-slate-700/50">
                     <span className="text-slate-400 block text-[10px] uppercase font-black tracking-wider">Aislamiento de Carga</span>
@@ -1858,7 +1856,7 @@ export default function WhatsAppPage() {
                         </h4>
                       </div>
                       <span className="text-[11px] font-bold text-slate-400">
-                        Se inyecta en caliente al System Prompt de Qwen 2.5
+                      Se inyecta en caliente al System Prompt del Agente IA
                       </span>
                     </div>
 
@@ -2500,9 +2498,11 @@ export default function WhatsAppPage() {
       </div>
       )}
 
-      {/* ── TAB: LABORATORIO DE ENTRENAMIENTO IA & SIMULADOR ── */}
-      {tab === "simulator" && (
-        <AITrainingLab />
+      {/* ── LABORATORIO DE ENTRENAMIENTO IA INTEGRADO EN AGENTE IA ── */}
+      {tab === "chatbot" && (
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+          <AITrainingLab />
+        </div>
       )}
 
       {/* ── TAB 4: CAMPAÑAS MASIVAS (INTELLIZAPP) ── */}
@@ -2594,6 +2594,46 @@ export default function WhatsAppPage() {
       {/* ── TAB 5: AUTOMATIZACIONES & TRIGGERS ── */}
       {tab === "automations" && (
         <div className="space-y-6">
+          {/* Control explícito de Envío Automático de Cupones por Compra */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200/80 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="text-base">🎟️</span>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                  Envío Automático de Cupones por Compra
+                </h3>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                    cuponWaActive
+                      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                      : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                  }`}
+                >
+                  {cuponWaActive ? "Activo" : "Desactivado"}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Controla si al registrar cupones de sorteo tras una compra en caja se dispara automáticamente un WhatsApp al cliente (<code>cupon_configs.disparo_whatsapp_activo</code>). Recomendado mantener desactivado para proteger la línea contra restricciones anti-spam.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={togglingCuponWa || cuponWaActive === null}
+              onClick={() => handleToggleCuponWhatsApp(!cuponWaActive)}
+              className={`px-4 py-2.5 rounded-xl text-xs font-black transition shrink-0 cursor-pointer disabled:opacity-50 ${
+                cuponWaActive
+                  ? "bg-rose-600 hover:bg-rose-700 text-white"
+                  : "bg-emerald-600 hover:bg-emerald-700 text-white"
+              }`}
+            >
+              {togglingCuponWa
+                ? "Guardando..."
+                : cuponWaActive
+                  ? "Desactivar Envío Automático"
+                  : "Activar Envío Automático"}
+            </button>
+          </div>
+
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">Automatizaciones & Triggers</h2>
@@ -2657,8 +2697,8 @@ export default function WhatsAppPage() {
         </div>
       )}
 
-      {/* ── TAB 6: PLANTILLAS OFICIALES & DISPARADORES ── */}
-      {tab === "templates" && (
+      {/* ── PLANTILLAS OFICIALES & DISPARADORES (INTEGRADO EN CAMPAÑAS) ── */}
+      {tab === "campaigns" && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm">
             <div>
@@ -2880,8 +2920,8 @@ export default function WhatsAppPage() {
         </div>
       )}
 
-      {/* ── TAB: ESTADÍSTICAS (BOT VS HUMANO) ── */}
-      {tab === "stats" && (
+      {/* ── ESTADÍSTICAS (INTEGRADO EN CONEXIÓN & SISTEMA) ── */}
+      {tab === "connection" && (
         <div className="space-y-6">
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 shadow-sm">
@@ -2944,8 +2984,8 @@ export default function WhatsAppPage() {
         </div>
       )}
 
-      {/* ── TAB 7: SERVIDOR & GATEWAY ── */}
-      {tab === "gateway" && (
+      {/* ── SERVIDOR & GATEWAY (INTEGRADO EN CONEXIÓN & SISTEMA) ── */}
+      {tab === "connection" && (
         <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-6">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 flex items-center justify-center">
@@ -3161,7 +3201,7 @@ export default function WhatsAppPage() {
                   </div>
                   <div>
                     <h4 className="text-xs font-bold text-purple-900 dark:text-purple-200">
-                      Asistente IA Copilot (Qwen 2.5)
+                      Asistente IA Copilot (Gemini 3.5)
                     </h4>
                     <p className="text-[10.5px] text-purple-700/80 dark:text-purple-300/70">
                       Crea o pule el texto manteniendo intactas las variables dinámicas

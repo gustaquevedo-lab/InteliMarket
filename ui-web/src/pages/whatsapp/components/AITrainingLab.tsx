@@ -347,7 +347,7 @@ export function AITrainingLab() {
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800/80 text-xs font-medium border border-slate-200 dark:border-slate-700">
             <Cpu className="w-4 h-4 text-emerald-500" />
             <span className="text-slate-700 dark:text-slate-300">
-              IA Local: <strong className="font-semibold">{ollamaStatus?.online ? "Qwen 2.5 (Online)" : "Ollama Offline"}</strong>
+              IA: <strong className="font-semibold">{ollamaStatus?.online ? "Gemini 3.5 + Qwen 3 (Online)" : "Motor IA Offline"}</strong>
             </span>
           </div>
         </div>
@@ -640,7 +640,7 @@ export function AITrainingLab() {
               </h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Instrucciones y respuestas modelo inyectadas directamente al modelo Qwen 2.5 local en cada consulta.
+              Instrucciones y respuestas modelo inyectadas directamente al Agente IA (Gemini 3.5 / Qwen 3) en cada consulta.
             </p>
           </div>
 
@@ -784,7 +784,7 @@ export function AITrainingLab() {
       <Modal
         open={qaModalOpen}
         onClose={() => setQaModalOpen(false)}
-        title="Batería de Pruebas Automatizadas de Calidad (Ollama Qwen 2.5)"
+        title="Batería de Pruebas Automatizadas de Calidad (Gemini 3.5 + Qwen 3)"
         size="lg"
       >
         <div className="space-y-4">
@@ -796,7 +796,7 @@ export function AITrainingLab() {
             <div className="py-8 text-center space-y-2">
               <Bot className="w-10 h-10 mx-auto text-indigo-600 animate-bounce" />
               <p className="text-xs font-bold text-slate-700 dark:text-slate-300 animate-pulse">
-                Ejecutando pruebas sobre Ollama y base de datos...
+                Ejecutando pruebas sobre el Agente IA y base de datos...
               </p>
             </div>
           )}

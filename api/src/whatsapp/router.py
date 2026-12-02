@@ -187,9 +187,10 @@ async def get_chatbot_config(
 async def get_ai_agent_status(
     user: dict = Depends(require_auth),
 ):
-    """Verifica la conectividad y estado en tiempo real de Ollama (100.72.38.119:11434)."""
+    """Verifica el estado del Agente IA (Gemini 3.5 Flash Lite primario + Ollama Qwen3 fallback)."""
     ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
     base = ollama_url[:-3] if ollama_url.endswith("/v1") else ollama_url
+    gemini_configured = bool(getattr(settings, "gemini_api_key", ""))
     start = datetime.now()
     try:
         async with httpx.AsyncClient(timeout=4.0) as client:
@@ -200,20 +201,29 @@ async def get_ai_agent_status(
                 models = [m.get("name") for m in data.get("models", [])]
                 return {
                     "online": True,
+                    "ollama_online": True,
+                    "gemini_configured": gemini_configured,
+                    "primary_model": "gemini-3.5-flash-lite" if gemini_configured else getattr(settings, "ollama_model", "qwen3:4b"),
                     "host": base,
                     "latency_ms": latency_ms,
                     "models": models,
                     "active_model": getattr(settings, "ollama_model", "qwen3:4b"),
                 }
             return {
-                "online": False,
+                "online": gemini_configured,
+                "ollama_online": False,
+                "gemini_configured": gemini_configured,
+                "primary_model": "gemini-3.5-flash-lite" if gemini_configured else getattr(settings, "ollama_model", "qwen3:4b"),
                 "host": base,
                 "latency_ms": latency_ms,
                 "error": f"HTTP {res.status_code}",
             }
     except Exception as e:
         return {
-            "online": False,
+            "online": gemini_configured,
+            "ollama_online": False,
+            "gemini_configured": gemini_configured,
+            "primary_model": "gemini-3.5-flash-lite" if gemini_configured else getattr(settings, "ollama_model", "qwen3:4b"),
             "host": base,
             "error": str(e),
         }

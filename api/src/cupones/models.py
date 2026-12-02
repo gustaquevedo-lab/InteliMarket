@@ -139,7 +139,7 @@ class CuponConfig(Base):
         server_default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
         nullable=True
     )
-    disparo_whatsapp_activo = Column(Boolean, default=True, server_default=text("true"), nullable=False)
+    disparo_whatsapp_activo = Column(Boolean, default=False, server_default=text("false"), nullable=False)
     activo = Column(Boolean, default=True, server_default=text("true"), nullable=False)
 
     created_at = Column(DateTime(timezone=True), server_default=func.now())
