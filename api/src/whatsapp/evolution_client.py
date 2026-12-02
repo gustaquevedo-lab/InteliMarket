@@ -824,6 +824,7 @@ class EvolutionClient:
         self,
         numbers: List[str],
         instance_name: Optional[str] = None,
+        timeout_sec: float = 25.0,
     ) -> Dict[str, bool]:
         """Verifica en Evolution API cuáles números normalizados tienen cuenta WhatsApp activa."""
         instance = instance_name or self.default_instance
@@ -832,14 +833,14 @@ class EvolutionClient:
         if not clean_nums:
             return {}
         try:
-            async with httpx.AsyncClient(timeout=25.0) as client:
+            async with httpx.AsyncClient(timeout=timeout_sec) as client:
                 res = await client.post(url, json={"numbers": clean_nums}, headers=self._headers())
                 if res.status_code in (200, 201):
                     data = res.json()
                     if isinstance(data, list):
                         return {str(item.get("number", "")): bool(item.get("exists")) for item in data if item.get("number")}
         except Exception as e:
-            logger.warning(f"Error verificando números WhatsApp en Evolution: {e}")
+            logger.warning(f"Error verificando números WhatsApp en Evolution ({type(e).__name__}): {e}")
         return {}
 
     async def is_whatsapp_active(
@@ -847,7 +848,7 @@ class EvolutionClient:
         phone: str,
         instance_name: Optional[str] = None,
     ) -> Optional[bool]:
-        """Verifica con caché (24h activos / 6h inactivos) si el número tiene WhatsApp activo."""
+        """Verifica con caché (24h activos / 6h inactivos / 5m si timeout) si tiene WhatsApp activo."""
         normalized = normalize_phone_e164(phone)
         if not normalized:
             return False
@@ -856,12 +857,17 @@ class EvolutionClient:
         cached = self._wa_exists_cache.get(normalized)
         if cached is not None:
             exists, ts = cached
-            ttl = 86400.0 if exists else 21600.0
-            if (now_ts - ts) < ttl:
-                return exists
+            if exists is None:
+                if (now_ts - ts) < 300.0:
+                    return None
+            else:
+                ttl = 86400.0 if exists else 21600.0
+                if (now_ts - ts) < ttl:
+                    return exists
 
-        res_map = await self.check_whatsapp_numbers([normalized], instance_name=instance_name)
+        res_map = await self.check_whatsapp_numbers([normalized], instance_name=instance_name, timeout_sec=5.0)
         if not res_map:
+            self._wa_exists_cache[normalized] = (None, now_ts)  # type: ignore[assignment]
             return None
 
         exists = res_map.get(normalized)

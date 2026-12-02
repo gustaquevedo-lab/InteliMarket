@@ -229,7 +229,7 @@ async def _analyze_image_with_gemini(image_base64: str, mime_type: str, user_pro
         api_key = settings.gemini_api_key
         if not api_key:
             return "No se cuenta con GEMINI_API_KEY para analisis visual."
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}"
         payload = {
             "system_instruction": {"parts": [{"text": system_context}]},
             "contents": [{
@@ -319,97 +319,158 @@ REGLAS CRÍTICAS DE EJECUCIÓN:
 
     messages.append({"role": "user", "content": message})
 
-    # 2. Llamada a Ollama con Tool Calling
-    base_u = settings.ollama_base_url.replace("/v1", "").rstrip("/")
-    ollama_url = f"{base_u}/api/chat"
-    model_name = getattr(settings, "ollama_model", "qwen2.5:3b")
-
     action_outcome = None
     final_reply = ""
     suggested_prompts = []
 
-    try:
-        async with httpx.AsyncClient(timeout=75.0) as client:
-            payload = {
-                "model": model_name,
-                "messages": messages,
-                "tools": TOOL_DEFINITIONS,
-                "tool_choice": "auto",
-                "stream": False,
-                "temperature": 0.2
-            }
-            resp = await client.post(ollama_url, json=payload)
-            if resp.status_code == 200:
-                res_data = resp.json()
-                msg_choice = res_data.get("message", {}) if "message" in res_data else res_data.get("choices", [{}])[0].get("message", {})
-                tool_calls = msg_choice.get("tool_calls", [])
+    def _build_outcome(t_name: str, t_args: dict, tool_res: dict) -> Optional[ActionOutcome]:
+        if t_name == "apply_price_change":
+            return ActionOutcome(
+                tipo="price_adjustment",
+                titulo="Precio Actualizado en POS",
+                descripcion=f"Remarcado exitoso a Gs. {int(t_args.get('nuevo_precio', 0)):,d}",
+                data=tool_res,
+                ejecutable=False,
+            )
+        if t_name == "update_margin_targets":
+            return ActionOutcome(
+                tipo="target_update",
+                titulo="Metas Comerciales Actualizadas",
+                descripcion=f"Mínimo: {t_args.get('target_min_pct')}% | Ideal: {t_args.get('target_ideal_pct')}%",
+                data=tool_res,
+                ejecutable=False,
+            )
+        return None
 
-                if tool_calls:
-                    messages.append(msg_choice)
-                    for tc in tool_calls:
-                        t_name = tc["function"]["name"]
-                        try:
-                            t_args = json.loads(tc["function"]["arguments"])
-                        except Exception:
-                            t_args = {}
+    # 2. Primario: Gemini (gemini-3.5-flash-lite) con Function Calling
+    gemini_key = getattr(settings, "gemini_api_key", "")
+    if gemini_key:
+        try:
+            from google import genai
+            from google.genai import types
 
-                        tool_res = await _execute_tool(db, company_id, t_name, t_args)
-                        messages.append({
-                            "role": "tool",
-                            "tool_call_id": tc.get("id", f"call_{t_name}"),
-                            "name": t_name,
-                            "content": json.dumps(tool_res)
-                        })
+            client = genai.Client(api_key=gemini_key)
+            func_decls = [
+                types.FunctionDeclaration(
+                    name=td["function"]["name"],
+                    description=td["function"]["description"],
+                    parameters_json_schema=td["function"]["parameters"],
+                )
+                for td in TOOL_DEFINITIONS
+            ]
+            tools_cfg = [types.Tool(function_declarations=func_decls)]
+            g_contents = [
+                types.Content(
+                    role="model" if m.get("role") == "assistant" else "user",
+                    parts=[types.Part(text=str(m.get("content") or ""))],
+                )
+                for m in messages[1:]
+                if (m.get("content") or "").strip()
+            ]
+            for _round in range(4):
+                g_resp = await client.aio.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=g_contents,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        tools=tools_cfg,
+                        temperature=0.2,
+                    ),
+                )
+                cand = g_resp.candidates[0] if g_resp.candidates else None
+                if not cand or not cand.content:
+                    break
+                g_contents.append(cand.content)
+                f_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
+                if not f_calls:
+                    final_reply = g_resp.text or ""
+                    break
+                resp_parts = []
+                for fc in f_calls:
+                    t_name = fc.name
+                    t_args = dict(fc.args) if fc.args else {}
+                    tool_res = await _execute_tool(db, company_id, t_name, t_args)
+                    outcome = _build_outcome(t_name, t_args, tool_res)
+                    if outcome:
+                        action_outcome = outcome
+                    resp_parts.append(types.Part.from_function_response(name=t_name, response={"result": tool_res}))
+                g_contents.append(types.Content(role="user", parts=resp_parts))
+        except Exception as g_err:
+            logger.warning(f"Gemini sales_agent error ({type(g_err).__name__}: {g_err}). Probando Ollama...")
+            final_reply = ""
 
-                        # Si la herramienta fue una accion modificatoria, generar ActionOutcome
-                        if t_name == "apply_price_change":
-                            action_outcome = ActionOutcome(
-                                tipo="price_adjustment",
-                                titulo=f"Precio Actualizado en POS",
-                                descripcion=f"Remarcado exitoso a Gs. {int(t_args.get('nuevo_precio', 0)):,d}",
-                                data=tool_res,
-                                ejecutable=False
-                            )
-                        elif t_name == "update_margin_targets":
-                            action_outcome = ActionOutcome(
-                                tipo="target_update",
-                                titulo="Metas Comerciales Actualizadas",
-                                descripcion=f"Mínimo: {t_args.get('target_min_pct')}% | Ideal: {t_args.get('target_ideal_pct')}%",
-                                data=tool_res,
-                                ejecutable=False
-                            )
+    # 3. Fallback a Ollama local si Gemini no respondió
+    if not final_reply:
+        base_u = settings.ollama_base_url.replace("/v1", "").rstrip("/")
+        ollama_url = f"{base_u}/api/chat"
+        model_name = getattr(settings, "ollama_model", "qwen2.5:3b")
 
-                    # Segunda llamada para generar la explicacion final
-                    payload_2 = {
-                        "model": model_name,
-                        "messages": messages,
-                        "stream": False,
-                        "temperature": 0.2
-                    }
-                    resp_2 = await client.post(ollama_url, json=payload_2)
-                    if resp_2.status_code == 200:
-                        r2_json = resp_2.json()
-                        final_reply = r2_json.get("message", {}).get("content", "") if "message" in r2_json else r2_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                payload = {
+                    "model": model_name,
+                    "messages": messages,
+                    "tools": TOOL_DEFINITIONS,
+                    "tool_choice": "auto",
+                    "stream": False,
+                    "temperature": 0.2
+                }
+                resp = await client.post(ollama_url, json=payload)
+                if resp.status_code == 200:
+                    res_data = resp.json()
+                    msg_choice = res_data.get("message", {}) if "message" in res_data else res_data.get("choices", [{}])[0].get("message", {})
+                    tool_calls = msg_choice.get("tool_calls", [])
+
+                    if tool_calls:
+                        messages.append(msg_choice)
+                        for tc in tool_calls:
+                            t_name = tc["function"]["name"]
+                            try:
+                                t_args = json.loads(tc["function"]["arguments"])
+                            except Exception:
+                                t_args = {}
+
+                            tool_res = await _execute_tool(db, company_id, t_name, t_args)
+                            messages.append({
+                                "role": "tool",
+                                "tool_call_id": tc.get("id", f"call_{t_name}"),
+                                "name": t_name,
+                                "content": json.dumps(tool_res)
+                            })
+
+                            outcome = _build_outcome(t_name, t_args, tool_res)
+                            if outcome:
+                                action_outcome = outcome
+
+                        payload_2 = {
+                            "model": model_name,
+                            "messages": messages,
+                            "stream": False,
+                            "temperature": 0.2
+                        }
+                        resp_2 = await client.post(ollama_url, json=payload_2)
+                        if resp_2.status_code == 200:
+                            r2_json = resp_2.json()
+                            final_reply = r2_json.get("message", {}).get("content", "") if "message" in r2_json else r2_json.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        else:
+                            final_reply = "He ejecutado las consultas requeridas en la base de datos."
                     else:
-                        final_reply = "He ejecutado las consultas requeridas en la base de datos."
+                        final_reply = msg_choice.get("content", "")
                 else:
-                    final_reply = msg_choice.get("content", "")
-            else:
-                raise Exception(f"Ollama retorno status {resp.status_code}: {resp.text}")
+                    raise Exception(f"Ollama retorno status {resp.status_code}: {resp.text}")
 
-    except Exception as e:
-        logger.warning(f"Ollama local error ({type(e).__name__}: {e}). Activando fallback...")
-        # Fallback analítico transparente consultando la base de datos directamente
-        kpis = await _execute_tool(db, company_id, "get_sales_kpis", {"periodo_tipo": "mes_actual"})
-        final_reply = (
-            f"📊 **Auditoría en Tiempo Real de Ventas (MTD):**\n\n"
-            f"- **Facturación Acumulada:** Gs. {kpis['facturacion_total_gs']:,d}\n"
-            f"- **Margen Ponderado Actual:** **{kpis['margen_actual_pct']}%** (Meta Óptima: {kpis['meta_ideal_pct']}%)\n"
-            f"- **Gap Restante para Meta:** Gs. {kpis['gap_para_ideal_gs']:,d}\n"
-            f"- **Tickets Auditados:** {kpis['tickets']:,d}\n"
-            f"- **Proyección de Cierre Mensual:** Gs. {kpis['proyeccion_cierre_gs']:,d}\n\n"
-            f"*(Consulta procesada directamente contra PostgreSQL)*"
-        )
+        except Exception as e:
+            logger.warning(f"Ollama local error ({type(e).__name__}: {e}). Activando fallback...")
+            kpis = await _execute_tool(db, company_id, "get_sales_kpis", {"periodo_tipo": "mes_actual"})
+            final_reply = (
+                f"📊 **Auditoría en Tiempo Real de Ventas (MTD):**\n\n"
+                f"- **Facturación Acumulada:** Gs. {kpis['facturacion_total_gs']:,d}\n"
+                f"- **Margen Ponderado Actual:** **{kpis['margen_actual_pct']}%** (Meta Óptima: {kpis['meta_ideal_pct']}%)\n"
+                f"- **Gap Restante para Meta:** Gs. {kpis['gap_para_ideal_gs']:,d}\n"
+                f"- **Tickets Auditados:** {kpis['tickets']:,d}\n"
+                f"- **Proyección de Cierre Mensual:** Gs. {kpis['proyeccion_cierre_gs']:,d}\n\n"
+                f"*(Consulta procesada directamente contra PostgreSQL)*"
+            )
 
     # Prompts sugeridos contextuales
     suggested_prompts = [
