@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 from datetime import datetime, date
 from uuid import UUID
@@ -8,9 +8,10 @@ from decimal import Decimal
 class CommissionRuleCreate(BaseModel):
     company_id: UUID
     nombre: str
-    tipo: str = "porcentaje"
+    tipo: str = "porcentaje"  # porcentaje | monto_fijo_producto
     vendedor_id: Optional[UUID] = None
-    porcentaje: Decimal = Field(ge=0, le=100)
+    porcentaje: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    monto_fijo: Optional[Decimal] = Field(default=None, ge=0)
     aplica_a: str = "total"
     categoria_ids: Optional[list[UUID]] = None
     producto_ids: Optional[list[UUID]] = None
@@ -23,7 +24,8 @@ class CommissionRuleCreate(BaseModel):
 class CommissionRuleUpdate(BaseModel):
     nombre: Optional[str] = None
     tipo: Optional[str] = None
-    porcentaje: Optional[Decimal] = None
+    porcentaje: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    monto_fijo: Optional[Decimal] = Field(default=None, ge=0)
     aplica_a: Optional[str] = None
     vendedor_id: Optional[UUID] = None
     categoria_ids: Optional[list[UUID]] = None
@@ -43,6 +45,7 @@ class CommissionRuleResponse(BaseModel):
     vendedor_id: Optional[UUID] = None
     vendedor_nombre: Optional[str] = None
     porcentaje: Decimal
+    monto_fijo: Optional[Decimal] = None
     aplica_a: str
     categoria_ids: Optional[list[UUID]] = None
     producto_ids: Optional[list[UUID]] = None
@@ -67,6 +70,13 @@ class SalesCommissionResponse(BaseModel):
     vendedor_id: Optional[UUID] = None
     vendedor_nombre: Optional[str] = None
     sector: Optional[str] = None
+    tipo_origen: Optional[str] = "venta"
+    section_id: Optional[UUID] = None
+    section_nombre: Optional[str] = None
+    product_id: Optional[UUID] = None
+    product_nombre: Optional[str] = None
+    periodo: Optional[str] = None
+    cantidad: Optional[Decimal] = None
     base_calculo: Decimal
     porcentaje: Decimal
     monto_comision: Decimal
@@ -95,3 +105,39 @@ class CommissionBatchPayRequest(BaseModel):
     vendedor_id: Optional[UUID] = None
     commission_ids: Optional[list[UUID]] = None
     fecha_pago: Optional[date] = None
+
+
+class SectionScaleItem(BaseModel):
+    min_cumplimiento_pct: Decimal = Field(ge=0)
+    porcentaje_comision: Decimal = Field(ge=0, le=100)
+
+
+class SectionMemberInput(BaseModel):
+    user_id: UUID
+    rol_en_seccion: str = "Responsable"
+    porcentaje_reparto: Decimal = Field(gt=0, le=100)
+
+
+class SectionConfigUpsert(BaseModel):
+    meta_venta: Decimal = Field(default=Decimal("0"), ge=0)
+    meta_rentabilidad_pct: Decimal = Field(default=Decimal("0"), ge=0, le=100)
+    escalas: list[SectionScaleItem] = Field(default_factory=list)
+    activo: bool = True
+    members: list[SectionMemberInput] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_members_split(self):
+        total = sum(m.porcentaje_reparto for m in self.members)
+        if total > Decimal("100"):
+            raise ValueError("La suma de porcentajes de reparto no puede superar 100%")
+        return self
+
+
+class SectionCalculateRequest(BaseModel):
+    periodo: str = Field(pattern=r"^\d{4}-\d{2}$")
+    section_id: Optional[UUID] = None
+
+
+class CommissionExportSueldokRequest(BaseModel):
+    periodo: str = Field(pattern=r"^\d{4}-\d{2}$")
+    commission_ids: Optional[list[UUID]] = None

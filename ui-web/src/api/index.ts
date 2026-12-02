@@ -653,8 +653,12 @@ export interface Supplier {
 export interface Quote { id: string; company_id?: string; customer_id?: string; customer?: Customer; numero?: string; fecha?: string; fecha_vencimiento?: string; valido_hasta?: string; estado?: string; subtotal?: number; total_iva?: number; total?: number; moneda?: string; observaciones?: string; condiciones_pago?: string; descuento_total?: number; iva_10?: number; iva_5?: number; sale_id?: string; items?: QuoteItem[]; created_at?: string; updated_at?: string }
 export interface QuoteItem { id?: string; cotizacion_id?: string; producto_id?: string; producto?: Product; product?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; descuento?: number; total?: number; descripcion?: string; created_at?: string }
 export interface Discount { id: string; company_id?: string; nombre?: string; descripcion?: string; tipo?: string; valor?: number; aplica_a?: string; monto_minimo?: number; monto_maximo?: number; cantidad_minima?: number; fecha_inicio?: string; fecha_fin?: string; producto_ids?: string[]; categoria_ids?: string[]; cliente_ids?: string[]; activo?: boolean; created_at?: string; updated_at?: string }
-export interface CommissionRule { id: string; company_id?: string; nombre: string; tipo: string; porcentaje?: number; vendedor_id?: string; vendedor_nombre?: string; aplica_a?: string; producto_ids?: string[]; categoria_ids?: string[]; monto_minimo?: number; monto_maximo?: number; valido_desde?: string; valido_hasta?: string; activo?: boolean; created_at?: string; updated_at?: string }
-export interface SalesCommission { id: string; company_id?: string; vendedor_id?: string; vendedor_nombre?: string; vendedor?: Customer; sale_id?: string; sale_numero?: string; venta_id?: string; venta?: Sale; regla_id?: string; rule_id?: string; rule_nombre?: string; regla?: CommissionRule; monto_venta?: number; porcentaje?: number; comision?: number; monto_comision?: number; base_calculo?: number; estado?: string; fecha_pago?: string; created_at?: string; updated_at?: string }
+export interface CommissionRule { id: string; company_id?: string; nombre: string; tipo: string; porcentaje?: number; monto_fijo?: number | null; vendedor_id?: string; vendedor_nombre?: string; aplica_a?: string; producto_ids?: string[]; categoria_ids?: string[]; monto_minimo?: number; monto_maximo?: number; valido_desde?: string; valido_hasta?: string; activo?: boolean; created_at?: string; updated_at?: string }
+export interface SalesCommission { id: string; company_id?: string; vendedor_id?: string; vendedor_nombre?: string; vendedor?: Customer; sale_id?: string; sale_numero?: string; venta_id?: string; venta?: Sale; regla_id?: string; rule_id?: string; rule_nombre?: string; regla?: CommissionRule; tipo_origen?: string; section_id?: string; section_nombre?: string; product_id?: string; product_nombre?: string; periodo?: string; cantidad?: number; monto_venta?: number; porcentaje?: number; comision?: number; monto_comision?: number; base_calculo?: number; estado?: string; fecha_pago?: string; notas?: string; created_at?: string; updated_at?: string }
+export interface SectionScaleItem { min_cumplimiento_pct: number; porcentaje_comision: number }
+export interface SectionMemberInfo { user_id: string; nombre?: string; rol_en_seccion: string; porcentaje_reparto: number; monto_estimado?: number }
+export interface SectionTrackingRow { section_id: string; section_nombre: string; configurado: boolean; activo: boolean; meta_venta: number; meta_rentabilidad_pct: number; escalas: SectionScaleItem[]; venta_neta: number; costo_total: number; utilidad_bruta: number; rentabilidad_pct: number; tickets: number; cumplimiento_venta_pct: number; cumplimiento_rentabilidad: boolean; tramo_comision_pct: number; comision_total_estimada: number; members: SectionMemberInfo[]; ya_calculada: boolean; estado_liquidacion?: string | null }
+export interface CashierProductSummary { vendedor_id: string | null; cajera_nombre: string; product_id: string | null; producto_nombre: string; rule_id: string | null; monto_fijo_actual: number; unidades: number; tickets: number; total_comision: number; pendiente_pago: number }
 export interface Return { id: string; company_id?: string; sale_id?: string; sale?: Sale; customer_id?: string; customer?: Customer; numero?: string; sale_numero?: string; nota_credito_numero?: string; nota_credito_error?: string; fecha?: string; estado?: string; motivo?: string; motivo_detalle?: string; observaciones?: string; aprobado_por?: string; subtotal?: number; total_iva?: number; total?: number; items?: ReturnItem[]; created_at?: string; updated_at?: string }
 export interface ReturnItem { id?: string; devolucion_id?: string; producto_id?: string; producto?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; motivo?: string; estado?: string; condicion?: string; descripcion?: string; total?: number; created_at?: string }
 export interface SalesOrder { id: string; company_id?: string; customer_id?: string; customer?: Customer; numero?: string; fecha?: string; fecha_entrega?: string; estado?: string; prioridad?: string; subtotal?: number; total_iva?: number; total?: number; observaciones?: string; condicion?: string; moneda?: string; iva_10?: number; iva_5?: number; descuento_total?: number; fecha_entrega_solicitada?: string; fecha_entrega_estimada?: string; direccion_entrega?: string; items?: SalesOrderItem[]; created_at?: string; updated_at?: string }
@@ -4097,10 +4101,36 @@ export const api = {
       update: (id: string, data: Partial<CommissionRule>) => client.put<CommissionRule>(`/v1/commission-rules/${id}`, data),
       delete: (id: string) => client.delete<void>(`/v1/commission-rules/${id}`),
     },
-    list: (params?: { vendedor_id?: string; estado?: string }) => client.get<SalesCommission[]>(`/v1/companies/${COMPANY_ID}/commissions`, params),
+    list: (params?: { vendedor_id?: string; estado?: string; sector?: string; tipo_origen?: string; periodo?: string }) => client.get<SalesCommission[]>(`/v1/companies/${COMPANY_ID}/commissions`, params),
     pay: (id: string) => client.post<SalesCommission>(`/v1/commissions/${id}/pay`),
+    payBatch: (data: { sector?: string; vendedor_id?: string; commission_ids?: string[]; fecha_pago?: string }) =>
+      client.post<{ pagadas: number; monto_total: number; sector?: string }>(`/v1/companies/${COMPANY_ID}/commissions/pay-batch`, data),
     summary: () => client.get<any>(`/v1/companies/${COMPANY_ID}/commissions/summary`),
     calculateBatch: () => client.post<any>(`/v1/companies/${COMPANY_ID}/commissions/calculate-batch`),
+    sections: {
+      tracking: (periodo?: string) =>
+        client.get<{ periodo: string; sections: SectionTrackingRow[] }>(
+          `/v1/companies/${COMPANY_ID}/commissions/sections/tracking${periodo ? `?periodo=${encodeURIComponent(periodo)}` : ""}`
+        ),
+      upsertConfig: (
+        sectionId: string,
+        data: { meta_venta: number; meta_rentabilidad_pct: number; escalas: SectionScaleItem[]; activo: boolean; members: SectionMemberInfo[] }
+      ) => client.put<any>(`/v1/companies/${COMPANY_ID}/commissions/sections/${sectionId}/config`, data),
+      calculate: (periodo: string, sectionId?: string) =>
+        client.post<{ periodo: string; calculadas: number; monto_total_comisiones: number }>(
+          `/v1/companies/${COMPANY_ID}/commissions/sections/calculate`,
+          { periodo, ...(sectionId ? { section_id: sectionId } : {}) }
+        ),
+    },
+    cashierProductsSummary: (periodo?: string) =>
+      client.get<CashierProductSummary[]>(
+        `/v1/companies/${COMPANY_ID}/commissions/cashier-products/summary${periodo ? `?periodo=${encodeURIComponent(periodo)}` : ""}`
+      ),
+    exportSueldok: (periodo: string, commissionIds?: string[]) =>
+      client.post<{ periodo: string; exportadas: number; monto_total: number; detalle_empleados: any[] }>(
+        `/v1/companies/${COMPANY_ID}/commissions/export-sueldok`,
+        { periodo, ...(commissionIds ? { commission_ids: commissionIds } : {}) }
+      ),
   },
   discounts: {
     list: () => client.get<Discount[]>("/v1/discounts"),
