@@ -162,7 +162,7 @@ async def get_chatbot_config(
         ],
         "mode": "ai_agent",  # "ai_agent" (Qwen 2.5 local) | "flow_legacy"
         "ai_agent": {
-            "model": "qwen2.5:7b",
+            "model": "qwen3:4b",
             "custom_instructions": "",
             "emphasis_promotions": "",
             "cross_selling_active": True,
@@ -203,7 +203,7 @@ async def get_ai_agent_status(
                     "host": base,
                     "latency_ms": latency_ms,
                     "models": models,
-                    "active_model": getattr(settings, "ollama_model", "qwen2.5:7b"),
+                    "active_model": getattr(settings, "ollama_model", "qwen3:4b"),
                 }
             return {
                 "online": False,
@@ -1275,7 +1275,7 @@ async def craft_template_with_ai(
         user_prompt += "Por favor redacta la versión ideal, atractiva y profesional para este evento del supermercado."
 
     ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
-    active_model = getattr(settings, "ollama_model", "qwen2.5:7b-instruct")
+    active_model = getattr(settings, "ollama_model", "qwen3:4b")
 
     crafted_text = ""
     try:
@@ -1881,7 +1881,7 @@ async def simulate_ai_interaction(
 
     return AITrainingSimulateResponse(
         text=ai_res.get("text", ""),
-        model=ai_res.get("model", "qwen2.5:7b"),
+        model=ai_res.get("model", "qwen3:4b"),
         tools_called=ai_res.get("tools_called", []),
         tools_trace=ai_res.get("tools_trace", []),
         pdf_generated=bool(ai_res.get("pdf_bytes")),

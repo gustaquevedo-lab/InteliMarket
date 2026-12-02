@@ -18,7 +18,8 @@ from api.src.customers.models import Customer
 logger = logging.getLogger("qwen_customer360")
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://100.72.38.119:11434")
-OLLAMA_MODEL = getattr(settings, "ollama_model", "qwen2.5:7b") or "qwen2.5:7b"
+OLLAMA_MODEL = getattr(settings, "ollama_model", "qwen3:4b") or "qwen3:4b"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 async def get_customer_consumption_vector(db: AsyncSession, customer: Customer) -> Dict[str, Any]:
@@ -129,8 +130,12 @@ async def get_customer_consumption_vector(db: AsyncSession, customer: Customer) 
     }
 
 
-async def profile_customer_with_qwen(db: AsyncSession, customer_id: str) -> Dict[str, Any]:
-    """Ejecuta el perfilado de un cliente invocando el modelo local Qwen 2.5 en Ollama."""
+async def profile_customer_with_qwen(
+    db: AsyncSession,
+    customer_id: str,
+    available_archetypes: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """Analiza y persiste el perfil conductual del cliente (Gemini primario + Qwen Ollama fallback)."""
     import uuid
     cid = uuid.UUID(customer_id) if isinstance(customer_id, str) else customer_id
     
@@ -174,11 +179,14 @@ DATOS DEL CLIENTE:
 TOP PRODUCTOS COMPRADOS:
 {productos_str}
 
+ARQUETIPOS DISPONIBLES (priorizá elegir uno de esta lista si encaja con el perfil):
+{", ".join(available_archetypes) if available_archetypes else "Comprador Familiar Gourmet, Abastecedor Mayorista de Frontera, Cazador de Ofertas Frescos, Comprador Express de Al Paso, Consumidor Habitual de Frontera, Cliente VIP Alto Consumo, Cliente en Riesgo de Fuga, Comprador Bimonetario Reales"}
+
 INSTRUCCIONES DE FORMATO JSON:
 {lang_instr}
 Genera un JSON con esta estructura exacta:
 {{
-  "arquetipo": "Título de arquetipo único e intuitivo (ej: 'Comprador Familiar Gourmet', 'Abastecedor Mayorista de Frontera', 'Cazador de Ofertas Frescos', 'Cliente Bimonetario Fronterizo', 'Comprador Express de Al Paso')",
+  "arquetipo": "Título de arquetipo único e intuitivo (preferentemente uno de los arquetipos disponibles)",
   "tags": ["3 a 5 tags concisos en minúsculas con guiones bajos, ej: 'frecuente_finde', 'amante_carnes', 'sensible_precio', 'bimonetario_reales', 'ticket_alto'"],
   "esencia": "2 a 3 frases fluidas describiendo quién es, qué valora en Extra Supermercado y cuál es su motivación de compra.",
   "categorias_gancho": ["2 a 3 nombres de categorías que más le interesan"],
@@ -187,28 +195,57 @@ Genera un JSON con esta estructura exacta:
 }}
 """
 
-    payload = {
-        "model": OLLAMA_MODEL,
-        "prompt": f"{system_prompt}\n\n{user_prompt}",
-        "stream": False,
-        "format": "json",
-        "options": {
-            "temperature": 0.3,
-            "top_p": 0.9,
-        }
-    }
-
     ai_result = {}
-    try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
-            resp = await client.post(f"{OLLAMA_URL}/api/generate", json=payload)
-            if resp.status_code == 200:
-                raw_json = resp.json().get("response", "{}")
-                ai_result = json.loads(raw_json)
-            else:
-                logger.warning(f"Ollama respondió con código {resp.status_code}: {resp.text}")
-    except Exception as e:
-        logger.error(f"Error llamando a Ollama ({OLLAMA_MODEL}): {e}")
+    model_used = "regla_deterministica"
+
+    # 1. Primario: Gemini (gemini-3.5-flash-lite)
+    gemini_key = getattr(settings, "gemini_api_key", "")
+    if gemini_key:
+        try:
+            from google import genai
+            from google.genai import types
+
+            g_client = genai.Client(api_key=gemini_key)
+            g_resp = await g_client.aio.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=user_prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    temperature=0.3,
+                    response_mime_type="application/json",
+                ),
+            )
+            if g_resp.text:
+                ai_result = json.loads(g_resp.text)
+                model_used = GEMINI_MODEL
+        except Exception as g_err:
+            logger.warning(f"Gemini customer360 error ({type(g_err).__name__}: {g_err}). Probando Ollama ({OLLAMA_MODEL})...")
+            ai_result = {}
+
+    # 2. Fallback: Ollama (qwen3:4b con think=False)
+    if not ai_result or "arquetipo" not in ai_result:
+        payload = {
+            "model": OLLAMA_MODEL,
+            "prompt": f"{system_prompt}\n\n{user_prompt}",
+            "stream": False,
+            "think": False,
+            "format": "json",
+            "options": {
+                "temperature": 0.3,
+                "top_p": 0.9,
+            }
+        }
+        try:
+            async with httpx.AsyncClient(timeout=25.0) as client:
+                resp = await client.post(f"{OLLAMA_URL}/api/generate", json=payload)
+                if resp.status_code == 200:
+                    raw_json = resp.json().get("response", "{}")
+                    ai_result = json.loads(raw_json)
+                    model_used = OLLAMA_MODEL
+                else:
+                    logger.warning(f"Ollama respondió con código {resp.status_code}: {resp.text}")
+        except Exception as e:
+            logger.error(f"Error llamando a Ollama ({OLLAMA_MODEL}): {e}")
 
     # Fallback inteligente si Ollama no estuviese disponible momentáneamente
     if not ai_result or "arquetipo" not in ai_result:
@@ -247,7 +284,7 @@ Genera un JSON con esta estructura exacta:
     
     analysis_blob = {
         "fecha_analisis": datetime.now(timezone.utc).isoformat(),
-        "modelo": OLLAMA_MODEL,
+        "modelo": model_used,
         "vector_origen": {
             "total_tickets": vector["total_tickets"],
             "total_gastado": vector["total_gastado"],

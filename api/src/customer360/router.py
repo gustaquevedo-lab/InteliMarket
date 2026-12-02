@@ -203,7 +203,89 @@ async def bulk_compute(
     return results
 
 
-# ── IA LOCAL QWEN 2.5: PERFILADO Y EDICIÓN INTERACTIVA DE CONDUCTA ──
+# ── ARQUETIPOS DINÁMICOS Y PERFILADO IA (GEMINI + QWEN3 FALLBACK) ──
+
+BASE_ARCHETYPES = [
+    "Comprador Familiar Gourmet",
+    "Abastecedor Mayorista de Frontera",
+    "Cazador de Ofertas Frescos",
+    "Comprador Express de Al Paso",
+    "Consumidor Habitual de Frontera",
+    "Cliente VIP Alto Consumo",
+    "Cliente en Riesgo de Fuga",
+    "Comprador Bimonetario Reales",
+]
+
+
+async def _get_all_archetypes(db: AsyncSession, tenant_id) -> list[str]:
+    from sqlalchemy import text
+    from api.src.tenancy.models import Tenant
+    import uuid as _uuid
+
+    tid = _uuid.UUID(str(tenant_id)) if not isinstance(tenant_id, _uuid.UUID) else tenant_id
+    t_res = await db.execute(select(Tenant).where(Tenant.id == tid))
+    tenant = t_res.scalar_one_or_none()
+    custom = []
+    if tenant and isinstance(tenant.config, dict):
+        custom = [str(a).strip() for a in (tenant.config.get("customer360_archetypes") or []) if str(a).strip()]
+
+    db_res = await db.execute(
+        text("SELECT DISTINCT arquetipo FROM customers WHERE arquetipo IS NOT NULL AND TRIM(arquetipo) != ''")
+    )
+    in_db = [str(r[0]).strip() for r in db_res.fetchall() if r[0]]
+
+    seen = set()
+    ordered = []
+    for item in BASE_ARCHETYPES + custom + in_db:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            ordered.append(item)
+    return ordered
+
+
+@router.get("/archetypes")
+async def list_archetypes(
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Lista los arquetipos disponibles (base + personalizados + usados en BD)."""
+    archetypes = await _get_all_archetypes(db, user["tenant_id"])
+    return {"archetypes": archetypes}
+
+
+@router.post("/archetypes")
+async def create_archetype(
+    data: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Crea un nuevo arquetipo personalizado en la configuración del tenant."""
+    from api.src.tenancy.models import Tenant
+    from sqlalchemy.orm.attributes import flag_modified
+    import uuid as _uuid
+
+    nombre = str(data.get("nombre") or "").strip()
+    if len(nombre) < 3:
+        raise HTTPException(status_code=400, detail="El nombre del arquetipo debe tener al menos 3 caracteres")
+
+    tid = _uuid.UUID(str(user["tenant_id"]))
+    t_res = await db.execute(select(Tenant).where(Tenant.id == tid))
+    tenant = t_res.scalar_one_or_none()
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant no encontrado")
+
+    cfg = dict(tenant.config or {})
+    custom = [str(a).strip() for a in (cfg.get("customer360_archetypes") or []) if str(a).strip()]
+    if nombre.lower() not in {a.lower() for a in BASE_ARCHETYPES + custom}:
+        custom.append(nombre)
+        cfg["customer360_archetypes"] = custom
+        tenant.config = cfg
+        flag_modified(tenant, "config")
+        await db.commit()
+
+    return {"nombre": nombre, "archetypes": await _get_all_archetypes(db, tid)}
+
 
 @router.post("/profile/{customer_id}/reanalyze")
 async def reanalyze_customer_with_qwen(
@@ -211,13 +293,49 @@ async def reanalyze_customer_with_qwen(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Re-analiza al cliente invocando el modelo local Qwen 2.5 en Ollama y actualiza su expediente."""
+    """Re-analiza al cliente con Gemini / Qwen3 y actualiza su arquetipo y expediente."""
     from api.src.customer360.qwen_service import profile_customer_with_qwen
     try:
-        profile_res = await profile_customer_with_qwen(db, customer_id)
+        archetypes = await _get_all_archetypes(db, user["tenant_id"])
+        profile_res = await profile_customer_with_qwen(db, customer_id, available_archetypes=archetypes)
         return profile_res
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error durante el re-análisis con Qwen IA: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error durante el re-análisis con IA: {str(e)}")
+
+
+@router.post("/reanalyze-batch")
+async def reanalyze_customers_batch(
+    data: dict = Body(default={}),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Re-analiza en lote clientes sin arquetipo definido (priorizando los que tienen compras)."""
+    from sqlalchemy import text
+    from api.src.customer360.qwen_service import profile_customer_with_qwen
+
+    limit = max(1, min(50, int(data.get("limit") or 20)))
+    only_undefined = bool(data.get("only_undefined", True))
+    archetypes = await _get_all_archetypes(db, user["tenant_id"])
+
+    where_arch = "AND (c.arquetipo IS NULL OR TRIM(c.arquetipo) = '')" if only_undefined else ""
+    rows = (await db.execute(text(f"""
+        SELECT c.id
+        FROM customers c
+        WHERE c.company_id = :cid {where_arch}
+        ORDER BY c.ultima_compra DESC NULLS LAST, c.total_compras_historicas DESC NULLS LAST
+        LIMIT :lim
+    """), {"cid": str(user["company_id"]), "lim": limit})).fetchall()
+
+    processed = 0
+    errors = 0
+    for r in rows:
+        try:
+            await profile_customer_with_qwen(db, str(r[0]), available_archetypes=archetypes)
+            processed += 1
+        except Exception:
+            errors += 1
+
+    return {"processed": processed, "errors": errors, "requested": len(rows)}
 
 
 @router.patch("/customers/{customer_id}/tags")

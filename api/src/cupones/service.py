@@ -31,7 +31,7 @@ from api.src.sales.models import Sale, SaleItem
 
 logger = logging.getLogger("cupones.service")
 
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 
 def clean_documento(doc: str) -> str:

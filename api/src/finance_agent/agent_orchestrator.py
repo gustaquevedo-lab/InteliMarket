@@ -354,7 +354,7 @@ REGLAS DE ACTUACIÓN:
 
     base_u = settings.ollama_base_url.replace("/v1", "").rstrip("/")
     ollama_url = f"{base_u}/api/chat"
-    model_name = getattr(settings, "ollama_model", "qwen2.5:7b")
+    model_name = getattr(settings, "ollama_model", "qwen3:4b")
 
     final_reply = ""
     action_proposal = None

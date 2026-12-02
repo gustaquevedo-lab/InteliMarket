@@ -142,6 +142,10 @@ export default function Customer360Page() {
   const [qrDataUrl, setQrDataUrl] = useState<string>("")
   const [attachQr, setAttachQr] = useState<boolean>(true)
   const [verifyingWhatsApp, setVerifyingWhatsApp] = useState<boolean>(false)
+  const [archetypeOptions, setArchetypeOptions] = useState<string[]>(ARCHETYPE_OPTIONS)
+  const [newArchetypeName, setNewArchetypeName] = useState<string>("")
+  const [creatingArchetype, setCreatingArchetype] = useState<boolean>(false)
+  const [reanalyzingBatch, setReanalyzingBatch] = useState<boolean>(false)
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
   const [bulkMsg, setBulkMsg] = useState<string>("🎁 *¡Aprovechá beneficios exclusivos esta semana en Extra Supermercado!* {nombre}, tenemos ofertas especiales esperándote. ¡Presentá tu cédula en caja!")
@@ -171,6 +175,47 @@ export default function Customer360Page() {
   const [msgLanguage, setMsgLanguage] = useState<"es" | "pt">("es")
   const [copiedMsg, setCopiedMsg] = useState(false)
   const [activeTemplate, setActiveTemplate] = useState<"oferta" | "reactivacion" | "ofertas_activas" | "extraclub" | "libre">("oferta")
+
+  useEffect(() => {
+    api.customer360.getArchetypes().then((res) => {
+      if (Array.isArray(res?.archetypes) && res.archetypes.length > 0) {
+        setArchetypeOptions(res.archetypes)
+      }
+    }).catch(() => {})
+  }, [])
+
+  const handleCreateArchetype = async () => {
+    const clean = newArchetypeName.trim()
+    if (clean.length < 3 || creatingArchetype) return
+    setCreatingArchetype(true)
+    try {
+      const res = await api.customer360.createArchetype(clean)
+      if (Array.isArray(res?.archetypes)) setArchetypeOptions(res.archetypes)
+      setNewArchetypeName("")
+      toast.success("Arquetipo creado", `"${clean}" ya está disponible en filtros y fichas.`)
+    } catch (e: any) {
+      toast.error("Error al crear arquetipo", e.message)
+    } finally {
+      setCreatingArchetype(false)
+    }
+  }
+
+  const handleReanalyzeBatch = async () => {
+    if (reanalyzingBatch) return
+    setReanalyzingBatch(true)
+    try {
+      const res = await api.customer360.reanalyzeBatch(20, true)
+      toast.success("Re-análisis en lote completado", `${res.processed} clientes perfilados${res.errors > 0 ? `, ${res.errors} con error` : ""}.`)
+      loadCustomers(true)
+      if (selectedCustomerId) {
+        api.customer360.getProfile(selectedCustomerId).then(setProfile).catch(() => {})
+      }
+    } catch (e: any) {
+      toast.error("Error en re-análisis masivo", e.message)
+    } finally {
+      setReanalyzingBatch(false)
+    }
+  }
 
   // Debounce para búsqueda remota
   useEffect(() => {
@@ -813,7 +858,17 @@ export default function Customer360Page() {
             </p>
           </div>
 
-          <div className="flex items-center gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handleReanalyzeBatch}
+              disabled={reanalyzingBatch}
+              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-violet-500/25 cursor-pointer"
+              title="Re-analiza con IA hasta 20 clientes sin arquetipo definido"
+            >
+              {reanalyzingBatch ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+              <span>{reanalyzingBatch ? "Analizando lote..." : "Re-analizar sin Arquetipo"}</span>
+            </button>
             <button 
               type="button"
               onClick={() => { loadCustomers(true); loadDashboard(); }} 
@@ -973,10 +1028,28 @@ export default function Customer360Page() {
                       className="input text-[11px] py-1 w-full bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
                     >
                       <option value="">Todos los arquetipos</option>
-                      {ARCHETYPE_OPTIONS.map(opt => (
+                      {archetypeOptions.map(opt => (
                         <option key={opt} value={opt}>{opt}</option>
                       ))}
                     </select>
+                    <div className="flex items-center gap-1 pt-1">
+                      <input
+                        type="text"
+                        value={newArchetypeName}
+                        onChange={e => setNewArchetypeName(e.target.value)}
+                        onKeyDown={e => e.key === "Enter" && handleCreateArchetype()}
+                        placeholder="Crear nuevo arquetipo..."
+                        className="input text-[11px] py-1 px-2 flex-1 bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                      />
+                      <button
+                        type="button"
+                        disabled={creatingArchetype || newArchetypeName.trim().length < 3}
+                        onClick={handleCreateArchetype}
+                        className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-[10px] font-extrabold cursor-pointer shrink-0"
+                      >
+                        {creatingArchetype ? "..." : "+ Crear"}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="space-y-1">
@@ -1147,7 +1220,7 @@ export default function Customer360Page() {
                           {editingArchetype && (
                             <div className="absolute left-0 mt-1 w-64 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-2xl shadow-xl p-2 z-50 space-y-1">
                               <p className="text-[10px] font-black text-gray-400 uppercase px-2 py-1">Seleccionar Arquetipo</p>
-                              {ARCHETYPE_OPTIONS.map((opt) => (
+                              {archetypeOptions.map((opt) => (
                                 <button
                                   key={opt}
                                   type="button"

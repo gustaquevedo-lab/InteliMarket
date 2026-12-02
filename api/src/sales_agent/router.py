@@ -243,7 +243,7 @@ async def trigger_run(body: TriggerRunRequest, db: AsyncSession = Depends(get_db
         company_id=body.company_id,
         started_at=datetime.now(),
         finished_at=datetime.now(),
-        model="qwen2.5:7b",
+        model="qwen3:4b",
         status="completed",
         diagnostico=analysis.resumen_ejecutivo,
     )

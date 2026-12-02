@@ -90,7 +90,7 @@ class Settings(BaseSettings):
 
     # Ollama Local LLM (Servidor IntelliZapp dev-server)
     ollama_base_url: str = "http://100.72.38.119:11434/v1"
-    ollama_model: str = "qwen2.5:7b"
+    ollama_model: str = "qwen3:4b"
 
     # Email
     smtp_host: str = ""

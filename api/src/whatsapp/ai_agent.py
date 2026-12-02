@@ -194,7 +194,7 @@ class CustomerAIAgent:
         self.company_id = company_id
         self.tenant_id = tenant_id
         self.ollama_base_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
-        self.ollama_model = getattr(settings, "ollama_model", None) or "qwen2.5:7b"
+        self.ollama_model = getattr(settings, "ollama_model", None) or "qwen3:4b"
 
     async def get_cotizacion_brl(self) -> float:
         """Obtiene la cotización más reciente de Real (BRL) a Guaraníes."""

@@ -21,7 +21,7 @@ from api.src.reports import service as reports_service
 from api.src.petty_cash import service as petty_cash_service
 
 ANTHROPIC_MODEL = "claude-opus-4-8"
-GEMINI_MODEL = "gemini-2.5-flash"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 
 SYSTEM_PROMPT = """Sos el Gerente General IA de InteliMarket, el asistente conversacional \
 de un supermercado en Paraguay. Tenés acceso al estado real y actualizado del negocio: \

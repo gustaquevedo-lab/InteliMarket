@@ -403,7 +403,7 @@ REGLAS CRÍTICAS DE EJECUCIÓN:
     if not final_reply:
         base_u = settings.ollama_base_url.replace("/v1", "").rstrip("/")
         ollama_url = f"{base_u}/api/chat"
-        model_name = getattr(settings, "ollama_model", "qwen2.5:3b")
+        model_name = getattr(settings, "ollama_model", "qwen3:4b")
 
         try:
             async with httpx.AsyncClient(timeout=20.0) as client:

@@ -302,7 +302,7 @@ class AITrainingSimulateRequest(BaseModel):
 class AITrainingSimulateResponse(BaseModel):
     text: str
     latency_ms: int
-    model: str = "qwen2.5:7b"
+    model: str = "qwen3:4b"
     tools_called: list = []
     tools_trace: list = []
     guardrails_passed: bool = True
