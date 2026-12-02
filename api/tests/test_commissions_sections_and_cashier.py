@@ -103,7 +103,7 @@ async def test_section_goals_profitability_and_cashier_fixed_product(comm_db: As
 
     # Verificar tracking de seccion
     tracking = await service.get_sections_tracking(comm_db, str(company_id), periodo)
-    sec_row = tracking["sections"][0]
+    sec_row = next(s for s in tracking["sections"] if s["section_id"] == str(sec.id))
     assert sec_row["venta_neta"] == 1000000.0
     assert sec_row["rentabilidad_pct"] == 30.0
     assert sec_row["cumplimiento_rentabilidad"] is True
