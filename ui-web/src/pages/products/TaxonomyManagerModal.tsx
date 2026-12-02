@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react"
+import { createPortal } from "react-dom"
 import {
   X,
   Pencil,
@@ -62,6 +63,18 @@ export function TaxonomyManagerModal({
       setErrorMsg(null)
     }
   }, [isOpen, initialTab])
+
+  useEffect(() => {
+    if (!isOpen) return
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation()
+        onClose()
+      }
+    }
+    window.addEventListener("keydown", handleEsc, true)
+    return () => window.removeEventListener("keydown", handleEsc, true)
+  }, [isOpen, onClose])
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [savingId, setSavingId] = useState<string | null>(null)
 
@@ -266,9 +279,12 @@ export function TaxonomyManagerModal({
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[10050] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700">
         {/* Cabecera */}
         <div className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between">
           <div>
@@ -328,15 +344,91 @@ export function TaxonomyManagerModal({
           </button>
         </div>
 
+        {/* Alertas y Confirmaciones Fijas (siempre visibles sin scrollear) */}
+        {(errorMsg || confirmDelete || deletingCat) && (
+          <div className="shrink-0 px-5 pt-4 space-y-2">
+            {errorMsg && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{errorMsg}</span>
+              </div>
+            )}
+
+            {confirmDelete && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2">
+                <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  ¿Eliminar "{confirmDelete.nombre}"?
+                  {confirmDelete.type === "sections" &&
+                    " Las categorías asociadas quedarán sin sección asignada."}
+                  {confirmDelete.type === "brands" &&
+                    " Los productos asociados quedarán sin marca asignada."}
+                </p>
+                <div className="flex items-center gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDelete(null)}
+                    className="btn-secondary text-xs px-3 py-1"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingId === confirmDelete.id}
+                    onClick={executeConfirmDelete}
+                    className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1"
+                  >
+                    {savingId === confirmDelete.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Confirmar eliminación</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {deletingCat && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2.5">
+                <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  La categoría "{deletingCat.nombre}" tiene {deletingCat.productCount} producto(s) asignado(s).
+                  Elegí a qué categoría reasignarlos antes de eliminar:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={reassignToId}
+                    onChange={(e) => setReassignToId(e.target.value)}
+                    className="input-field flex-1 text-xs py-1.5"
+                  >
+                    <option value="">Seleccionar categoría destino...</option>
+                    {categories
+                      .filter((c) => c.id !== deletingCat.id)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nombre}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setDeletingCat(null)}
+                    className="btn-secondary text-xs px-3 py-1.5"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!reassignToId || savingId === deletingCat.id}
+                    onClick={executeReassignAndDeleteCategory}
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
+                  >
+                    {savingId === deletingCat.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Reasignar y eliminar</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Cuerpo Central Scrolleable */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {errorMsg && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
-
           {/* Barra de creación rápida */}
           <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-2">
             <input
@@ -408,79 +500,6 @@ export function TaxonomyManagerModal({
               className="input-field w-full pl-9 text-xs py-1.5"
             />
           </div>
-
-          {/* Confirmación de eliminación simple */}
-          {confirmDelete && (
-            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2">
-              <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                ¿Eliminar "{confirmDelete.nombre}"?
-                {confirmDelete.type === "sections" &&
-                  " Las categorías asociadas quedarán sin sección asignada."}
-                {confirmDelete.type === "brands" &&
-                  " Los productos asociados quedarán sin marca asignada."}
-              </p>
-              <div className="flex items-center gap-2 justify-end">
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(null)}
-                  className="btn-secondary text-xs px-3 py-1"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingId === confirmDelete.id}
-                  onClick={executeConfirmDelete}
-                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1"
-                >
-                  {savingId === confirmDelete.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                  <span>Confirmar eliminación</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Reasignación segura de categoría */}
-          {deletingCat && (
-            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 space-y-2.5">
-              <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                La categoría "{deletingCat.nombre}" tiene {deletingCat.productCount} producto(s) asignado(s).
-                Elegí a qué categoría reasignarlos antes de eliminar:
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={reassignToId}
-                  onChange={(e) => setReassignToId(e.target.value)}
-                  className="input-field flex-1 text-xs py-1.5"
-                >
-                  <option value="">Seleccionar categoría destino...</option>
-                  {categories
-                    .filter((c) => c.id !== deletingCat.id)
-                    .map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.nombre}
-                      </option>
-                    ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => setDeletingCat(null)}
-                  className="btn-secondary text-xs px-3 py-1.5"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={!reassignToId || savingId === deletingCat.id}
-                  onClick={executeReassignAndDeleteCategory}
-                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1"
-                >
-                  {savingId === deletingCat.id && <Loader2 className="w-3 h-3 animate-spin" />}
-                  <span>Reasignar y eliminar</span>
-                </button>
-              </div>
-            </div>
-          )}
 
           {/* Listado */}
           <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
@@ -776,6 +795,7 @@ export function TaxonomyManagerModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
