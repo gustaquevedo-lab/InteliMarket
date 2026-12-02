@@ -219,7 +219,7 @@ BASE_ARCHETYPES = [
 
 async def _get_all_archetypes(db: AsyncSession, tenant_id) -> list[str]:
     from sqlalchemy import text
-    from api.src.tenancy.models import Tenant
+    from api.src.tenants.models import Tenant
     import uuid as _uuid
 
     tid = _uuid.UUID(str(tenant_id)) if not isinstance(tenant_id, _uuid.UUID) else tenant_id
@@ -261,7 +261,7 @@ async def create_archetype(
     user=Depends(require_auth),
 ):
     """Crea un nuevo arquetipo personalizado en la configuración del tenant."""
-    from api.src.tenancy.models import Tenant
+    from api.src.tenants.models import Tenant
     from sqlalchemy.orm.attributes import flag_modified
     import uuid as _uuid
 
