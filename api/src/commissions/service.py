@@ -605,7 +605,7 @@ async def get_sections_tracking(
             ProductCategory.section_id,
             sa_func.coalesce(sa_func.sum(SaleItem.total), 0).label("venta_neta"),
             sa_func.coalesce(
-                sa_func.sum(SaleItem.cantidad * sa_func.coalesce(SaleItem.costo_unitario, Product.costo, 0)), 0
+                sa_func.sum(SaleItem.cantidad * sa_func.coalesce(SaleItem.costo_unitario, Product.ultimo_costo, Product.costo_promedio, 0)), 0
             ).label("costo_total"),
             sa_func.count(sa_func.distinct(Sale.id)).label("tickets"),
         )

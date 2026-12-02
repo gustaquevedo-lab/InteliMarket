@@ -48,11 +48,11 @@ async def test_section_goals_profitability_and_cashier_fixed_product(comm_db: As
     cat = ProductCategory(id=uuid.uuid4(), company_id=company_id, section_id=sec.id, nombre="Cortes", activo=True)
     carne = Product(
         id=uuid.uuid4(), company_id=company_id, categoria_id=cat.id,
-        sku="CAR-001", nombre="Costilla", precio_venta=Decimal("40000"), costo=Decimal("28000"), activo=True,
+        sku="CAR-001", nombre="Costilla", precio_venta=Decimal("40000"), ultimo_costo=Decimal("28000"), costo_promedio=Decimal("28000"), activo=True,
     )
     telebingo = Product(
         id=uuid.uuid4(), company_id=company_id, categoria_id=None,
-        sku="TB-001", nombre="Telebingo Triple", precio_venta=Decimal("10000"), costo=Decimal("8000"), activo=True,
+        sku="TB-001", nombre="Telebingo Triple", precio_venta=Decimal("10000"), ultimo_costo=Decimal("8000"), costo_promedio=Decimal("8000"), activo=True,
     )
     comm_db.add_all([sec, cat, carne, telebingo])
     await comm_db.flush()
