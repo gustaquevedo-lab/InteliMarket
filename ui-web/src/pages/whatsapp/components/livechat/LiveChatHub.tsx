@@ -147,6 +147,17 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
   }
 
   const chatBottomRef = useRef<HTMLDivElement | null>(null)
+  const messagesContainerRef = useRef<HTMLDivElement | null>(null)
+  const lastMsgCountRef = useRef<number>(0)
+
+  const scrollMessagesToBottom = (force = false) => {
+    const el = messagesContainerRef.current
+    if (!el) return
+    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160
+    if (force || isNearBottom) {
+      el.scrollTop = el.scrollHeight
+    }
+  }
   const replyInputRef = useRef<HTMLTextAreaElement | null>(null)
 
   // ── Cargar Lista de Conversaciones ──
@@ -181,8 +192,15 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
     if (!silent) setLoadingMessages(true)
     try {
       const msgs = await api.whatsapp.getMessages(convId)
-      setMessages(msgs || [])
-      setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: "smooth" }), 80)
+      const list = msgs || []
+      const hasNew = list.length > lastMsgCountRef.current
+      lastMsgCountRef.current = list.length
+      setMessages(list)
+      if (!silent) {
+        setTimeout(() => scrollMessagesToBottom(true), 50)
+      } else if (hasNew) {
+        setTimeout(() => scrollMessagesToBottom(false), 50)
+      }
     } catch (err) {
       console.error("Error al cargar mensajes:", err)
     } finally {
@@ -251,7 +269,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
       setShowEmojiPicker(false)
       setShowQuickResponses(false)
       fetchConversations(true)
-      setTimeout(() => chatBottomRef.current?.scrollIntoView({ behavior: "smooth" }), 60)
+      setTimeout(() => scrollMessagesToBottom(true), 50)
     } catch (err: any) {
       alert("Error al enviar: " + (err?.response?.data?.detail || err?.message || "No se pudo entregar"))
     } finally {
@@ -726,7 +744,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
             </div>
 
             {/* Timeline de Mensajes */}
-            <div className="flex-1 p-4 overflow-y-auto space-y-3.5">
+            <div ref={messagesContainerRef} className="flex-1 p-4 overflow-y-auto space-y-3.5">
               {loadingMessages ? (
                 <div className="py-24 text-center text-xs text-slate-400 flex flex-col items-center gap-2">
                   <Loader2 className="w-6 h-6 animate-spin text-emerald-500" /> Cargando historial seguro...

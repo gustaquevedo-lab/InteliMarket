@@ -426,8 +426,8 @@ export default function WhatsAppPage() {
   }, [status?.state, status?.connected])
 
   useEffect(() => {
-    chatBottomRef.current?.scrollIntoView({ behavior: "smooth" })
-  }, [messages])
+    chatBottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }, [messages.length])
 
   // ── Llamadas de Backend ──
 
