@@ -38,7 +38,7 @@ async def comm_db():
 
 @pytest.mark.asyncio
 async def test_section_goals_profitability_and_cashier_fixed_product(comm_db: AsyncSession):
-    company_id = uuid.UUID("00000000-0000-0000-0000-000000000010")
+    company_id = uuid.uuid4()
     encargado = User(id=uuid.uuid4(), email="enc@test.py", password_hash="x", nombre="Encargado Carniceria", rol="vendedor")
     auxiliar = User(id=uuid.uuid4(), email="aux@test.py", password_hash="x", nombre="Auxiliar Carniceria", rol="vendedor")
     cajera = User(id=uuid.uuid4(), email="caj@test.py", password_hash="x", nombre="Cajera Telebingo", rol="cajero")
