@@ -357,11 +357,11 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
   }
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 min-h-[720px]">
+    <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200/80 dark:border-slate-800 shadow-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:h-[calc(100vh-175px)] min-h-[580px]">
       {/* ══════════════════════════════════════════════════════════ */}
       {/* COLUMNA 1: BANDEJAS (INBOXES) & LISTA DE CONVERSACIONES     */}
       {/* ══════════════════════════════════════════════════════════ */}
-      <div className="lg:col-span-4 border-r border-slate-100 dark:border-slate-800 flex flex-col bg-slate-50/40 dark:bg-slate-950/20">
+      <div className="lg:col-span-4 min-h-0 overflow-hidden border-r border-slate-100 dark:border-slate-800 flex flex-col bg-slate-50/40 dark:bg-slate-950/20">
         {/* Cabecera de Bandejas */}
         <div className="p-3 border-b border-slate-100 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center justify-between">
