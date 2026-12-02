@@ -1,43 +1,38 @@
+import os
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from api.src.auth.models import User
 from api.src.products.models import Product, ProductCategory, ProductSection
 from api.src.sales.models import Sale, SaleItem
-from api.src.commissions.models import (
-    CommissionRule,
-    SalesCommission,
-    SectionCommissionConfig,
-    SectionCommissionMember,
-)
 from api.src.commissions.schemas import CommissionRuleCreate, CommissionRuleUpdate, SectionConfigUpsert
 from api.src.commissions import service
 
 
 @pytest_asyncio.fixture
 async def comm_db():
-    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
-    tables = [
-        User.__table__,
-        ProductSection.__table__,
-        ProductCategory.__table__,
-        Product.__table__,
-        Sale.__table__,
-        SaleItem.__table__,
-        CommissionRule.__table__,
-        SalesCommission.__table__,
-        SectionCommissionConfig.__table__,
-        SectionCommissionMember.__table__,
-    ]
-    async with engine.begin() as conn:
-        await conn.run_sync(lambda sync_conn: ProductSection.metadata.create_all(sync_conn, tables=tables))
-    async with async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)() as session:
-        yield session
+    db_url = os.getenv(
+        "TEST_PG_URL",
+        "postgresql+asyncpg://intelimarket:password@localhost:5432/intelimarket",
+    )
+    engine = create_async_engine(
+        db_url,
+        echo=False,
+        connect_args={"server_settings": {"search_path": "public", "timezone": "America/Asuncion"}},
+    )
+    async with engine.connect() as conn:
+        trans = await conn.begin()
+        session = AsyncSession(bind=conn, expire_on_commit=False)
+        try:
+            yield session
+        finally:
+            await session.close()
+            await trans.rollback()
     await engine.dispose()
 
 
