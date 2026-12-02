@@ -82,7 +82,7 @@ async def test_section_goals_profitability_and_cashier_fixed_product(comm_db: As
 
     # Venta confirmada de 1.000.000 en Carniceria (costo 700.000 => 30% rentabilidad >= 25%) + 3 Telebingo
     sale1 = Sale(
-        id=uuid.uuid4(), company_id=company_id, numero="T-0001", fecha=now_utc,
+        id=uuid.uuid4(), company_id=company_id, numero="T-0001", tipo_comprobante="ticket", fecha=now_utc,
         user_id=cajera.id, subtotal=Decimal("1030000"), total=Decimal("1030000"), estado="confirmado",
     )
     comm_db.add(sale1)
@@ -139,7 +139,7 @@ async def test_section_goals_profitability_and_cashier_fixed_product(comm_db: As
     # Modificar monto fijo a 3.000 y probar nueva venta + anulacion
     await service.update_rule(comm_db, str(rule["id"]), CommissionRuleUpdate(monto_fijo=Decimal("3000")))
     sale2 = Sale(
-        id=uuid.uuid4(), company_id=company_id, numero="T-0002", fecha=now_utc,
+        id=uuid.uuid4(), company_id=company_id, numero="T-0002", tipo_comprobante="ticket", fecha=now_utc,
         user_id=cajera.id, subtotal=Decimal("20000"), total=Decimal("20000"), estado="confirmado",
     )
     comm_db.add(sale2)
