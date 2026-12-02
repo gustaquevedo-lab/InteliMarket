@@ -439,49 +439,50 @@ async def _post_ar_payment_accounting(
         HABER: Ingresos Administrativos / Cobranza (4.2.01) si tipo_diferencia == 'gastos_administrativos'
     Garantiza balance exacto (Total DEBE == Total HABER) y registro auditable."""
     try:
-        engine = PostingEngine(db, company_id)
-        await engine.ensure_accounts()
+        async with db.begin_nested():
+            engine = PostingEngine(db, company_id)
+            await engine.ensure_accounts()
 
-        monto_facturas_q = Decimal(
-            str(monto_facturas_canceladas if monto_facturas_canceladas is not None else monto_total)
-        ).quantize(Decimal("1"))
+            monto_facturas_q = Decimal(
+                str(monto_facturas_canceladas if monto_facturas_canceladas is not None else monto_total)
+            ).quantize(Decimal("1"))
 
-        if forma_pago == "compensacion_interna":
-            lines_comp: list[tuple[str, str, Decimal]] = []
+            if forma_pago == "compensacion_interna":
+                lines_comp: list[tuple[str, str, Decimal]] = []
+                if monto_facturas_q > 0:
+                    lines_comp.append((ACC_GASTOS_VARIOS, "debe", monto_facturas_q))
+                    lines_comp.append((ACC_CXC, "haber", monto_facturas_q))
+                concepto_comp = f"Compensación Consumo Interno Recibo #{numero_recibo} - {customer_name}"
+                await engine.post(fecha, concepto_comp, "receivable_payment", payment_id, lines_comp)
+                return
+
+            monto_entregado_q = Decimal(str(monto_total)).quantize(Decimal("1"))
+            monto_ret_q = Decimal(str(monto_retencion)).quantize(Decimal("1")) if aplica_retencion else Decimal("0")
+            monto_neto_caja = max(Decimal("0"), monto_entregado_q - monto_ret_q)
+            monto_dif_q = Decimal(str(diferencia_monto or 0)).quantize(Decimal("1"))
+
+            lines: list[tuple[str, str, Decimal]] = []
+            if monto_neto_caja > 0:
+                lines.append((ACC_CAJA, "debe", monto_neto_caja))
+            if monto_ret_q > 0:
+                lines.append((ACC_IVA_CREDITO, "debe", monto_ret_q))
+            if monto_dif_q > 0 and tipo_diferencia == "descuento":
+                lines.append((ACC_DESCUENTOS_OTORGADOS, "debe", monto_dif_q))
+
             if monto_facturas_q > 0:
-                lines_comp.append((ACC_GASTOS_VARIOS, "debe", monto_facturas_q))
-                lines_comp.append((ACC_CXC, "haber", monto_facturas_q))
-            concepto_comp = f"Compensación Consumo Interno Recibo #{numero_recibo} - {customer_name}"
-            await engine.post(fecha, concepto_comp, "receivable_payment", payment_id, lines_comp)
-            return
+                lines.append((ACC_CXC, "haber", monto_facturas_q))
+            if monto_dif_q > 0 and tipo_diferencia == "gastos_administrativos":
+                lines.append((ACC_INGRESOS_ADMINISTRATIVOS, "haber", monto_dif_q))
 
-        monto_entregado_q = Decimal(str(monto_total)).quantize(Decimal("1"))
-        monto_ret_q = Decimal(str(monto_retencion)).quantize(Decimal("1")) if aplica_retencion else Decimal("0")
-        monto_neto_caja = max(Decimal("0"), monto_entregado_q - monto_ret_q)
-        monto_dif_q = Decimal(str(diferencia_monto or 0)).quantize(Decimal("1"))
+            concepto = f"Cobro Recibo #{numero_recibo} - {customer_name}"
+            if aplica_retencion and retencion_numero_comprobante:
+                concepto += f" (Ret. IVA Tesakã #{retencion_numero_comprobante})"
+            if tipo_diferencia == "descuento" and monto_dif_q > 0:
+                concepto += f" [Descuento: Gs. {int(monto_dif_q):,}]"
+            elif tipo_diferencia == "gastos_administrativos" and monto_dif_q > 0:
+                concepto += f" [Gastos Admin: Gs. {int(monto_dif_q):,}]"
 
-        lines: list[tuple[str, str, Decimal]] = []
-        if monto_neto_caja > 0:
-            lines.append((ACC_CAJA, "debe", monto_neto_caja))
-        if monto_ret_q > 0:
-            lines.append((ACC_IVA_CREDITO, "debe", monto_ret_q))
-        if monto_dif_q > 0 and tipo_diferencia == "descuento":
-            lines.append((ACC_DESCUENTOS_OTORGADOS, "debe", monto_dif_q))
-
-        if monto_facturas_q > 0:
-            lines.append((ACC_CXC, "haber", monto_facturas_q))
-        if monto_dif_q > 0 and tipo_diferencia == "gastos_administrativos":
-            lines.append((ACC_INGRESOS_ADMINISTRATIVOS, "haber", monto_dif_q))
-
-        concepto = f"Cobro Recibo #{numero_recibo} - {customer_name}"
-        if aplica_retencion and retencion_numero_comprobante:
-            concepto += f" (Ret. IVA Tesakã #{retencion_numero_comprobante})"
-        if tipo_diferencia == "descuento" and monto_dif_q > 0:
-            concepto += f" [Descuento: Gs. {int(monto_dif_q):,}]"
-        elif tipo_diferencia == "gastos_administrativos" and monto_dif_q > 0:
-            concepto += f" [Gastos Admin: Gs. {int(monto_dif_q):,}]"
-
-        await engine.post(fecha, concepto, "receivable_payment", payment_id, lines)
+            await engine.post(fecha, concepto, "receivable_payment", payment_id, lines)
     except Exception as e:
         logger.warning("No se pudo postear asiento contable para cobro AR %s: %s", payment_id, e)
 
@@ -1211,7 +1212,7 @@ async def rectify_receivable_payment(
             {"id": v_id, "cid": company_id, "monto": float(monto_total), "obs": obs_vault, "uid": user_id},
         )
 
-    nota_rectificacion = f" [Rectificado {date.today()} por {user_nombre or 'Usuario'}: {data.motivo} (de {forma_pago_anterior} a {nueva_forma_pago})]"
+    nota_rectificacion = f" [Rectificado {date.today()} por {user_nombre or 'Usuario'}: {motivo} (de {forma_pago_anterior} a {nueva_forma_pago})]"
     await db.execute(
         text("""
             UPDATE receivable_payments
@@ -1694,10 +1695,11 @@ async def apply_global_payment(
 
             sale_info = await db.execute(
                 text("""
-                    SELECT s.branch_id, s.timbrado, s.base_gravada_10, s.base_gravada_5,
+                    SELECT s.branch_id, comp.timbrado_numero AS timbrado, s.base_gravada_10, s.base_gravada_5,
                            s.base_exenta, s.iva_10, s.iva_5, s.total
                     FROM accounts_receivable ar
                     LEFT JOIN sales s ON s.id = ar.sale_id
+                    LEFT JOIN companies comp ON comp.id = ar.company_id
                     WHERE ar.id = :arid
                 """),
                 {"arid": doc_id},
@@ -1708,13 +1710,16 @@ async def apply_global_payment(
             timbrado = (srow.timbrado if (srow and srow.timbrado) else None) or "18545636"
 
             tot_sale = Decimal(str(srow.total)) if (srow and srow.total) else monto_aplicado
-            if srow and tot_sale > 0 and (srow.iva_10 > 0 or srow.iva_5 > 0 or srow.base_exenta > 0):
+            iva_10_s = Decimal(str(srow.iva_10 or 0)) if srow else Decimal("0")
+            iva_5_s = Decimal(str(srow.iva_5 or 0)) if srow else Decimal("0")
+            exenta_s = Decimal(str(srow.base_exenta or 0)) if srow else Decimal("0")
+            if srow and tot_sale > 0 and (iva_10_s > 0 or iva_5_s > 0 or exenta_s > 0):
                 factor = min(Decimal("1"), monto_aplicado / tot_sale)
                 grav_10 = (Decimal(str(srow.base_gravada_10 or 0)) * factor).quantize(Decimal("1"))
                 grav_5 = (Decimal(str(srow.base_gravada_5 or 0)) * factor).quantize(Decimal("1"))
-                exen = (Decimal(str(srow.base_exenta or 0)) * factor).quantize(Decimal("1"))
-                iva_10 = (Decimal(str(srow.iva_10 or 0)) * factor).quantize(Decimal("1"))
-                iva_5 = (Decimal(str(srow.iva_5 or 0)) * factor).quantize(Decimal("1"))
+                exen = (exenta_s * factor).quantize(Decimal("1"))
+                iva_10 = (iva_10_s * factor).quantize(Decimal("1"))
+                iva_5 = (iva_5_s * factor).quantize(Decimal("1"))
             else:
                 iva_10 = (monto_aplicado / Decimal("11")).quantize(Decimal("1"))
                 grav_10 = monto_aplicado - iva_10
@@ -1736,6 +1741,7 @@ async def apply_global_payment(
                         SELECT id, area_destino FROM internal_requisitions
                         WHERE company_id = :cid AND (
                             numero_factura = :num_fac
+                            OR numero_factura_pos = :num_fac
                             OR (sale_id IS NOT NULL AND sale_id = (SELECT sale_id FROM accounts_receivable WHERE id = :arid))
                         )
                         LIMIT 1
@@ -1780,11 +1786,11 @@ async def apply_global_payment(
                     "category_id": cat_id_str,
                     "cost_center_id": cost_center_id_str,
                     "monto": float(monto_aplicado),
-                    "descripcion": desc_gasto,
-                    "proveedor": customer_name,
-                    "ruc": customer_ruc,
-                    "timbrado": timbrado,
-                    "numero_factura": app["numero_documento"],
+                    "descripcion": desc_gasto[:300],
+                    "proveedor": (customer_name or "Cliente")[:100],
+                    "ruc": (customer_ruc or "—")[:20],
+                    "timbrado": str(timbrado)[:20],
+                    "numero_factura": (app["numero_documento"] or "")[:50],
                     "gravado_10": float(grav_10),
                     "gravado_5": float(grav_5),
                     "exentas": float(exen),
