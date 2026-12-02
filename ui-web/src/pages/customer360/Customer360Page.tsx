@@ -1366,8 +1366,8 @@ export default function Customer360Page() {
                   <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-500/10 via-indigo-500/10 to-cyan-500/10 border border-purple-500/20 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-1.5 text-purple-700 dark:text-purple-300 font-extrabold text-[11px] uppercase tracking-wide">
-                        <Bot className="w-3.5 h-3.5" />
-                        <span>Esencia Conductual (Qwen 2.5 IA Local)</span>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Esencia Conductual (IA)</span>
                       </div>
                       {profile.customer.ia_analisis.modelo && (
                         <span className="text-[9px] text-gray-400 font-mono">
@@ -1397,28 +1397,45 @@ export default function Customer360Page() {
                   </div>
                 )}
 
-                {/* TABS 360 */}
-                <div className="border-t border-gray-100 dark:border-slate-800 pt-3 flex gap-2 overflow-x-auto text-xs scrollbar-none">
-                  {[
-                    { id: "perfil", label: "Visión General & Tickets", icon: UserCheck },
-                    { id: "canasta_habitual", label: `Canasta Frecuente (${profile.frequent_basket.length})`, icon: ShoppingBag },
-                    { id: "ofertas_personalizadas", label: `Ofertas "Te Extrañamos" (${customerOffers.length})`, icon: Gift },
-                    { id: "scoring_rfm", label: `Scoring RFM (${profile.rfm.score}/100)`, icon: Star },
-                    { id: "campanias_retencion", label: "Hub WhatsApp IntelliZapp", icon: MessageCircle },
-                  ].map((t) => (
-                    <button 
-                      key={t.id} 
-                      onClick={() => setTab(t.id as Tab)}
-                      className={`flex items-center gap-2 px-3.5 py-2 rounded-xl font-extrabold transition whitespace-nowrap ${
-                        tab === t.id 
-                          ? "bg-cyan-600 text-white shadow-sm" 
-                          : "bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-slate-700"
-                      }`}
-                    >
-                      <t.icon className="w-3.5 h-3.5" />
-                      <span>{t.label}</span>
-                    </button>
-                  ))}
+                {/* TABS 360 SIN SCROLL (BARRA SEGMENTADA) */}
+                <div className="border-t border-gray-100 dark:border-slate-800 pt-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80">
+                    {[
+                      { id: "perfil", label: "Visión General", badge: null as string | null, icon: UserCheck },
+                      { id: "canasta_habitual", label: "Canasta", badge: String(profile.frequent_basket.length), icon: ShoppingBag },
+                      { id: "ofertas_personalizadas", label: "Ofertas", badge: String(customerOffers.length), icon: Gift },
+                      { id: "scoring_rfm", label: "Scoring RFM", badge: `${profile.rfm.score}`, icon: Star },
+                      { id: "campanias_retencion", label: "Hub WhatsApp", badge: null as string | null, icon: MessageCircle },
+                    ].map((t) => {
+                      const active = tab === t.id
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setTab(t.id as Tab)}
+                          className={`flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                            active
+                              ? "bg-white dark:bg-slate-900 text-cyan-700 dark:text-cyan-300 shadow-sm ring-1 ring-cyan-500/25"
+                              : "text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/60 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          <t.icon className={`w-3.5 h-3.5 shrink-0 ${active ? "text-cyan-600 dark:text-cyan-400" : "opacity-75"}`} />
+                          <span className="truncate">{t.label}</span>
+                          {t.badge !== null && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none ${
+                                active
+                                  ? "bg-cyan-100 text-cyan-800 dark:bg-cyan-950 dark:text-cyan-300"
+                                  : "bg-slate-200/80 text-slate-600 dark:bg-slate-700 dark:text-slate-300"
+                              }`}
+                            >
+                              {t.badge}
+                            </span>
+                          )}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
               </div>
 
