@@ -41,6 +41,7 @@ async def list_customers(
     sin_whatsapp: bool = Query(False),
     inactivos_dias: int | None = Query(None),
     archetype: str | None = Query(None),
+    sort_by: str | None = Query(None),
     exclude_proveedores: bool = Query(False),
     updated_since: datetime | None = Query(None),
     limit: int = Query(50000, le=100000),
@@ -52,6 +53,7 @@ async def list_customers(
         updated_since=updated_since, country=country, extra_club_only=extra_club_only,
         has_offers_only=has_offers_only, whatsapp_only=whatsapp_only,
         sin_whatsapp=sin_whatsapp, inactivos_dias=inactivos_dias, archetype=archetype,
+        sort_by=sort_by,
     )
 
 

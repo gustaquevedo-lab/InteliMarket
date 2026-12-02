@@ -716,6 +716,27 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     )
     avg_basket = float(r.scalar() or 0)
 
+    if avg_ltv == 0 or avg_basket == 0:
+        r_live_avgs = await db.execute(text("""
+            SELECT
+                COALESCE(AVG(cust_total), 0) AS avg_ltv,
+                COALESCE(AVG(cust_avg_ticket), 0) AS avg_basket
+            FROM (
+                SELECT customer_id, SUM(total) AS cust_total, AVG(total) AS cust_avg_ticket
+                FROM sales
+                WHERE company_id = :cid
+                  AND estado IN ('confirmado', 'completado', 'completada')
+                  AND customer_id IS NOT NULL
+                GROUP BY customer_id
+            ) t
+        """), {"cid": company_id})
+        live_row = r_live_avgs.fetchone()
+        if live_row:
+            if avg_ltv == 0:
+                avg_ltv = float(live_row.avg_ltv or 0)
+            if avg_basket == 0:
+                avg_basket = float(live_row.avg_basket or 0)
+
     r = await db.execute(
         select(sa_func.avg(CustomerCategoryPenetration.penetration_pct)).where(
             CustomerCategoryPenetration.company_id == company_id,
@@ -783,7 +804,7 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     # Métricas Retail y WhatsApp en vivo
     r_phones = await db.execute(text("""
         SELECT 
-            COUNT(CASE WHEN telefono IS NOT NULL AND telefono != '' THEN 1 END) as con_tel,
+            COUNT(CASE WHEN whatsapp_valido IS TRUE AND LENGTH(TRIM(COALESCE(telefono, ''))) >= 6 THEN 1 END) as con_tel,
             COUNT(CASE WHEN idioma = 'pt' OR telefono LIKE '+55%' THEN 1 END) as de_brasil,
             COUNT(CASE WHEN extra_club_numero IS NOT NULL AND extra_club_numero != '' THEN 1 END) as socios_club
         FROM customers

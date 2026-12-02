@@ -322,8 +322,14 @@ async def reanalyze_customers_batch(
     rows = (await db.execute(text(f"""
         SELECT c.id
         FROM customers c
+        LEFT JOIN (
+            SELECT customer_id, MAX(COALESCE(fecha, created_at)) AS last_sale, COUNT(*) AS cnt
+            FROM sales
+            WHERE estado IN ('confirmado', 'completado', 'completada') AND customer_id IS NOT NULL
+            GROUP BY customer_id
+        ) s ON s.customer_id = c.id
         WHERE c.company_id = :cid {where_arch}
-        ORDER BY c.ultima_compra DESC NULLS LAST, c.total_compras_historicas DESC NULLS LAST
+        ORDER BY s.last_sale DESC NULLS LAST, s.cnt DESC NULLS LAST, c.created_at DESC
         LIMIT :lim
     """), {"cid": str(user["company_id"]), "lim": limit})).fetchall()
 

@@ -146,6 +146,7 @@ async def list_customers(
     sin_whatsapp: bool = False,
     inactivos_dias: int | None = None,
     archetype: str | None = None,
+    sort_by: str | None = None,
 ) -> list[Customer]:
     query = select(Customer).where(Customer.company_id == company_id)
     if search:
@@ -222,7 +223,7 @@ async def list_customers(
             )
         )
 
-    # Filtro por Inactividad en compras (últimos X días sin ventas confirmadas)
+    # Filtro por Inactividad en compras (clientes con historial que no compran hace >= X días)
     if inactivos_dias and inactivos_dias > 0:
         from datetime import timedelta, timezone
         from api.src.sales.models import Sale
@@ -231,9 +232,17 @@ async def list_customers(
             Sale.company_id == company_id,
             Sale.customer_id.isnot(None),
             Sale.estado.in_(["confirmado", "completado", "completada"]),
-            Sale.created_at >= cutoff_dt,
+            func.coalesce(Sale.fecha, Sale.created_at) >= cutoff_dt,
         ).distinct()
-        query = query.where(not_(Customer.id.in_(active_recent_subq)))
+        ever_bought_subq = select(Sale.customer_id).where(
+            Sale.company_id == company_id,
+            Sale.customer_id.isnot(None),
+            Sale.estado.in_(["confirmado", "completado", "completada"]),
+        ).distinct()
+        query = query.where(
+            Customer.id.in_(ever_bought_subq),
+            not_(Customer.id.in_(active_recent_subq)),
+        )
 
     # Filtro de Clientes con ofertas activas en caja
     if has_offers_only:
@@ -241,6 +250,7 @@ async def list_customers(
         from datetime import timezone
         now_utc = datetime.now(timezone.utc)
         offers_subq = select(CustomerOffer.customer_id).where(
+            CustomerOffer.is_active.is_(True),
             CustomerOffer.usado.is_(False),
             or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc)
         ).distinct()
@@ -248,6 +258,25 @@ async def list_customers(
 
     if updated_since is not None:
         query = query.where(Customer.updated_at >= updated_since).order_by(Customer.updated_at.asc())
+    elif sort_by in ("gasto", "compras"):
+        from api.src.sales.models import Sale
+        sales_agg = (
+            select(
+                Sale.customer_id.label("cid"),
+                func.coalesce(func.sum(Sale.total), 0).label("total_gasto"),
+                func.count(Sale.id).label("total_compras"),
+            )
+            .where(
+                Sale.company_id == company_id,
+                Sale.customer_id.isnot(None),
+                Sale.estado.in_(["confirmado", "completado", "completada"]),
+            )
+            .group_by(Sale.customer_id)
+            .subquery()
+        )
+        query = query.outerjoin(sales_agg, Customer.id == sales_agg.c.cid)
+        order_col = sales_agg.c.total_gasto if sort_by == "gasto" else sales_agg.c.total_compras
+        query = query.order_by(order_col.desc().nulls_last(), Customer.razon_social.asc().nulls_last())
     else:
         query = query.order_by(Customer.razon_social.asc().nulls_last())
     query = query.limit(limit).offset(offset)

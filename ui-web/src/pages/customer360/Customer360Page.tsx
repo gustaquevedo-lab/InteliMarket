@@ -278,6 +278,9 @@ export default function Customer360Page() {
       if (selectedArchetypeFilter) {
         params.archetype = selectedArchetypeFilter
       }
+      if (sortBy && sortBy !== "reciente") {
+        params.sort_by = sortBy
+      }
 
       const res: any = await api.customers.list(params)
       const list: Customer[] = Array.isArray(res) ? res : (res?.data || [])
@@ -312,11 +315,11 @@ export default function Customer360Page() {
       setLoadingList(false)
       setLoadingMore(false)
     }
-  }, [debouncedSearch, offset, selectedCustomerId, behaviorFilter, selectedArchetypeFilter, toast])
+  }, [debouncedSearch, offset, selectedCustomerId, behaviorFilter, selectedArchetypeFilter, sortBy, toast])
 
   useEffect(() => {
     loadCustomers(true)
-  }, [debouncedSearch, behaviorFilter, selectedArchetypeFilter])
+  }, [debouncedSearch, behaviorFilter, selectedArchetypeFilter, sortBy])
 
   // Búsqueda en vivo de productos del catálogo general para ofertas
   useEffect(() => {
@@ -844,13 +847,13 @@ export default function Customer360Page() {
         <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 text-xs font-bold tracking-wide">
-              <Bot className="w-3.5 h-3.5 text-cyan-400" />
-              <span>Customer 360 · Motor Qwen 2.5 Local en Ollama</span>
+              <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Customer 360 · Inteligencia Comercial 1-a-1</span>
             </div>
-            <h1 className="text-3xl font-black tracking-tight text-white flex items-center gap-3">
+            <h1 className="text-3xl font-black tracking-tight text-white flex items-center gap-3 flex-wrap">
               <span>Inteligencia de Clientes & Retención 1-a-1</span>
-              <span className="text-xs px-2.5 py-1 rounded-xl bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono font-bold">
-                Qwen 2.5 7B
+              <span className="text-xs px-2.5 py-1 rounded-xl bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 font-mono font-bold">
+                Gemini 3.5 + Qwen 3
               </span>
             </h1>
             <p className="text-slate-400 text-xs max-w-2xl leading-relaxed">
@@ -884,12 +887,12 @@ export default function Customer360Page() {
         {/* 📊 BARRA DE KPIS EJECUTIVOS EN VIVO */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-6 pt-6 border-t border-slate-800/80">
           {[
-            { label: "Base Clientes Retail", val: `${dashboardStats?.total_customers?.toLocaleString("es-PY") || "10.495"} clientes`, sub: "Padrón & Cupones sincronizados", color: "text-cyan-300", icon: Users },
-            { label: "WhatsApp Normalizado", val: `${dashboardStats?.total_with_phone?.toLocaleString("es-PY") || "6.953"} líneas`, sub: "Formato E.164 verificado", color: "text-emerald-400", icon: MessageCircle },
-            { label: "Clientes de Brasil (PT)", val: `${dashboardStats?.total_brasil?.toLocaleString("es-PY") || "322"} clientes`, sub: "Idioma Portugués activo (+55)", color: "text-amber-300", icon: Award },
-            { label: "Clientes Paraguay", val: `${dashboardStats?.total_paraguay?.toLocaleString("es-PY") || "10.173"} clientes`, sub: "Nacional / Frontera (+595)", color: "text-blue-300", icon: UserCheck },
-            { label: "Puntos ExtraClub", val: `${((dashboardStats?.total_points_loyalty || 0) / 1000000).toFixed(2)}M pts`, sub: "Programa de lealtad auditado", color: "text-purple-300", icon: Sparkles },
-            { label: "Socios ExtraClub", val: `${dashboardStats?.total_socios_vip || 341} socios`, sub: "Con tarjeta física o digital", color: "text-indigo-300", icon: HeartHandshake },
+            { label: "Base Clientes Retail", val: dashboardStats ? `${dashboardStats.total_customers.toLocaleString("es-PY")} clientes` : "—", sub: (dashboardStats as any)?.avg_basket ? `Ticket prom: ₲ ${Math.round((dashboardStats as any).avg_basket).toLocaleString("es-PY")}` : "Padrón & Cupones sincronizados", color: "text-cyan-300", icon: Users },
+            { label: "WhatsApp Activos", val: dashboardStats ? `${dashboardStats.total_with_phone.toLocaleString("es-PY")} líneas` : "—", sub: "Formato E.164 verificado", color: "text-emerald-400", icon: MessageCircle },
+            { label: "Clientes de Brasil (PT)", val: dashboardStats ? `${dashboardStats.total_brasil.toLocaleString("es-PY")} clientes` : "—", sub: "Idioma Portugués activo (+55)", color: "text-amber-300", icon: Award },
+            { label: "Clientes Paraguay", val: dashboardStats ? `${dashboardStats.total_paraguay.toLocaleString("es-PY")} clientes` : "—", sub: "Nacional / Frontera (+595)", color: "text-blue-300", icon: UserCheck },
+            { label: "Puntos ExtraClub", val: dashboardStats ? `${(dashboardStats.total_points_loyalty / 1000000).toFixed(2)}M pts` : "—", sub: "Programa de lealtad auditado", color: "text-purple-300", icon: Sparkles },
+            { label: "Socios ExtraClub", val: dashboardStats ? `${dashboardStats.total_socios_vip.toLocaleString("es-PY")} socios` : "—", sub: "Con tarjeta física o digital", color: "text-indigo-300", icon: HeartHandshake },
           ].map((kpi) => (
             <div key={kpi.label} className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
               <div className="flex items-center justify-between">
@@ -941,10 +944,10 @@ export default function Customer360Page() {
                 <button
                   key={bf.id}
                   onClick={() => setBehaviorFilter(bf.id as BehaviorFilter)}
-                  className={`px-2.5 py-1.5 rounded-lg transition whitespace-nowrap cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-full border transition whitespace-nowrap cursor-pointer ${
                     behaviorFilter === bf.id
-                      ? "bg-cyan-600 text-white shadow-xs"
-                      : "bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200"
+                      ? "bg-slate-900 dark:bg-cyan-600 text-white border-slate-900 dark:border-cyan-500 shadow-xs"
+                      : "bg-gray-50 dark:bg-slate-800/80 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700 hover:bg-gray-100 dark:hover:bg-slate-800"
                   }`}
                 >
                   {bf.label}
@@ -1286,7 +1289,7 @@ export default function Customer360Page() {
                       className="px-4 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-cyan-600 hover:from-purple-500 hover:to-cyan-500 text-white text-xs font-black transition flex items-center gap-2 shadow-md shadow-purple-500/20"
                     >
                       <Sparkle className={`w-3.5 h-3.5 ${reanalyzing ? "animate-spin text-amber-300" : "text-cyan-300"}`} />
-                      <span>{reanalyzing ? "Analizando con Qwen..." : "⚡ Re-analizar con Qwen IA"}</span>
+                      <span>{reanalyzing ? "Analizando con IA..." : "⚡ Re-analizar con IA"}</span>
                     </button>
 
                     <div className="text-right bg-gray-50 dark:bg-slate-800/50 px-3 py-1.5 rounded-xl border border-gray-100 dark:border-slate-700">
