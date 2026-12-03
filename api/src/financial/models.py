@@ -1,7 +1,7 @@
 """Financial models — AP, banking, cash flow, budgets, payment runs"""
 
 from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, Date, ForeignKey, UniqueConstraint, Index, text
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from api.src.db import Base
@@ -448,6 +448,7 @@ class SupplierPaymentOrderDisbursement(Base):
 
     comprobante_url = Column(Text, nullable=True)
     observaciones = Column(Text, nullable=True)
+    detalles = Column(JSONB, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     payment_order = relationship("SupplierPaymentOrder", back_populates="disbursements")

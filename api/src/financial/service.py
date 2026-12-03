@@ -68,6 +68,17 @@ def _today() -> date:
     return datetime.now(TZ_ASUNCION).date()
 
 
+def _safe_uuid(val: object) -> uuid.UUID | None:
+    if not val:
+        return None
+    if isinstance(val, uuid.UUID):
+        return val
+    try:
+        return uuid.UUID(str(val))
+    except (ValueError, TypeError):
+        return None
+
+
 def _clean_doc_number(num: str | None) -> str:
     """Extrae el formato canónico 001-001-0001234 o los dígitos limpios sin timbrado prefijado."""
     if not num:
@@ -753,6 +764,190 @@ async def approve_invoice(db: AsyncSession, invoice_id: str, user_id: str | None
     return invoice
 
 
+async def _consume_vault_fifo_for_op(
+    db: AsyncSession,
+    cid: uuid.UUID,
+    num_orden: str,
+    contraparte_str: str,
+    moneda: str,
+    amount: Decimal,
+    tc: Decimal,
+    now_dt: datetime,
+    user_id: str | None,
+    user_nombre: str | None,
+) -> tuple[list[dict], str | None]:
+    """Valida saldo/cotización y consume FIFO de VaultEntry en PYG, BRL o USD,
+    registrando además el CashRegisterMovement de retiro en Bóveda."""
+    moneda = (moneda or "PYG").upper().strip()
+    field_map = {"PYG": "monto_pyg", "BRL": "monto_brl", "USD": "monto_usd"}
+    if moneda not in field_map:
+        raise HTTPException(status_code=400, detail=f"Moneda de bóveda no soportada: {moneda}")
+
+    if amount <= Decimal("0"):
+        raise HTTPException(status_code=400, detail="El monto a egresar de Bóveda debe ser mayor a 0.")
+
+    if moneda == "BRL" and (tc < Decimal("500") or tc > Decimal("3000")):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Inconsistencia cambiaria en Bóveda R$: cotización ₲ {tc:,.2f}/R$ "
+                f"fuera de rango razonable (500 - 3.000 Gs/R$). Verifique separadores y decimales."
+            ),
+        )
+    if moneda == "USD" and (tc < Decimal("4000") or tc > Decimal("12000")):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Inconsistencia cambiaria en Bóveda US$: cotización ₲ {tc:,.2f}/US$ "
+                f"fuera de rango razonable (4.000 - 12.000 Gs/US$). Verifique separadores y decimales."
+            ),
+        )
+
+    field = field_map[moneda]
+    other_fields = [f for k, f in field_map.items() if k != moneda]
+    col_attr = getattr(VaultEntry, field)
+
+    bov_saldo_res = await db.execute(
+        select(func.coalesce(func.sum(col_attr), 0))
+        .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
+    )
+    saldo_boveda = Decimal(str(bov_saldo_res.scalar_one() or 0))
+    if saldo_boveda < amount:
+        if moneda == "USD":
+            detail_msg = (
+                f"Saldo insuficiente de Dólares (US$) en Bóveda Central. "
+                f"Disponible: US$ {saldo_boveda:,.2f} | Solicitado: US$ {amount:,.2f}"
+            )
+        elif moneda == "BRL":
+            detail_msg = (
+                f"Saldo insuficiente de Reales (R$) en Bóveda Central. "
+                f"Disponible: R$ {saldo_boveda:,.2f} | Solicitado: R$ {amount:,.2f}"
+            )
+        else:
+            detail_msg = (
+                f"Saldo insuficiente en Bóveda Central. "
+                f"Disponible: ₲ {saldo_boveda:,.0f} | Solicitado: ₲ {amount:,.0f}"
+            )
+        raise HTTPException(status_code=400, detail=detail_msg)
+
+    entries_res = await db.execute(
+        select(VaultEntry)
+        .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", col_attr > 0)
+        .order_by(VaultEntry.created_at.asc())
+    )
+    vault_entries = list(entries_res.scalars().all())
+    remaining = amount
+    consumed: list[dict] = []
+    uid_obj = _safe_uuid(user_id)
+
+    for e in vault_entries:
+        if remaining <= Decimal("0"):
+            break
+        e_amt = Decimal(str(getattr(e, field) or 0))
+        if e_amt <= Decimal("0"):
+            continue
+        if e_amt <= remaining:
+            has_other = any(Decimal(str(getattr(e, f) or 0)) > Decimal("0") for f in other_fields)
+            if has_other:
+                split_ve = VaultEntry(
+                    company_id=cid,
+                    branch_id=e.branch_id,
+                    origen=e.origen,
+                    handoff_id=e.handoff_id,
+                    monto_pyg=e_amt if moneda == "PYG" else Decimal("0"),
+                    monto_usd=e_amt if moneda == "USD" else Decimal("0"),
+                    monto_brl=e_amt if moneda == "BRL" else Decimal("0"),
+                    estado="pagado_proveedor",
+                    fecha_deposito=now_dt,
+                    observaciones=f"Egreso {moneda} por Pago Proveedor {num_orden} - {contraparte_str}",
+                    registrado_por=uid_obj,
+                )
+                db.add(split_ve)
+                await db.flush()
+                setattr(e, field, Decimal("0"))
+                consumed.append({
+                    "vault_entry_id": str(split_ve.id),
+                    "source_entry_id": str(e.id),
+                    "moneda": moneda,
+                    "monto": float(e_amt),
+                    "created_split": True,
+                })
+            else:
+                orig_estado = e.estado
+                orig_obs = e.observaciones
+                e.estado = "pagado_proveedor"
+                e.fecha_deposito = now_dt
+                e.observaciones = f"Egreso {moneda} por Pago Proveedor {num_orden} - {contraparte_str}"
+                if uid_obj:
+                    e.registrado_por = uid_obj
+                consumed.append({
+                    "vault_entry_id": str(e.id),
+                    "moneda": moneda,
+                    "monto": float(e_amt),
+                    "created_split": False,
+                    "orig_estado": orig_estado,
+                    "orig_obs": orig_obs,
+                })
+            remaining -= e_amt
+        else:
+            split_ve = VaultEntry(
+                company_id=cid,
+                branch_id=e.branch_id,
+                origen=e.origen,
+                handoff_id=e.handoff_id,
+                monto_pyg=remaining if moneda == "PYG" else Decimal("0"),
+                monto_usd=remaining if moneda == "USD" else Decimal("0"),
+                monto_brl=remaining if moneda == "BRL" else Decimal("0"),
+                estado="pagado_proveedor",
+                fecha_deposito=now_dt,
+                observaciones=f"Egreso parcial {moneda} por Pago Proveedor {num_orden} - {contraparte_str}",
+                registrado_por=uid_obj,
+            )
+            db.add(split_ve)
+            await db.flush()
+            setattr(e, field, e_amt - remaining)
+            consumed.append({
+                "vault_entry_id": str(split_ve.id),
+                "source_entry_id": str(e.id),
+                "moneda": moneda,
+                "monto": float(remaining),
+                "created_split": True,
+            })
+            remaining = Decimal("0")
+            break
+
+    from api.src.caja.models import CashRegister
+    reg_res = await db.execute(
+        select(CashRegister)
+        .where(CashRegister.company_id == cid)
+        .order_by(CashRegister.activo.desc(), CashRegister.created_at.asc())
+        .limit(1)
+    )
+    main_reg = reg_res.scalar_one_or_none()
+    crm: CashRegisterMovement | None = None
+    if main_reg:
+        if moneda == "USD":
+            obs_crm = f"Pago {num_orden} (US$ {amount:,.2f} @ TC {tc:,.0f}) - {contraparte_str}"
+        elif moneda == "BRL":
+            obs_crm = f"Pago {num_orden} (R$ {amount:,.2f} @ TC {tc:,.0f}) - {contraparte_str}"
+        else:
+            obs_crm = f"Pago {num_orden} - {contraparte_str}"
+        crm = CashRegisterMovement(
+            company_id=cid,
+            register_id=main_reg.id,
+            tipo="retiro",
+            monto=amount,
+            moneda=moneda,
+            fecha=datetime.now(TZ_ASUNCION),
+            usuario=(user_nombre or "Tesorería")[:60],
+            observaciones=obs_crm,
+        )
+        db.add(crm)
+        await db.flush()
+
+    return consumed, (str(crm.id) if crm else None)
+
+
 async def rollback_supplier_payment_order_disbursements(
     db: AsyncSession,
     order: SupplierPaymentOrder,
@@ -762,38 +957,120 @@ async def rollback_supplier_payment_order_disbursements(
     """Revierte de forma atómica y completa todos los desembolsos de una Orden de Pago
     (notas de crédito, transferencias bancarias, fondo fijo, cheques y bóveda)."""
     num_orden = order.numero_orden
+    uid_obj = _safe_uuid(user_id)
     disb_res = await db.execute(
         select(SupplierPaymentOrderDisbursement).where(SupplierPaymentOrderDisbursement.payment_order_id == order.id)
     )
     for d in disb_res.scalars().all():
-        fp = d.forma_pago
-        m_pyg = d.monto_pyg or d.monto
-        if fp == "fondo_fijo" and d.petty_cash_fund_id:
-            fund = await db.get(PettyCashFund, d.petty_cash_fund_id)
-            if fund:
-                s_ant = fund.saldo_actual
-                fund.saldo_actual += m_pyg
-                db.add(PettyCashFundMovement(
-                    fund_id=fund.id,
-                    tipo="ingreso",
-                    monto=m_pyg,
-                    saldo_anterior=s_ant,
-                    saldo_nuevo=fund.saldo_actual,
-                    referencia_type="payment_order_reversal",
-                    referencia_id=order.id,
-                    observaciones=f"Reversión por anulación de OP {num_orden}",
-                    created_by=uuid.UUID(user_id) if user_id else None,
-                ))
-        elif fp == "transferencia" and d.bank_account_id:
-            bank_acc = await db.get(BankAccount, d.bank_account_id)
-            if bank_acc:
-                bank_acc.saldo_actual += m_pyg
-                await db.execute(
-                    delete(BankTransaction).where(
-                        BankTransaction.bank_account_id == bank_acc.id,
-                        BankTransaction.descripcion.ilike(f"%{num_orden}%")
+        det = d.detalles if isinstance(d.detalles, dict) else {}
+        fp = (d.forma_pago or "").lower().strip()
+        if det.get("rolled_back") is True or fp == "diferencia_cambio":
+            continue
+
+        m_pyg = Decimal(str(d.monto_pyg or d.monto or 0))
+
+        if fp == "fondo_fijo":
+            if d.petty_cash_fund_id:
+                fund = await db.get(PettyCashFund, d.petty_cash_fund_id)
+                if fund:
+                    s_ant = fund.saldo_actual
+                    fund.saldo_actual += m_pyg
+                    db.add(PettyCashFundMovement(
+                        fund_id=fund.id,
+                        tipo="ingreso",
+                        monto=m_pyg,
+                        saldo_anterior=s_ant,
+                        saldo_nuevo=fund.saldo_actual,
+                        referencia_type="payment_order_reversal",
+                        referencia_id=order.id,
+                        observaciones=f"Reversión por anulación de OP {num_orden}",
+                        created_by=uid_obj,
+                    ))
+
+            from api.src.petty_cash.models import Expense, ExpenseDisbursement
+            exps_to_annul: list[Expense] = []
+            exp_id = _safe_uuid(det.get("expense_id"))
+            if exp_id:
+                exp_obj = await db.get(Expense, exp_id)
+                if exp_obj and not exp_obj.anulado:
+                    exps_to_annul.append(exp_obj)
+            if not exps_to_annul:
+                exp_res = await db.execute(
+                    select(Expense).where(
+                        Expense.company_id == company_id,
+                        Expense.anulado == False,  # noqa: E712
+                        or_(
+                            Expense.numero_factura == num_orden,
+                            Expense.numero_factura == f"OP-{num_orden}",
+                        ),
                     )
                 )
+                exps_to_annul = list(exp_res.scalars().all())
+            for exp_item in exps_to_annul:
+                exp_item.anulado = True
+                exp_item.estado = "rechazado"
+                exp_item.anulado_por = uid_obj
+                exp_item.anulado_at = datetime.now(timezone.utc)
+                exp_item.anulado_motivo = f"Reversión de OP {num_orden}"
+                exp_item.descripcion = ((exp_item.descripcion or "") + f" [ANULADO por reversión de OP {num_orden}]")[:300]
+                await db.execute(
+                    delete(ExpenseDisbursement).where(ExpenseDisbursement.expense_id == exp_item.id)
+                )
+
+        elif fp == "transferencia" and d.bank_account_id:
+            bank_acc = await db.get(BankAccount, d.bank_account_id)
+            bt: BankTransaction | None = None
+            bt_id = _safe_uuid(det.get("bank_transaction_id"))
+            if bt_id:
+                bt = await db.get(BankTransaction, bt_id)
+            if bt is None:
+                bt_res = await db.execute(
+                    select(BankTransaction).where(
+                        BankTransaction.bank_account_id == d.bank_account_id,
+                        BankTransaction.descripcion.ilike(f"%{num_orden}%"),
+                    ).limit(1)
+                )
+                bt = bt_res.scalar_one_or_none()
+
+            if bt is not None:
+                was_absorbed = bool(det.get("absorbed_statement")) or ("(Extracto:" in (bt.descripcion or ""))
+                is_shared = bool(det.get("shared_batch"))
+                other_active_res = await db.execute(
+                    select(func.count(func.distinct(SupplierPaymentOrder.id)))
+                    .select_from(SupplierPaymentOrderDisbursement)
+                    .join(SupplierPaymentOrder, SupplierPaymentOrder.id == SupplierPaymentOrderDisbursement.payment_order_id)
+                    .where(
+                        SupplierPaymentOrder.id != order.id,
+                        SupplierPaymentOrder.estado != "anulado",
+                        SupplierPaymentOrderDisbursement.detalles["bank_transaction_id"].astext == str(bt.id),
+                    )
+                )
+                other_active_ops = int(other_active_res.scalar() or 0)
+
+                if is_shared and other_active_ops > 0 and Decimal(str(bt.monto or 0)) > m_pyg:
+                    if not was_absorbed:
+                        bt.monto = Decimal(str(bt.monto)) - m_pyg
+                        if bank_acc:
+                            bank_acc.saldo_actual += m_pyg
+                    else:
+                        nota_rev = f" [Rev. parcial {num_orden}]"
+                        cur_desc = bt.descripcion or ""
+                        if len(cur_desc) + len(nota_rev) <= 300:
+                            bt.descripcion = cur_desc + nota_rev
+                else:
+                    if was_absorbed:
+                        bt.conciliado = False
+                        bt.fecha_conciliacion = None
+                        bt.categoria = "pendiente_conciliacion"
+                    else:
+                        amt_restore = Decimal(str(bt.monto if not is_shared else m_pyg))
+                        if bank_acc:
+                            bank_acc.saldo_actual += amt_restore
+                        await db.delete(bt)
+            else:
+                if bank_acc and not det.get("absorbed_statement"):
+                    bank_acc.saldo_actual += m_pyg
+
         elif fp == "nota_credito" and d.credit_note_id:
             nc = await db.get(SupplierCreditNote, d.credit_note_id)
             if nc:
@@ -804,29 +1081,149 @@ async def rollback_supplier_payment_order_disbursements(
                         SupplierCreditNoteApplication.observaciones.ilike(f"%{num_orden}%")
                     )
                 )
-        elif fp == "cheque" and d.cheque_id:
-            ch = await db.get(Cheque, d.cheque_id)
-            if ch:
-                if f"OP {num_orden}" in (ch.concepto or "") or f"{num_orden}" in (ch.notas or ""):
-                    ch.estado = "anulado"
+
+        elif fp == "cheque":
+            cheque_uuid_list: list[uuid.UUID] = []
+            seen_ch: set[uuid.UUID] = set()
+            for raw_cid in ([d.cheque_id] + list(det.get("cheque_ids") or [])):
+                ch_uid = _safe_uuid(raw_cid)
+                if ch_uid and ch_uid not in seen_ch:
+                    seen_ch.add(ch_uid)
+                    cheque_uuid_list.append(ch_uid)
+
+            for ch_uid in cheque_uuid_list:
+                ch = await db.get(Cheque, ch_uid)
+                if not ch or ch.estado == "cobrado":
+                    continue
+                other_active_res = await db.execute(
+                    select(func.count(func.distinct(SupplierPaymentOrder.id)))
+                    .select_from(SupplierPaymentOrderDisbursement)
+                    .join(SupplierPaymentOrder, SupplierPaymentOrder.id == SupplierPaymentOrderDisbursement.payment_order_id)
+                    .where(
+                        SupplierPaymentOrder.id != order.id,
+                        SupplierPaymentOrder.estado != "anulado",
+                        or_(
+                            SupplierPaymentOrderDisbursement.cheque_id == ch.id,
+                            SupplierPaymentOrderDisbursement.detalles["cheque_ids"].contains([str(ch.id)]),
+                        ),
+                    )
+                )
+                other_active = int(other_active_res.scalar() or 0)
+                if other_active > 0:
                     db.add(ChequeHistorial(
                         cheque_id=ch.id,
-                        estado_anterior="pendiente",
-                        estado_nuevo="anulado",
-                        user_id=uuid.UUID(user_id) if user_id else None,
-                        notas=f"Cheque anulado por eliminación de OP {num_orden}",
+                        estado_anterior=ch.estado,
+                        estado_nuevo=ch.estado,
+                        user_id=uid_obj,
+                        notas=f"Desvinculada OP {num_orden} por ₲ {m_pyg:,.0f} (permanece activo para {other_active} OP(s) restante(s))",
                     ))
+                else:
+                    if det.get("created_cheque") is True or any(
+                        tag in ((ch.concepto or "") + " " + (ch.notas or ""))
+                        for tag in (f"OP {num_orden}", num_orden, "Lote Multi-Proveedor", "Pago OP")
+                    ):
+                        prev_estado = ch.estado
+                        ch.estado = "anulado"
+                        db.add(ChequeHistorial(
+                            cheque_id=ch.id,
+                            estado_anterior=prev_estado,
+                            estado_nuevo="anulado",
+                            user_id=uid_obj,
+                            notas=f"Cheque anulado por eliminación de OP {num_orden}",
+                        ))
+
         elif fp == "boveda":
-            vault_entries_res = await db.execute(
-                select(VaultEntry).where(
-                    VaultEntry.company_id == company_id,
-                    VaultEntry.observaciones.ilike(f"%{num_orden}%"),
-                    VaultEntry.estado == "pagado_proveedor"
+            consumed_list = det.get("vault_entries_consumed")
+            if isinstance(consumed_list, list):
+                for item in consumed_list:
+                    if not isinstance(item, dict):
+                        continue
+                    ve_id = _safe_uuid(item.get("vault_entry_id"))
+                    ve = await db.get(VaultEntry, ve_id) if ve_id else None
+                    if not ve:
+                        continue
+                    mon = (item.get("moneda") or d.moneda or "PYG").upper()
+                    fld = {"BRL": "monto_brl", "USD": "monto_usd"}.get(mon, "monto_pyg")
+                    amt = Decimal(str(item.get("monto") or getattr(ve, fld) or 0))
+                    if item.get("created_split"):
+                        target: VaultEntry | None = None
+                        src_id = _safe_uuid(item.get("source_entry_id"))
+                        if src_id:
+                            src = await db.get(VaultEntry, src_id)
+                            if src and src.estado == "en_boveda":
+                                target = src
+                        if target is None and ve.handoff_id:
+                            sib_res = await db.execute(
+                                select(VaultEntry)
+                                .where(
+                                    VaultEntry.id != ve.id,
+                                    VaultEntry.handoff_id == ve.handoff_id,
+                                    VaultEntry.estado == "en_boveda",
+                                    VaultEntry.company_id == company_id,
+                                )
+                                .limit(1)
+                            )
+                            target = sib_res.scalar_one_or_none()
+                        if target is not None:
+                            setattr(target, fld, Decimal(str(getattr(target, fld) or 0)) + amt)
+                            await db.delete(ve)
+                        else:
+                            ve.estado = "en_boveda"
+                            ve.fecha_deposito = None
+                            ve.observaciones = f"Restaurado a bóveda por reversión de OP {num_orden}"
+                    else:
+                        ve.estado = item.get("orig_estado") or "en_boveda"
+                        ve.fecha_deposito = None
+                        ve.observaciones = item.get("orig_obs") or f"Restaurado por reversión de OP {num_orden}"
+
+                crm_id = _safe_uuid(det.get("cash_register_movement_id"))
+                if crm_id:
+                    crm_obj = await db.get(CashRegisterMovement, crm_id)
+                    if crm_obj:
+                        await db.delete(crm_obj)
+            else:
+                vault_entries_res = await db.execute(
+                    select(VaultEntry).where(
+                        VaultEntry.company_id == company_id,
+                        VaultEntry.observaciones.ilike(f"%{num_orden}%"),
+                        VaultEntry.estado == "pagado_proveedor",
+                    )
                 )
-            )
-            for ve in vault_entries_res.scalars().all():
-                ve.estado = "en_boveda"
-                ve.observaciones = f"Restaurado por eliminación de OP {num_orden}"
+                for ve in vault_entries_res.scalars().all():
+                    target_fb: VaultEntry | None = None
+                    if ve.handoff_id and (ve.observaciones or "").startswith(("Egreso parcial", "Egreso ")):
+                        sib_res = await db.execute(
+                            select(VaultEntry)
+                            .where(
+                                VaultEntry.id != ve.id,
+                                VaultEntry.handoff_id == ve.handoff_id,
+                                VaultEntry.estado == "en_boveda",
+                                VaultEntry.company_id == company_id,
+                            )
+                            .limit(1)
+                        )
+                        target_fb = sib_res.scalar_one_or_none()
+                    if target_fb is not None:
+                        target_fb.monto_pyg = Decimal(str(target_fb.monto_pyg or 0)) + Decimal(str(ve.monto_pyg or 0))
+                        target_fb.monto_brl = Decimal(str(target_fb.monto_brl or 0)) + Decimal(str(ve.monto_brl or 0))
+                        target_fb.monto_usd = Decimal(str(target_fb.monto_usd or 0)) + Decimal(str(ve.monto_usd or 0))
+                        await db.delete(ve)
+                    else:
+                        ve.estado = "en_boveda"
+                        ve.fecha_deposito = None
+                        ve.observaciones = f"Restaurado por eliminación de OP {num_orden}"
+
+                crm_res = await db.execute(
+                    select(CashRegisterMovement).where(
+                        CashRegisterMovement.company_id == company_id,
+                        CashRegisterMovement.tipo == "retiro",
+                        CashRegisterMovement.observaciones.ilike(f"%{num_orden}%"),
+                    )
+                )
+                for crm_obj in crm_res.scalars().all():
+                    await db.delete(crm_obj)
+
+        d.detalles = {**det, "rolled_back": True}
 
 
 async def revert_supplier_invoice_payment(
@@ -877,19 +1274,25 @@ async def revert_supplier_invoice_payment(
             po_obj = await db.get(SupplierPaymentOrder, po_id)
             if po_obj and po_obj.estado != "anulado":
                 await rollback_supplier_payment_order_disbursements(db, po_obj, cid, user_id)
+                await db.execute(
+                    delete(SupplierPaymentOrderDisbursement).where(
+                        SupplierPaymentOrderDisbursement.payment_order_id == po_obj.id
+                    )
+                )
                 po_obj.estado = "anulado"
                 po_obj.observaciones = (po_obj.observaciones or "") + f"\n[ANULADA por reversión de factura {inv.numero_factura}]"
                 # Anular cualquier Expense generado por esta OP
                 from api.src.petty_cash.models import Expense
                 exps_res = await db.execute(
                     select(Expense).where(
+                        Expense.anulado == False,  # noqa: E712
                         (Expense.numero_factura == po_obj.numero_orden) |
                         (Expense.descripcion.ilike(f"%{po_obj.numero_orden}%"))
                     )
                 )
                 for exp_item in exps_res.scalars().all():
                     exp_item.anulado = True
-                    exp_item.descripcion = (exp_item.descripcion or "") + " [ANULADO: Reversión de Factura]"
+                    exp_item.descripcion = ((exp_item.descripcion or "") + " [ANULADO: Reversión de Factura]")[:300]
 
     # Recomputar saldo pendiente respetando las NCs directas que permanezcan asociadas a la factura
     nc_sum_res = await db.execute(
@@ -6603,264 +7006,28 @@ async def _execute_disbursements_internal(
         # ── A. EFECTIVO BÓVEDA CENTRAL ───────────────────────────────────────
         if fp == "boveda":
             moneda_des = (d.moneda or "PYG").upper()
-            is_brl = moneda_des == "BRL"
-            is_usd = moneda_des == "USD"
             now_dt = datetime.now(timezone.utc)
-
-            if is_usd:
-                monto_solicitado_usd = monto_original
-                # Verificar saldo en bóveda en Dólares (US$)
-                bov_saldo_res = await db.execute(
-                    select(func.coalesce(func.sum(VaultEntry.monto_usd), 0))
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-                )
-                saldo_boveda_usd = bov_saldo_res.scalar_one() or Decimal("0")
-                if saldo_boveda_usd < monto_solicitado_usd:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Saldo insuficiente de Dólares (US$) en Bóveda Central. Disponible: US$ {saldo_boveda_usd:,.2f} | Solicitado: US$ {monto_solicitado_usd:,.2f}"
-                    )
-
-                # Consumo FIFO de VaultEntry con saldo en Dólares
-                entries_res = await db.execute(
-                    select(VaultEntry)
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_usd > 0)
-                    .order_by(VaultEntry.created_at.asc())
-                )
-                vault_entries = list(entries_res.scalars().all())
-                remaining_usd = monto_solicitado_usd
-
-                for e in vault_entries:
-                    if remaining_usd <= Decimal("0"):
-                        break
-                    e_monto_usd = Decimal(str(e.monto_usd or 0))
-                    if e_monto_usd <= remaining_usd:
-                        if (e.monto_pyg and e.monto_pyg > 0) or (e.monto_brl and e.monto_brl > 0):
-                            db.add(VaultEntry(
-                                company_id=cid,
-                                branch_id=e.branch_id,
-                                origen=e.origen,
-                                handoff_id=e.handoff_id,
-                                monto_pyg=Decimal("0"),
-                                monto_usd=e_monto_usd,
-                                monto_brl=Decimal("0"),
-                                estado="pagado_proveedor",
-                                fecha_deposito=now_dt,
-                                observaciones=f"Egreso US$ por Pago Proveedor {order.numero_orden}",
-                                registrado_por=uuid.UUID(user_id) if user_id else None,
-                            ))
-                            e.monto_usd = Decimal("0")
-                        else:
-                            e.estado = "pagado_proveedor"
-                            e.fecha_deposito = now_dt
-                            e.observaciones = f"Egreso US$ por Pago Proveedor {order.numero_orden}"
-                            if user_id:
-                                e.registrado_por = uuid.UUID(user_id)
-                        remaining_usd -= e_monto_usd
-                    else:
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=Decimal("0"),
-                            monto_usd=remaining_usd,
-                            monto_brl=Decimal("0"),
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso parcial US$ por Pago Proveedor {order.numero_orden}",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_usd = e_monto_usd - remaining_usd
-                        remaining_usd = Decimal("0")
-                        break
-
-                # Registrar movimiento de caja/bóveda en Dólares
-                from api.src.caja.models import CashRegister
-                reg_res = await db.execute(
-                    select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-                )
-                main_reg = reg_res.scalar_one_or_none()
-                if main_reg:
-                    db.add(CashRegisterMovement(
-                        company_id=cid,
-                        register_id=main_reg.id,
-                        tipo="retiro",
-                        monto=monto_solicitado_usd,
-                        moneda="USD",
-                        fecha=datetime.now(TZ_ASUNCION),
-                        usuario=user_nombre or "Tesorería",
-                        observaciones=f"Pago {order.numero_orden} (US$ {monto_solicitado_usd:,.2f} @ TC {tc:,.0f}) - {contraparte_str}",
-                    ))
-            elif is_brl:
-                monto_solicitado_brl = monto_original
-                # Verificar saldo en bóveda en Reales (R$)
-                bov_saldo_res = await db.execute(
-                    select(func.coalesce(func.sum(VaultEntry.monto_brl), 0))
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-                )
-                saldo_boveda_brl = bov_saldo_res.scalar_one() or Decimal("0")
-                if saldo_boveda_brl < monto_solicitado_brl:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Saldo insuficiente de Reales (R$) en Bóveda Central. Disponible: R$ {saldo_boveda_brl:,.2f} | Solicitado: R$ {monto_solicitado_brl:,.2f}"
-                    )
-
-                # Consumo FIFO de VaultEntry con saldo en Reales
-                entries_res = await db.execute(
-                    select(VaultEntry)
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_brl > 0)
-                    .order_by(VaultEntry.created_at.asc())
-                )
-                vault_entries = list(entries_res.scalars().all())
-                remaining_brl = monto_solicitado_brl
-
-                for e in vault_entries:
-                    if remaining_brl <= Decimal("0"):
-                        break
-                    e_monto_brl = Decimal(str(e.monto_brl or 0))
-                    if e_monto_brl <= remaining_brl:
-                        if (e.monto_pyg and e.monto_pyg > 0) or (e.monto_usd and e.monto_usd > 0):
-                            db.add(VaultEntry(
-                                company_id=cid,
-                                branch_id=e.branch_id,
-                                origen=e.origen,
-                                handoff_id=e.handoff_id,
-                                monto_pyg=Decimal("0"),
-                                monto_usd=Decimal("0"),
-                                monto_brl=e_monto_brl,
-                                estado="pagado_proveedor",
-                                fecha_deposito=now_dt,
-                                observaciones=f"Egreso R$ por Pago Proveedor {order.numero_orden}",
-                                registrado_por=uuid.UUID(user_id) if user_id else None,
-                            ))
-                            e.monto_brl = Decimal("0")
-                        else:
-                            e.estado = "pagado_proveedor"
-                            e.fecha_deposito = now_dt
-                            e.observaciones = f"Egreso R$ por Pago Proveedor {order.numero_orden}"
-                            if user_id:
-                                e.registrado_por = uuid.UUID(user_id)
-                        remaining_brl -= e_monto_brl
-                    else:
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=Decimal("0"),
-                            monto_usd=Decimal("0"),
-                            monto_brl=remaining_brl,
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso parcial R$ por Pago Proveedor {order.numero_orden}",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_brl = e_monto_brl - remaining_brl
-                        remaining_brl = Decimal("0")
-                        break
-
-                # Registrar movimiento de caja/bóveda en Reales
-                from api.src.caja.models import CashRegister
-                reg_res = await db.execute(
-                    select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-                )
-                main_reg = reg_res.scalar_one_or_none()
-                if main_reg:
-                    db.add(CashRegisterMovement(
-                        company_id=cid,
-                        register_id=main_reg.id,
-                        tipo="retiro",
-                        monto=monto_solicitado_brl,
-                        moneda="BRL",
-                        fecha=datetime.now(TZ_ASUNCION),
-                        usuario=user_nombre or "Tesorería",
-                        observaciones=f"Pago {order.numero_orden} (R$ {monto_solicitado_brl:,.2f} @ TC {tc:,.0f}) - {contraparte_str}",
-                    ))
-            else:
-                # Verificar saldo en bóveda en Guaraníes (₲)
-                bov_saldo_res = await db.execute(
-                    select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-                )
-                saldo_boveda = bov_saldo_res.scalar_one() or Decimal("0")
-                if saldo_boveda < m_pyg:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Saldo insuficiente en Bóveda Central. Disponible: ₲ {saldo_boveda:,.0f} | Solicitado: ₲ {m_pyg:,.0f}"
-                    )
-
-                # Consumo FIFO de VaultEntry con saldo en Guaraníes
-                entries_res = await db.execute(
-                    select(VaultEntry)
-                    .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_pyg > 0)
-                    .order_by(VaultEntry.created_at.asc())
-                )
-                vault_entries = list(entries_res.scalars().all())
-                remaining = m_pyg
-
-                for e in vault_entries:
-                    if remaining <= Decimal("0"):
-                        break
-                    e_monto = Decimal(str(e.monto_pyg or 0))
-                    if e_monto <= remaining:
-                        if (e.monto_brl and e.monto_brl > 0) or (e.monto_usd and e.monto_usd > 0):
-                            db.add(VaultEntry(
-                                company_id=cid,
-                                branch_id=e.branch_id,
-                                origen=e.origen,
-                                handoff_id=e.handoff_id,
-                                monto_pyg=e_monto,
-                                monto_usd=Decimal("0"),
-                                monto_brl=Decimal("0"),
-                                estado="pagado_proveedor",
-                                fecha_deposito=now_dt,
-                                observaciones=f"Egreso por Pago {order.numero_orden}",
-                                registrado_por=uuid.UUID(user_id) if user_id else None,
-                            ))
-                            e.monto_pyg = Decimal("0")
-                        else:
-                            e.estado = "pagado_proveedor"
-                            e.fecha_deposito = now_dt
-                            e.observaciones = f"Egreso por Pago {order.numero_orden}"
-                            if user_id:
-                                e.registrado_por = uuid.UUID(user_id)
-                        remaining -= e_monto
-                    else:
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=remaining,
-                            monto_usd=Decimal("0"),
-                            monto_brl=Decimal("0"),
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso parcial por Pago {order.numero_orden}",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_pyg = e_monto - remaining
-                        remaining = Decimal("0")
-                        break
-
-                # Registrar movimiento de caja/bóveda en Guaraníes
-                from api.src.caja.models import CashRegister
-                reg_res = await db.execute(
-                    select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-                )
-                main_reg = reg_res.scalar_one_or_none()
-                if main_reg:
-                    db.add(CashRegisterMovement(
-                        company_id=cid,
-                        register_id=main_reg.id,
-                        tipo="retiro",
-                        monto=m_pyg,
-                        moneda="PYG",
-                        fecha=datetime.now(TZ_ASUNCION),
-                        usuario=user_nombre or "Tesorería",
-                        observaciones=f"Pago {order.numero_orden} - {contraparte_str}",
-                    ))
+            amt_vault = monto_original if moneda_des in ("USD", "BRL") else m_pyg
+            tc_vault = tc if moneda_des in ("USD", "BRL") else Decimal("1")
+            consumed, crm_id = await _consume_vault_fifo_for_op(
+                db=db,
+                cid=cid,
+                num_orden=order.numero_orden,
+                contraparte_str=contraparte_str,
+                moneda=moneda_des,
+                amount=amt_vault,
+                tc=tc_vault,
+                now_dt=now_dt,
+                user_id=user_id,
+                user_nombre=user_nombre,
+            )
+            disb_record.detalles = {
+                "moneda_origen": moneda_des,
+                "monto_moneda": float(amt_vault),
+                "tipo_cambio": float(tc),
+                "vault_entries_consumed": consumed,
+                "cash_register_movement_id": crm_id,
+            }
 
         # ── B. EFECTIVO FONDO FIJO (CAJA CHICA) ──────────────────────────────
         elif fp == "fondo_fijo":
@@ -6941,6 +7108,7 @@ async def _execute_disbursements_internal(
             )
             db.add(exp)
             await db.flush()
+            disb_record.detalles = {"expense_id": str(exp.id)}
 
             db.add(ExpenseDisbursement(
                 company_id=cid,
@@ -6966,7 +7134,7 @@ async def _execute_disbursements_internal(
             if not bank_acc:
                 raise HTTPException(status_code=400, detail="Cuenta bancaria no encontrada.")
 
-            await record_or_absorb_bank_tx(
+            bt, absorbed = await record_or_absorb_bank_tx(
                 db,
                 company_id=cid,
                 bank_account=bank_acc,
@@ -6981,7 +7149,13 @@ async def _execute_disbursements_internal(
                 conciliado=True,
                 invoice_id=primera_factura_id,
             )
+            await db.flush()
             disb_record.bank_account_id = bank_acc.id
+            disb_record.detalles = {
+                "bank_transaction_id": str(bt.id) if bt else None,
+                "absorbed_statement": bool(absorbed),
+                "shared_batch": False,
+            }
 
         # ── D. BANCO - CHEQUE EMITIDO (AL DÍA O DIFERIDO / COMPARTIDO) ───────
         elif fp == "cheque":
@@ -7029,6 +7203,7 @@ async def _execute_disbursements_internal(
                 disb_record.fecha_cheque_vencimiento = cheque.fecha_pago
                 disb_record.es_cheque_diferido = cheque.diferido
                 disb_record.titular_cheque = cheque.beneficiario
+                disb_record.detalles = {"created_cheque": False}
             else:
                 if not d.numero_cheque:
                     raise HTTPException(status_code=400, detail="Debe ingresar el número de cheque.")
@@ -7088,6 +7263,7 @@ async def _execute_disbursements_internal(
                 disb_record.fecha_cheque_vencimiento = fecha_venc
                 disb_record.es_cheque_diferido = es_dif
                 disb_record.titular_cheque = d.titular_cheque or contraparte_str
+                disb_record.detalles = {"created_cheque": True}
 
         # ── E. NOTA DE CRÉDITO DE PROVEEDOR ──────────────────────────────────
         elif fp == "nota_credito":
@@ -7145,6 +7321,7 @@ async def _execute_disbursements_internal(
                 if inv.saldo_pendiente_brl is not None:
                     inv.saldo_pendiente_brl = Decimal("0")
                 inv.estado = "pagada"
+                alloc.saldo_restante = Decimal("0")
                 order.diferencia_cambio = (order.diferencia_cambio or Decimal("0")) + diff_centavos
             elif inv.saldo_pendiente <= Decimal("0"):
                 inv.estado = "pagada"
@@ -7842,19 +8019,64 @@ async def delete_supplier_payment_order(
 
     # Si estaba pagada o en proceso, revertir todas las amortizaciones y desembolsos
     if order.estado in ("pagado", "pagada", "parcial"):
-        # 1. Revertir Facturas (SupplierInvoice)
+        # 1. Revertir Desembolsos de forma atómica y completa primero
+        await rollback_supplier_payment_order_disbursements(db, order, cid, user_id)
+
+        # 2. Revertir Facturas (SupplierInvoice) y pagos/gastos asociados
+        from api.src.petty_cash.models import Expense
         alloc_res = await db.execute(
             select(SupplierPaymentOrderAllocation).where(SupplierPaymentOrderAllocation.payment_order_id == order.id)
         )
         for alloc in alloc_res.scalars().all():
+            sip_res = await db.execute(
+                select(SupplierInvoicePayment).where(
+                    SupplierInvoicePayment.invoice_id == alloc.invoice_id,
+                    SupplierInvoicePayment.estado != "anulado",
+                    SupplierInvoicePayment.referencia.ilike(f"{num_orden}%"),
+                )
+            )
+            for sip in sip_res.scalars().all():
+                sip.estado = "anulado"
+                sip.referencia = ((sip.referencia or "") + f" [Anulado por eliminación de {num_orden}]")[:195]
+
             inv = await db.get(SupplierInvoice, alloc.invoice_id)
             if inv:
-                inv.saldo_pendiente = (inv.saldo_pendiente or Decimal("0")) + alloc.monto_aplicado
-                if inv.estado in ("pagada", "pagado"):
-                    inv.estado = "pendiente" if inv.saldo_pendiente >= (inv.total or Decimal("0")) else "parcial"
+                restored_delta = max(
+                    Decimal(str(alloc.monto_aplicado or 0)),
+                    Decimal(str(alloc.saldo_anterior or 0)) - Decimal(str(alloc.saldo_restante or 0)),
+                )
+                if inv.total:
+                    inv.saldo_pendiente = min(
+                        Decimal(str(inv.total)),
+                        Decimal(str(inv.saldo_pendiente or 0)) + restored_delta,
+                    )
+                else:
+                    inv.saldo_pendiente = Decimal(str(inv.saldo_pendiente or 0)) + restored_delta
 
-        # 2. Revertir Desembolsos de forma atómica y completa
-        await rollback_supplier_payment_order_disbursements(db, order, cid, user_id)
+                if inv.total_brl is not None and inv.total and inv.total > 0:
+                    if inv.saldo_pendiente >= Decimal(str(inv.total)):
+                        inv.saldo_pendiente_brl = inv.total_brl
+                    else:
+                        inv.saldo_pendiente_brl = (
+                            Decimal(str(inv.total_brl)) * (inv.saldo_pendiente / Decimal(str(inv.total)))
+                        ).quantize(Decimal("0.01"))
+
+                inv.estado = "pendiente" if inv.saldo_pendiente >= Decimal(str(inv.total or 0)) else "parcial"
+
+                exp_inv_res = await db.execute(
+                    select(Expense).where(
+                        Expense.supplier_invoice_id == inv.id,
+                        Expense.anulado == False,  # noqa: E712
+                        Expense.estado == "liquidado",
+                        Expense.forma_pago_resumen == f"OP #{num_orden}",
+                    )
+                )
+                for exp_item in exp_inv_res.scalars().all():
+                    exp_item.estado = "aprobado"
+                    exp_item.fecha_pago = None
+                    exp_item.pagado_por = None
+                    exp_item.pagado_at = None
+                    exp_item.forma_pago_resumen = None
 
     # Eliminar Allocations, Disbursements y la Orden
     await db.execute(
@@ -7969,7 +8191,13 @@ async def create_multi_supplier_payment_batch(
     # 2. Desembolso centralizado (Instrumento Financiero Único)
     cheque_obj: Cheque | None = None
     cheque_objs: list[Cheque] = []
+    created_cheque_ids: set[uuid.UUID] = set()
     bank_acc_obj: BankAccount | None = None
+    bt_batch: BankTransaction | None = None
+    absorbed_batch: bool = False
+    moneda_vault_batch = "PYG"
+    total_vault_batch = Decimal("0")
+    now_dt = datetime.now(timezone.utc)
 
     if fp == "cheque":
         # Normalizar a lista de cheques
@@ -8067,6 +8295,7 @@ async def create_multi_supplier_payment_batch(
                 )
                 db.add(c_obj)
                 await db.flush()
+                created_cheque_ids.add(c_obj.id)
 
                 db.add(ChequeHistorial(
                     cheque_id=c_obj.id,
@@ -8091,7 +8320,7 @@ async def create_multi_supplier_payment_batch(
         if not bank_acc_obj:
             raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada.")
 
-        await record_or_absorb_bank_tx(
+        bt_batch, absorbed_batch = await record_or_absorb_bank_tx(
             db,
             company_id=cid,
             bank_account=bank_acc_obj,
@@ -8105,261 +8334,103 @@ async def create_multi_supplier_payment_batch(
             categoria="proveedores",
             conciliado=True,
         )
+        await db.flush()
 
     elif fp == "boveda":
         moneda_batch = (payload.moneda_desembolso or "").upper()
-        is_usd_batch = moneda_batch == "USD" or any(getattr(it, "moneda", "") == "USD" for it in payload.items)
-        is_brl_batch = (not is_usd_batch) and (moneda_batch == "BRL" or any(getattr(it, "moneda", "") == "BRL" for it in payload.items))
-        now_dt = datetime.now(timezone.utc)
+        is_usd_batch = moneda_batch == "USD" or any((getattr(it, "moneda", "") or "").upper() == "USD" for it in payload.items)
+        is_brl_batch = (not is_usd_batch) and (moneda_batch == "BRL" or any((getattr(it, "moneda", "") or "").upper() == "BRL" for it in payload.items))
+        moneda_vault_batch = "USD" if is_usd_batch else ("BRL" if is_brl_batch else "PYG")
 
-        if is_usd_batch:
-            total_usd_declarado = payload.monto_total_desembolso_usd or sum(Decimal(str(it.monto_moneda)) for it in payload.items if getattr(it, "moneda", "") == "USD")
-            bov_saldo_res = await db.execute(
-                select(func.coalesce(func.sum(VaultEntry.monto_usd), 0))
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
+        if moneda_vault_batch == "USD":
+            total_vault_batch = payload.monto_total_desembolso_usd or sum(
+                Decimal(str(it.monto_moneda)) for it in payload.items if (getattr(it, "moneda", "") or "").upper() == "USD"
             )
-            saldo_boveda_usd = bov_saldo_res.scalar_one() or Decimal("0")
-            if saldo_boveda_usd < total_usd_declarado:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Saldo insuficiente de Dólares (US$) en Bóveda Central. Disponible: US$ {saldo_boveda_usd:,.2f} | Solicitado por lote: US$ {total_usd_declarado:,.2f}"
-                )
-
-            entries_res = await db.execute(
-                select(VaultEntry)
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_usd > 0)
-                .order_by(VaultEntry.created_at.asc())
+            if not total_vault_batch:
+                total_vault_batch = sum(Decimal(str(it.monto_moneda)) for it in payload.items)
+            bov_col = VaultEntry.monto_usd
+        elif moneda_vault_batch == "BRL":
+            total_vault_batch = payload.monto_total_desembolso_brl or sum(
+                Decimal(str(it.monto_moneda)) for it in payload.items if (getattr(it, "moneda", "") or "").upper() == "BRL"
             )
-            vault_entries = list(entries_res.scalars().all())
-            remaining_usd = total_usd_declarado
-
-            for e in vault_entries:
-                if remaining_usd <= Decimal("0"):
-                    break
-                e_monto = Decimal(str(e.monto_usd or 0))
-                if e_monto <= remaining_usd:
-                    if (e.monto_pyg and e.monto_pyg > 0) or (e.monto_brl and e.monto_brl > 0):
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=Decimal("0"),
-                            monto_usd=e_monto,
-                            monto_brl=Decimal("0"),
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso US$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_usd = Decimal("0")
-                    else:
-                        e.estado = "pagado_proveedor"
-                        e.fecha_deposito = now_dt
-                        e.observaciones = f"Egreso US$ Lote Multi-Proveedor ({len(payload.items)} prov.)"
-                        if user_id:
-                            e.registrado_por = uuid.UUID(user_id)
-                    remaining_usd -= e_monto
-                else:
-                    db.add(VaultEntry(
-                        company_id=cid,
-                        branch_id=e.branch_id,
-                        origen=e.origen,
-                        handoff_id=e.handoff_id,
-                        monto_pyg=Decimal("0"),
-                        monto_usd=remaining_usd,
-                        monto_brl=Decimal("0"),
-                        estado="pagado_proveedor",
-                        fecha_deposito=now_dt,
-                        observaciones=f"Egreso parcial US$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                        registrado_por=uuid.UUID(user_id) if user_id else None,
-                    ))
-                    e.monto_usd = e_monto - remaining_usd
-                    remaining_usd = Decimal("0")
-                    break
-
-            from api.src.caja.models import CashRegister
-            reg_res = await db.execute(
-                select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-            )
-            main_reg = reg_res.scalar_one_or_none()
-            if main_reg:
-                db.add(CashRegisterMovement(
-                    company_id=cid,
-                    register_id=main_reg.id,
-                    tipo="retiro",
-                    monto=total_usd_declarado,
-                    moneda="USD",
-                    fecha=datetime.now(TZ_ASUNCION),
-                    usuario=user_nombre or "Tesorería",
-                    observaciones=f"Egreso Bóveda US$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                ))
-        elif is_brl_batch:
-            total_brl_declarado = payload.monto_total_desembolso_brl or sum(Decimal(str(it.monto_moneda)) for it in payload.items if it.moneda == "BRL")
-            bov_saldo_res = await db.execute(
-                select(func.coalesce(func.sum(VaultEntry.monto_brl), 0))
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-            )
-            saldo_boveda_brl = bov_saldo_res.scalar_one() or Decimal("0")
-            if saldo_boveda_brl < total_brl_declarado:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Saldo insuficiente de Reales (R$) en Bóveda Central. Disponible: R$ {saldo_boveda_brl:,.2f} | Solicitado por lote: R$ {total_brl_declarado:,.2f}"
-                )
-
-            entries_res = await db.execute(
-                select(VaultEntry)
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_brl > 0)
-                .order_by(VaultEntry.created_at.asc())
-            )
-            vault_entries = list(entries_res.scalars().all())
-            remaining_brl = total_brl_declarado
-
-            for e in vault_entries:
-                if remaining_brl <= Decimal("0"):
-                    break
-                e_monto = Decimal(str(e.monto_brl or 0))
-                if e_monto <= remaining_brl:
-                    if (e.monto_pyg and e.monto_pyg > 0) or (e.monto_usd and e.monto_usd > 0):
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=Decimal("0"),
-                            monto_usd=Decimal("0"),
-                            monto_brl=e_monto,
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso R$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_brl = Decimal("0")
-                    else:
-                        e.estado = "pagado_proveedor"
-                        e.fecha_deposito = now_dt
-                        e.observaciones = f"Egreso R$ Lote Multi-Proveedor ({len(payload.items)} prov.)"
-                        if user_id:
-                            e.registrado_por = uuid.UUID(user_id)
-                    remaining_brl -= e_monto
-                else:
-                    db.add(VaultEntry(
-                        company_id=cid,
-                        branch_id=e.branch_id,
-                        origen=e.origen,
-                        handoff_id=e.handoff_id,
-                        monto_pyg=Decimal("0"),
-                        monto_usd=Decimal("0"),
-                        monto_brl=remaining_brl,
-                        estado="pagado_proveedor",
-                        fecha_deposito=now_dt,
-                        observaciones=f"Egreso parcial R$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                        registrado_por=uuid.UUID(user_id) if user_id else None,
-                    ))
-                    e.monto_brl = e_monto - remaining_brl
-                    remaining_brl = Decimal("0")
-                    break
-
-            from api.src.caja.models import CashRegister
-            reg_res = await db.execute(
-                select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-            )
-            main_reg = reg_res.scalar_one_or_none()
-            if main_reg:
-                db.add(CashRegisterMovement(
-                    company_id=cid,
-                    register_id=main_reg.id,
-                    tipo="retiro",
-                    monto=total_brl_declarado,
-                    moneda="BRL",
-                    fecha=datetime.now(TZ_ASUNCION),
-                    usuario=user_nombre or "Tesorería",
-                    observaciones=f"Egreso Bóveda R$ Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                ))
+            if not total_vault_batch:
+                total_vault_batch = sum(Decimal(str(it.monto_moneda)) for it in payload.items)
+            bov_col = VaultEntry.monto_brl
         else:
-            bov_saldo_res = await db.execute(
-                select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-            )
-            saldo_boveda = bov_saldo_res.scalar_one() or Decimal("0")
-            if saldo_boveda < total_desembolso_declarado:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Saldo insuficiente en Bóveda Central. Disponible: ₲ {saldo_boveda:,.0f} | Solicitado: ₲ {total_desembolso_declarado:,.0f}"
+            total_vault_batch = total_desembolso_declarado
+            bov_col = VaultEntry.monto_pyg
+
+        if total_vault_batch <= Decimal("0"):
+            raise HTTPException(status_code=400, detail="El monto total a egresar de Bóveda debe ser mayor a 0.")
+
+        bov_saldo_res = await db.execute(
+            select(func.coalesce(func.sum(bov_col), 0))
+            .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
+        )
+        saldo_boveda = Decimal(str(bov_saldo_res.scalar_one() or 0))
+        if saldo_boveda < total_vault_batch:
+            if moneda_vault_batch == "USD":
+                detail_msg = (
+                    f"Saldo insuficiente de Dólares (US$) en Bóveda Central. "
+                    f"Disponible: US$ {saldo_boveda:,.2f} | Solicitado por lote: US$ {total_vault_batch:,.2f}"
                 )
+            elif moneda_vault_batch == "BRL":
+                detail_msg = (
+                    f"Saldo insuficiente de Reales (R$) en Bóveda Central. "
+                    f"Disponible: R$ {saldo_boveda:,.2f} | Solicitado por lote: R$ {total_vault_batch:,.2f}"
+                )
+            else:
+                detail_msg = (
+                    f"Saldo insuficiente en Bóveda Central. "
+                    f"Disponible: ₲ {saldo_boveda:,.0f} | Solicitado: ₲ {total_vault_batch:,.0f}"
+                )
+            raise HTTPException(status_code=400, detail=detail_msg)
 
-            entries_res = await db.execute(
-                select(VaultEntry)
-                .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", VaultEntry.monto_pyg > 0)
-                .order_by(VaultEntry.created_at.asc())
-            )
-            vault_entries = list(entries_res.scalars().all())
-            remaining = total_desembolso_declarado
-
-            for e in vault_entries:
-                if remaining <= Decimal("0"):
-                    break
-                e_monto = Decimal(str(e.monto_pyg or 0))
-                if e_monto <= remaining:
-                    if (e.monto_brl and e.monto_brl > 0) or (e.monto_usd and e.monto_usd > 0):
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen=e.origen,
-                            handoff_id=e.handoff_id,
-                            monto_pyg=e_monto,
-                            monto_usd=Decimal("0"),
-                            monto_brl=Decimal("0"),
-                            estado="pagado_proveedor",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso por Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_pyg = Decimal("0")
+        # Pre-validar coherencia cambiaria de todos los ítems antes de crear OPs
+        if moneda_vault_batch in ("BRL", "USD"):
+            pre_sum_dif = Decimal("0")
+            pre_sum_vault = Decimal("0")
+            for idx_pre, it_pre in enumerate(payload.items):
+                m_pyg_pre = Decimal(str(it_pre.monto_pyg))
+                if getattr(it_pre, "diferencia_cambio", None) is not None and it_pre.diferencia_cambio != Decimal("0"):
+                    d_pre = Decimal(str(it_pre.diferencia_cambio))
+                elif diff_cambio_total != Decimal("0") and total_items_pyg > Decimal("0"):
+                    if idx_pre == len(payload.items) - 1:
+                        d_pre = diff_cambio_total - pre_sum_dif
                     else:
-                        e.estado = "pagado_proveedor"
-                        e.fecha_deposito = now_dt
-                        e.observaciones = f"Egreso por Lote Multi-Proveedor ({len(payload.items)} prov.)"
-                        if user_id:
-                            e.registrado_por = uuid.UUID(user_id)
-                    remaining -= e_monto
+                        d_pre = (diff_cambio_total * m_pyg_pre / total_items_pyg).quantize(Decimal("1"))
+                        pre_sum_dif += d_pre
                 else:
-                    db.add(VaultEntry(
-                        company_id=cid,
-                        branch_id=e.branch_id,
-                        origen=e.origen,
-                        handoff_id=e.handoff_id,
-                        monto_pyg=remaining,
-                        monto_usd=Decimal("0"),
-                        monto_brl=Decimal("0"),
-                        estado="pagado_proveedor",
-                        fecha_deposito=now_dt,
-                        observaciones=f"Egreso parcial por Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                        registrado_por=uuid.UUID(user_id) if user_id else None,
-                    ))
-                    e.monto_pyg = e_monto - remaining
-                    remaining = Decimal("0")
-                    break
-
-            from api.src.caja.models import CashRegister
-            reg_res = await db.execute(
-                select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-            )
-            main_reg = reg_res.scalar_one_or_none()
-            if main_reg:
-                db.add(CashRegisterMovement(
-                    company_id=cid,
-                    register_id=main_reg.id,
-                    tipo="retiro",
-                    monto=total_desembolso_declarado,
-                    moneda="PYG",
-                    fecha=datetime.now(TZ_ASUNCION),
-                    usuario=user_nombre or "Tesorería",
-                    observaciones=f"Egreso Bóveda Lote Multi-Proveedor ({len(payload.items)} prov.)",
-                ))
+                    d_pre = Decimal("0")
+                m_disb_pre = m_pyg_pre + d_pre
+                if idx_pre == len(payload.items) - 1:
+                    amt_pre = total_vault_batch - pre_sum_vault
+                else:
+                    amt_pre = Decimal(str(it_pre.monto_moneda))
+                    pre_sum_vault += amt_pre
+                if amt_pre <= Decimal("0"):
+                    raise HTTPException(status_code=400, detail="El monto en moneda extranjera de cada proveedor debe ser mayor a 0.")
+                tc_pre = (m_disb_pre / amt_pre).quantize(Decimal("0.01"))
+                if moneda_vault_batch == "BRL" and (tc_pre < Decimal("500") or tc_pre > Decimal("3000")):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Inconsistencia cambiaria en Bóveda R$: cotización ₲ {tc_pre:,.2f}/R$ "
+                            f"fuera de rango razonable (500 - 3.000 Gs/R$). Verifique separadores y decimales."
+                        ),
+                    )
+                if moneda_vault_batch == "USD" and (tc_pre < Decimal("4000") or tc_pre > Decimal("12000")):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"Inconsistencia cambiaria en Bóveda US$: cotización ₲ {tc_pre:,.2f}/US$ "
+                            f"fuera de rango razonable (4.000 - 12.000 Gs/US$). Verifique separadores y decimales."
+                        ),
+                    )
 
     # 3. Iterar cada proveedor y generar su OP individual
     sum_dif_asignada = Decimal("0")
+    sum_vault_asignado = Decimal("0")
     created_orders = []
 
     for idx, item in enumerate(payload.items):
@@ -8464,12 +8535,73 @@ async def create_multi_supplier_payment_batch(
             ))
 
         # Disbursement individual vinculado a esta OP
+        disb_moneda = item.moneda or "PYG"
+        disb_monto = monto_moneda
+        disb_tc = tc
+        disb_detalles: dict[str, Any] | None = None
+
+        if fp == "boveda":
+            if moneda_vault_batch in ("USD", "BRL"):
+                if idx == len(payload.items) - 1:
+                    item_vault_amt = total_vault_batch - sum_vault_asignado
+                else:
+                    item_vault_amt = Decimal(str(item.monto_moneda))
+                    sum_vault_asignado += item_vault_amt
+            else:
+                if idx == len(payload.items) - 1:
+                    item_vault_amt = total_desembolso_declarado - sum_vault_asignado
+                else:
+                    item_vault_amt = monto_disb_pyg
+                    sum_vault_asignado += item_vault_amt
+
+            tc_effective = (
+                (monto_disb_pyg / item_vault_amt).quantize(Decimal("0.01"))
+                if (moneda_vault_batch in ("BRL", "USD") and item_vault_amt > Decimal("0"))
+                else Decimal("1")
+            )
+            consumed, crm_id = await _consume_vault_fifo_for_op(
+                db,
+                cid,
+                op.numero_orden,
+                sup.razon_social,
+                moneda_vault_batch,
+                item_vault_amt,
+                tc_effective,
+                now_dt,
+                user_id,
+                user_nombre,
+            )
+            disb_moneda = moneda_vault_batch
+            disb_monto = item_vault_amt
+            if disb_tc <= Decimal("1") and moneda_vault_batch in ("BRL", "USD"):
+                disb_tc = tc_effective
+            disb_detalles = {
+                "moneda_origen": moneda_vault_batch,
+                "monto_moneda": float(item_vault_amt),
+                "tipo_cambio": float(tc_effective),
+                "vault_entries_consumed": consumed,
+                "cash_register_movement_id": crm_id,
+                "shared_batch": len(payload.items) > 1,
+            }
+        elif fp == "transferencia":
+            disb_detalles = {
+                "bank_transaction_id": str(bt_batch.id) if bt_batch else None,
+                "absorbed_statement": bool(absorbed_batch),
+                "shared_batch": len(payload.items) > 1,
+            }
+        elif fp == "cheque":
+            disb_detalles = {
+                "created_cheque": bool(cheque_obj and cheque_obj.id in created_cheque_ids),
+                "shared_batch": len(payload.items) > 1,
+                "cheque_ids": [str(c.id) for c in cheque_objs],
+            }
+
         disb = SupplierPaymentOrderDisbursement(
             payment_order_id=op.id,
             forma_pago=fp,
-            monto=monto_moneda,
-            moneda=item.moneda or "PYG",
-            tipo_cambio=tc,
+            monto=disb_monto,
+            moneda=disb_moneda,
+            tipo_cambio=disb_tc,
             monto_pyg=monto_disb_pyg,
             bank_account_id=payload.bank_account_id if fp == "transferencia" else (cheque_obj.bank_account_id if cheque_obj else None),
             referencia_transferencia=payload.referencia_transferencia if fp == "transferencia" else None,
@@ -8481,6 +8613,7 @@ async def create_multi_supplier_payment_batch(
             es_cheque_diferido=cheque_obj.diferido if cheque_obj else False,
             titular_cheque=cheque_obj.beneficiario if cheque_obj else None,
             observaciones=f"Lote Multi-Proveedor{f' (Imputación Cheque: ₲ {monto_disb_pyg:,.0f}, Dif. Cambio: ₲ {diff_item:+,.0f})' if diff_item != Decimal('0') else ''} {item.observaciones or ''}".strip(),
+            detalles=disb_detalles,
         )
         db.add(disb)
 
