@@ -6,7 +6,7 @@ import {
   ArrowRightLeft, Download, Printer
 } from "lucide-react"
 import { api } from "../../api"
-import { formatPYG, formatDate } from "../../utils/format"
+import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { useToast } from "../../context/ToastContext"
 
@@ -71,7 +71,7 @@ export default function MultiSupplierPaymentModal({
   const [groups, setGroups] = useState<SupplierGroup[]>([])
 
   // Datos del instrumento de desembolso único
-  const [fechaPago, setFechaPago] = useState(new Date().toISOString().split("T")[0])
+  const [fechaPago, setFechaPago] = useState(getTodayAsuncion())
   const [formaPago, setFormaPago] = useState<"cheque" | "transferencia" | "boveda">("cheque")
   const [observacionesLote, setObservacionesLote] = useState("Lote Brasil - Liquidación agrupada con cambio de divisas")
 
@@ -81,8 +81,8 @@ export default function MultiSupplierPaymentModal({
   const [numeroCheque, setNumeroCheque] = useState("")
   const [bancoChequeId, setBancoChequeId] = useState("")
   const [titularCheque, setTitularCheque] = useState("Cambios Chaco S.A.")
-  const [fechaChequeEmision, setFechaChequeEmision] = useState(new Date().toISOString().split("T")[0])
-  const [fechaChequeVencimiento, setFechaChequeVencimiento] = useState(new Date().toISOString().split("T")[0])
+  const [fechaChequeEmision, setFechaChequeEmision] = useState(getTodayAsuncion())
+  const [fechaChequeVencimiento, setFechaChequeVencimiento] = useState(getTodayAsuncion())
   const [esChequeDiferido, setEsChequeDiferido] = useState(false)
   const [chequeMode, setChequeMode] = useState<"unico" | "multiple">("unico")
   const [multiCheques, setMultiCheques] = useState<Array<{
@@ -410,6 +410,28 @@ export default function MultiSupplierPaymentModal({
 
     // Validar bóveda
     if (formaPago === "boveda") {
+      for (const g of groups) {
+        if (g.moneda === "BRL") {
+          const tc = Number(g.tipo_cambio || 0)
+          if (tc < 500 || tc > 3000) {
+            toast.error(
+              "Cotización R$ Fuera de Rango",
+              `El proveedor ${g.supplier_nombre} tiene una cotización de ${formatPYG(tc)}, fuera del rango permitido para Reales (500 a 3.000 ₲). Verifique para evitar errores de tipeo.`
+            )
+            return
+          }
+        }
+        if ((g.moneda as string) === "USD") {
+          const tc = Number(g.tipo_cambio || 0)
+          if (tc < 4000 || tc > 12000) {
+            toast.error(
+              "Cotización US$ Fuera de Rango",
+              `El proveedor ${g.supplier_nombre} tiene una cotización de ${formatPYG(tc)}, fuera del rango permitido para Dólares (4.000 a 12.000 ₲). Verifique para evitar errores de tipeo.`
+            )
+            return
+          }
+        }
+      }
       if (monedaBoveda === "BRL") {
         if (summary.totalBrl <= 0) {
           toast.error("Sin Monto en R$", "No hay saldo en Reales en este lote para pagar en BRL desde bóveda.")
@@ -520,7 +542,7 @@ export default function MultiSupplierPaymentModal({
       setDownloadingReport(true)
       await api.financial.paymentOrders.downloadBatchReportPdf(
         { order_ids: orderIds, cheque_id: data.cheque_id },
-        `reporte_lote_${data.numero_cheque ? `cheque_${data.numero_cheque}` : new Date().toISOString().slice(0, 10)}.pdf`
+        `reporte_lote_${data.numero_cheque ? `cheque_${data.numero_cheque}` : getTodayAsuncion()}.pdf`
       )
     } catch (err: any) {
       toast.error("Error al descargar reporte", err.message || String(err))

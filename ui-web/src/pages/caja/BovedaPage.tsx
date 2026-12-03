@@ -3431,16 +3431,17 @@ export default function BovedaPage() {
                   <span className="text-[10px] text-gray-400">Editable según comprobante</span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    step="any"
-                    min="1"
-                    className="input-field font-mono font-bold text-sm"
-                    value={exchangeCotizacion || ""}
-                    onChange={(e) => setExchangeCotizacion(parseFloat(e.target.value) || 0)}
-                    placeholder="Ej: 1035"
-                  />
-                  <div className="flex gap-1">
+                  <div className="flex-1">
+                    <CurrencyInput
+                      currency="PYG"
+                      allowDecimals={exchangeMonedaOrigen !== "PYG" && exchangeMonedaDestino !== "PYG"}
+                      value={exchangeCotizacion || ""}
+                      onChangeValue={(num) => setExchangeCotizacion(num)}
+                      placeholder="Ej: 1.035"
+                      className="input-field font-mono font-bold text-sm"
+                    />
+                  </div>
+                  <div className="flex gap-1 shrink-0">
                     {exchangeMonedaOrigen === "USD" || exchangeMonedaDestino === "USD" ? (
                       <>
                         <button

@@ -93,8 +93,8 @@ export default function SupplierPaymentOrderModal({
   }>>({})
 
   // Datos de cabecera
-  const [fechaEmision, setFechaEmision] = useState(new Date().toISOString().split("T")[0])
-  const [fechaPago, setFechaPago] = useState(new Date().toISOString().split("T")[0])
+  const [fechaEmision, setFechaEmision] = useState(getTodayAsuncion())
+  const [fechaPago, setFechaPago] = useState(getTodayAsuncion())
   const [reciboProveedor, setReciboProveedor] = useState(existingOrder?.recibo_proveedor || "")
   const [observaciones, setObservaciones] = useState(existingOrder?.observaciones || "")
 
@@ -847,6 +847,26 @@ export default function SupplierPaymentOrderModal({
 
     for (const d of disbursements) {
       if (d.forma_pago === "boveda") {
+        if (d.moneda === "BRL") {
+          const tc = Number(d.tipo_cambio || 0)
+          if (tc < 500 || tc > 3000) {
+            toast.error(
+              "Cotización R$ Fuera de Rango",
+              `La cotización ingresada (${formatPYG(tc)}) está fuera del rango permitido para Reales (500 a 3.000 ₲). Verifique para evitar errores de tipeo.`
+            )
+            return
+          }
+        }
+        if (d.moneda === "USD") {
+          const tc = Number(d.tipo_cambio || 0)
+          if (tc < 4000 || tc > 12000) {
+            toast.error(
+              "Cotización US$ Fuera de Rango",
+              `La cotización ingresada (${formatPYG(tc)}) está fuera del rango permitido para Dólares (4.000 a 12.000 ₲). Verifique para evitar errores de tipeo.`
+            )
+            return
+          }
+        }
         if (d.moneda === "USD" && Number(d.monto || 0) > vaultBalanceUSD) {
           toast.error("Saldo insuficiente en Bóveda (US$)", `Disponible: US$ ${vaultBalanceUSD.toLocaleString("es-PY", { minimumFractionDigits: 2 })} | Solicitado: US$ ${Number(d.monto || 0).toLocaleString("es-PY", { minimumFractionDigits: 2 })}`)
           return
@@ -2122,14 +2142,21 @@ export default function SupplierPaymentOrderModal({
                                 />
                                 <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
                                   <span>Cotiz: 1 US$ =</span>
-                                  <input
-                                    type="number"
-                                    value={d.tipo_cambio || defaultExchangeRateUSD}
-                                    onChange={e => updateDisbursementRow(index, { tipo_cambio: Number(e.target.value) || 1 })}
-                                    className="w-20 p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
-                                  />
+                                  <div className="w-24">
+                                    <CurrencyInput
+                                      currency="PYG"
+                                      value={d.tipo_cambio || defaultExchangeRateUSD}
+                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num || 1 })}
+                                      className="w-full p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
+                                    />
+                                  </div>
                                   <span className="font-bold text-slate-700 dark:text-slate-300">₲</span>
                                 </div>
+                                {((d.tipo_cambio || defaultExchangeRateUSD) < 4000 || (d.tipo_cambio || defaultExchangeRateUSD) > 12000) && (
+                                  <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
+                                    Cotización fuera de rango (4.000 - 12.000 ₲)
+                                  </p>
+                                )}
                               </div>
                             ) : d.moneda === "BRL" ? (
                               <div className="space-y-1.5">
@@ -2144,14 +2171,21 @@ export default function SupplierPaymentOrderModal({
                                 />
                                 <div className="flex items-center justify-between text-[10px] text-slate-500 px-1">
                                   <span>Cotiz: 1 R$ =</span>
-                                  <input
-                                    type="number"
-                                    value={d.tipo_cambio || defaultExchangeRateBRL}
-                                    onChange={e => updateDisbursementRow(index, { tipo_cambio: Number(e.target.value) || 1 })}
-                                    className="w-16 p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
-                                  />
+                                  <div className="w-20">
+                                    <CurrencyInput
+                                      currency="PYG"
+                                      value={d.tipo_cambio || defaultExchangeRateBRL}
+                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num || 1 })}
+                                      className="w-full p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
+                                    />
+                                  </div>
                                   <span className="font-bold text-slate-700 dark:text-slate-300">₲</span>
                                 </div>
+                                {((d.tipo_cambio || defaultExchangeRateBRL) < 500 || (d.tipo_cambio || defaultExchangeRateBRL) > 3000) && (
+                                  <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
+                                    Cotización fuera de rango (500 - 3.000 ₲)
+                                  </p>
+                                )}
                               </div>
                             ) : (
                               <CurrencyInput
