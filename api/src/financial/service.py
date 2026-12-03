@@ -834,6 +834,7 @@ async def _consume_vault_fifo_for_op(
         select(VaultEntry)
         .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda", col_attr > 0)
         .order_by(VaultEntry.created_at.asc())
+        .with_for_update()
     )
     vault_entries = list(entries_res.scalars().all())
     remaining = amount
@@ -869,7 +870,7 @@ async def _consume_vault_fifo_for_op(
                     "vault_entry_id": str(split_ve.id),
                     "source_entry_id": str(e.id),
                     "moneda": moneda,
-                    "monto": float(e_amt),
+                    "monto": str(e_amt),
                     "created_split": True,
                 })
             else:
@@ -883,7 +884,7 @@ async def _consume_vault_fifo_for_op(
                 consumed.append({
                     "vault_entry_id": str(e.id),
                     "moneda": moneda,
-                    "monto": float(e_amt),
+                    "monto": str(e_amt),
                     "created_split": False,
                     "orig_estado": orig_estado,
                     "orig_obs": orig_obs,
@@ -910,7 +911,7 @@ async def _consume_vault_fifo_for_op(
                 "vault_entry_id": str(split_ve.id),
                 "source_entry_id": str(e.id),
                 "moneda": moneda,
-                "monto": float(remaining),
+                "monto": str(remaining),
                 "created_split": True,
             })
             remaining = Decimal("0")
@@ -1018,12 +1019,15 @@ async def rollback_supplier_payment_order_disbursements(
                 )
 
         elif fp == "transferencia" and d.bank_account_id:
-            bank_acc = await db.get(BankAccount, d.bank_account_id)
+            ba_res = await db.execute(
+                select(BankAccount).where(BankAccount.id == d.bank_account_id).with_for_update()
+            )
+            bank_acc = ba_res.scalar_one_or_none()
             bt: BankTransaction | None = None
             bt_id = _safe_uuid(det.get("bank_transaction_id"))
             if bt_id:
                 bt = await db.get(BankTransaction, bt_id)
-            if bt is None:
+            else:
                 bt_res = await db.execute(
                     select(BankTransaction).where(
                         BankTransaction.bank_account_id == d.bank_account_id,
@@ -1040,18 +1044,25 @@ async def rollback_supplier_payment_order_disbursements(
                     .select_from(SupplierPaymentOrderDisbursement)
                     .join(SupplierPaymentOrder, SupplierPaymentOrder.id == SupplierPaymentOrderDisbursement.payment_order_id)
                     .where(
+                        SupplierPaymentOrder.company_id == company_id,
                         SupplierPaymentOrder.id != order.id,
                         SupplierPaymentOrder.estado != "anulado",
+                        or_(
+                            SupplierPaymentOrderDisbursement.detalles.is_(None),
+                            func.coalesce(SupplierPaymentOrderDisbursement.detalles["rolled_back"].astext, "false") != "true",
+                        ),
                         SupplierPaymentOrderDisbursement.detalles["bank_transaction_id"].astext == str(bt.id),
                     )
                 )
                 other_active_ops = int(other_active_res.scalar() or 0)
 
-                if is_shared and other_active_ops > 0 and Decimal(str(bt.monto or 0)) > m_pyg:
+                if is_shared and other_active_ops > 0:
                     if not was_absorbed:
-                        bt.monto = Decimal(str(bt.monto)) - m_pyg
+                        bt_monto = Decimal(str(bt.monto or 0))
+                        delta = min(bt_monto, m_pyg)
+                        bt.monto = bt_monto - delta
                         if bank_acc:
-                            bank_acc.saldo_actual += m_pyg
+                            bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual or 0)) + delta
                     else:
                         nota_rev = f" [Rev. parcial {num_orden}]"
                         cur_desc = bt.descripcion or ""
@@ -1063,13 +1074,13 @@ async def rollback_supplier_payment_order_disbursements(
                         bt.fecha_conciliacion = None
                         bt.categoria = "pendiente_conciliacion"
                     else:
-                        amt_restore = Decimal(str(bt.monto if not is_shared else m_pyg))
+                        amt_restore = Decimal(str(bt.monto or 0))
                         if bank_acc:
-                            bank_acc.saldo_actual += amt_restore
+                            bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual or 0)) + amt_restore
                         await db.delete(bt)
             else:
-                if bank_acc and not det.get("absorbed_statement"):
-                    bank_acc.saldo_actual += m_pyg
+                if bank_acc and not bt_id and not det.get("absorbed_statement"):
+                    bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual or 0)) + m_pyg
 
         elif fp == "nota_credito" and d.credit_note_id:
             nc = await db.get(SupplierCreditNote, d.credit_note_id)
@@ -1092,7 +1103,10 @@ async def rollback_supplier_payment_order_disbursements(
                     cheque_uuid_list.append(ch_uid)
 
             for ch_uid in cheque_uuid_list:
-                ch = await db.get(Cheque, ch_uid)
+                ch_res = await db.execute(
+                    select(Cheque).where(Cheque.id == ch_uid).with_for_update()
+                )
+                ch = ch_res.scalar_one_or_none()
                 if not ch or ch.estado == "cobrado":
                     continue
                 other_active_res = await db.execute(
@@ -1100,11 +1114,16 @@ async def rollback_supplier_payment_order_disbursements(
                     .select_from(SupplierPaymentOrderDisbursement)
                     .join(SupplierPaymentOrder, SupplierPaymentOrder.id == SupplierPaymentOrderDisbursement.payment_order_id)
                     .where(
+                        SupplierPaymentOrder.company_id == company_id,
                         SupplierPaymentOrder.id != order.id,
                         SupplierPaymentOrder.estado != "anulado",
                         or_(
+                            SupplierPaymentOrderDisbursement.detalles.is_(None),
+                            func.coalesce(SupplierPaymentOrderDisbursement.detalles["rolled_back"].astext, "false") != "true",
+                        ),
+                        or_(
                             SupplierPaymentOrderDisbursement.cheque_id == ch.id,
-                            SupplierPaymentOrderDisbursement.detalles["cheque_ids"].contains([str(ch.id)]),
+                            SupplierPaymentOrderDisbursement.detalles.contains({"cheque_ids": [str(ch.id)]}),
                         ),
                     )
                 )
@@ -1118,10 +1137,17 @@ async def rollback_supplier_payment_order_disbursements(
                         notas=f"Desvinculada OP {num_orden} por ₲ {m_pyg:,.0f} (permanece activo para {other_active} OP(s) restante(s))",
                     ))
                 else:
-                    if det.get("created_cheque") is True or any(
-                        tag in ((ch.concepto or "") + " " + (ch.notas or ""))
-                        for tag in (f"OP {num_orden}", num_orden, "Lote Multi-Proveedor", "Pago OP")
-                    ):
+                    if "created_cheque_ids" in det:
+                        created_ids = {str(x) for x in (det.get("created_cheque_ids") or [])}
+                        should_void = str(ch.id) in created_ids
+                    elif "created_cheque" in det:
+                        should_void = bool(det.get("created_cheque"))
+                    else:
+                        should_void = any(
+                            tag in ((ch.concepto or "") + " " + (ch.notas or ""))
+                            for tag in (f"OP {num_orden}", num_orden, "Lote Multi-Proveedor", "Pago OP")
+                        )
+                    if should_void:
                         prev_estado = ch.estado
                         ch.estado = "anulado"
                         db.add(ChequeHistorial(
@@ -1273,7 +1299,8 @@ async def revert_supplier_invoice_payment(
         if (rem_allocs.scalar() or 0) == 0:
             po_obj = await db.get(SupplierPaymentOrder, po_id)
             if po_obj and po_obj.estado != "anulado":
-                await rollback_supplier_payment_order_disbursements(db, po_obj, cid, user_id)
+                if po_obj.estado in ("pagado", "pagada", "parcial"):
+                    await rollback_supplier_payment_order_disbursements(db, po_obj, cid, user_id)
                 await db.execute(
                     delete(SupplierPaymentOrderDisbursement).where(
                         SupplierPaymentOrderDisbursement.payment_order_id == po_obj.id
@@ -7023,8 +7050,8 @@ async def _execute_disbursements_internal(
             )
             disb_record.detalles = {
                 "moneda_origen": moneda_des,
-                "monto_moneda": float(amt_vault),
-                "tipo_cambio": float(tc),
+                "monto_moneda": str(amt_vault),
+                "tipo_cambio": str(tc),
                 "vault_entries_consumed": consumed,
                 "cash_register_movement_id": crm_id,
             }
@@ -7203,7 +7230,7 @@ async def _execute_disbursements_internal(
                 disb_record.fecha_cheque_vencimiento = cheque.fecha_pago
                 disb_record.es_cheque_diferido = cheque.diferido
                 disb_record.titular_cheque = cheque.beneficiario
-                disb_record.detalles = {"created_cheque": False}
+                disb_record.detalles = {"created_cheque": False, "created_cheque_ids": []}
             else:
                 if not d.numero_cheque:
                     raise HTTPException(status_code=400, detail="Debe ingresar el número de cheque.")
@@ -7263,7 +7290,7 @@ async def _execute_disbursements_internal(
                 disb_record.fecha_cheque_vencimiento = fecha_venc
                 disb_record.es_cheque_diferido = es_dif
                 disb_record.titular_cheque = d.titular_cheque or contraparte_str
-                disb_record.detalles = {"created_cheque": True}
+                disb_record.detalles = {"created_cheque": True, "created_cheque_ids": [str(cheque.id)]}
 
         # ── E. NOTA DE CRÉDITO DE PROVEEDOR ──────────────────────────────────
         elif fp == "nota_credito":
@@ -8394,6 +8421,8 @@ async def create_multi_supplier_payment_batch(
                 m_pyg_pre = Decimal(str(it_pre.monto_pyg))
                 if getattr(it_pre, "diferencia_cambio", None) is not None and it_pre.diferencia_cambio != Decimal("0"):
                     d_pre = Decimal(str(it_pre.diferencia_cambio))
+                    if idx_pre < len(payload.items) - 1:
+                        pre_sum_dif += d_pre
                 elif diff_cambio_total != Decimal("0") and total_items_pyg > Decimal("0"):
                     if idx_pre == len(payload.items) - 1:
                         d_pre = diff_cambio_total - pre_sum_dif
@@ -8447,6 +8476,8 @@ async def create_multi_supplier_payment_batch(
         # Calcular la diferencia de cambio imputada para este proveedor
         if getattr(item, "diferencia_cambio", None) is not None and item.diferencia_cambio != Decimal("0"):
             diff_item = Decimal(str(item.diferencia_cambio))
+            if idx < len(payload.items) - 1:
+                sum_dif_asignada += diff_item
         elif diff_cambio_total != Decimal("0") and total_items_pyg > Decimal("0"):
             if idx == len(payload.items) - 1:
                 diff_item = diff_cambio_total - sum_dif_asignada
@@ -8577,8 +8608,8 @@ async def create_multi_supplier_payment_batch(
                 disb_tc = tc_effective
             disb_detalles = {
                 "moneda_origen": moneda_vault_batch,
-                "monto_moneda": float(item_vault_amt),
-                "tipo_cambio": float(tc_effective),
+                "monto_moneda": str(item_vault_amt),
+                "tipo_cambio": str(tc_effective),
                 "vault_entries_consumed": consumed,
                 "cash_register_movement_id": crm_id,
                 "shared_batch": len(payload.items) > 1,
@@ -8592,6 +8623,7 @@ async def create_multi_supplier_payment_batch(
         elif fp == "cheque":
             disb_detalles = {
                 "created_cheque": bool(cheque_obj and cheque_obj.id in created_cheque_ids),
+                "created_cheque_ids": [str(cid_ch) for cid_ch in created_cheque_ids],
                 "shared_batch": len(payload.items) > 1,
                 "cheque_ids": [str(c.id) for c in cheque_objs],
             }
