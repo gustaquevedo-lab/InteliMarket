@@ -3434,7 +3434,7 @@ export default function BovedaPage() {
                   <div className="flex-1">
                     <CurrencyInput
                       currency="PYG"
-                      allowDecimals={exchangeMonedaOrigen !== "PYG" && exchangeMonedaDestino !== "PYG"}
+                      allowDecimals={true}
                       value={exchangeCotizacion || ""}
                       onChangeValue={(num) => setExchangeCotizacion(num)}
                       placeholder="Ej: 1.035"

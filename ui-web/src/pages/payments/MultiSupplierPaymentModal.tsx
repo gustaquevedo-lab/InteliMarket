@@ -206,7 +206,7 @@ export default function MultiSupplierPaymentModal({
   const handleToggleGroupMoneda = (sId: string, moneda: "BRL" | "PYG") => {
     setGroups(prev => prev.map(g => {
       if (g.supplier_id !== sId) return g
-      const tc = moneda === "BRL" ? globalTipoCambioBRL : 1
+      const tc = moneda === "BRL" ? (globalTipoCambioBRL > 0 ? globalTipoCambioBRL : 1450) : 1
       return {
         ...g,
         moneda,
@@ -345,6 +345,20 @@ export default function MultiSupplierPaymentModal({
       return
     }
 
+    // Validación cambiaria anti-dedazo independiente de la forma de pago
+    for (const g of groups) {
+      if (g.moneda === "BRL") {
+        const tc = Number(g.tipo_cambio || 0)
+        if (tc < 500 || tc > 3000) {
+          toast.error(
+            "Cotización R$ Fuera de Rango",
+            `El proveedor ${g.supplier_nombre} tiene una cotización de ${formatPYG(tc)}, fuera del rango permitido para Reales (500 a 3.000 ₲). Verifique para evitar errores de tipeo.`
+          )
+          return
+        }
+      }
+    }
+
     // Validar cheque si aplica
     let effectiveMontoDesembolso = montoDesembolsoFinal
 
@@ -410,29 +424,14 @@ export default function MultiSupplierPaymentModal({
 
     // Validar bóveda
     if (formaPago === "boveda") {
-      for (const g of groups) {
-        if (g.moneda === "BRL") {
-          const tc = Number(g.tipo_cambio || 0)
-          if (tc < 500 || tc > 3000) {
-            toast.error(
-              "Cotización R$ Fuera de Rango",
-              `El proveedor ${g.supplier_nombre} tiene una cotización de ${formatPYG(tc)}, fuera del rango permitido para Reales (500 a 3.000 ₲). Verifique para evitar errores de tipeo.`
-            )
-            return
-          }
-        }
-        if ((g.moneda as string) === "USD") {
-          const tc = Number(g.tipo_cambio || 0)
-          if (tc < 4000 || tc > 12000) {
-            toast.error(
-              "Cotización US$ Fuera de Rango",
-              `El proveedor ${g.supplier_nombre} tiene una cotización de ${formatPYG(tc)}, fuera del rango permitido para Dólares (4.000 a 12.000 ₲). Verifique para evitar errores de tipeo.`
-            )
-            return
-          }
-        }
-      }
       if (monedaBoveda === "BRL") {
+        if (groups.some(g => g.moneda !== "BRL")) {
+          toast.error(
+            "Lote Mixto No Permitido en Bóveda R$",
+            "Para desembolsar en Reales (R$) desde Bóveda Central, todos los proveedores del lote deben estar configurados en moneda BRL."
+          )
+          return
+        }
         if (summary.totalBrl <= 0) {
           toast.error("Sin Monto en R$", "No hay saldo en Reales en este lote para pagar en BRL desde bóveda.")
           return
@@ -444,6 +443,7 @@ export default function MultiSupplierPaymentModal({
           )
           return
         }
+        effectiveMontoDesembolso = summary.totalPyg
       } else {
         if (vaultBalance < montoDesembolsoFinal) {
           toast.error("Saldo Bóveda Insuficiente", `Bóveda Central solo dispone de ${formatPYG(vaultBalance)}. Requerido: ${formatPYG(montoDesembolsoFinal)}`)
@@ -738,8 +738,8 @@ export default function MultiSupplierPaymentModal({
                 <span className="text-slate-400 font-bold mr-2 text-xs">₲ / R$</span>
                 <CurrencyInput
                   currency="PYG"
-                  value={globalTipoCambioBRL}
-                  onChangeValue={(num) => handleApplyGlobalTipoCambio(num || 1)}
+                  value={globalTipoCambioBRL || ""}
+                  onChangeValue={(num) => handleApplyGlobalTipoCambio(num)}
                   className="w-24 font-mono font-black text-emerald-700 dark:text-emerald-400 text-sm bg-transparent outline-none text-right"
                 />
               </div>
@@ -945,7 +945,7 @@ export default function MultiSupplierPaymentModal({
                   type="radio"
                   name="formaPagoLote"
                   checked={formaPago === "transferencia"}
-                  onChange={() => setFormaPago("transferencia")}
+                  onChange={() => { setFormaPago("transferencia"); setCustomMontoDesembolso(null) }}
                   className="text-emerald-600 focus:ring-emerald-500"
                 />
                 <div>
@@ -963,7 +963,7 @@ export default function MultiSupplierPaymentModal({
                   type="radio"
                   name="formaPagoLote"
                   checked={formaPago === "boveda"}
-                  onChange={() => setFormaPago("boveda")}
+                  onChange={() => { setFormaPago("boveda"); setCustomMontoDesembolso(null) }}
                   className="text-emerald-600 focus:ring-emerald-500"
                 />
                 <div>

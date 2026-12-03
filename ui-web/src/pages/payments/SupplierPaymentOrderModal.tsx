@@ -498,10 +498,10 @@ export default function SupplierPaymentOrderModal({
     let total = 0
     disbursements.forEach(d => {
       if (d.forma_pago === "boveda" && d.moneda === "BRL") {
-        const tc = Number(d.tipo_cambio || defaultExchangeRateBRL || 1450)
+        const tc = Number(d.tipo_cambio ?? 0)
         total += Math.round(Number(d.monto || 0) * tc)
       } else if (d.forma_pago === "boveda" && d.moneda === "USD") {
-        const tc = Number(d.tipo_cambio || defaultExchangeRateUSD || 7800)
+        const tc = Number(d.tipo_cambio ?? 0)
         total += Math.round(Number(d.monto || 0) * tc)
       } else {
         total += Number(d.monto || 0)
@@ -2114,14 +2114,20 @@ export default function SupplierPaymentOrderModal({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => updateDisbursementRow(index, { moneda: "BRL", tipo_cambio: d.tipo_cambio || defaultExchangeRateBRL })}
+                                  onClick={() => updateDisbursementRow(index, {
+                                    moneda: "BRL",
+                                    tipo_cambio: d.moneda === "BRL" ? (d.tipo_cambio || defaultExchangeRateBRL) : defaultExchangeRateBRL,
+                                  })}
                                   className={`px-2 py-0.5 text-[9px] font-bold rounded transition ${d.moneda === "BRL" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-500"}`}
                                 >
                                   R$ BRL
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => updateDisbursementRow(index, { moneda: "USD", tipo_cambio: d.tipo_cambio || defaultExchangeRateUSD })}
+                                  onClick={() => updateDisbursementRow(index, {
+                                    moneda: "USD",
+                                    tipo_cambio: d.moneda === "USD" ? (d.tipo_cambio || defaultExchangeRateUSD) : defaultExchangeRateUSD,
+                                  })}
                                   className={`px-2 py-0.5 text-[9px] font-bold rounded transition ${d.moneda === "USD" ? "bg-amber-600 text-white shadow-xs" : "text-slate-500"}`}
                                 >
                                   💵 US$ USD
@@ -2145,18 +2151,21 @@ export default function SupplierPaymentOrderModal({
                                   <div className="w-24">
                                     <CurrencyInput
                                       currency="PYG"
-                                      value={d.tipo_cambio || defaultExchangeRateUSD}
-                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num || 1 })}
+                                      value={d.tipo_cambio === 0 ? "" : (d.tipo_cambio ?? defaultExchangeRateUSD)}
+                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num })}
                                       className="w-full p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
                                     />
                                   </div>
                                   <span className="font-bold text-slate-700 dark:text-slate-300">₲</span>
                                 </div>
-                                {((d.tipo_cambio || defaultExchangeRateUSD) < 4000 || (d.tipo_cambio || defaultExchangeRateUSD) > 12000) && (
-                                  <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
-                                    Cotización fuera de rango (4.000 - 12.000 ₲)
-                                  </p>
-                                )}
+                                {(() => {
+                                  const tcUsd = Number(d.tipo_cambio ?? 0)
+                                  return (tcUsd < 4000 || tcUsd > 12000) ? (
+                                    <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
+                                      Cotización fuera de rango (4.000 - 12.000 ₲)
+                                    </p>
+                                  ) : null
+                                })()}
                               </div>
                             ) : d.moneda === "BRL" ? (
                               <div className="space-y-1.5">
@@ -2174,18 +2183,21 @@ export default function SupplierPaymentOrderModal({
                                   <div className="w-20">
                                     <CurrencyInput
                                       currency="PYG"
-                                      value={d.tipo_cambio || defaultExchangeRateBRL}
-                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num || 1 })}
+                                      value={d.tipo_cambio === 0 ? "" : (d.tipo_cambio ?? defaultExchangeRateBRL)}
+                                      onChangeValue={(num) => updateDisbursementRow(index, { tipo_cambio: num })}
                                       className="w-full p-1 text-[10px] font-mono font-bold text-right bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded"
                                     />
                                   </div>
                                   <span className="font-bold text-slate-700 dark:text-slate-300">₲</span>
                                 </div>
-                                {((d.tipo_cambio || defaultExchangeRateBRL) < 500 || (d.tipo_cambio || defaultExchangeRateBRL) > 3000) && (
-                                  <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
-                                    Cotización fuera de rango (500 - 3.000 ₲)
-                                  </p>
-                                )}
+                                {(() => {
+                                  const tcBrl = Number(d.tipo_cambio ?? 0)
+                                  return (tcBrl < 500 || tcBrl > 3000) ? (
+                                    <p className="text-[10px] font-bold text-red-600 dark:text-red-400 px-1">
+                                      Cotización fuera de rango (500 - 3.000 ₲)
+                                    </p>
+                                  ) : null
+                                })()}
                               </div>
                             ) : (
                               <CurrencyInput
@@ -2211,7 +2223,7 @@ export default function SupplierPaymentOrderModal({
                                   Disponible US$: {vaultBalanceUSD.toLocaleString("es-PY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </div>
                                 <div className="text-[10px] font-mono text-slate-500 px-1">
-                                  Amortiza a la Factura: <strong className="text-slate-800 dark:text-slate-200">{formatPYG(Math.round(Number(d.monto || 0) * (d.tipo_cambio || defaultExchangeRateUSD)))}</strong>
+                                  Amortiza a la Factura: <strong className="text-slate-800 dark:text-slate-200">{formatPYG(Math.round(Number(d.monto || 0) * Number(d.tipo_cambio ?? 0)))}</strong>
                                 </div>
                               </div>
                             ) : d.moneda === "BRL" ? (
@@ -2222,7 +2234,7 @@ export default function SupplierPaymentOrderModal({
                                   Disponible R$: {vaultBalanceBRL.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                                 </div>
                                 <div className="text-[10px] font-mono text-slate-500 px-1">
-                                  Amortiza a la Factura: <strong className="text-slate-800 dark:text-slate-200">{formatPYG(Math.round(Number(d.monto || 0) * (d.tipo_cambio || defaultExchangeRateBRL)))}</strong>
+                                  Amortiza a la Factura: <strong className="text-slate-800 dark:text-slate-200">{formatPYG(Math.round(Number(d.monto || 0) * Number(d.tipo_cambio ?? 0)))}</strong>
                                 </div>
                               </div>
                             ) : (
