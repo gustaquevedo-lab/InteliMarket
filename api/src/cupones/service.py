@@ -1233,8 +1233,9 @@ async def registrar_cupones_multiples(
             "cantidad": item_camp.cantidad
         })
 
-        # Disparar WhatsApp para esta campaña si está configurado
-        if data.enviar_whatsapp and cliente.telefono:
+        # Disparar WhatsApp para esta campaña si está configurado globalmente
+        cfg = await get_or_create_config(db, company_id)
+        if cfg.disparo_whatsapp_activo and data.enviar_whatsapp and cliente.telefono:
             campana_obj = await get_campana(db, company_id, item_camp.campana_id) if item_camp.campana_id else None
             tmpl = campana_obj.whatsapp_template if campana_obj and campana_obj.whatsapp_template else None
             premio_str = campana_obj.premio_destacado if campana_obj and campana_obj.premio_destacado else "Gran Sorteo"
