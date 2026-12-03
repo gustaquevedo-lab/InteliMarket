@@ -8364,10 +8364,30 @@ async def create_multi_supplier_payment_batch(
         await db.flush()
 
     elif fp == "boveda":
-        moneda_batch = (payload.moneda_desembolso or "").upper()
-        is_usd_batch = moneda_batch == "USD" or any((getattr(it, "moneda", "") or "").upper() == "USD" for it in payload.items)
-        is_brl_batch = (not is_usd_batch) and (moneda_batch == "BRL" or any((getattr(it, "moneda", "") or "").upper() == "BRL" for it in payload.items))
-        moneda_vault_batch = "USD" if is_usd_batch else ("BRL" if is_brl_batch else "PYG")
+        moneda_batch = (payload.moneda_desembolso or "").upper().strip()
+        if moneda_batch in ("PYG", "BRL", "USD"):
+            moneda_vault_batch = moneda_batch
+        elif moneda_batch == "":
+            is_usd_batch = any((getattr(it, "moneda", "") or "").upper() == "USD" for it in payload.items)
+            is_brl_batch = (not is_usd_batch) and any((getattr(it, "moneda", "") or "").upper() == "BRL" for it in payload.items)
+            moneda_vault_batch = "USD" if is_usd_batch else ("BRL" if is_brl_batch else "PYG")
+        else:
+            raise HTTPException(status_code=400, detail=f"Moneda de desembolso no soportada para Bóveda: {moneda_batch}")
+
+        if moneda_vault_batch in ("BRL", "USD"):
+            incompatible = [
+                (getattr(it, "moneda", "") or "PYG").upper()
+                for it in payload.items
+                if (getattr(it, "moneda", "") or "PYG").upper() != moneda_vault_batch
+            ]
+            if incompatible:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Desembolso de Bóveda en {moneda_vault_batch} requiere que todos los proveedores del lote "
+                        f"estén expresados en {moneda_vault_batch} (se encontraron ítems en {', '.join(sorted(set(incompatible)))})."
+                    ),
+                )
 
         if moneda_vault_batch == "USD":
             total_vault_batch = payload.monto_total_desembolso_usd or sum(
@@ -8414,10 +8434,12 @@ async def create_multi_supplier_payment_batch(
             raise HTTPException(status_code=400, detail=detail_msg)
 
         # Pre-validar coherencia cambiaria de todos los ítems antes de crear OPs
-        if moneda_vault_batch in ("BRL", "USD"):
+        has_fx_items = any((getattr(it, "moneda", "") or "PYG").upper() in ("BRL", "USD") for it in payload.items)
+        if moneda_vault_batch in ("BRL", "USD") or has_fx_items:
             pre_sum_dif = Decimal("0")
             pre_sum_vault = Decimal("0")
             for idx_pre, it_pre in enumerate(payload.items):
+                it_mon_pre = (getattr(it_pre, "moneda", "") or "PYG").upper()
                 m_pyg_pre = Decimal(str(it_pre.monto_pyg))
                 if getattr(it_pre, "diferencia_cambio", None) is not None and it_pre.diferencia_cambio != Decimal("0"):
                     d_pre = Decimal(str(it_pre.diferencia_cambio))
@@ -8432,15 +8454,23 @@ async def create_multi_supplier_payment_batch(
                 else:
                     d_pre = Decimal("0")
                 m_disb_pre = m_pyg_pre + d_pre
-                if idx_pre == len(payload.items) - 1:
-                    amt_pre = total_vault_batch - pre_sum_vault
+                if moneda_vault_batch in ("BRL", "USD"):
+                    if idx_pre == len(payload.items) - 1:
+                        amt_pre = total_vault_batch - pre_sum_vault
+                    else:
+                        amt_pre = Decimal(str(it_pre.monto_moneda))
+                        pre_sum_vault += amt_pre
+                    target_mon_pre = moneda_vault_batch
                 else:
+                    if it_mon_pre not in ("BRL", "USD"):
+                        continue
                     amt_pre = Decimal(str(it_pre.monto_moneda))
-                    pre_sum_vault += amt_pre
+                    target_mon_pre = it_mon_pre
+
                 if amt_pre <= Decimal("0"):
                     raise HTTPException(status_code=400, detail="El monto en moneda extranjera de cada proveedor debe ser mayor a 0.")
                 tc_pre = (m_disb_pre / amt_pre).quantize(Decimal("0.01"))
-                if moneda_vault_batch == "BRL" and (tc_pre < Decimal("500") or tc_pre > Decimal("3000")):
+                if target_mon_pre == "BRL" and (tc_pre < Decimal("500") or tc_pre > Decimal("3000")):
                     raise HTTPException(
                         status_code=400,
                         detail=(
@@ -8448,7 +8478,7 @@ async def create_multi_supplier_payment_batch(
                             f"fuera de rango razonable (500 - 3.000 Gs/R$). Verifique separadores y decimales."
                         ),
                     )
-                if moneda_vault_batch == "USD" and (tc_pre < Decimal("4000") or tc_pre > Decimal("12000")):
+                if target_mon_pre == "USD" and (tc_pre < Decimal("4000") or tc_pre > Decimal("12000")):
                     raise HTTPException(
                         status_code=400,
                         detail=(
@@ -8604,7 +8634,9 @@ async def create_multi_supplier_payment_batch(
             )
             disb_moneda = moneda_vault_batch
             disb_monto = item_vault_amt
-            if disb_tc <= Decimal("1") and moneda_vault_batch in ("BRL", "USD"):
+            if moneda_vault_batch == "PYG":
+                disb_tc = Decimal("1")
+            elif disb_tc <= Decimal("1") and moneda_vault_batch in ("BRL", "USD"):
                 disb_tc = tc_effective
             disb_detalles = {
                 "moneda_origen": moneda_vault_batch,
