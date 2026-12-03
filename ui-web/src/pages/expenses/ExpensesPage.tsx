@@ -3580,9 +3580,9 @@ export default function ExpensesPage() {
                                   <button
                                     onClick={() => {
                                       setRevertModalExpense(e)
-                                      setRevertFundId(e.fund_id || (funds[0]?.id || ""))
+                                      setRevertFundId(e.fund_id || "")
                                       setRevertNuevoEstado("aprobado")
-                                      setRevertMotivo("Revertir para incluir en Rendición de Cuentas")
+                                      setRevertMotivo(e.fund_id ? "Revertir para incluir en Rendición de Cuentas" : "Reversión de desembolso por error de carga")
                                     }}
                                     title="Revertir condición de pagado para habilitar en rendición o pago formal"
                                     className="inline-flex items-center gap-1 px-2 py-1 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-700/60 rounded-lg transition-all"
@@ -7209,7 +7209,7 @@ export default function ExpensesPage() {
                   ))}
                 </select>
                 <p className="text-[11px] text-gray-500 mt-1">
-                  Los gastos importados del legacy suelen tener fondo nulo. Asígnalo aquí para que aparezca en la rendición de esa caja.
+                  Los pagos desde Bóveda, Banco o Cheque se devuelven automáticamente a su canal de origen. Solo seleccioná un Fondo Fijo si vas a incluir este gasto en una rendición de Caja Chica.
                 </p>
               </div>
 

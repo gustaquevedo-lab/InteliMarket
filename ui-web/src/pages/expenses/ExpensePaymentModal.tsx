@@ -199,7 +199,19 @@ export function ExpensePaymentModal({ isOpen, onClose, onSuccess, expense }: Pro
 
       if (row.medio_pago === "boveda") {
         if (row.moneda === "BRL") {
-          const reqBrl = Number(row.monto_brl) || (expense?.monto_brl ? Number(expense.monto_brl) : (Number(row.monto) / 1350))
+          const reqBrl = Number(row.monto_brl) || (expense?.monto_brl ? Number(expense.monto_brl) : 0)
+          if (reqBrl <= 0) {
+            toast.error("Monto R$ requerido", `Debe ingresar el monto en Reales a descontar de Bóveda en la línea #${i + 1}.`)
+            return
+          }
+          const tasaImpl = Number(row.monto) / reqBrl
+          if (tasaImpl < 500 || tasaImpl > 3000) {
+            toast.error(
+              "Inconsistencia cambiaria",
+              `R$ ${reqBrl.toLocaleString("pt-BR", { minimumFractionDigits: 2 })} para ${formatPYG(Number(row.monto))} implica ₲ ${Math.round(tasaImpl).toLocaleString("es-PY")}/R$. Verificá los decimales ingresados.`
+            )
+            return
+          }
           if (vaultBalanceBRL < reqBrl) {
             toast.error(
               "Saldo Bóveda R$ Insuficiente",
@@ -520,15 +532,24 @@ export function ExpensePaymentModal({ isOpen, onClose, onSuccess, expense }: Pro
                                     </span>
                                   </div>
                                   <div>
-                                    <label className="text-[10px] text-slate-400 block">Deducción en R$ de Bóveda</label>
-                                    <input
-                                      type="number"
-                                      step="0.01"
-                                      placeholder="Monto en R$"
+                                    <label className="text-[10px] text-slate-400 block mb-0.5">Deducción en R$ de Bóveda *</label>
+                                    <CurrencyInput
+                                      currency="BRL"
+                                      prefix="R$"
+                                      placeholder="0,00"
                                       value={row.monto_brl || ""}
-                                      onChange={(e) => updateDisbursementRow(idx, { monto_brl: e.target.value })}
-                                      className="w-full text-xs font-mono font-bold p-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-emerald-600"
+                                      onChangeValue={(num) => updateDisbursementRow(idx, { monto_brl: num > 0 ? String(num) : "" })}
+                                      className="w-full text-xs font-mono font-bold p-1.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-emerald-600 text-right focus:ring-2 focus:ring-emerald-500 focus:outline-none"
                                     />
+                                    {Number(row.monto_brl) > 0 && Number(row.monto) > 0 && (() => {
+                                      const tasa = Number(row.monto) / Number(row.monto_brl)
+                                      const invalida = tasa < 500 || tasa > 3000
+                                      return (
+                                        <p className={`text-[10px] font-mono mt-1 font-semibold ${invalida ? "text-red-600 dark:text-red-400" : "text-slate-500 dark:text-slate-400"}`}>
+                                          {invalida ? "⚠️ " : ""}Cotización implícita: ₲ {Math.round(tasa).toLocaleString("es-PY")}/R$
+                                        </p>
+                                      )
+                                    })()}
                                   </div>
                                 </div>
                               ) : (

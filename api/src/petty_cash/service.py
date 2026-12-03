@@ -814,6 +814,411 @@ async def create_expense(db: AsyncSession, company_id: str, data: ExpenseCreate,
     return exp
 
 
+async def _consume_vault_fifo_for_expense(
+    db: AsyncSession,
+    cid: uuid.UUID,
+    exp: Expense,
+    moneda: str,
+    amount: Decimal,
+    now_dt: datetime,
+    user_id: str | None,
+    user_nombre: str | None,
+) -> tuple[list[dict], str | None]:
+    """Consume entradas de bóveda en orden FIFO para PYG o BRL y registra el retiro
+    en CashRegisterMovement, devolviendo la traza exacta para permitir reversión atómica."""
+    from api.src.caja.models import VaultEntry, CashRegister, CashRegisterMovement
+
+    mon = moneda.upper()
+    is_brl = mon == "BRL"
+    field = "monto_brl" if is_brl else "monto_pyg"
+    other_fields = ("monto_pyg", "monto_usd") if is_brl else ("monto_brl", "monto_usd")
+    field_col = VaultEntry.monto_brl if is_brl else VaultEntry.monto_pyg
+
+    q_vault = select(sa_func.coalesce(sa_func.sum(field_col), Decimal("0"))).where(
+        VaultEntry.company_id == cid,
+        VaultEntry.estado == "en_boveda",
+    )
+    saldo_vault = (await db.execute(q_vault)).scalar() or Decimal("0")
+    if saldo_vault < amount:
+        label_mon = "Reales" if is_brl else "Guaraníes"
+        fmt_disp = f"R$ {saldo_vault:,.2f}" if is_brl else f"₲ {saldo_vault:,.0f}"
+        fmt_req = f"R$ {amount:,.2f}" if is_brl else f"₲ {amount:,.0f}"
+        raise HTTPException(
+            status_code=400,
+            detail=f"Saldo insuficiente en Bóveda Central ({label_mon}). Disponible: {fmt_disp} | Requerido: {fmt_req}",
+        )
+
+    entries_res = await db.execute(
+        select(VaultEntry)
+        .where(
+            VaultEntry.company_id == cid,
+            VaultEntry.estado == "en_boveda",
+            field_col > Decimal("0"),
+        )
+        .order_by(VaultEntry.created_at.asc())
+    )
+    entries = entries_res.scalars().all()
+
+    tag_mon = " R$" if is_brl else ""
+    consumed: list[dict] = []
+    remaining = amount
+
+    for e in entries:
+        if remaining <= Decimal("0"):
+            break
+        e_amt = Decimal(str(getattr(e, field) or 0))
+        if e_amt <= Decimal("0"):
+            continue
+        has_other = any(Decimal(str(getattr(e, f) or 0)) > Decimal("0") for f in other_fields)
+
+        if e_amt <= remaining:
+            if has_other:
+                split_ve = VaultEntry(
+                    company_id=cid,
+                    branch_id=e.branch_id,
+                    origen="egreso_gasto",
+                    handoff_id=e.handoff_id,
+                    monto_pyg=e_amt if not is_brl else Decimal("0"),
+                    monto_usd=Decimal("0"),
+                    monto_brl=e_amt if is_brl else Decimal("0"),
+                    estado="egreso_gasto",
+                    fecha_deposito=now_dt,
+                    observaciones=f"Egreso{tag_mon} por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}",
+                    registrado_por=_safe_uuid(user_id),
+                )
+                db.add(split_ve)
+                await db.flush()
+                setattr(e, field, Decimal("0"))
+                consumed.append({
+                    "vault_entry_id": str(split_ve.id),
+                    "source_entry_id": str(e.id),
+                    "moneda": mon,
+                    "monto": float(e_amt),
+                    "created_split": True,
+                })
+            else:
+                orig_estado = e.estado
+                orig_obs = e.observaciones
+                e.estado = "egreso_gasto"
+                e.fecha_deposito = now_dt
+                e.observaciones = f"Egreso{tag_mon} por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}"
+                if user_id:
+                    e.registrado_por = _safe_uuid(user_id)
+                consumed.append({
+                    "vault_entry_id": str(e.id),
+                    "moneda": mon,
+                    "monto": float(e_amt),
+                    "created_split": False,
+                    "orig_estado": orig_estado,
+                    "orig_obs": orig_obs,
+                })
+            remaining -= e_amt
+        else:
+            split_ve = VaultEntry(
+                company_id=cid,
+                branch_id=e.branch_id,
+                origen="egreso_gasto",
+                handoff_id=e.handoff_id,
+                monto_pyg=remaining if not is_brl else Decimal("0"),
+                monto_usd=Decimal("0"),
+                monto_brl=remaining if is_brl else Decimal("0"),
+                estado="egreso_gasto",
+                fecha_deposito=now_dt,
+                observaciones=f"Egreso parcial{tag_mon} por Pago Gasto {exp.numero_factura or exp.id}",
+                registrado_por=_safe_uuid(user_id),
+            )
+            db.add(split_ve)
+            await db.flush()
+            setattr(e, field, e_amt - remaining)
+            consumed.append({
+                "vault_entry_id": str(split_ve.id),
+                "source_entry_id": str(e.id),
+                "moneda": mon,
+                "monto": float(remaining),
+                "created_split": True,
+            })
+            remaining = Decimal("0")
+            break
+
+    crm_id: str | None = None
+    reg_res = await db.execute(
+        select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
+    )
+    main_reg = reg_res.scalar_one_or_none()
+    if main_reg:
+        crm = CashRegisterMovement(
+            company_id=cid,
+            register_id=main_reg.id,
+            tipo="retiro",
+            monto=amount,
+            moneda=mon,
+            fecha=now_dt,
+            usuario=user_nombre or "Tesorería",
+            observaciones=f"Pago Gasto{tag_mon} {exp.numero_factura or ''} - {exp.proveedor or exp.descripcion}",
+        )
+        db.add(crm)
+        await db.flush()
+        crm_id = str(crm.id)
+
+    return consumed, crm_id
+
+
+async def _revert_unlinked_fund_if_debited(
+    db: AsyncSession,
+    exp: Expense,
+    user_id: str | None,
+    referencia_type: str,
+    observaciones: str,
+) -> bool:
+    """Devuelve saldo a PettyCashFund únicamente si existe un débito neto previo
+    para este gasto, evitando abonos fantasma o dobles acreditaciones."""
+    if not exp.fund_id:
+        return False
+
+    q_deb = select(sa_func.coalesce(sa_func.sum(PettyCashFundMovement.monto), Decimal("0"))).where(
+        PettyCashFundMovement.fund_id == exp.fund_id,
+        PettyCashFundMovement.referencia_id == exp.id,
+        PettyCashFundMovement.tipo == "gasto",
+    )
+    debited = (await db.execute(q_deb)).scalar() or Decimal("0")
+
+    q_rev = select(sa_func.coalesce(sa_func.sum(PettyCashFundMovement.monto), Decimal("0"))).where(
+        PettyCashFundMovement.fund_id == exp.fund_id,
+        PettyCashFundMovement.referencia_id == exp.id,
+        PettyCashFundMovement.referencia_type.in_(["reversion_pago_gasto", "expense_voided", "expense_rejected", "expense_deleted"]),
+    )
+    already_reverted = (await db.execute(q_rev)).scalar() or Decimal("0")
+
+    net_to_revert = debited - already_reverted
+    if net_to_revert <= Decimal("0"):
+        return False
+
+    fund = await get_fund(db, str(exp.fund_id))
+    if not fund:
+        return False
+
+    saldo_anterior = Decimal(str(fund.saldo_actual))
+    fund.saldo_actual = saldo_anterior + net_to_revert
+    db.add(PettyCashFundMovement(
+        fund_id=fund.id,
+        tipo="ajuste",
+        monto=net_to_revert,
+        saldo_anterior=saldo_anterior,
+        saldo_nuevo=fund.saldo_actual,
+        referencia_type=referencia_type,
+        referencia_id=exp.id,
+        observaciones=observaciones,
+        created_by=_safe_uuid(user_id),
+    ))
+    return True
+
+
+async def _rollback_expense_disbursements(
+    db: AsyncSession,
+    exp: Expense,
+    cid: uuid.UUID,
+    user_id: str | None = None,
+    motivo: str | None = None,
+) -> list[ExpenseDisbursement]:
+    """Revierte de forma atómica y simétrica todos los desembolsos de un gasto:
+    Fondo Fijo, Bóveda Central (PYG/BRL), Transferencias Bancarias, Cheques y
+    amortizaciones de facturas de proveedor generadas en el pago."""
+    from api.src.caja.models import VaultEntry, CashRegisterMovement
+    from api.src.financial.models import BankAccount, BankTransaction, SupplierInvoice, SupplierInvoicePayment
+    from api.src.cheques.models import Cheque, ChequeHistorial
+
+    disb_res = await db.execute(
+        select(ExpenseDisbursement).where(ExpenseDisbursement.expense_id == exp.id)
+    )
+    disbursements = list(disb_res.scalars().all())
+    uid_uuid = _safe_uuid(user_id)
+
+    for d in disbursements:
+        fp = (d.medio_pago or "").lower().strip()
+        det = d.detalles if isinstance(d.detalles, dict) else {}
+
+        # ── A. FONDO FIJO ────────────────────────────────────────────────────
+        if (fp in ("fondo_fijo", "caja_chica") or d.petty_cash_fund_id) and d.petty_cash_fund_id:
+            fund = await db.get(PettyCashFund, d.petty_cash_fund_id)
+            if fund:
+                s_ant = Decimal(str(fund.saldo_actual))
+                m_disb = Decimal(str(d.monto or 0))
+                fund.saldo_actual = s_ant + m_disb
+                db.add(PettyCashFundMovement(
+                    fund_id=fund.id,
+                    tipo="ajuste",
+                    monto=m_disb,
+                    saldo_anterior=s_ant,
+                    saldo_nuevo=fund.saldo_actual,
+                    referencia_type="reversion_pago_gasto",
+                    referencia_id=exp.id,
+                    observaciones=f"Reversión de pago de gasto: {exp.descripcion}" + (f" ({motivo})" if motivo else ""),
+                    created_by=uid_uuid,
+                ))
+
+        # ── B. BÓVEDA CENTRAL (PYG / BRL) ───────────────────────────────────
+        elif fp in ("boveda", "efectivo_boveda"):
+            consumed = det.get("vault_entries_consumed")
+            if consumed and isinstance(consumed, list):
+                for item in consumed:
+                    ve_id = _safe_uuid(item.get("vault_entry_id"))
+                    if not ve_id:
+                        continue
+                    ve = await db.get(VaultEntry, ve_id)
+                    if not ve:
+                        continue
+                    mon = (item.get("moneda") or d.moneda or "PYG").upper()
+                    fld = "monto_brl" if mon == "BRL" else "monto_pyg"
+                    amt = Decimal(str(item.get("monto") or getattr(ve, fld) or 0))
+
+                    if item.get("created_split"):
+                        target = None
+                        src_id = _safe_uuid(item.get("source_entry_id"))
+                        if src_id:
+                            src = await db.get(VaultEntry, src_id)
+                            if src and src.estado == "en_boveda":
+                                target = src
+                        if not target and ve.handoff_id:
+                            sib_res = await db.execute(
+                                select(VaultEntry).where(
+                                    VaultEntry.company_id == cid,
+                                    VaultEntry.handoff_id == ve.handoff_id,
+                                    VaultEntry.id != ve.id,
+                                    VaultEntry.estado == "en_boveda",
+                                ).order_by(VaultEntry.created_at.asc()).limit(1)
+                            )
+                            target = sib_res.scalar_one_or_none()
+                        if target:
+                            setattr(target, fld, Decimal(str(getattr(target, fld) or 0)) + amt)
+                            await db.delete(ve)
+                        else:
+                            ve.estado = "en_boveda"
+                            ve.origen = "entrega_cajero" if ve.handoff_id else "ajuste"
+                            ve.fecha_deposito = None
+                            ve.observaciones = f"Restaurado a bóveda por reversión de Gasto {exp.numero_factura or exp.id}"
+                    else:
+                        ve.estado = item.get("orig_estado") or "en_boveda"
+                        ve.fecha_deposito = None
+                        ve.observaciones = item.get("orig_obs") or f"Restaurado por reversión de Gasto {exp.numero_factura or exp.id}"
+
+                crm_uuid = _safe_uuid(det.get("cash_register_movement_id"))
+                if crm_uuid:
+                    crm_obj = await db.get(CashRegisterMovement, crm_uuid)
+                    if crm_obj:
+                        await db.delete(crm_obj)
+            else:
+                # Fallback determinístico para desembolsos históricos sin JSON de traza
+                ref_key = str(exp.numero_factura or exp.id)
+                ve_res = await db.execute(
+                    select(VaultEntry).where(
+                        VaultEntry.company_id == cid,
+                        VaultEntry.estado == "egreso_gasto",
+                        VaultEntry.observaciones.ilike(f"%Pago Gasto {ref_key}%"),
+                    ).order_by(VaultEntry.created_at.desc())
+                )
+                for ve in ve_res.scalars().all():
+                    if ve.origen == "egreso_gasto" and ve.handoff_id:
+                        sib_res = await db.execute(
+                            select(VaultEntry).where(
+                                VaultEntry.company_id == cid,
+                                VaultEntry.handoff_id == ve.handoff_id,
+                                VaultEntry.id != ve.id,
+                                VaultEntry.estado == "en_boveda",
+                            ).order_by(VaultEntry.created_at.asc()).limit(1)
+                        )
+                        target = sib_res.scalar_one_or_none()
+                        if target:
+                            target.monto_pyg = Decimal(str(target.monto_pyg or 0)) + Decimal(str(ve.monto_pyg or 0))
+                            target.monto_brl = Decimal(str(target.monto_brl or 0)) + Decimal(str(ve.monto_brl or 0))
+                            await db.delete(ve)
+                            continue
+                    ve.estado = "en_boveda"
+                    ve.fecha_deposito = None
+                    ve.observaciones = f"Restaurado a bóveda por reversión de Gasto {ref_key}"
+
+                crm_res = await db.execute(
+                    select(CashRegisterMovement).where(
+                        CashRegisterMovement.company_id == cid,
+                        CashRegisterMovement.tipo == "retiro",
+                        CashRegisterMovement.moneda == (d.moneda or "PYG"),
+                        CashRegisterMovement.observaciones.ilike(f"%Pago Gasto%{exp.numero_factura or ''}%"),
+                    ).order_by(CashRegisterMovement.fecha.desc()).limit(1)
+                )
+                crm_obj = crm_res.scalar_one_or_none()
+                if crm_obj:
+                    await db.delete(crm_obj)
+
+        # ── C. TRANSFERENCIA BANCARIA ────────────────────────────────────────
+        elif fp in ("transferencia", "banco_transferencia", "sipap") and d.bank_account_id:
+            bank_acc = await db.get(BankAccount, d.bank_account_id)
+            bt = None
+            bt_uuid = _safe_uuid(det.get("bank_transaction_id"))
+            if bt_uuid:
+                bt = await db.get(BankTransaction, bt_uuid)
+            else:
+                bt_res = await db.execute(
+                    select(BankTransaction).where(
+                        BankTransaction.company_id == cid,
+                        BankTransaction.bank_account_id == d.bank_account_id,
+                        BankTransaction.tipo == "debito",
+                        BankTransaction.monto == d.monto,
+                        BankTransaction.categoria == "gastos_operativos",
+                        BankTransaction.descripcion.ilike(f"%{exp.descripcion[:40]}%"),
+                    ).order_by(BankTransaction.created_at.desc()).limit(1)
+                )
+                bt = bt_res.scalar_one_or_none()
+
+            if bt:
+                was_absorbed = bool(det.get("absorbed_statement")) or ("(Extracto:" in (bt.descripcion or ""))
+                if was_absorbed:
+                    bt.conciliado = False
+                    bt.fecha_conciliacion = None
+                    bt.categoria = "pendiente_conciliacion"
+                else:
+                    if bank_acc:
+                        bank_acc.saldo_actual = Decimal(str(bank_acc.saldo_actual or 0)) + Decimal(str(bt.monto or d.monto or 0))
+                    await db.delete(bt)
+
+        # ── D. CHEQUE EMITIDO ────────────────────────────────────────────────
+        elif fp == "cheque" and d.cheque_id:
+            ch = await db.get(Cheque, d.cheque_id)
+            if ch and ch.estado != "cobrado":
+                prev_est = ch.estado
+                ch.estado = "anulado"
+                db.add(ChequeHistorial(
+                    cheque_id=ch.id,
+                    estado_anterior=prev_est,
+                    estado_nuevo="anulado",
+                    user_id=uid_uuid,
+                    notas=f"Cheque anulado por reversión de pago de gasto: {exp.descripcion}",
+                ))
+
+        await db.delete(d)
+
+    # Revertir amortizaciones en factura de proveedor originadas por disburse_expense
+    if disbursements and exp.supplier_invoice_id:
+        ref_prefix = f"Cuota Gasto {exp.numero_factura or exp.id}"
+        sip_res = await db.execute(
+            select(SupplierInvoicePayment).where(
+                SupplierInvoicePayment.invoice_id == exp.supplier_invoice_id,
+                SupplierInvoicePayment.estado != "anulado",
+                SupplierInvoicePayment.referencia.ilike(f"{ref_prefix}%"),
+            )
+        )
+        total_sip_rev = Decimal("0")
+        for sip in sip_res.scalars().all():
+            total_sip_rev += Decimal(str(sip.monto or 0))
+            sip.estado = "anulado"
+        if total_sip_rev > Decimal("0"):
+            inv = await db.get(SupplierInvoice, exp.supplier_invoice_id)
+            if inv:
+                inv_tot = Decimal(str(inv.total or 0))
+                inv.saldo_pendiente = min(inv_tot, Decimal(str(inv.saldo_pendiente or 0)) + total_sip_rev)
+                inv.estado = "pendiente" if inv.saldo_pendiente >= inv_tot else "parcial"
+
+    return disbursements
+
+
 async def disburse_expense(
     db: AsyncSession,
     company_id: str,
@@ -866,95 +1271,25 @@ async def disburse_expense(
 
         # ── A. EFECTIVO BÓVEDA CENTRAL ───────────────────────────────────────
         if fp in ("boveda", "efectivo_boveda"):
-            from api.src.caja.models import VaultEntry, CashRegisterMovement
             d_moneda = (d.moneda or "PYG").upper()
             now_dt = datetime.now(TZ_ASUNCION)
 
             if d_moneda == "BRL":
-                q_vault_brl = select(sa_func.coalesce(sa_func.sum(VaultEntry.monto_brl), Decimal("0"))).where(
-                    VaultEntry.company_id == cid,
-                    VaultEntry.estado == "en_boveda"
-                )
-                saldo_vault_brl = (await db.execute(q_vault_brl)).scalar() or Decimal("0")
                 req_brl = Decimal(str(d.monto_moneda or exp.monto_brl or (m_pyg / (d.tipo_cambio or Decimal("1")))))
-                if saldo_vault_brl < req_brl:
+                if req_brl <= Decimal("0"):
+                    raise HTTPException(status_code=400, detail="El monto en Reales (R$) debe ser mayor a cero.")
+                tasa_implicita = m_pyg / req_brl
+                if tasa_implicita < Decimal("500") or tasa_implicita > Decimal("3000"):
                     raise HTTPException(
                         status_code=400,
-                        detail=f"Saldo insuficiente en Bóveda Central (Reales). Disponible: R$ {saldo_vault_brl:,.2f} | Requerido: R$ {req_brl:,.2f}"
+                        detail=(
+                            f"Inconsistencia cambiaria: R$ {req_brl:,.2f} para ₲ {m_pyg:,.0f} implica una cotización "
+                            f"de ₲ {tasa_implicita:,.0f}/R$. Verifique si ingresó los decimales o separadores de miles correctamente."
+                        ),
                     )
-
-                # Consumir entradas FIFO de bóveda en Reales
-                entries_res = await db.execute(
-                    select(VaultEntry).where(
-                        VaultEntry.company_id == cid,
-                        VaultEntry.estado == "en_boveda",
-                        VaultEntry.monto_brl > Decimal("0")
-                    ).order_by(VaultEntry.created_at.asc())
+                consumed, crm_id = await _consume_vault_fifo_for_expense(
+                    db, cid, exp, "BRL", req_brl, now_dt, user_id, user_nombre
                 )
-                entries = entries_res.scalars().all()
-                remaining_brl = req_brl
-                for e in entries:
-                    if remaining_brl <= Decimal("0"):
-                        break
-                    e_brl = Decimal(str(e.monto_brl or 0))
-                    if e_brl <= remaining_brl:
-                        if (e.monto_pyg and e.monto_pyg > 0) or (e.monto_usd and e.monto_usd > 0):
-                            db.add(VaultEntry(
-                                company_id=cid,
-                                branch_id=e.branch_id,
-                                origen="egreso_gasto",
-                                handoff_id=e.handoff_id,
-                                monto_pyg=Decimal("0"),
-                                monto_usd=Decimal("0"),
-                                monto_brl=e_brl,
-                                estado="egreso_gasto",
-                                fecha_deposito=now_dt,
-                                observaciones=f"Egreso R$ por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}",
-                                registrado_por=uuid.UUID(user_id) if user_id else None,
-                            ))
-                            e.monto_brl = Decimal("0")
-                        else:
-                            e.estado = "egreso_gasto"
-                            e.fecha_deposito = now_dt
-                            e.observaciones = f"Egreso R$ por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}"
-                            if user_id:
-                                e.registrado_por = uuid.UUID(user_id)
-                        remaining_brl -= e_brl
-                    else:
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen="egreso_gasto",
-                            handoff_id=e.handoff_id,
-                            monto_pyg=Decimal("0"),
-                            monto_usd=Decimal("0"),
-                            monto_brl=remaining_brl,
-                            estado="egreso_gasto",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso parcial R$ por Pago Gasto {exp.numero_factura or exp.id}",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_brl = e_brl - remaining_brl
-                        remaining_brl = Decimal("0")
-                        break
-
-                from api.src.caja.models import CashRegister
-                reg_res = await db.execute(
-                    select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-                )
-                main_reg = reg_res.scalar_one_or_none()
-                if main_reg:
-                    db.add(CashRegisterMovement(
-                        company_id=cid,
-                        register_id=main_reg.id,
-                        tipo="retiro",
-                        monto=req_brl,
-                        moneda="BRL",
-                        fecha=now_dt,
-                        usuario=user_nombre or "Tesorería",
-                        observaciones=f"Pago Gasto R$ {exp.numero_factura or ''} - {exp.proveedor or exp.descripcion}",
-                    ))
-
                 db.add(ExpenseDisbursement(
                     company_id=cid,
                     expense_id=exp.id,
@@ -963,96 +1298,20 @@ async def disburse_expense(
                     moneda="BRL",
                     numero_comprobante=d.numero_comprobante,
                     fecha_efectiva=d.fecha_efectiva or fecha_efectiva_pago,
+                    detalles={
+                        "moneda_origen": "BRL",
+                        "monto_moneda": float(req_brl),
+                        "tasa_implicita": float(tasa_implicita.quantize(Decimal("0.01"))),
+                        "vault_entries_consumed": consumed,
+                        "cash_register_movement_id": crm_id,
+                    },
                     created_by=uuid.UUID(user_id) if user_id else None,
                 ))
                 resumen_medios.append(f"BOVEDA (R$ {req_brl:,.2f})")
             else:
-                q_vault = select(sa_func.coalesce(sa_func.sum(VaultEntry.monto_pyg), Decimal("0"))).where(
-                    VaultEntry.company_id == cid,
-                    VaultEntry.estado == "en_boveda"
+                consumed, crm_id = await _consume_vault_fifo_for_expense(
+                    db, cid, exp, "PYG", m_pyg, now_dt, user_id, user_nombre
                 )
-                saldo_vault = (await db.execute(q_vault)).scalar() or Decimal("0")
-                if saldo_vault < m_pyg:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Saldo insuficiente en Bóveda Central. Disponible: ₲ {saldo_vault:,.0f} | Requerido: ₲ {m_pyg:,.0f}"
-                    )
-
-                # Consumir entradas FIFO de bóveda
-                entries_res = await db.execute(
-                    select(VaultEntry).where(
-                        VaultEntry.company_id == cid,
-                        VaultEntry.estado == "en_boveda",
-                        VaultEntry.monto_pyg > Decimal("0")
-                    ).order_by(VaultEntry.created_at.asc())
-                )
-                entries = entries_res.scalars().all()
-
-                remaining = m_pyg
-                for e in entries:
-                    if remaining <= Decimal("0"):
-                        break
-                    e_monto = Decimal(str(e.monto_pyg or 0))
-                    if e_monto <= remaining:
-                        if (e.monto_brl and e.monto_brl > 0) or (e.monto_usd and e.monto_usd > 0):
-                            db.add(VaultEntry(
-                                company_id=cid,
-                                branch_id=e.branch_id,
-                                origen="egreso_gasto",
-                                handoff_id=e.handoff_id,
-                                monto_pyg=e_monto,
-                                monto_usd=Decimal("0"),
-                                monto_brl=Decimal("0"),
-                                estado="egreso_gasto",
-                                fecha_deposito=now_dt,
-                                observaciones=f"Egreso por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}",
-                                registrado_por=uuid.UUID(user_id) if user_id else None,
-                            ))
-                            e.monto_pyg = Decimal("0")
-                        else:
-                            e.estado = "egreso_gasto"
-                            e.fecha_deposito = now_dt
-                            e.observaciones = f"Egreso por Pago Gasto {exp.numero_factura or exp.id} - {exp.proveedor or exp.descripcion}"
-                            if user_id:
-                                e.registrado_por = uuid.UUID(user_id)
-                        remaining -= e_monto
-                    else:
-                        db.add(VaultEntry(
-                            company_id=cid,
-                            branch_id=e.branch_id,
-                            origen="egreso_gasto",
-                            handoff_id=e.handoff_id,
-                            monto_pyg=remaining,
-                            monto_usd=Decimal("0"),
-                            monto_brl=Decimal("0"),
-                            estado="egreso_gasto",
-                            fecha_deposito=now_dt,
-                            observaciones=f"Egreso parcial por Pago Gasto {exp.numero_factura or exp.id}",
-                            registrado_por=uuid.UUID(user_id) if user_id else None,
-                        ))
-                        e.monto_pyg = e_monto - remaining
-                        remaining = Decimal("0")
-                        break
-
-                # Movimiento de caja/bóveda
-                from api.src.caja.models import CashRegister
-                reg_res = await db.execute(
-                    select(CashRegister).where(CashRegister.company_id == cid).order_by(CashRegister.activo.desc(), CashRegister.created_at.asc()).limit(1)
-                )
-                main_reg = reg_res.scalar_one_or_none()
-
-                if main_reg:
-                    db.add(CashRegisterMovement(
-                        company_id=cid,
-                        register_id=main_reg.id,
-                        tipo="retiro",
-                        monto=m_pyg,
-                        moneda="PYG",
-                        fecha=now_dt,
-                        usuario=user_nombre or "Tesorería",
-                        observaciones=f"Pago Gasto {exp.numero_factura or ''} - {exp.proveedor or exp.descripcion}",
-                    ))
-
                 db.add(ExpenseDisbursement(
                     company_id=cid,
                     expense_id=exp.id,
@@ -1061,6 +1320,12 @@ async def disburse_expense(
                     moneda="PYG",
                     numero_comprobante=d.numero_comprobante,
                     fecha_efectiva=d.fecha_efectiva or fecha_efectiva_pago,
+                    detalles={
+                        "moneda_origen": "PYG",
+                        "monto_moneda": float(m_pyg),
+                        "vault_entries_consumed": consumed,
+                        "cash_register_movement_id": crm_id,
+                    },
                     created_by=uuid.UUID(user_id) if user_id else None,
                 ))
                 resumen_medios.append("BOVEDA")
@@ -1129,7 +1394,7 @@ async def disburse_expense(
             # Al igual que en pagos a proveedores (AP), se permite debitar la cuenta
             # bancaria aunque opere bajo sobregiro o línea de crédito en cuenta corriente.
             from api.src.financial.service import record_or_absorb_bank_tx
-            await record_or_absorb_bank_tx(
+            bt, absorbed = await record_or_absorb_bank_tx(
                 db,
                 company_id=cid,
                 bank_account=bank_acc,
@@ -1153,6 +1418,10 @@ async def disburse_expense(
                 bank_account_id=bank_acc.id,
                 numero_comprobante=d.numero_comprobante,
                 fecha_efectiva=d.fecha_efectiva or fecha_efectiva_pago,
+                detalles={
+                    "bank_transaction_id": str(bt.id) if bt else None,
+                    "absorbed_statement": bool(absorbed),
+                },
                 created_by=uuid.UUID(user_id) if user_id else None,
             ))
             resumen_medios.append(f"TRANSFERENCIA ({bank_acc.banco})")
@@ -1416,28 +1685,15 @@ async def revert_expense_payment(
             detail="Este comprobante ya está incluido en un expediente de rendición de cuentas. Debe desvincularlo de la rendición primero."
         )
 
-    # Revertir/limpiar desembolsos registrados si existen
-    disb_res = await db.execute(
-        select(ExpenseDisbursement).where(ExpenseDisbursement.expense_id == exp.id)
-    )
-    disbursements = list(disb_res.scalars().all())
-    for d in disbursements:
-        if d.petty_cash_fund_id:
-            fund = await db.get(PettyCashFund, d.petty_cash_fund_id)
-            if fund:
-                fund.saldo_actual += d.monto
-                db.add(PettyCashFundMovement(
-                    fund_id=fund.id,
-                    tipo="ajuste",
-                    monto=d.monto,
-                    saldo_anterior=fund.saldo_actual - d.monto,
-                    saldo_nuevo=fund.saldo_actual,
-                    referencia_type="reversion_pago_gasto",
-                    referencia_id=exp.id,
-                    observaciones=f"Reversión de pago de gasto: {exp.descripcion}",
-                    created_by=uuid.UUID(user_id) if user_id else None,
-                ))
-        await db.delete(d)
+    # Revertir de forma atómica todos los desembolsos (Fondo Fijo, Bóveda, Banco, Cheque)
+    disbursements = await _rollback_expense_disbursements(db, exp, exp.company_id, user_id, motivo=motivo)
+
+    # Si no tenía ExpenseDisbursement registrados (ej. gasto heredado), solo revertir fondo si hubo débito neto previo
+    if not disbursements and exp.fund_id:
+        await _revert_unlinked_fund_if_debited(
+            db, exp, user_id, "reversion_pago_gasto",
+            f"Reversión de pago de gasto: {exp.descripcion}" + (f" ({motivo})" if motivo else ""),
+        )
 
     # Revertir estado y campos de liquidación
     exp.estado = nuevo_estado if nuevo_estado in {"aprobado", "pendiente"} else "aprobado"
@@ -1448,6 +1704,8 @@ async def revert_expense_payment(
 
     if fund_id:
         exp.fund_id = uuid.UUID(fund_id)
+    elif disbursements and not any((d.medio_pago or "").lower() in ("fondo_fijo", "caja_chica") for d in disbursements):
+        exp.fund_id = None
 
     motivo_txt = f" [Reversión de Pago: {motivo}]" if motivo else " [Reversión de Pago / Habilitado para Rendición]"
     exp.notas = ((exp.notas or "") + motivo_txt).strip()
@@ -2292,16 +2550,12 @@ async def delete_expense(db: AsyncSession, expense_id: str) -> bool:
         if rend and rend.estado == "pagada":
             raise ValueError("Operación denegada: Este comprobante forma parte de una rendición que ya ha sido pagada y cerrada.")
 
-    if exp.fund_id and exp.estado != "rechazado" and not exp.anulado:
-        fund = await get_fund(db, str(exp.fund_id))
-        if fund:
-            saldo_anterior = Decimal(str(fund.saldo_actual))
-            fund.saldo_actual = saldo_anterior + Decimal(str(exp.monto))
-            db.add(PettyCashFundMovement(
-                fund_id=fund.id, tipo="ajuste", monto=Decimal(str(exp.monto)), saldo_anterior=saldo_anterior,
-                saldo_nuevo=fund.saldo_actual, referencia_type="expense_deleted", referencia_id=exp.id,
-                observaciones=f"Reverso por borrado de gasto: {exp.descripcion}",
-            ))
+    if exp.estado != "rechazado" and not exp.anulado:
+        disbursements = await _rollback_expense_disbursements(db, exp, exp.company_id, None, motivo="Borrado de gasto")
+        if not disbursements and exp.fund_id:
+            await _revert_unlinked_fund_if_debited(
+                db, exp, None, "expense_deleted", f"Reverso por borrado de gasto: {exp.descripcion}"
+            )
 
     await db.delete(exp)
     await db.flush()
@@ -2385,20 +2639,11 @@ async def reject_expense(db: AsyncSession, expense_id: str, user_id: str, tenant
     exp.rechazado_at = datetime.now(timezone.utc)
     exp.rechazado_motivo = motivo
 
-    # Un gasto rechazado no era un uso legitimo del fondo -- se devuelve el
-    # saldo, igual que un borrado. El custodio queda a cargo de justificar o
-    # devolver ese efectivo por fuera del sistema.
+    # Un gasto rechazado no era un uso legitimo del fondo -- solo devolver si hubo débito neto previo.
     if exp.fund_id:
-        fund = await get_fund(db, str(exp.fund_id))
-        if fund:
-            saldo_anterior = Decimal(str(fund.saldo_actual))
-            fund.saldo_actual = saldo_anterior + Decimal(str(exp.monto))
-            db.add(PettyCashFundMovement(
-                fund_id=fund.id, tipo="ajuste", monto=Decimal(str(exp.monto)), saldo_anterior=saldo_anterior,
-                saldo_nuevo=fund.saldo_actual, referencia_type="expense_rejected", referencia_id=exp.id,
-                observaciones=f"Reverso por rechazo de gasto: {motivo}",
-                created_by=uuid.UUID(user_id),
-            ))
+        await _revert_unlinked_fund_if_debited(
+            db, exp, user_id, "expense_rejected", f"Reverso por rechazo de gasto: {motivo}"
+        )
 
     await db.commit()
     await db.refresh(exp)
@@ -2431,20 +2676,19 @@ async def void_expense(db: AsyncSession, expense_id: str, user_id: str, tenant_i
     exp.anulado_at = datetime.now(timezone.utc)
     exp.anulado_motivo = motivo
 
-    # Si el gasto ya estaba rechazado, el fondo ya se repuso en ese momento
-    # -- reversarlo de nuevo aca duplicaria el saldo (mismo bug que se
-    # encontro y corrigio en el borrado fisico de la Fase 2).
-    if exp.fund_id and exp.estado != "rechazado":
-        fund = await get_fund(db, str(exp.fund_id))
-        if fund:
-            saldo_anterior = Decimal(str(fund.saldo_actual))
-            fund.saldo_actual = saldo_anterior + Decimal(str(exp.monto))
-            db.add(PettyCashFundMovement(
-                fund_id=fund.id, tipo="ajuste", monto=Decimal(str(exp.monto)), saldo_anterior=saldo_anterior,
-                saldo_nuevo=fund.saldo_actual, referencia_type="expense_voided", referencia_id=exp.id,
-                observaciones=f"Reverso por anulación de gasto: {motivo}",
-                created_by=uuid.UUID(user_id),
-            ))
+    # Si el gasto tenía desembolsos (Bóveda, Banco, Cheque o Fondo Fijo), revertir todos atómicamente.
+    # Si no tenía desembolsos registrados y no estaba rechazado, solo devolver fondo si hubo débito neto previo.
+    if exp.estado != "rechazado":
+        disbursements = await _rollback_expense_disbursements(db, exp, exp.company_id, user_id, motivo=f"Anulación: {motivo}")
+        if disbursements:
+            exp.fecha_pago = None
+            exp.pagado_por = None
+            exp.pagado_at = None
+            exp.forma_pago_resumen = None
+        elif exp.fund_id:
+            await _revert_unlinked_fund_if_debited(
+                db, exp, user_id, "expense_voided", f"Reverso por anulación de gasto: {motivo}"
+            )
 
     await db.commit()
     await db.refresh(exp)
