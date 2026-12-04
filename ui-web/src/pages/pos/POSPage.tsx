@@ -1274,13 +1274,21 @@ export default function POSPage() {
     plugpayPhone?: string
     plugpayQrImageUrl?: string
     plugpayBrlValue?: number | null
+    // Subtipo dentro del metodo padre (mismo patron que dinelcoOpType)
+    bancardOpType?: "card" | "qr"
+    plugpayOpType?: "pix" | "parcelado"
   }
   const extraLegPollRefs = useRef<Map<string, any>>(new Map())
   const [extraPaymentLegs, setExtraPaymentLegs] = useState<ExtraPaymentLeg[]>([])
   const updateExtraLeg = (id: string, patch: Partial<ExtraPaymentLeg>) => {
     setExtraPaymentLegs((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
   }
-  const addExtraLeg = (method: ExtraLegMethod, dinelcoOpType: "card" | "qr" = "card") => {
+  const addExtraLeg = (
+    method: ExtraLegMethod,
+    dinelcoOpType: "card" | "qr" = "card",
+    bancardOpType: "card" | "qr" = "card",
+    plugpayOpType: "pix" | "parcelado" = "pix",
+  ) => {
     const id = `leg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
     const defaultCardType = method === "bancard"
       ? (bancardSubMethod === "credito" ? "credito" : "debito")
@@ -1292,6 +1300,7 @@ export default function POSPage() {
       txnState: "idle", txnResult: null, txnError: "", showManualFallback: false,
       manualCupon: "", manualAuth: "", logId: null, dinelcoOpType, dinelcoQrMode: "qr", pixCpf: "",
       plugpayCpf: "", plugpayPhone: "", plugpayQrImageUrl: "", plugpayBrlValue: null,
+      bancardOpType, plugpayOpType,
     }])
   }
   // Cobro adicional ya cobrado: aprobado por el terminal o con voucher manual.
@@ -1510,7 +1519,7 @@ export default function POSPage() {
       toast.warning("Teléfono inválido", "Ingrese un número de teléfono válido para el cliente.")
       return
     }
-    const montoPyg = (isMultiPayment || extraPaymentLegs.some((l) => l.method === "plugpay_credito")) ? parseInt((mixedParceladoPyg || mixedPlugPayPyg || mixedQrPyg).replace(/\D/g, "") || "0", 10) : totalPyg
+    const montoPyg = (isMultiPayment || extraPaymentLegs.some((l) => l.method === "plugpay" || l.method === "plugpay_credito")) ? parseInt((mixedParceladoPyg || mixedPlugPayPyg || mixedQrPyg).replace(/\D/g, "") || "0", 10) : totalPyg
     if (montoPyg <= 0) {
       toast.warning("Monto inválido", "Ingrese un monto mayor a 0.")
       return
@@ -8314,7 +8323,7 @@ export default function POSPage() {
         const legExtra = (leg: ExtraPaymentLeg, fp: string) => ({
           proveedor: legProveedor(leg.method),
           terminal_transaction_id: idCobro(leg.logId),
-          referencia: ref(leg.manualCupon, leg.manualAuth),
+          referencia: ref(leg.manualCupon, leg.manualAuth, leg.txnResult?.nroBoleta, leg.txnResult?.codigoAutorizacion),
           cuotas: fp === "TARJETA CREDITO" ? leg.cardCuotas : undefined,
         })
         
@@ -8353,7 +8362,7 @@ export default function POSPage() {
           for (const leg of extraPaymentLegs.filter((l) => l.method === "bancard")) {
             const legMonto = parseInt(leg.montoStr.replace(/\D/g, "") || "0", 10)
             if (legMonto > 0 && (leg.txnState === "aprobada" || leg.manualCupon.trim())) {
-              const legFp = leg.cardType === "debito" ? "TARJETA DEBITO" : "TARJETA CREDITO"
+              const legFp = leg.bancardOpType === "qr" ? "QR" : (leg.cardType === "debito" ? "TARJETA DEBITO" : "TARJETA CREDITO")
               out.push({ forma_pago: legFp, monto: legMonto, moneda: "PYG", monto_pyg: legMonto, ...legExtra(leg, legFp) })
             }
           }
@@ -8402,7 +8411,8 @@ export default function POSPage() {
           for (const leg of extraPaymentLegs.filter((l) => l.method === "plugpay")) {
             const legMonto = parseInt(leg.montoStr.replace(/\D/g, "") || "0", 10)
             if (legMonto > 0 && (leg.txnState === "aprobada" || leg.manualCupon.trim())) {
-              out.push({ forma_pago: "PIX", monto: legMonto, moneda: "PYG", monto_pyg: legMonto, ...legExtra(leg, "PIX") })
+              const legFp = leg.plugpayOpType === "parcelado" ? "TARJETA CREDITO" : "PIX"
+              out.push({ forma_pago: legFp, monto: legMonto, moneda: "PYG", monto_pyg: legMonto, ...legExtra(leg, legFp) })
             }
           }
         }
@@ -12229,28 +12239,32 @@ export default function POSPage() {
                   {(() => {
                     const qrVisible = activeMethods.has("bancard") && (bancardSubMethod === "qr_zimple" || bancardSubMethod === "qr_cloud")
                     const creditoVisible = (activeMethods.has("plugpay") || activeMethods.has("qr") || activeMethods.has("plugpay_credito")) && plugpaySubMethod === "parcelado"
-                    const ocultos = extraPaymentLegs.filter((l) => (l.method === "qr" && !qrVisible) || (l.method === "plugpay_credito" && !creditoVisible))
+                    const ocultos = extraPaymentLegs.filter((l) =>
+                      ((l.method === "qr" || (l.method === "bancard" && l.bancardOpType === "qr")) && !qrVisible) ||
+                      ((l.method === "plugpay_credito" || (l.method === "plugpay" && l.plugpayOpType === "parcelado")) && !creditoVisible)
+                    )
                     if (ocultos.length === 0) return null
                     return (
                       <div className="mt-2 p-2.5 rounded-xl border border-amber-400/50 bg-amber-500/10 space-y-1.5">
                         <div className="text-[10px] font-black text-amber-700 dark:text-amber-300 uppercase">Cobros adicionales de una venta en espera</div>
                         {ocultos.map((leg) => {
                           const enVuelo = leg.txnState === "esperando" || leg.txnState === "generando" || leg.txnState === "confirmando"
+                          const esQrBancard = leg.method === "qr" || (leg.method === "bancard" && leg.bancardOpType === "qr")
                           return (
                             <div key={leg.id} className="flex items-center justify-between gap-2 text-[11px] text-slate-700 dark:text-slate-200">
                               <span className="font-bold">
-                                {leg.method === "qr" ? "QR Bancard" : "PlugPay crédito"} · ₲ {leg.montoStr || "0"} · {legCobrada(leg) ? "cobrado" : enVuelo ? "en curso" : "sin cobrar"}
+                                {esQrBancard ? "QR Bancard" : "PlugPay crédito"} · ₲ {leg.montoStr || "0"} · {legCobrada(leg) ? "cobrado" : enVuelo ? "en curso" : "sin cobrar"}
                               </span>
                               <span className="flex gap-2 shrink-0">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setAllowMixedPayment(true)
-                                    if (leg.method === "qr") {
-                                      setActiveMethods((prev) => new Set<PosPaymentMethodType>([...prev, "qr", "bancard"]))
+                                    if (esQrBancard) {
+                                      setActiveMethods((prev) => new Set<PosPaymentMethodType>([...prev, ...(leg.method === "qr" ? (["qr", "bancard"] as PosPaymentMethodType[]) : (["bancard"] as PosPaymentMethodType[]))]))
                                       setBancardSubMethod("qr_zimple")
                                     } else {
-                                      setActiveMethods((prev) => new Set<PosPaymentMethodType>([...prev, "plugpay_credito"]))
+                                      setActiveMethods((prev) => new Set<PosPaymentMethodType>([...prev, ...(leg.method === "plugpay_credito" ? (["plugpay_credito"] as PosPaymentMethodType[]) : (["plugpay"] as PosPaymentMethodType[]))]))
                                       setPlugpaySubMethod("parcelado")
                                     }
                                   }}
@@ -12615,7 +12629,7 @@ export default function POSPage() {
                             un segundo metodo distinto (ej. Efectivo) solo para desbloquear este boton. */}
                         {(bancardSubMethod === "debito" || bancardSubMethod === "credito") && (
                           <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                            {extraPaymentLegs.filter((l) => l.method === "bancard").map((leg, idx) => (
+                            {extraPaymentLegs.filter((l) => l.method === "bancard" && l.bancardOpType !== "qr").map((leg, idx) => (
                               <div key={leg.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
                                 <div className="flex items-center justify-between">
                                   <span className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase">Tarjeta #{idx + 2}</span>
@@ -12867,7 +12881,7 @@ export default function POSPage() {
                                 Ya no depende de "Pago mixto": se puede dividir entre 2+ QR del mismo Bancard con un solo metodo activo. */}
                             {(
                               <div className="w-full max-w-sm pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-left">
-                                {extraPaymentLegs.filter((l) => l.method === "qr").map((leg, idx) => (
+                                {extraPaymentLegs.filter((l) => l.method === "qr" || (l.method === "bancard" && l.bancardOpType === "qr")).map((leg, idx) => (
                                   <div key={leg.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
                                     <div className="flex items-center justify-between">
                                       <span className="text-[10px] font-black text-purple-600 dark:text-purple-400 uppercase">QR #{idx + 2}</span>
@@ -12953,7 +12967,20 @@ export default function POSPage() {
                                     )}
                                   </div>
                                 ))}
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center py-1">Para dividir con otro QR o crédito parcelado, repartí el cobro con otra tarjeta u otro método.</p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const montoPrincipalActual = parseInt(mixedCardPyg.replace(/\D/g, "") || "0", 10)
+                                    if (montoPrincipalActual <= 0 && extraPaymentLegs.filter((l) => l.method === "bancard" && l.bancardOpType === "qr").length === 0) {
+                                      const mitad = Math.floor(totalPyg / 2)
+                                      setMixedCardPyg(mitad > 0 ? mitad.toLocaleString("es-PY") : "")
+                                    }
+                                    addExtraLeg("bancard", "card", "qr")
+                                  }}
+                                  className="w-full text-[11px] font-bold text-purple-600 dark:text-purple-400 border border-dashed border-purple-400/50 rounded-xl py-2 hover:bg-purple-500/5 cursor-pointer"
+                                >
+                                  + Agregar otro QR Bancard (otra cuenta/cliente)
+                                </button>
                               </div>
                             )}
                           </div>
@@ -13045,7 +13072,7 @@ export default function POSPage() {
                                 Ya no depende de "Pago mixto". */}
                             {(
                               <div className="w-full max-w-sm pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5 text-left">
-                                {extraPaymentLegs.filter((l) => l.method === "qr").map((leg, idx) => (
+                                {extraPaymentLegs.filter((l) => l.method === "qr" || (l.method === "bancard" && l.bancardOpType === "qr")).map((leg, idx) => (
                                   <div key={leg.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
                                     <div className="flex items-center justify-between">
                                       <span className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase">QR #{idx + 2}</span>
@@ -13055,14 +13082,27 @@ export default function POSPage() {
                                     </div>
                                     {leg.txnState === "idle" && (
                                       <>
-                                        <input
-                                          type="text"
-                                          value={leg.montoStr}
-                                          onChange={(e) => { const clean = e.target.value.replace(/\D/g, ""); updateExtraLeg(leg.id, { montoStr: clean ? parseInt(clean, 10).toLocaleString("es-PY") : "" }) }}
-                                          onFocus={(e) => e.target.select()}
-                                          placeholder="Monto ₲"
-                                          className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 font-posMono tabular-nums font-bold text-xs text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
-                                        />
+                                        <div className="flex gap-1">
+                                          <input
+                                            type="text"
+                                            value={leg.montoStr}
+                                            onChange={(e) => { const clean = e.target.value.replace(/\D/g, ""); updateExtraLeg(leg.id, { montoStr: clean ? parseInt(clean, 10).toLocaleString("es-PY") : "" }) }}
+                                            onFocus={(e) => e.target.select()}
+                                            placeholder="Monto ₲"
+                                            className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg p-1.5 font-posMono tabular-nums font-bold text-xs text-blue-600 dark:text-blue-400 outline-none focus:border-blue-500"
+                                          />
+                                          <button
+                                            type="button"
+                                            title="Completar con el resto"
+                                            onClick={() => {
+                                              const resto = getSaldoRestanteParaMetodo("bancard_leg", leg.id)
+                                              updateExtraLeg(leg.id, { montoStr: resto > 0 ? resto.toLocaleString("es-PY") : "" })
+                                            }}
+                                            className="px-2 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 text-[10px] font-bold rounded-lg cursor-pointer shrink-0"
+                                          >
+                                            Resto
+                                          </button>
+                                        </div>
                                         <button
                                           type="button"
                                           onClick={() => handleGenerateBancardCloudQrForLeg(leg)}
@@ -13100,7 +13140,20 @@ export default function POSPage() {
                                     )}
                                   </div>
                                 ))}
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center py-1">Para dividir con otro QR o crédito parcelado, repartí el cobro con otra tarjeta u otro método.</p>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const montoPrincipalActual = parseInt(mixedCardPyg.replace(/\D/g, "") || "0", 10)
+                                    if (montoPrincipalActual <= 0 && extraPaymentLegs.filter((l) => l.method === "bancard" && l.bancardOpType === "qr").length === 0) {
+                                      const mitad = Math.floor(totalPyg / 2)
+                                      setMixedCardPyg(mitad > 0 ? mitad.toLocaleString("es-PY") : "")
+                                    }
+                                    addExtraLeg("bancard", "card", "qr")
+                                  }}
+                                  className="w-full text-[11px] font-bold text-purple-600 dark:text-purple-400 border border-dashed border-purple-400/50 rounded-xl py-2 hover:bg-purple-500/5 cursor-pointer"
+                                >
+                                  + Agregar otro QR Bancard (otra cuenta/cliente)
+                                </button>
                               </div>
                             )}
                           </div>
@@ -13854,7 +13907,7 @@ export default function POSPage() {
                                 Ya no depende de "Pago mixto". */}
                             {(
                               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                                {extraPaymentLegs.filter((l) => l.method === "plugpay").map((leg, idx) => (
+                                {extraPaymentLegs.filter((l) => l.method === "plugpay" && l.plugpayOpType !== "parcelado").map((leg, idx) => (
                                   <div key={leg.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
                                     <div className="flex items-center justify-between">
                                       <span className="text-[10px] font-black text-orange-600 dark:text-orange-400 uppercase">PIX #{idx + 2}</span>
@@ -14056,7 +14109,7 @@ export default function POSPage() {
                                 Ya no depende de "Pago mixto". */}
                             {(
                               <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-                                {extraPaymentLegs.filter((l) => l.method === "plugpay_credito").map((leg, idx) => (
+                                {extraPaymentLegs.filter((l) => l.method === "plugpay_credito" || (l.method === "plugpay" && l.plugpayOpType === "parcelado")).map((leg, idx) => (
                                   <div key={leg.id} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800 space-y-2">
                                     <div className="flex items-center justify-between">
                                       <span className="text-[10px] font-black text-blue-600 dark:text-blue-400 uppercase">Parcelado #{idx + 2}</span>
@@ -14141,7 +14194,13 @@ export default function POSPage() {
                                     )}
                                   </div>
                                 ))}
-                                <p className="text-[11px] text-slate-500 dark:text-slate-400 text-center py-1">Para dividir con otro QR o crédito parcelado, repartí el cobro con otra tarjeta u otro método.</p>
+                                <button
+                                  type="button"
+                                  onClick={() => addExtraLeg("plugpay", "card", "card", "parcelado")}
+                                  className="w-full text-[11px] font-bold text-blue-600 dark:text-blue-400 border border-dashed border-blue-400/50 rounded-xl py-2 hover:bg-blue-500/5 cursor-pointer"
+                                >
+                                  + Agregar otro crédito parcelado (otra cuenta/cliente)
+                                </button>
                               </div>
                             )}
                           </div>
