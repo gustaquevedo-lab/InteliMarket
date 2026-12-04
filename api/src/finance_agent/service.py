@@ -239,7 +239,7 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
             COUNT(CASE WHEN saldo_pendiente > 0 THEN 1 END) as total_facturas,
             COUNT(CASE WHEN fecha_vencimiento < :today AND saldo_pendiente > 0 THEN 1 END) as facturas_mora_count
         FROM supplier_invoices
-        WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
+        WHERE company_id = :cid AND estado IN ('pendiente', 'aprobada', 'parcial') AND saldo_pendiente > 0
     """)
     r_ap = (await db.execute(q_ap, {
         "cid": company_id, "today": today, "d7": d7, "d15": d15, "d30": d30,
@@ -774,7 +774,7 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
     q_ap_overdue = text("""
         SELECT COALESCE(SUM(si.saldo_pendiente), 0)
         FROM supplier_invoices si
-        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'parcial')
+        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'aprobada', 'parcial')
           AND si.fecha_vencimiento < :s
     """)
     ap_overdue_total = float((await db.execute(q_ap_overdue, {"cid": company_id, "s": start_date})).scalar() or 0.0)
@@ -783,7 +783,7 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
     q_ap_daily = text("""
         SELECT si.fecha_vencimiento, SUM(si.saldo_pendiente)
         FROM supplier_invoices si
-        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'parcial')
+        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'aprobada', 'parcial')
               AND si.fecha_vencimiento BETWEEN :s AND :e
         GROUP BY si.fecha_vencimiento
     """)
@@ -933,7 +933,7 @@ async def simulate_cash_flow(
     q_ap_overdue = text("""
         SELECT COALESCE(SUM(si.saldo_pendiente), 0)
         FROM supplier_invoices si
-        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'parcial')
+        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'aprobada', 'parcial')
           AND si.fecha_vencimiento < :s
     """)
     ap_overdue_total = float((await db.execute(q_ap_overdue, {"cid": company_id, "s": start_date})).scalar() or 0.0)
@@ -941,7 +941,7 @@ async def simulate_cash_flow(
     q_ap_daily = text("""
         SELECT si.fecha_vencimiento, SUM(si.saldo_pendiente)
         FROM supplier_invoices si
-        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'parcial')
+        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'aprobada', 'parcial')
               AND si.fecha_vencimiento BETWEEN :s AND :e
         GROUP BY si.fecha_vencimiento
     """)
@@ -1079,7 +1079,7 @@ async def get_supplier_debt_schedule(db: AsyncSession, company_id: str) -> List[
             'factura' as tipo_instrumento
         FROM supplier_invoices si
         LEFT JOIN suppliers s ON si.supplier_id = s.id
-        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'parcial') AND si.saldo_pendiente > 0
+        WHERE si.company_id = :cid AND si.estado IN ('pendiente', 'aprobada', 'parcial') AND si.saldo_pendiente > 0
 
         UNION ALL
 
@@ -1492,7 +1492,7 @@ async def get_finance_card_detail(
             FROM supplier_invoices si
             LEFT JOIN suppliers s ON si.supplier_id = s.id
             WHERE si.company_id = :cid
-              AND si.estado IN ('pendiente', 'parcial')
+              AND si.estado IN ('pendiente', 'aprobada', 'parcial')
               AND si.saldo_pendiente > 0
               AND si.fecha_vencimiento < :today
             ORDER BY si.fecha_vencimiento ASC
