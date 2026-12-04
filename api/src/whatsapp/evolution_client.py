@@ -624,10 +624,16 @@ class EvolutionClient:
                 if not file_name:
                     final_file_name = "documento.pdf"
 
-        payload = {
+        detected_mimetype = None
+        if isinstance(media_payload, str) and media_payload.startswith("data:") and ";base64," in media_payload:
+            header, raw_b64 = media_payload.split(";base64,", 1)
+            detected_mimetype = header.replace("data:", "", 1).strip() or None
+            media_payload = raw_b64
+
+        payload: Dict[str, Any] = {
             "number": normalized,
             "media": media_payload,
-            "mediaType": final_media_type,
+            "mediatype": final_media_type,
             "caption": caption or "",
             "fileName": final_file_name,
             "options": {
@@ -635,6 +641,8 @@ class EvolutionClient:
                 "presence": "composing",
             },
         }
+        if detected_mimetype:
+            payload["mimetype"] = detected_mimetype
 
         try:
             async with httpx.AsyncClient(timeout=25.0) as client:

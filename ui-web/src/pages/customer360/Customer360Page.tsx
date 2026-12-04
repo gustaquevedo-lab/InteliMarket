@@ -829,10 +829,10 @@ export default function Customer360Page() {
       toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
       setSentSuccess(true)
     } catch (e: any) {
-      const cleanPhone = profile.customer.telefono.replace(/[^0-9]/g, "")
-      window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(customMsg)}`, "_blank")
-      toast.info("Abriendo WhatsApp Web", "Se inició la conversación directa.")
-      setSentSuccess(true)
+      toast.error(
+        "Error al enviar por IntelliZapp",
+        e?.message || "No se pudo entregar el mensaje vía Evolution API."
+      )
     } finally {
       setSendingMsg(false)
     }
