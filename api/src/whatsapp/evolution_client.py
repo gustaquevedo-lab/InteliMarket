@@ -389,17 +389,19 @@ class EvolutionClient:
         target_url = webhook_url or "http://100.83.91.76:5173/api/v1/whatsapp/webhook/evolution"
         url = f"{self.base_url}/webhook/set/{instance}"
         payload = {
-            "enabled": True,
-            "url": target_url,
-            "headers": {},
-            "webhookByEvents": False,
-            "webhookBase64": True,
-            "events": [
-                "MESSAGES_UPSERT",
-                "MESSAGES_UPDATE",
-                "CONNECTION_UPDATE",
-                "QRCODE_UPDATED",
-            ],
+            "webhook": {
+                "enabled": True,
+                "url": target_url,
+                "headers": {},
+                "byEvents": False,
+                "base64": True,
+                "events": [
+                    "MESSAGES_UPSERT",
+                    "MESSAGES_UPDATE",
+                    "CONNECTION_UPDATE",
+                    "QRCODE_UPDATED",
+                ],
+            }
         }
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
