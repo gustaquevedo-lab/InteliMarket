@@ -657,7 +657,9 @@ export default function Customer360Page() {
         const pUnit = Math.round(b.total / Math.max(1, b.unidades))
         if (matchOffer) {
           const pOf = Number(matchOffer.precio_oferta || 0)
-          return `• *${b.producto}*: *Gs. ${pOf.toLocaleString("es-PY")}* (Normal: ~Gs. ${pUnit.toLocaleString("es-PY")}~)`
+          const pNorm = Number(matchOffer.precio_normal || pUnit)
+          const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+          return `• *${b.producto}*: *Gs. ${pOf.toLocaleString("es-PY")}* (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)${pct}`
         }
         return `• *${b.producto}* (Habitual: Gs. ${pUnit.toLocaleString("es-PY")})`
       }).join("\n")
@@ -1970,6 +1972,11 @@ export default function Customer360Page() {
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     {/* COLUMNA IZQUIERDA: EDITOR Y ACCIONES */}
                     <div className="lg:col-span-7 space-y-4">
+                      {["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate) && customerOffers.filter(o => o.is_active).length === 0 && (
+                        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11px] text-amber-900 dark:text-amber-200 font-semibold">
+                          ⚠️ Este cliente aún no tiene una oferta activa en caja para mostrar precio especial. Tocá un porcentaje de descuento arriba (5%, 10%, 15%...) o creá la oferta primero para incluir el precio promocional y que aplique en caja.
+                        </div>
+                      )}
                       <div className="space-y-2 bg-gray-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-gray-100 dark:border-slate-700/60">
                         <div className="flex items-center justify-between text-xs">
                           <span className="font-bold text-gray-700 dark:text-gray-300">

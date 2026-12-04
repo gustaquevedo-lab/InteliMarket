@@ -250,7 +250,6 @@ async def list_customers(
         from datetime import timezone
         now_utc = datetime.now(timezone.utc)
         offers_subq = select(CustomerOffer.customer_id).where(
-            CustomerOffer.is_active.is_(True),
             CustomerOffer.usado.is_(False),
             or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc)
         ).distinct()
