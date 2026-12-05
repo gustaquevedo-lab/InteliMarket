@@ -136,6 +136,7 @@ class CustomerOffer(Base):
     valido_hasta = Column(DateTime(timezone=True))
     usado = Column(Boolean, default=False)
     usado_at = Column(DateTime(timezone=True))
+    used_sale_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     created_at = Column(DateTime(timezone=True), default=_utcnow)
 
 

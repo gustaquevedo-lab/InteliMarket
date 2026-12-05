@@ -1084,6 +1084,8 @@ async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate
     """Marca como usadas las ofertas personalizadas del cliente para los productos adquiridos en la venta."""
     if not data.customer_id:
         return
+    if sale.estado not in ("confirmado", "completado", "completada"):
+        return
     from api.src.marketing.models import CustomerOffer
 
     product_ids = [item.product_id for item in data.items if item.product_id]
@@ -1106,6 +1108,7 @@ async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate
     for off in offers:
         off.usado = True
         off.usado_at = now
+        off.used_sale_id = sale.id
         logger.info(f"Oferta personalizada {off.id} redimida en venta {sale.numero} para cliente {data.customer_id}")
 
 
@@ -2211,6 +2214,20 @@ async def cancel_sale(db: AsyncSession, sale_id: str) -> Sale | None:
     # esta vigente.
     sale.total_pagado = Decimal("0")
     sale.saldo = Decimal("0")
+
+    # Revertir ofertas personalizadas 1-a-1 vinculadas a la venta cancelada
+    from api.src.marketing.models import CustomerOffer
+    rev_res = await db.execute(
+        select(CustomerOffer).where(
+            CustomerOffer.used_sale_id == sale.id,
+            CustomerOffer.usado == True,
+        )
+    )
+    for rev_off in rev_res.scalars().all():
+        rev_off.usado = False
+        rev_off.usado_at = None
+        rev_off.used_sale_id = None
+        logger.info(f"Oferta personalizada {rev_off.id} revertida por cancelación de venta {sale.numero}")
 
     if sale.condicion == "credito" and sale.customer_id:
         from api.src.credit_accounts.models import CreditAccount, CreditMovement

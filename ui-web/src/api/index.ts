@@ -2646,6 +2646,7 @@ export const api = {
     items: (id: string) => client.get<SaleItem[]>(`/v1/sales/${id}/items`),
     getItems: (id: string) => client.get<SaleItem[]>(`/v1/sales/${id}/items`),
     getCustomerOffers: (customerId: string) => client.get<any[]>(`/v1/sales/customer-offers/${customerId}`),
+    getCustomerOffersByQr: (token: string) => client.get<{ customer: any; offers: any[] }>(`/v1/sales/customer-offers/by-qr?token=${encodeURIComponent(token)}`),
     addPayment: (id: string, data: { monto: number; metodo_pago_id?: string; payment_method_id?: string; referencia?: string }) => client.post<any>(`/v1/sales/${id}/payments`, data),
     linkQuote: (id: string, quoteId: string) => client.post<any>(`/v1/sales/${id}/link-quote`, { quote_id: quoteId }),
     linkOrder: (id: string, orderId: string) => client.post<any>(`/v1/sales/${id}/link-order`, { order_id: orderId }),

@@ -1110,10 +1110,53 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         },
         "frequent_basket": frequent_basket,
         "recent_sales": recent_sales,
+        "qr_token": build_customer_qr_token(str(customer_id)),
     }
 
 
 # ── Ofertas Personalizadas "Te Extrañamos" con Blindaje Anti-Costo ──
+
+
+def build_customer_qr_token(customer_id: str) -> str:
+    """Genera un token QR firmado con HMAC-SHA256 para identificar al cliente/cupón en caja."""
+    import hashlib
+    import hmac
+    from api.src.config import settings
+
+    cid_clean = str(customer_id).strip()
+    sig = hmac.new(
+        settings.jwt_secret_key.encode("utf-8"),
+        f"c360:{cid_clean}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:12]
+    return f"IM-C360:{cid_clean}:{sig}"
+
+
+def verify_customer_qr_token(token: str) -> Optional[str]:
+    """Valida un token QR IM-C360:<customer_id>:<sig> y retorna el customer_id si la firma es auténtica."""
+    import hashlib
+    import hmac
+    from api.src.config import settings
+
+    raw = (token or "").strip()
+    if not raw.startswith("IM-C360:"):
+        return None
+    parts = raw.split(":")
+    if len(parts) != 3:
+        return None
+    _, cid_clean, sig = parts
+    try:
+        uuid.UUID(cid_clean)
+    except Exception:
+        return None
+    expected = hmac.new(
+        settings.jwt_secret_key.encode("utf-8"),
+        f"c360:{cid_clean}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()[:12]
+    if not hmac.compare_digest(sig.lower(), expected.lower()):
+        return None
+    return cid_clean
 
 
 async def check_product_promo_and_margin(
@@ -1269,12 +1312,34 @@ async def create_personalized_offer(
         tipo = "precio_fijo"
         final_offer_price = max(discount_val, safety_floor)
 
+    from zoneinfo import ZoneInfo
+
     now = datetime.now(timezone.utc)
-    valido_hasta = now + timedelta(days=dias_validez)
+    tz_py = ZoneInfo("America/Asuncion")
+    now_py = now.astimezone(tz_py)
+    end_date_py = now_py.date() + timedelta(days=max(1, int(dias_validez or 7)))
+    valido_hasta = datetime(
+        end_date_py.year, end_date_py.month, end_date_py.day, 23, 59, 59, tzinfo=tz_py
+    ).astimezone(timezone.utc)
+
+    # Anti-duplicados: expirar ofertas previas no usadas del mismo (cliente, producto)
+    comp_uuid = uuid.UUID(company_id)
+    cust_uuid = uuid.UUID(customer_id)
+    prev_res = await db.execute(
+        select(CustomerOffer).where(
+            CustomerOffer.company_id == comp_uuid,
+            CustomerOffer.customer_id == cust_uuid,
+            CustomerOffer.product_id == p_uuid,
+            CustomerOffer.usado == False,
+            or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now),
+        )
+    )
+    for prev_off in prev_res.scalars().all():
+        prev_off.valido_hasta = now - timedelta(seconds=1)
 
     offer = CustomerOffer(
-        company_id=uuid.UUID(company_id),
-        customer_id=uuid.UUID(customer_id),
+        company_id=comp_uuid,
+        customer_id=cust_uuid,
         product_id=p_uuid,
         titulo=titulo,
         descripcion=descripcion,
@@ -1340,8 +1405,12 @@ async def get_customer_offers(db: AsyncSession, company_id: str, customer_id: st
     result = []
     for off, prod in rows:
         precio_normal = float(prod.precio_venta or 0) if prod else 0.0
+        base_cost = max(float(prod.ultimo_costo or 0), float(prod.costo_promedio or 0)) if prod else 0.0
+        safety_floor = round(max(base_cost * 1.05, 500.0)) if base_cost > 0 else 0
         val = float(off.valor or 0)
         precio_promo = val if off.tipo == "precio_fijo" else (round(precio_normal * (1.0 - val / 100.0)) if off.tipo == "descuento_porcentaje" else val)
+        if safety_floor > 0 and precio_promo < safety_floor:
+            precio_promo = safety_floor
         is_active = (not off.usado) and (off.valido_hasta is None or off.valido_hasta >= now)
         result.append({
             "id": str(off.id),
@@ -1421,11 +1490,19 @@ async def get_offers_audit(
             FROM sales s
             JOIN sale_items si ON si.sale_id = s.id
             WHERE co.usado IS TRUE
-              AND s.customer_id = co.customer_id
               AND si.product_id = co.product_id
-              AND s.estado IN ('confirmado', 'completado', 'completada')
-              AND COALESCE(s.fecha, s.created_at) >= COALESCE(co.valido_desde, co.created_at) - interval '5 minutes'
-            ORDER BY ABS(EXTRACT(EPOCH FROM (COALESCE(s.fecha, s.created_at) - COALESCE(co.usado_at, co.created_at)))) ASC
+              AND (
+                (co.used_sale_id IS NOT NULL AND s.id = co.used_sale_id)
+                OR (
+                  co.used_sale_id IS NULL
+                  AND s.customer_id = co.customer_id
+                  AND s.estado IN ('confirmado', 'completado', 'completada')
+                  AND COALESCE(s.fecha, s.created_at) >= COALESCE(co.valido_desde, co.created_at) - interval '5 minutes'
+                )
+              )
+            ORDER BY
+              CASE WHEN co.used_sale_id IS NOT NULL AND s.id = co.used_sale_id THEN 0 ELSE 1 END ASC,
+              ABS(EXTRACT(EPOCH FROM (COALESCE(s.fecha, s.created_at) - COALESCE(co.usado_at, co.created_at)))) ASC
             LIMIT 1
         ) s_redeem ON TRUE
         WHERE co.company_id = :cid {where_extra}

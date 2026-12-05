@@ -448,6 +448,48 @@ async def link_order(sale_id: str, body: SaleLinkOrder, db: AsyncSession = Depen
     return {"message": "Pedido vinculado", "sale_id": sale_id, "order_id": str(body.order_id)}
 
 
+@router.get("/sales/customer-offers/by-qr")
+async def get_customer_offers_by_qr_token(
+    token: str = Query(..., description="Token QR IM-C360:<customer_id>:<sig>"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Valida el token QR firmado de Customer 360 y retorna el cliente + sus ofertas 1-a-1 vigentes."""
+    from api.src.customer360.service import verify_customer_qr_token, get_customer_offers
+    from api.src.customers.models import Customer
+    import uuid as _uuid
+
+    customer_id = verify_customer_qr_token(token)
+    if not customer_id:
+        raise HTTPException(status_code=400, detail="QR de cupón inválido o adulterado")
+
+    comp_uuid = _uuid.UUID(str(user["company_id"]))
+    cust_uuid = _uuid.UUID(customer_id)
+    cust_res = await db.execute(
+        select(Customer).where(Customer.id == cust_uuid, Customer.company_id == comp_uuid)
+    )
+    cust = cust_res.scalar_one_or_none()
+    if not cust:
+        raise HTTPException(status_code=404, detail="Cliente del cupón QR no encontrado")
+
+    offers = await get_customer_offers(db, str(user["company_id"]), customer_id)
+    active_offers = [o for o in offers if o.get("is_active")]
+    return {
+        "customer": {
+            "id": str(cust.id),
+            "razon_social": cust.razon_social,
+            "nombre": cust.razon_social,
+            "ruc": cust.ruc,
+            "ci": getattr(cust, "ci", None),
+            "telefono": cust.telefono,
+            "email": getattr(cust, "email", None),
+            "direccion": getattr(cust, "direccion", None),
+            "tipo_contribuyente": getattr(cust, "tipo_contribuyente", None),
+        },
+        "offers": active_offers,
+    }
+
+
 @router.get("/sales/customer-offers/{customer_id}")
 async def get_active_customer_offers_for_pos(
     customer_id: str,

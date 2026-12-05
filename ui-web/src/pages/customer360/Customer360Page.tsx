@@ -411,7 +411,7 @@ export default function Customer360Page() {
           setProfile(res)
           loadOffers(selectedCustomerId)
           setSelectedBasketIds(res.frequent_basket?.[0]?.product_id ? [res.frequent_basket[0].product_id] : [])
-          const qrPayload = res.customer.ci || (res.customer.ruc && res.customer.ruc !== "S/R" ? res.customer.ruc : "") || res.customer.id
+          const qrPayload = res.qr_token || res.customer.ci || (res.customer.ruc && res.customer.ruc !== "S/R" ? res.customer.ruc : "") || res.customer.id
           QRCode.toDataURL(qrPayload, { width: 180, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""))
           
           // Generar mensaje sugerido respetando idioma (Portugués para Brasil, Español para PY)
@@ -667,9 +667,12 @@ export default function Customer360Page() {
 
       setMsgLanguage(isPT ? "pt" : "es")
       const docTxt = profile.customer.ruc || "tu cédula"
+      const daysVal = Math.max(1, offerValidityDays || 7)
+      const endDt = new Date(Date.now() + daysVal * 86400000)
+      const endDtTxt = formatDate(endDt.toISOString())
       const waMsg = isPT
-        ? `🎁 *Você ganhou ${targets.length > 1 ? "ofertas exclusivas" : "um preço exclusivo"} no Extra Supermercado!* ${primerNombre}, preparamos para você:\n${createdLines.join("\n")}\n\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa. Válido por ${offerValidityDays} dias.`
-        : `🎁 *¡Ganaste ${targets.length > 1 ? "ofertas exclusivas" : "un precio exclusivo"} en Extra Supermercado!* ${primerNombre}, te preparamos:\n${createdLines.join("\n")}\n\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja. Válido por ${offerValidityDays} días.`
+        ? `🎁 *Você ganhou ${targets.length > 1 ? "ofertas exclusivas" : "um preço exclusivo"} no Extra Supermercado!* ${primerNombre}, preparamos para você:\n${createdLines.join("\n")}\n\n⏳ *Validade:* ${daysVal} dias (até ${endDtTxt} · uso único).\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa.`
+        : `🎁 *¡Ganaste ${targets.length > 1 ? "ofertas exclusivas" : "un precio exclusivo"} en Extra Supermercado!* ${primerNombre}, te preparamos:\n${createdLines.join("\n")}\n\n⏳ *Vigencia:* ${daysVal} días (hasta el ${endDtTxt} · uso único).\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja.`
       setCustomMsg(waMsg)
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
@@ -743,26 +746,35 @@ export default function Customer360Page() {
     const pts = profile.loyalty.total_points.toLocaleString("es-PY")
     const vales = formatPYG(profile.loyalty.redeemable_value_pyg)
     const docTxt = profile.customer.ruc || (isPT ? "seu documento" : "tu número de cédula")
+    const daysVal = Math.max(1, offerValidityDays || 7)
+    const firstValidUntil = activeOffers.find(o => o.valido_hasta)?.valido_hasta
+    const validUntilTxt = firstValidUntil
+      ? formatDate(firstValidUntil)
+      : formatDate(new Date(Date.now() + daysVal * 86400000).toISOString())
+    const vigenciaLinea = isPT
+      ? `⏳ *Validade:* até ${validUntilTxt} (${daysVal} dias · uso único no caixa).`
+      : `⏳ *Vigencia:* hasta el ${validUntilTxt} (${daysVal} días · uso único en caja).`
     const cierreCaja = isPT
       ? `Apresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa.`
       : `Presentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja.`
+    const cierreOferta = `${vigenciaLinea}\n${cierreCaja}`
 
     if (templateKey === "oferta") {
       const lines = formatProductLines()
       if (!lines) {
         return isPT
-          ? `🎁 *Você ganhou benefícios exclusivos no Extra Supermercado!* ${primerNombre}, temos condições especiais esperando por você.\n\n${cierreCaja}`
-          : `🎁 *¡Tenés beneficios exclusivos esperándote en Extra Supermercado!* ${primerNombre}, pasamos a contarte que ya están activos.\n\n${cierreCaja}`
+          ? `🎁 *Você ganhou benefícios exclusivos no Extra Supermercado!* ${primerNombre}, temos condições especiais esperando por você.\n\n${cierreOferta}`
+          : `🎁 *¡Tenés beneficios exclusivos esperándote en Extra Supermercado!* ${primerNombre}, pasamos a contarte que ya están activos.\n\n${cierreOferta}`
       }
       return isPT
-        ? `🎁 *Você ganhou preços exclusivos nos seus favoritos!* ${primerNombre}, no Extra Supermercado separamos:\n${lines}\n\n${cierreCaja}`
-        : `🎁 *¡Tenés precios exclusivos en tus favoritos!* ${primerNombre}, en Extra Supermercado preparamos:\n${lines}\n\n${cierreCaja}`
+        ? `🎁 *Você ganhou preços exclusivos nos seus favoritos!* ${primerNombre}, no Extra Supermercado separamos:\n${lines}\n\n${cierreOferta}`
+        : `🎁 *¡Tenés precios exclusivos en tus favoritos!* ${primerNombre}, en Extra Supermercado preparamos:\n${lines}\n\n${cierreOferta}`
     }
     if (templateKey === "reactivacion") {
       const lines = formatProductLines()
       return isPT
-        ? `🔥 *Você ganhou uma oferta especial para voltar ao Extra!* ${primerNombre}, sentimos sua falta e preparamos:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreCaja}`
-        : `🔥 *¡Ganaste una oferta especial para tu regreso!* ${primerNombre}, te extrañamos en Extra Supermercado y te preparamos:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreCaja}`
+        ? `🔥 *Você ganhou uma oferta especial para voltar ao Extra!* ${primerNombre}, sentimos sua falta e preparamos:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreOferta}`
+        : `🔥 *¡Ganaste una oferta especial para tu regreso!* ${primerNombre}, te extrañamos en Extra Supermercado y te preparamos:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreOferta}`
     }
     if (templateKey === "ofertas_activas") {
       if (activeOffers.length === 0) {
@@ -777,8 +789,8 @@ export default function Customer360Page() {
         return `• *${o.producto_nombre}*: ${pNorm > 0 ? `~Gs. ${pNorm.toLocaleString("es-PY")}~ ` : ""}*Gs. ${pOf.toLocaleString("es-PY")}*${pct} · hasta ${formatDate(o.valido_hasta)}`
       }).join("\n")
       return isPT
-        ? `🎯 *Você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar!* ${primerNombre}, aproveite no caixa:\n${list}\n\n${cierreCaja}`
-        : `🎯 *¡Tenés ${activeOffers.length} oferta(s) activa(s) listas para usar!* ${primerNombre}, aprovechá en caja:\n${list}\n\n${cierreCaja}`
+        ? `🎯 *Você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar!* ${primerNombre}, aproveite no caixa:\n${list}\n\n${cierreOferta}`
+        : `🎯 *¡Tenés ${activeOffers.length} oferta(s) activa(s) listas para usar!* ${primerNombre}, aprovechá en caja:\n${list}\n\n${cierreOferta}`
     }
     if (templateKey === "extraclub") {
       return isPT

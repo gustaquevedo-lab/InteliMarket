@@ -3742,17 +3742,29 @@ export default function POSPage() {
     })
 
     if (customer && customer.id && customer.id !== DEFAULT_CUSTOMER.id) {
+      const cacheKey = `pos_customer_offers_${customer.id}`
       api.sales.getCustomerOffers(customer.id)
         .then((offers) => {
           if (cancelled) return
-          if (Array.isArray(offers)) {
-            setActiveCustomerOffers(offers)
-          } else {
-            setActiveCustomerOffers([])
-          }
+          const safeOffers = Array.isArray(offers) ? offers : []
+          setActiveCustomerOffers(safeOffers)
+          try {
+            localStorage.setItem(cacheKey, JSON.stringify(safeOffers))
+          } catch {}
         })
         .catch(() => {
-          if (!cancelled) setActiveCustomerOffers([])
+          if (cancelled) return
+          try {
+            const cached = localStorage.getItem(cacheKey)
+            if (cached) {
+              const parsed = JSON.parse(cached)
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                setActiveCustomerOffers(parsed)
+                return
+              }
+            }
+          } catch {}
+          setActiveCustomerOffers([])
         })
     } else {
       setActiveCustomerOffers([])
@@ -5897,6 +5909,53 @@ export default function POSPage() {
         searchInputRef.current?.focus()
         toast.success("Etiqueta de balanza", `${matchUnit.nombre}: ${unidades} un.`)
         return
+      }
+    }
+
+    // 1.4 CUPÓN QR FIRMADO CUSTOMER 360 ("IM-C360:<customer_id>:<hmac>")
+    if (!qtyPrefix && /^IM-C360:/i.test(code)) {
+      const tokenNorm = code.replace(/^im-c360:/i, "IM-C360:")
+      try {
+        const qrRes = await api.sales.getCustomerOffersByQr(tokenNorm)
+        if (qrRes?.customer?.id) {
+          const normCust = normalizeCustomer(qrRes.customer)
+          const qrOffers = Array.isArray(qrRes.offers) ? qrRes.offers : []
+          setCustomer(normCust)
+          setActiveCustomerOffers(qrOffers)
+          try {
+            localStorage.setItem(`pos_customer_offers_${normCust.id}`, JSON.stringify(qrOffers))
+          } catch {}
+          setSearch("")
+          searchInputRef.current?.focus()
+          toast.success(
+            "🎟️ Cupón QR Validado",
+            `${normCust.razon_social || normCust.nombre} asignado (${qrOffers.length} oferta(s) activa(s)).`
+          )
+          return
+        }
+      } catch (err: any) {
+        const status = err?.status || err?.response?.status
+        if (status === 400 || status === 404) {
+          setSearch("")
+          searchInputRef.current?.focus()
+          toast.error("Cupón QR Inválido", err?.message || "El código QR no es válido o fue adulterado.")
+          return
+        }
+        // Fallback offline si hay microcorte de red
+        const parts = tokenNorm.split(":")
+        const cid = parts[1]
+        const localMatch = cid ? customers.find((c) => c.id === cid) : null
+        if (localMatch) {
+          setCustomer(localMatch)
+          try {
+            const cached = localStorage.getItem(`pos_customer_offers_${localMatch.id}`)
+            if (cached) setActiveCustomerOffers(JSON.parse(cached))
+          } catch {}
+          setSearch("")
+          searchInputRef.current?.focus()
+          toast.warning("Cupón QR (Modo Offline)", `${localMatch.razon_social || localMatch.nombre} asignado con caché local.`)
+          return
+        }
       }
     }
 
