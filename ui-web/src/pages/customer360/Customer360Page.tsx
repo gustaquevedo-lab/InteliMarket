@@ -451,16 +451,13 @@ export default function Customer360Page() {
     }
   }, [selectedCustomerId, toast, loadOffers])
 
-  // Sincronizar automáticamente los precios con descuento en el mensaje cuando cargan las ofertas activas
+  // Sincronizar automáticamente los precios con descuento en el mensaje cuando cargan ofertas o cambia el %
   useEffect(() => {
     if (!profile) return
     if (activeTemplate === "libre") return
-    const activeOffers = customerOffers.filter(o => o.is_active)
-    if (activeOffers.length > 0) {
-      setCustomMsg(generateTemplateMessage(activeTemplate, msgLanguage))
-    }
+    setCustomMsg(generateTemplateMessage(activeTemplate, msgLanguage))
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profile?.customer?.id, customerOffers])
+  }, [profile?.customer?.id, customerOffers, offerDiscountPct])
 
   // Filtrado reactivo y ordenamiento en cliente
   const filteredCustomers = useMemo(() => {
@@ -657,7 +654,7 @@ export default function Customer360Page() {
         createdIds.push(pid)
         const pOf = Number(res?.precio_oferta || (isPct ? Math.round(normal * (1 - val / 100)) : val))
         const pctTxt = normal > 0 && pOf < normal ? ` (${Math.round(((normal - pOf) / normal) * 100)}% OFF)` : (isPct ? ` (${val}% OFF)` : "")
-        createdLines.push(`• *${prodName}*: *Gs. ${pOf.toLocaleString("es-PY")}*${normal > 0 ? ` (Normal: ~Gs. ${Math.round(normal).toLocaleString("es-PY")}~)` : ""}${pctTxt}`)
+        createdLines.push(`• *${prodName}*: ${normal > 0 ? `~Gs. ${Math.round(normal).toLocaleString("es-PY")}~ ` : ""}*Gs. ${pOf.toLocaleString("es-PY")}*${pctTxt}`)
       }
 
       toast.success(
@@ -687,41 +684,59 @@ export default function Customer360Page() {
   const generateTemplateMessage = (
     templateKey: "oferta" | "reactivacion" | "ofertas_activas" | "extraclub" | "libre",
     lang: "es" | "pt",
-    overrideBasketIds?: string[]
+    overrideBasketIds?: string[],
+    overrideOffers?: any[]
   ) => {
     if (!profile) return ""
     const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
     const isPT = lang === "pt"
-    const activeOffers = customerOffers.filter(o => o.is_active)
+    const activeOffers = (overrideOffers ?? customerOffers).filter(o => o.is_active)
     const ids = overrideBasketIds ?? selectedBasketIds
     const selectedBasket = profile.frequent_basket.filter(b => ids.includes(b.product_id))
     const basketToUse = selectedBasket.length > 0 ? selectedBasket : profile.frequent_basket.slice(0, 1)
+    const fallbackPct = Math.max(1, offerDiscountPct || 10)
+
+    const formatOfferLine = (nombre: string, pNorm: number, pOf: number) => {
+      const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+      return `• *${nombre}*: ${pNorm > 0 ? `~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~ ` : ""}*Gs. ${Math.round(pOf).toLocaleString("es-PY")}*${pct}`
+    }
 
     const formatProductLines = () => {
-      if (activeOffers.length > 0) {
-        const matchedOffers = selectedBasket.length > 0
-          ? activeOffers.filter(o => selectedBasket.some(b => b.product_id === o.product_id))
-          : activeOffers
-        const offersToFormat = matchedOffers.length > 0 ? matchedOffers : activeOffers
+      if (selectedBasket.length > 0) {
         const seenProd = new Set<string>()
-        return offersToFormat
+        return selectedBasket
+          .filter(b => {
+            if (seenProd.has(b.product_id)) return false
+            seenProd.add(b.product_id)
+            return true
+          })
+          .map(b => {
+            const matched = activeOffers.find(o => o.product_id === b.product_id)
+            if (matched) {
+              return formatOfferLine(matched.producto_nombre, Number(matched.precio_normal || 0), Number(matched.precio_oferta || 0))
+            }
+            const pNorm = Math.round(b.total / Math.max(1, b.unidades))
+            const pOf = Math.round(pNorm * (1 - fallbackPct / 100))
+            return formatOfferLine(b.producto, pNorm, pOf)
+          })
+          .join("\n")
+      }
+      if (activeOffers.length > 0) {
+        const seenProd = new Set<string>()
+        return activeOffers
           .filter(o => {
             const key = o.product_id || o.id
             if (seenProd.has(key)) return false
             seenProd.add(key)
             return true
           })
-          .map(o => {
-            const pNorm = Number(o.precio_normal || 0)
-            const pOf = Number(o.precio_oferta || 0)
-            const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
-            return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""}${pct}`
-          })
+          .map(o => formatOfferLine(o.producto_nombre, Number(o.precio_normal || 0), Number(o.precio_oferta || 0)))
           .join("\n")
       }
       return basketToUse.map(b => {
-        const pUnit = Math.round(b.total / Math.max(1, b.unidades))
-        return `• *${b.producto}* (Habitual: Gs. ${pUnit.toLocaleString("es-PY")})`
+        const pNorm = Math.round(b.total / Math.max(1, b.unidades))
+        const pOf = Math.round(pNorm * (1 - fallbackPct / 100))
+        return formatOfferLine(b.producto, pNorm, pOf)
       }).join("\n")
     }
 
@@ -758,7 +773,8 @@ export default function Customer360Page() {
       const list = activeOffers.map(o => {
         const pNorm = Number(o.precio_normal || 0)
         const pOf = Number(o.precio_oferta || 0)
-        return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""} · hasta ${formatDate(o.valido_hasta)}`
+        const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+        return `• *${o.producto_nombre}*: ${pNorm > 0 ? `~Gs. ${pNorm.toLocaleString("es-PY")}~ ` : ""}*Gs. ${pOf.toLocaleString("es-PY")}*${pct} · hasta ${formatDate(o.valido_hasta)}`
       }).join("\n")
       return isPT
         ? `🎯 *Você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar!* ${primerNombre}, aproveite no caixa:\n${list}\n\n${cierreCaja}`
@@ -871,21 +887,61 @@ export default function Customer360Page() {
     toast.success("Envío Masivo Finalizado", `${sent} mensajes enviados${failed > 0 ? `, ${failed} omitidos/fallidos` : ""}.`)
   }
 
-  // Acción: Enviar WhatsApp IntelliZapp
+  // Acción: Enviar WhatsApp IntelliZapp (garantiza que todos los productos seleccionados queden activos en caja)
   const handleSendIntelliZapp = async () => {
     if (!profile?.customer?.telefono) {
       toast.error("El cliente no posee un número de teléfono registrado.")
       return
     }
-    const activeCount = customerOffers.filter(o => o.is_active).length
-    if (["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate) && activeCount === 0) {
-      toast.warning("Sin oferta activa en caja", "Recordá crear primero la oferta desde 'Crear Oferta Te Extrañamos' para que aplique en caja.")
-    }
     setSendingMsg(true)
     try {
+      let messageToSend = customMsg
+      if (["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate)) {
+        const activeOffers = customerOffers.filter(o => o.is_active)
+        const basketTargets = selectedBasketIds.length > 0
+          ? profile.frequent_basket.filter(b => selectedBasketIds.includes(b.product_id))
+          : (activeOffers.length === 0 ? profile.frequent_basket.slice(0, 1) : [])
+        const pendingToActivate = basketTargets.filter(
+          b => !activeOffers.some(o => o.product_id === b.product_id)
+        )
+
+        if (pendingToActivate.length === 0 && activeOffers.length === 0) {
+          toast.error("Sin productos en oferta", "Seleccioná al menos un producto para activar el descuento en caja antes de enviar.")
+          return
+        }
+
+        if (pendingToActivate.length > 0) {
+          const isPT = msgLanguage === "pt"
+          const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
+          const pct = Math.max(1, offerDiscountPct || 10)
+          for (const b of pendingToActivate) {
+            await api.customer360.createOffer({
+              customer_id: profile.customer.id,
+              product_id: b.product_id,
+              titulo: isPT ? `Oferta Especial: ${b.producto}` : `Promo Exclusiva: ${b.producto}`,
+              descripcion: isPT
+                ? `Desconto exclusivo de ${pct}% OFF para ${primerNombre}.`
+                : `Descuento exclusivo de ${pct}% OFF para ${primerNombre}.`,
+              tipo: "descuento_porcentaje",
+              valor: pct,
+              dias_validez: offerValidityDays || 7,
+            })
+          }
+          const freshRes = await api.customer360.getCustomerOffers(profile.customer.id)
+          const freshOffers = Array.isArray(freshRes) ? freshRes : []
+          setCustomerOffers(freshOffers)
+          messageToSend = generateTemplateMessage(activeTemplate, msgLanguage, selectedBasketIds, freshOffers)
+          setCustomMsg(messageToSend)
+          toast.success(
+            `✅ ${pendingToActivate.length} oferta(s) activada(s) en caja`,
+            "Todos los productos del mensaje ya tienen descuento vigente para pasar por caja."
+          )
+        }
+      }
+
       await api.whatsapp.sendTestMessage({
         phone: profile.customer.telefono,
-        message: customMsg,
+        message: messageToSend,
         media_url: attachQr && qrDataUrl ? qrDataUrl : undefined,
       })
       toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
@@ -2044,9 +2100,9 @@ export default function Customer360Page() {
                   <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
                     {/* COLUMNA IZQUIERDA: EDITOR Y ACCIONES */}
                     <div className="lg:col-span-7 space-y-4">
-                      {["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate) && customerOffers.filter(o => o.is_active).length === 0 && (
+                      {["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate) && selectedBasketIds.some(pid => !customerOffers.some(o => o.is_active && o.product_id === pid)) && (
                         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-[11px] text-amber-900 dark:text-amber-200 font-semibold">
-                          ⚠️ Este cliente aún no tiene una oferta activa en caja para mostrar precio especial. Tocá un porcentaje de descuento arriba (5%, 10%, 15%...) o creá la oferta primero para incluir el precio promocional y que aplique en caja.
+                          ⚡ Al presionar <strong>Enviar WhatsApp</strong>, los productos seleccionados que aún no tengan oferta activa se activarán automáticamente en caja con <strong>{offerDiscountPct}% OFF</strong> (o podés editar uno por uno en "Crear Oferta").
                         </div>
                       )}
                       <div className="space-y-2 bg-gray-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-gray-100 dark:border-slate-700/60">
