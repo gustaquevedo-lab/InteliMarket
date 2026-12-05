@@ -1145,22 +1145,23 @@ async def check_product_promo_and_margin(
         promo_vigente_precio = precio_venta
         promo_vigente_nombre = "Oferta activa en catálogo"
 
-    now_utc = datetime.now(timezone.utc)
+    from zoneinfo import ZoneInfo
+    today_py = datetime.now(ZoneInfo("America/Asuncion")).date()
     cat_id = getattr(product, "category_id", None)
     promo_rows = (await db.execute(text("""
         SELECT nombre, tipo, valor, precio_fijo_promocional, aplica_a, precios_por_producto
         FROM promotions
-        WHERE company_id = :cid
-          AND activo IS TRUE
-          AND (fecha_inicio IS NULL OR fecha_inicio <= :now_dt)
-          AND (fecha_fin IS NULL OR fecha_fin >= :now_dt)
+        WHERE company_id = CAST(:cid AS uuid)
+          AND estado = 'activa'
+          AND valido_desde <= :today_py
+          AND valido_hasta >= :today_py
           AND (
-            (aplica_a = 'producto' AND :pid = ANY(producto_ids))
-            OR (aplica_a = 'categoria' AND :cat_id IS NOT NULL AND :cat_id = ANY(categoria_ids))
+            (aplica_a = 'producto' AND CAST(:pid AS uuid) = ANY(producto_ids))
+            OR (aplica_a = 'categoria' AND CAST(:cat_id AS uuid) IS NOT NULL AND CAST(:cat_id AS uuid) = ANY(categoria_ids))
           )
     """), {
         "cid": str(company_id),
-        "now_dt": now_utc,
+        "today_py": today_py,
         "pid": str(p_uuid),
         "cat_id": str(cat_id) if cat_id else None,
     })).mappings().all()
