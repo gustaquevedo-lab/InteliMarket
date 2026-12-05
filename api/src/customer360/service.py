@@ -1,4 +1,4 @@
-from sqlalchemy import select, func as sa_func, and_, desc, delete, extract, text
+from sqlalchemy import select, func as sa_func, and_, or_, desc, delete, extract, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone, timedelta
 from typing import Optional
