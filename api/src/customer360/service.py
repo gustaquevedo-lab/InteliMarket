@@ -1115,6 +1115,108 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
 
 # ── Ofertas Personalizadas "Te Extrañamos" con Blindaje Anti-Costo ──
 
+
+async def check_product_promo_and_margin(
+    db: AsyncSession,
+    company_id: str,
+    product_id: str,
+    proposed_price: Optional[float] = None,
+) -> dict:
+    """Detecta si el producto ya tiene una promoción vigente y sugiere un precio seguro preservando >=5% de margen."""
+    from api.src.products.models import Product
+
+    p_uuid = uuid.UUID(product_id) if isinstance(product_id, str) else product_id
+    prod_res = await db.execute(select(Product).where(Product.id == p_uuid))
+    product = prod_res.scalar_one_or_none()
+    if not product:
+        raise ValueError("Producto no encontrado")
+
+    ultimo_costo = float(product.ultimo_costo or 0)
+    costo_promedio = float(product.costo_promedio or 0)
+    base_cost = max(ultimo_costo, costo_promedio)
+    precio_venta = float(product.precio_venta or 0)
+    precio_regular = float(product.precio_regular or 0) if getattr(product, "precio_regular", None) else 0.0
+    safety_floor = round(max(base_cost * 1.05, 500.0) if base_cost > 0 else (precio_venta * 0.5))
+
+    promo_vigente_precio: Optional[float] = None
+    promo_vigente_nombre: Optional[str] = None
+
+    if precio_regular > precio_venta > 0:
+        promo_vigente_precio = precio_venta
+        promo_vigente_nombre = "Oferta activa en catálogo"
+
+    now_utc = datetime.now(timezone.utc)
+    cat_id = getattr(product, "category_id", None)
+    promo_rows = (await db.execute(text("""
+        SELECT nombre, tipo, valor, precio_fijo_promocional, aplica_a, precios_por_producto
+        FROM promotions
+        WHERE company_id = :cid
+          AND activo IS TRUE
+          AND (fecha_inicio IS NULL OR fecha_inicio <= :now_dt)
+          AND (fecha_fin IS NULL OR fecha_fin >= :now_dt)
+          AND (
+            (aplica_a = 'producto' AND :pid = ANY(producto_ids))
+            OR (aplica_a = 'categoria' AND :cat_id IS NOT NULL AND :cat_id = ANY(categoria_ids))
+          )
+    """), {
+        "cid": str(company_id),
+        "now_dt": now_utc,
+        "pid": str(p_uuid),
+        "cat_id": str(cat_id) if cat_id else None,
+    })).mappings().all()
+
+    base_ref = precio_regular if precio_regular > precio_venta else precio_venta
+    for pr in promo_rows:
+        cand_price: Optional[float] = None
+        px_map = pr.get("precios_por_producto") or {}
+        if isinstance(px_map, dict) and str(p_uuid) in px_map:
+            try:
+                cand_price = float(px_map[str(p_uuid)])
+            except Exception:
+                cand_price = None
+        elif pr["tipo"] == "precio_fijo_oferta" and pr["precio_fijo_promocional"]:
+            cand_price = float(pr["precio_fijo_promocional"])
+        elif pr["tipo"] == "porcentaje" and pr["valor"] and base_ref > 0:
+            cand_price = round(base_ref * (1.0 - float(pr["valor"]) / 100.0))
+        elif pr["tipo"] == "monto_fijo" and pr["valor"] and base_ref > 0:
+            cand_price = max(0.0, round(base_ref - float(pr["valor"])))
+
+        if cand_price and cand_price > 0:
+            if promo_vigente_precio is None or cand_price < promo_vigente_precio:
+                promo_vigente_precio = round(cand_price)
+                promo_vigente_nombre = pr["nombre"]
+
+    has_active_promo = promo_vigente_precio is not None
+    if has_active_promo and promo_vigente_precio is not None:
+        precio_sugerido = max(safety_floor, round(promo_vigente_precio * 0.95))
+        margen_al_limite = promo_vigente_precio <= safety_floor
+    else:
+        precio_sugerido = max(safety_floor, round(precio_venta * 0.90))
+        margen_al_limite = precio_venta <= safety_floor
+
+    alerta_igual_o_mayor = bool(
+        has_active_promo
+        and promo_vigente_precio is not None
+        and proposed_price is not None
+        and proposed_price >= promo_vigente_precio
+    )
+
+    return {
+        "product_id": str(p_uuid),
+        "producto_nombre": product.nombre,
+        "precio_venta": precio_venta,
+        "precio_regular": precio_regular,
+        "costo_base": base_cost,
+        "safety_floor": safety_floor,
+        "has_active_promo": has_active_promo,
+        "promo_vigente_nombre": promo_vigente_nombre,
+        "promo_vigente_precio": promo_vigente_precio,
+        "precio_sugerido": precio_sugerido,
+        "margen_al_limite": margen_al_limite,
+        "alerta_promo_igual_o_mayor": alerta_igual_o_mayor,
+    }
+
+
 async def create_personalized_offer(
     db: AsyncSession,
     company_id: str,
@@ -1186,6 +1288,7 @@ async def create_personalized_offer(
     await db.refresh(offer)
 
     margen_pct = round(((final_offer_price - base_cost) / final_offer_price * 100.0), 1) if final_offer_price > 0 else 0.0
+    promo_check = await check_product_promo_and_margin(db, company_id, str(p_uuid), proposed_price=final_offer_price)
 
     return {
         "id": str(offer.id),
@@ -1201,6 +1304,11 @@ async def create_personalized_offer(
         "safety_floor": safety_floor,
         "precio_oferta": final_offer_price,
         "margen_estimado_pct": margen_pct,
+        "has_active_promo": promo_check["has_active_promo"],
+        "promo_vigente_nombre": promo_check["promo_vigente_nombre"],
+        "promo_vigente_precio": promo_check["promo_vigente_precio"],
+        "precio_sugerido": promo_check["precio_sugerido"],
+        "alerta_promo_igual_o_mayor": promo_check["alerta_promo_igual_o_mayor"],
         "valido_desde": offer.valido_desde.isoformat() if offer.valido_desde else None,
         "valido_hasta": offer.valido_hasta.isoformat() if offer.valido_hasta else None,
         "usado": offer.usado,

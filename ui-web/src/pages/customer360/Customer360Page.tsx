@@ -156,6 +156,7 @@ export default function Customer360Page() {
   const [auditFilter, setAuditFilter] = useState<"todas" | "vigente" | "canjeada" | "vencida">("todas")
   const [auditSearch, setAuditSearch] = useState<string>("")
   const [auditData, setAuditData] = useState<{ summary: { total: number; vigentes: number; canjeadas: number; vencidas: number }; items: any[] } | null>(null)
+  const [promoCheckInfo, setPromoCheckInfo] = useState<any>(null)
 
   // Selector dual de producto para ofertas
   const [offerMode, setOfferMode] = useState<"frecuentes" | "catalogo">("frecuentes")
@@ -239,6 +240,20 @@ export default function Customer360Page() {
       setLoadingAudit(false)
     }
   }, [auditFilter, auditSearch, toast])
+
+  useEffect(() => {
+    if (!showCreateOfferModal) {
+      setPromoCheckInfo(null)
+      return
+    }
+    const targetProd = offerSelectedProducts[0] || offerSelectedProduct
+    const pid = targetProd?.product_id || targetProd?.id
+    if (!pid) {
+      setPromoCheckInfo(null)
+      return
+    }
+    api.customer360.checkProductPromo(String(pid)).then(setPromoCheckInfo).catch(() => setPromoCheckInfo(null))
+  }, [showCreateOfferModal, offerSelectedProduct, offerSelectedProducts])
 
   // Debounce para búsqueda remota
   useEffect(() => {
@@ -435,6 +450,17 @@ export default function Customer360Page() {
       isCancelled = true
     }
   }, [selectedCustomerId, toast, loadOffers])
+
+  // Sincronizar automáticamente los precios con descuento en el mensaje cuando cargan las ofertas activas
+  useEffect(() => {
+    if (!profile) return
+    if (activeTemplate === "libre") return
+    const activeOffers = customerOffers.filter(o => o.is_active)
+    if (activeOffers.length > 0) {
+      setCustomMsg(generateTemplateMessage(activeTemplate, msgLanguage))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.customer?.id, customerOffers])
 
   // Filtrado reactivo y ordenamiento en cliente
   const filteredCustomers = useMemo(() => {
@@ -2397,6 +2423,44 @@ export default function Customer360Page() {
                       </span>
                     </div>
                   </div>
+
+                  {promoCheckInfo?.has_active_promo && (() => {
+                    const isPctMode = offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1
+                    const proposedPx = isPctMode ? Math.round(normal * (1 - offerDiscountPct / 100)) : offerPriceInput
+                    const isEqualOrWorse = promoCheckInfo.promo_vigente_precio != null && proposedPx >= promoCheckInfo.promo_vigente_precio
+                    return (
+                      <div className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+                        isEqualOrWorse
+                          ? "bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-700 text-rose-900 dark:text-rose-200"
+                          : "bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200"
+                      }`}>
+                        <p className="font-extrabold">
+                          {isEqualOrWorse
+                            ? `⚠️ Promo vigente (${promoCheckInfo.promo_vigente_nombre}): ${formatPYG(promoCheckInfo.promo_vigente_precio)}. Tu precio (${formatPYG(proposedPx)}) queda igual o más caro.`
+                            : `ℹ️ Este producto ya tiene promo vigente (${promoCheckInfo.promo_vigente_nombre}) a ${formatPYG(promoCheckInfo.promo_vigente_precio)}.`}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-[11px] font-semibold">
+                            {promoCheckInfo.margen_al_limite
+                              ? `La promo vigente ya está al límite del piso seguro (${formatPYG(promoCheckInfo.safety_floor)}).`
+                              : `Precio sugerido preservando margen (+5% mín.): ${formatPYG(promoCheckInfo.precio_sugerido)}`}
+                          </span>
+                          {offerSelectedProducts.length <= 1 && !promoCheckInfo.margen_al_limite && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOfferType("precio_fijo")
+                                setOfferPriceInput(promoCheckInfo.precio_sugerido)
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 text-[10px] font-black cursor-pointer shrink-0"
+                            >
+                              Usar sugerido ({formatPYG(promoCheckInfo.precio_sugerido)})
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })()}
 
                   {/* TIPO DE OFERTA & INPUT CANÓNICO (REGLA #10: CURRENCYINPUT) */}
                   <div className="grid grid-cols-2 gap-2">

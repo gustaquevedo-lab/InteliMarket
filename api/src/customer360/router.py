@@ -435,6 +435,22 @@ async def create_offer(
         raise HTTPException(status_code=500, detail=f"Error creando oferta personalizada: {str(e)}")
 
 
+@router.get("/products/{product_id}/promo-check")
+async def check_product_promo_endpoint(
+    product_id: str,
+    proposed_price: Optional[float] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Verifica si un producto ya tiene promoción vigente y sugiere un precio seguro con margen."""
+    try:
+        return await service.check_product_promo_and_margin(
+            db, user["company_id"], product_id, proposed_price=proposed_price
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @router.get("/offers/audit")
 async def get_offers_audit_endpoint(
     estado: Optional[str] = Query(None),
