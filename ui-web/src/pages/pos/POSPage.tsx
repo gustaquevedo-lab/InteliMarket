@@ -3666,14 +3666,22 @@ export default function POSPage() {
   // real (Consumidor Final) o la lista no tiene nada para este producto,
   // cae exactamente al comportamiento de siempre (escalon global, luego
   // precio_base) -- ningun camino existente cambia de comportamiento.
+  const activeCustomerOffersRef = useRef<any[]>([])
+  useEffect(() => {
+    activeCustomerOffersRef.current = activeCustomerOffers
+  }, [activeCustomerOffers])
+
   const applyTieredPrice = useCallback(async (productId: string, quantity: number, customerId?: string) => {
     try {
-      // Regla Comercial Extra Supermercado: Si el producto está en promoción activa,
-      // las escalas quedan ON HOLD (se preserva el precio promocional).
+      // Regla Comercial Extra Supermercado: Si el producto está en promoción activa
+      // o tiene oferta personalizada 1-a-1 vigente para el cliente, las escalas quedan ON HOLD.
+      if (activeCustomerOffersRef.current.some((o) => o.product_id === productId && Number(o.precio_oferta) > 0)) {
+        return
+      }
       let isPromoActive = false
       setCart((prev) => {
         const existing = prev.find((i) => i.product_id === productId)
-        if (existing && (existing as any).en_promocion) {
+        if (existing && ((existing as any).en_promocion || (existing as any).es_oferta_personalizada)) {
           isPromoActive = true
         }
         return prev
@@ -3685,7 +3693,7 @@ export default function POSPage() {
         const resolvedPrice = resolved && typeof resolved.precio !== "undefined" ? Number(resolved.precio) : null
         if (resolvedPrice !== null && !isNaN(resolvedPrice)) {
           setCart((prev) => prev.map((item) =>
-            item.product_id === productId && !(item as any).en_promocion
+            item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
               ? { ...item, precio: resolvedPrice }
               : item
           ))
@@ -3695,13 +3703,13 @@ export default function POSPage() {
       const tier = await api.smartPricing.calculateTieredPrice(productId, quantity)
       const tierPrice = tier && typeof tier.precio_unitario !== "undefined" ? Number(tier.precio_unitario) : null
       setCart((prev) => prev.map((item) =>
-        item.product_id === productId && !(item as any).en_promocion
+        item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
           ? { ...item, precio: tierPrice !== null && !isNaN(tierPrice) ? tierPrice : item.precio_base }
           : item
       ))
     } catch (e) {
       setCart((prev) => prev.map((item) =>
-        item.product_id === productId && !(item as any).en_promocion
+        item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
           ? { ...item, precio: item.precio_base }
           : item
       ))
@@ -3712,6 +3720,19 @@ export default function POSPage() {
   // recalcular el precio de todas las lineas del carrito contra la lista/asignacion
   // del nuevo cliente y cargar ofertas 1-a-1 activas.
   useEffect(() => {
+    let cancelled = false
+
+    // Limpiar ofertas personalizadas previas al cambiar de cliente
+    setCart((prev) => {
+      const hasPersonal = prev.some((i) => (i as any).es_oferta_personalizada)
+      if (!hasPersonal) return prev
+      return prev.map((i) =>
+        (i as any).es_oferta_personalizada
+          ? { ...i, precio: i.precio_base, es_oferta_personalizada: false, oferta_personalizada_titulo: undefined }
+          : i
+      )
+    })
+
     const productIds = Array.from(new Set(cart.map((i) => i.product_id)))
     productIds.forEach((pid) => {
       const totalQty = cart
@@ -3723,38 +3744,54 @@ export default function POSPage() {
     if (customer && customer.id && customer.id !== DEFAULT_CUSTOMER.id) {
       api.sales.getCustomerOffers(customer.id)
         .then((offers) => {
+          if (cancelled) return
           if (Array.isArray(offers)) {
             setActiveCustomerOffers(offers)
           } else {
             setActiveCustomerOffers([])
           }
         })
-        .catch(() => setActiveCustomerOffers([]))
+        .catch(() => {
+          if (!cancelled) setActiveCustomerOffers([])
+        })
     } else {
       setActiveCustomerOffers([])
       setFestiveOfferAlert(null)
+    }
+
+    return () => {
+      cancelled = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customer.id])
 
   // Aplicar ofertas personalizadas "Te Extrañamos" a los productos en el carrito
+  // Observa [activeCustomerOffers, cart] para garantizar que ni applyTieredPrice ni cambios de cantidad pisen el descuento.
   useEffect(() => {
     if (!activeCustomerOffers || activeCustomerOffers.length === 0 || cart.length === 0) return
 
     let cartUpdated = false
+    let latestAlert: { cliente: string; producto: string; precio: number; ahorro: number } | null = null
+
     const newCart = cart.map((item) => {
       const matchingOffer = activeCustomerOffers.find((o) => o.product_id === item.product_id)
-      if (matchingOffer && matchingOffer.precio_oferta && item.precio !== matchingOffer.precio_oferta) {
+      const offerPrice = matchingOffer ? Number(matchingOffer.precio_oferta) : NaN
+      if (
+        matchingOffer &&
+        !isNaN(offerPrice) &&
+        offerPrice > 0 &&
+        (Number(item.precio) !== offerPrice || !(item as any).es_oferta_personalizada)
+      ) {
         cartUpdated = true
-        setFestiveOfferAlert({
+        latestAlert = {
           cliente: (customer as any).razon_social || customer.nombre || "Cliente",
           producto: matchingOffer.producto_nombre || item.nombre,
-          precio: matchingOffer.precio_oferta,
-          ahorro: Math.max(0, (item.precio_base || item.precio) - matchingOffer.precio_oferta),
-        })
+          precio: offerPrice,
+          ahorro: Math.max(0, (item.precio_base || Number(item.precio)) - offerPrice),
+        }
         return {
           ...item,
-          precio: matchingOffer.precio_oferta,
+          precio: offerPrice,
           es_oferta_personalizada: true,
           oferta_personalizada_titulo: matchingOffer.titulo || "Oferta Te Extrañamos",
         }
@@ -3763,6 +3800,7 @@ export default function POSPage() {
     })
 
     if (cartUpdated) {
+      if (latestAlert) setFestiveOfferAlert(latestAlert)
       setCart(newCart)
       toast.success(
         "🎉 ¡Oferta Personalizada Aplicada!",
@@ -3770,7 +3808,7 @@ export default function POSPage() {
       )
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeCustomerOffers, cart.length])
+  }, [activeCustomerOffers, cart])
 
   // Iniciar/asegurar flujo de lectura serie continuo al abrir el modal de pesaje
   useEffect(() => {
