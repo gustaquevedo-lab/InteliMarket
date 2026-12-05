@@ -347,7 +347,12 @@ export default function Customer360Page() {
     setLoadingOffers(true)
     try {
       const res = await api.customer360.getCustomerOffers(cid)
-      setCustomerOffers(Array.isArray(res) ? res : [])
+      const list = Array.isArray(res) ? res : []
+      setCustomerOffers(list)
+      const activeIds = list.filter((o: any) => o.is_active && o.product_id).map((o: any) => o.product_id)
+      if (activeIds.length > 0) {
+        setSelectedBasketIds(prev => (prev.some(id => activeIds.includes(id)) ? prev : Array.from(new Set(activeIds))))
+      }
     } catch (e) {
       setCustomerOffers([])
     } finally {
@@ -644,23 +649,29 @@ export default function Customer360Page() {
     const basketToUse = selectedBasket.length > 0 ? selectedBasket : profile.frequent_basket.slice(0, 1)
 
     const formatProductLines = () => {
-      if (activeOffers.length > 0 && selectedBasket.length === 0) {
-        return activeOffers.map(o => {
-          const pNorm = Number(o.precio_normal || 0)
-          const pOf = Number(o.precio_oferta || 0)
-          const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
-          return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""}${pct}`
-        }).join("\n")
+      if (activeOffers.length > 0) {
+        const matchedOffers = selectedBasket.length > 0
+          ? activeOffers.filter(o => selectedBasket.some(b => b.product_id === o.product_id))
+          : activeOffers
+        const offersToFormat = matchedOffers.length > 0 ? matchedOffers : activeOffers
+        const seenProd = new Set<string>()
+        return offersToFormat
+          .filter(o => {
+            const key = o.product_id || o.id
+            if (seenProd.has(key)) return false
+            seenProd.add(key)
+            return true
+          })
+          .map(o => {
+            const pNorm = Number(o.precio_normal || 0)
+            const pOf = Number(o.precio_oferta || 0)
+            const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+            return `• *${o.producto_nombre}*: *Gs. ${pOf.toLocaleString("es-PY")}*${pNorm > 0 ? ` (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)` : ""}${pct}`
+          })
+          .join("\n")
       }
       return basketToUse.map(b => {
-        const matchOffer = activeOffers.find(o => o.product_id === b.product_id)
         const pUnit = Math.round(b.total / Math.max(1, b.unidades))
-        if (matchOffer) {
-          const pOf = Number(matchOffer.precio_oferta || 0)
-          const pNorm = Number(matchOffer.precio_normal || pUnit)
-          const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
-          return `• *${b.producto}*: *Gs. ${pOf.toLocaleString("es-PY")}* (Normal: ~Gs. ${pNorm.toLocaleString("es-PY")}~)${pct}`
-        }
         return `• *${b.producto}* (Habitual: Gs. ${pUnit.toLocaleString("es-PY")})`
       }).join("\n")
     }
