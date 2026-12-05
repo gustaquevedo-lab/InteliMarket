@@ -529,7 +529,7 @@ async def resolve_product_promotions(
             precio_promocional=current_price,
         )
 
-    now_dt = current_dt or datetime.now()
+    now_dt = current_dt or datetime.now(PY_TZ)
     today = now_dt.date()
     now_time = now_dt.time()
     sunday_dow = (today.weekday() + 1) % 7  # 0=Dom, 1=Lun ... 6=Sab
@@ -540,10 +540,20 @@ async def resolve_product_promotions(
     # promo por categoria nunca mostraba el precio tachado aca, aunque en
     # caja si se descontaba. Se busca la categoria real del producto para
     # que ambos motores vean lo mismo.
-    prod_row_res = await db.execute(select(Product.categoria_id, Product.costo_promedio, Product.ultimo_costo).where(Product.id == pid))
+    prod_row_res = await db.execute(
+        select(
+            Product.categoria_id,
+            Product.costo_promedio,
+            Product.ultimo_costo,
+            Product.precio_venta,
+            Product.precio_regular,
+        ).where(Product.id == pid)
+    )
     prod_row = prod_row_res.first()
     categoria_id = prod_row.categoria_id if prod_row else None
     prod_costo = (prod_row.costo_promedio or prod_row.ultimo_costo) if prod_row else None
+    prod_pv = Decimal(str(prod_row.precio_venta)) if (prod_row and prod_row.precio_venta and prod_row.precio_venta > 0) else Decimal(str(current_price))
+    prod_pr_db = Decimal(str(prod_row.precio_regular)) if (prod_row and prod_row.precio_regular and prod_row.precio_regular > 0) else prod_pv
 
     condiciones_aplica = [
         Promotion.producto_ids.contains([pid]),
@@ -566,7 +576,18 @@ async def resolve_product_promotions(
     )
     promos = result.scalars().all()
 
+    volume_types = ("dos_por_uno", "tres_por_dos", "nxm", "cantidad_lleva", "segunda_unidad_pct")
+
     for p in promos:
+        # Promociones con cupón o mínimo de compra en carrito no aplican como precio directo de góndola
+        if p.requiere_cupon:
+            continue
+        if p.usos_maximos and (p.usos_actuales or 0) >= p.usos_maximos:
+            continue
+        if p.monto_minimo_compra and (prod_pv * Decimal(str(qty))) < Decimal(str(p.monto_minimo_compra)):
+            continue
+        if p.tipo not in volume_types and p.cantidad_minima and p.cantidad_minima > 1 and qty < p.cantidad_minima:
+            continue
         # Excluir categorías explícitamente excluidas
         if getattr(p, "excluir_categoria_ids", None) and categoria_id and categoria_id in p.excluir_categoria_ids:
             continue
@@ -616,7 +637,7 @@ async def resolve_product_promotions(
                 precio_especifico = Decimal(str(p_val))
 
         costo_unit = prod_costo if (prod_costo and prod_costo > 0) else p.costo_unitario_referencia
-        precio_regular = Decimal(str(current_price))
+        precio_regular = prod_pv if p.tipo in volume_types else prod_pr_db
         precio_promo = calcular_precio_promocional(
             tipo=p.tipo,
             precio_regular=precio_regular,
@@ -627,6 +648,9 @@ async def resolve_product_promotions(
             terminacion_psicologica=p.terminacion_psicologica,
             precio_producto_especifico=precio_especifico,
         )
+
+        if precio_promo > prod_pv:
+            continue
 
         if precio_promo < precio_regular and es_activo_hoy and es_en_horario:
             ahorro = precio_regular - precio_promo
