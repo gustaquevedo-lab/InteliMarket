@@ -6193,6 +6193,8 @@ export const api = {
     updateTags: (customerId: string, tags: string[]) => client.patch<any>(`/v1/customer360/customers/${customerId}/tags`, { tags }),
     updateArchetype: (customerId: string, arquetipo: string) => client.patch<any>(`/v1/customer360/customers/${customerId}/archetype`, { arquetipo }),
     createOffer: (data: any) => client.post<any>("/v1/customer360/offers/create", data),
+    getOffersAudit: (params?: { estado?: string; search?: string; limit?: number }) =>
+      client.get<{ summary: { total: number; vigentes: number; canjeadas: number; vencidas: number }; items: any[] }>("/v1/customer360/offers/audit", params),
     getCustomerOffers: (customerId: string) => client.get<any[]>(`/v1/customer360/customers/${customerId}/offers`),
   },
 

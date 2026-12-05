@@ -7,7 +7,7 @@ import {
   Award, MessageCircle, Send, Filter, Check, Eye, UserCheck, Star,
   Percent, ArrowRight, CreditCard, ShoppingCart, MessageSquare, Flame,
   Plus, X, Tag, Bot, BadgePercent, CheckCircle, Sparkle,
-  Copy, ExternalLink, Smartphone, MessageSquareText, ChevronDown, SlidersHorizontal
+  Copy, ExternalLink, Smartphone, MessageSquareText, ChevronDown, SlidersHorizontal, Receipt
 } from "lucide-react"
 import { api, type Customer, type Product } from "../../api"
 import { useAuth } from "../../context/AuthContext"
@@ -151,6 +151,11 @@ export default function Customer360Page() {
   const [bulkMsg, setBulkMsg] = useState<string>("🎁 *¡Aprovechá beneficios exclusivos esta semana en Extra Supermercado!* {nombre}, tenemos ofertas especiales esperándote. ¡Presentá tu cédula en caja!")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
+  const [showAuditModal, setShowAuditModal] = useState<boolean>(false)
+  const [loadingAudit, setLoadingAudit] = useState<boolean>(false)
+  const [auditFilter, setAuditFilter] = useState<"todas" | "vigente" | "canjeada" | "vencida">("todas")
+  const [auditSearch, setAuditSearch] = useState<string>("")
+  const [auditData, setAuditData] = useState<{ summary: { total: number; vigentes: number; canjeadas: number; vencidas: number }; items: any[] } | null>(null)
 
   // Selector dual de producto para ofertas
   const [offerMode, setOfferMode] = useState<"frecuentes" | "catalogo">("frecuentes")
@@ -216,6 +221,24 @@ export default function Customer360Page() {
       setReanalyzingBatch(false)
     }
   }
+
+  const loadOffersAudit = useCallback(async (estadoOverride?: string, searchOverride?: string) => {
+    setLoadingAudit(true)
+    try {
+      const est = estadoOverride !== undefined ? estadoOverride : auditFilter
+      const srch = searchOverride !== undefined ? searchOverride : auditSearch
+      const res = await api.customer360.getOffersAudit({
+        estado: est === "todas" ? undefined : est,
+        search: srch.trim() || undefined,
+        limit: 150,
+      })
+      setAuditData(res)
+    } catch (e: any) {
+      toast.error("Error cargando auditoría de ofertas", e?.message || "")
+    } finally {
+      setLoadingAudit(false)
+    }
+  }, [auditFilter, auditSearch, toast])
 
   // Debounce para búsqueda remota
   useEffect(() => {
@@ -373,7 +396,7 @@ export default function Customer360Page() {
           setProfile(res)
           loadOffers(selectedCustomerId)
           setSelectedBasketIds(res.frequent_basket?.[0]?.product_id ? [res.frequent_basket[0].product_id] : [])
-          const qrPayload = res.customer.ruc ? `CLIENTE:${res.customer.ruc}` : `CLIENTE:${res.customer.id}`
+          const qrPayload = res.customer.ci || (res.customer.ruc && res.customer.ruc !== "S/R" ? res.customer.ruc : "") || res.customer.id
           QRCode.toDataURL(qrPayload, { width: 180, margin: 1 }).then(setQrDataUrl).catch(() => setQrDataUrl(""))
           
           // Generar mensaje sugerido respetando idioma (Portugués para Brasil, Español para PY)
@@ -875,6 +898,18 @@ export default function Customer360Page() {
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setShowAuditModal(true)
+                loadOffersAudit("todas", "")
+              }}
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
+              title="Ver auditoría de todas las ofertas 1-a-1 creadas, canjeadas y vencidas"
+            >
+              <Receipt className="w-4 h-4" />
+              <span>Auditoría de Ofertas</span>
+            </button>
             <button
               type="button"
               onClick={handleReanalyzeBatch}
@@ -2586,6 +2621,207 @@ export default function Customer360Page() {
               >
                 {bulkSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 {bulkSending ? "Enviando..." : "Enviar Campaña Masiva"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL AUDITORÍA DE OFERTAS 1-A-1 */}
+      {showAuditModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50" onClick={() => setShowAuditModal(false)}>
+          <div
+            className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300">
+                  <Receipt className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-gray-900 dark:text-white">
+                    Auditoría de Ofertas Personalizadas (Uso Único)
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Trazabilidad de promociones 1-a-1 creadas, vigencia, canjes en caja y ticket de venta
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAuditModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              {auditData?.summary && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Total Creadas</span>
+                    <p className="text-xl font-black font-mono text-slate-900 dark:text-white">{auditData.summary.total}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
+                    <span className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300">Vigentes (Sin Usar)</span>
+                    <p className="text-xl font-black font-mono text-emerald-700 dark:text-emerald-300">{auditData.summary.vigentes}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
+                    <span className="text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">Canjeadas en Caja</span>
+                    <p className="text-xl font-black font-mono text-indigo-700 dark:text-indigo-300">{auditData.summary.canjeadas}</p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800">
+                    <span className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-300">Vencidas</span>
+                    <p className="text-xl font-black font-mono text-rose-700 dark:text-rose-300">{auditData.summary.vencidas}</p>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[
+                    { id: "todas", label: "Todas" },
+                    { id: "vigente", label: "Vigentes" },
+                    { id: "canjeada", label: "Canjeadas" },
+                    { id: "vencida", label: "Vencidas" },
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => {
+                        setAuditFilter(f.id as any)
+                        loadOffersAudit(f.id, auditSearch)
+                      }}
+                      className={`px-3 py-1.5 rounded-full text-xs font-extrabold border transition cursor-pointer ${
+                        auditFilter === f.id
+                          ? "bg-slate-900 dark:bg-amber-500 text-white dark:text-slate-950 border-slate-900 dark:border-amber-500"
+                          : "bg-gray-50 dark:bg-slate-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-slate-700"
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={auditSearch}
+                    onChange={e => setAuditSearch(e.target.value)}
+                    onKeyDown={e => e.key === "Enter" && loadOffersAudit(auditFilter, auditSearch)}
+                    placeholder="Buscar cliente, cédula o producto..."
+                    className="input text-xs py-1.5 px-3 w-64 bg-white dark:bg-slate-800 border-gray-200 dark:border-slate-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => loadOffersAudit(auditFilter, auditSearch)}
+                    className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Buscar
+                  </button>
+                </div>
+              </div>
+
+              {loadingAudit ? (
+                <div className="py-12 text-center text-xs text-gray-400 flex flex-col items-center gap-2">
+                  <Loader2 className="w-6 h-6 animate-spin text-amber-500" />
+                  <span>Consultando auditoría de ofertas...</span>
+                </div>
+              ) : !auditData?.items?.length ? (
+                <div className="py-12 text-center text-xs text-gray-400">
+                  No se encontraron ofertas con ese filtro.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-gray-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] uppercase text-slate-500 font-black">
+                      <tr>
+                        <th className="px-3 py-2.5">Cliente</th>
+                        <th className="px-3 py-2.5">Producto & Precio Promo</th>
+                        <th className="px-3 py-2.5">Vigencia</th>
+                        <th className="px-3 py-2.5">Estado</th>
+                        <th className="px-3 py-2.5">Uso / Canje en Caja</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-slate-800">
+                      {auditData.items.map((it) => (
+                        <tr key={it.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="px-3 py-2.5 align-top">
+                            <p className="font-bold text-slate-900 dark:text-white">{it.cliente_nombre}</p>
+                            <p className="text-[10px] font-mono text-slate-400">{it.cliente_doc}</p>
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <p className="font-bold text-slate-800 dark:text-slate-200">{it.producto_nombre}</p>
+                            <p className="text-[11px] font-mono">
+                              <span className="font-black text-emerald-600 dark:text-emerald-400 whitespace-nowrap">{formatPYG(it.precio_oferta)}</span>
+                              {it.precio_normal > 0 && (
+                                <span className="text-slate-400 line-through ml-1.5 whitespace-nowrap">{formatPYG(it.precio_normal)}</span>
+                              )}
+                              {it.tipo === "descuento_porcentaje" && (
+                                <span className="ml-1.5 px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 dark:bg-purple-950 dark:text-purple-300 text-[9px] font-black">
+                                  -{it.valor}%
+                                </span>
+                              )}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 align-top text-[11px] text-slate-500">
+                            <p>Creada: {it.creada_el ? formatDate(it.creada_el) : "—"}</p>
+                            <p>Vence: {it.valido_hasta ? formatDate(it.valido_hasta) : "Sin límite"}</p>
+                          </td>
+                          <td className="px-3 py-2.5 align-top">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                it.estado === "canjeada"
+                                  ? "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300"
+                                  : it.estado === "vigente"
+                                    ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                    : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                              }`}
+                            >
+                              {it.estado === "canjeada" ? "Canjeada (Usada)" : it.estado === "vigente" ? "Vigente" : "Vencida"}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 align-top text-[11px]">
+                            {it.usado ? (
+                              it.canje ? (
+                                <div className="space-y-0.5">
+                                  <p className="font-bold text-indigo-700 dark:text-indigo-300">
+                                    Ticket #{it.canje.ticket_numero}
+                                  </p>
+                                  <p className="text-slate-500">
+                                    {it.canje.cantidad} unid. · Cobrado:{" "}
+                                    <span className="font-mono font-bold whitespace-nowrap">{formatPYG(it.canje.precio_cobrado || 0)}</span>
+                                  </p>
+                                  <p className="text-[10px] text-slate-400">
+                                    {it.usado_at ? formatDate(it.usado_at) : ""}
+                                  </p>
+                                </div>
+                              ) : (
+                                <span className="text-slate-500">
+                                  Canjeada el {it.usado_at ? formatDate(it.usado_at) : "—"}
+                                </span>
+                              )
+                            ) : (
+                              <span className="text-slate-400">Pendiente de uso único</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAuditModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Cerrar
               </button>
             </div>
           </div>

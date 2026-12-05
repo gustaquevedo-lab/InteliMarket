@@ -1253,3 +1253,132 @@ async def get_customer_offers(db: AsyncSession, company_id: str, customer_id: st
             "is_active": is_active,
         })
     return result
+
+
+async def get_offers_audit(
+    db: AsyncSession,
+    company_id: str,
+    estado: Optional[str] = None,
+    search: Optional[str] = None,
+    limit: int = 150,
+) -> dict:
+    """Auditoría global de ofertas 1-a-1: creadas, vigentes, canjeadas (con ticket) y vencidas."""
+    comp_id = uuid.UUID(company_id) if isinstance(company_id, str) else company_id
+    now = datetime.now(timezone.utc)
+
+    summary_row = (await db.execute(text("""
+        SELECT
+            COUNT(*) AS total,
+            COUNT(*) FILTER (WHERE usado IS TRUE) AS canjeadas,
+            COUNT(*) FILTER (WHERE COALESCE(usado, FALSE) IS FALSE AND (valido_hasta IS NULL OR valido_hasta >= :now_dt)) AS vigentes,
+            COUNT(*) FILTER (WHERE COALESCE(usado, FALSE) IS FALSE AND valido_hasta IS NOT NULL AND valido_hasta < :now_dt) AS vencidas
+        FROM marketing_customer_offers
+        WHERE company_id = :cid
+    """), {"cid": str(comp_id), "now_dt": now})).mappings().first()
+
+    where_extra = ""
+    params: Dict[str, Any] = {"cid": str(comp_id), "now_dt": now, "lim": max(1, min(300, limit))}
+    if estado == "canjeada":
+        where_extra += " AND co.usado IS TRUE"
+    elif estado == "vigente":
+        where_extra += " AND COALESCE(co.usado, FALSE) IS FALSE AND (co.valido_hasta IS NULL OR co.valido_hasta >= :now_dt)"
+    elif estado == "vencida":
+        where_extra += " AND COALESCE(co.usado, FALSE) IS FALSE AND co.valido_hasta IS NOT NULL AND co.valido_hasta < :now_dt"
+
+    if search and search.strip():
+        params["q"] = f"%{search.strip()}%"
+        where_extra += " AND (c.razon_social ILIKE :q OR c.ruc ILIKE :q OR c.ci ILIKE :q OR p.nombre ILIKE :q OR co.titulo ILIKE :q)"
+
+    rows = (await db.execute(text(f"""
+        SELECT
+            co.id, co.customer_id, co.product_id, co.titulo, co.descripcion,
+            co.tipo, co.valor, co.valido_desde, co.valido_hasta,
+            co.usado, co.usado_at, co.created_at,
+            c.razon_social AS cliente_nombre, c.ruc AS cliente_ruc, c.ci AS cliente_ci, c.telefono AS cliente_telefono,
+            p.nombre AS producto_nombre, p.codigo_barra AS codigo_barra, p.precio_venta AS precio_normal,
+            s_redeem.sale_numero, s_redeem.sale_fecha, s_redeem.sale_total,
+            s_redeem.item_cantidad, s_redeem.item_precio_unitario, s_redeem.item_subtotal
+        FROM marketing_customer_offers co
+        LEFT JOIN customers c ON co.customer_id = c.id
+        LEFT JOIN products p ON co.product_id = p.id
+        LEFT JOIN LATERAL (
+            SELECT
+                s.numero AS sale_numero,
+                COALESCE(s.fecha, s.created_at) AS sale_fecha,
+                s.total AS sale_total,
+                si.cantidad AS item_cantidad,
+                si.precio_unitario AS item_precio_unitario,
+                si.total AS item_subtotal
+            FROM sales s
+            JOIN sale_items si ON si.sale_id = s.id
+            WHERE co.usado IS TRUE
+              AND s.customer_id = co.customer_id
+              AND si.product_id = co.product_id
+              AND s.estado IN ('confirmado', 'completado', 'completada')
+              AND COALESCE(s.fecha, s.created_at) >= COALESCE(co.valido_desde, co.created_at) - interval '5 minutes'
+            ORDER BY ABS(EXTRACT(EPOCH FROM (COALESCE(s.fecha, s.created_at) - COALESCE(co.usado_at, co.created_at)))) ASC
+            LIMIT 1
+        ) s_redeem ON TRUE
+        WHERE co.company_id = :cid {where_extra}
+        ORDER BY COALESCE(co.usado_at, co.created_at) DESC
+        LIMIT :lim
+    """), params)).mappings().all()
+
+    items = []
+    for r in rows:
+        p_norm = float(r["precio_normal"] or 0)
+        val = float(r["valor"] or 0)
+        if r["tipo"] == "precio_fijo":
+            p_of = round(val)
+        elif r["tipo"] == "descuento_porcentaje":
+            p_of = round(p_norm * (1 - val / 100.0)) if p_norm > 0 else 0
+        else:
+            p_of = p_norm
+
+        is_used = bool(r["usado"])
+        v_hasta = r["valido_hasta"]
+        if is_used:
+            st = "canjeada"
+        elif v_hasta is not None and v_hasta < now:
+            st = "vencida"
+        else:
+            st = "vigente"
+
+        items.append({
+            "id": str(r["id"]),
+            "customer_id": str(r["customer_id"]),
+            "cliente_nombre": r["cliente_nombre"] or "Cliente",
+            "cliente_doc": r["cliente_ruc"] or r["cliente_ci"] or "S/D",
+            "cliente_telefono": r["cliente_telefono"] or "",
+            "product_id": str(r["product_id"]) if r["product_id"] else None,
+            "producto_nombre": r["producto_nombre"] or "Producto",
+            "codigo_barra": r["codigo_barra"] or "",
+            "titulo": r["titulo"],
+            "tipo": r["tipo"],
+            "valor": val,
+            "precio_normal": p_norm,
+            "precio_oferta": p_of,
+            "estado": st,
+            "creada_el": r["created_at"].isoformat() if r["created_at"] else None,
+            "valido_hasta": v_hasta.isoformat() if v_hasta else None,
+            "usado": is_used,
+            "usado_at": r["usado_at"].isoformat() if r["usado_at"] else None,
+            "canje": {
+                "ticket_numero": r["sale_numero"],
+                "fecha": r["sale_fecha"].isoformat() if r["sale_fecha"] else None,
+                "ticket_total": float(r["sale_total"] or 0) if r["sale_total"] is not None else None,
+                "cantidad": float(r["item_cantidad"] or 0) if r["item_cantidad"] is not None else None,
+                "precio_cobrado": float(r["item_precio_unitario"] or 0) if r["item_precio_unitario"] is not None else None,
+                "subtotal": float(r["item_subtotal"] or 0) if r["item_subtotal"] is not None else None,
+            } if r["sale_numero"] else None,
+        })
+
+    return {
+        "summary": {
+            "total": int(summary_row["total"] or 0) if summary_row else 0,
+            "vigentes": int(summary_row["vigentes"] or 0) if summary_row else 0,
+            "canjeadas": int(summary_row["canjeadas"] or 0) if summary_row else 0,
+            "vencidas": int(summary_row["vencidas"] or 0) if summary_row else 0,
+        },
+        "items": items,
+    }
