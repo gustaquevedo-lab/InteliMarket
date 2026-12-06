@@ -1087,14 +1087,20 @@ async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate
     if sale.estado not in ("confirmado", "completado", "completada"):
         return
     from api.src.marketing.models import CustomerOffer
+    from api.src.products.models import Product
 
+    items_by_prod: dict = {}
+    for item in data.items:
+        if item.product_id:
+            items_by_prod.setdefault(str(item.product_id), []).append(float(item.precio_unitario or 0))
     product_ids = [item.product_id for item in data.items if item.product_id]
     if not product_ids:
         return
 
     now = datetime.now(timezone.utc)
     stmt = (
-        select(CustomerOffer)
+        select(CustomerOffer, Product)
+        .outerjoin(Product, CustomerOffer.product_id == Product.id)
         .where(
             CustomerOffer.company_id == data.company_id,
             CustomerOffer.customer_id == data.customer_id,
@@ -1104,8 +1110,18 @@ async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate
         )
     )
     res = await db.execute(stmt)
-    offers = res.scalars().all()
-    for off in offers:
+    for off, prod in res.all():
+        charged_prices = items_by_prod.get(str(off.product_id), [])
+        min_charged = min(charged_prices) if charged_prices else None
+        val = float(off.valor or 0)
+        p_norm = float(prod.precio_venta or 0) if prod else 0.0
+        offer_price = val if off.tipo == "precio_fijo" else (round(p_norm * (1.0 - val / 100.0)) if off.tipo == "descuento_porcentaje" else val)
+        if min_charged is not None and offer_price > 0 and min_charged < (offer_price - 1):
+            logger.info(
+                f"Oferta personalizada {off.id} preservada en venta {sale.numero}: "
+                f"cliente pagó mejor precio por escala ({min_charged} < {offer_price})"
+            )
+            continue
         off.usado = True
         off.usado_at = now
         off.used_sale_id = sale.id

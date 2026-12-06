@@ -3505,20 +3505,20 @@ export default function POSPage() {
             en_promocion: true,
             promocion_id: (product as any).promocion_id || null,
             promocion_nombre: (product as any).promocion_nombre || null,
+            precio_promo_ref: promoPrice,
+            promocion_id_ref: (product as any).promocion_id || null,
+            promocion_nombre_ref: (product as any).promocion_nombre || null,
           } : {})
         },
         ...prev,
       ])
       setSearch("")
       searchInputRef.current?.focus()
-      // Si no tiene promo fija activa, recalcular escala por peso/cantidad acumulada
-      if (promoPrice === null) {
-        const existingPesableQty = cart
-          .filter((it) => it.product_id === product.id)
-          .reduce((acc, it) => acc + (it.quantity || 0), 0)
-        const totalPesableQty = parseFloat((existingPesableQty + finalQty).toFixed(3))
-        applyTieredPrice(product.id, totalPesableQty, customer.id)
-      }
+      const existingPesableQty = cart
+        .filter((it) => it.product_id === product.id)
+        .reduce((acc, it) => acc + (it.quantity || 0), 0)
+      const totalPesableQty = parseFloat((existingPesableQty + finalQty).toFixed(3))
+      applyTieredPrice(product.id, totalPesableQty, customer.id)
       return
     }
 
@@ -3553,6 +3553,9 @@ export default function POSPage() {
             en_promocion: true,
             promocion_id: (product as any).promocion_id || null,
             promocion_nombre: (product as any).promocion_nombre || null,
+            precio_promo_ref: promoPrice,
+            promocion_id_ref: (product as any).promocion_id || null,
+            promocion_nombre_ref: (product as any).promocion_nombre || null,
           } : {})
         },
         ...prev,
@@ -3561,10 +3564,7 @@ export default function POSPage() {
 
     setSearch("")
     searchInputRef.current?.focus()
-    // Saltar tiered price si el producto ya tiene promo activa (precio ya correcto)
-    if (promoPrice === null) {
-      applyTieredPrice(product.id, newQty, customer.id)
-    }
+    applyTieredPrice(product.id, newQty, customer.id)
   }, [currentScaleWeight, cart, customer.id, cajaAbierta, cashSessionId])
 
   // ── MANEJO DE ESCANEO DE KITS & COMBOS PROMOCIONALES ─────────────────────
@@ -3671,47 +3671,81 @@ export default function POSPage() {
     activeCustomerOffersRef.current = activeCustomerOffers
   }, [activeCustomerOffers])
 
+  const resolveBestPriceForItem = (item: any, scaleOrListPrice: number | null) => {
+    const basePrice = Number(item.precio_base) > 0 ? Number(item.precio_base) : Number(item.precio)
+    const promoRef = Number(item.precio_promo_ref) > 0
+      ? Number(item.precio_promo_ref)
+      : (item.en_promocion && Number(item.precio) > 0 && Number(item.precio) < basePrice ? Number(item.precio) : Infinity)
+    const matchingOffer = activeCustomerOffersRef.current.find((o) => o.product_id === item.product_id)
+    const offerRef = matchingOffer && Number(matchingOffer.precio_oferta) > 0 ? Number(matchingOffer.precio_oferta) : Infinity
+    const scaleRef = scaleOrListPrice !== null && !isNaN(scaleOrListPrice) && scaleOrListPrice > 0 ? scaleOrListPrice : Infinity
+
+    const bestPrice = Math.min(basePrice, promoRef, offerRef, scaleRef)
+    if (offerRef < Infinity && offerRef === bestPrice && offerRef <= promoRef && offerRef <= scaleRef) {
+      return {
+        ...item,
+        precio: offerRef,
+        en_promocion: false,
+        es_oferta_personalizada: true,
+        oferta_personalizada_titulo: matchingOffer?.titulo || "Oferta Te Extrañamos",
+      }
+    }
+    if (promoRef < Infinity && promoRef === bestPrice && promoRef <= scaleRef) {
+      return {
+        ...item,
+        precio: promoRef,
+        en_promocion: true,
+        promocion_id: item.promocion_id_ref ?? item.promocion_id ?? null,
+        promocion_nombre: item.promocion_nombre_ref ?? item.promocion_nombre ?? null,
+        es_oferta_personalizada: false,
+        oferta_personalizada_titulo: undefined,
+      }
+    }
+    if (scaleRef < Infinity && scaleRef === bestPrice && scaleRef < basePrice) {
+      return {
+        ...item,
+        precio: scaleRef,
+        en_promocion: false,
+        es_oferta_personalizada: false,
+        oferta_personalizada_titulo: undefined,
+      }
+    }
+    return {
+      ...item,
+      precio: basePrice,
+      en_promocion: false,
+      es_oferta_personalizada: false,
+      oferta_personalizada_titulo: undefined,
+    }
+  }
+
   const applyTieredPrice = useCallback(async (productId: string, quantity: number, customerId?: string) => {
     try {
-      // Regla Comercial Extra Supermercado: Si el producto está en promoción activa
-      // o tiene oferta personalizada 1-a-1 vigente para el cliente, las escalas quedan ON HOLD.
-      if (activeCustomerOffersRef.current.some((o) => o.product_id === productId && Number(o.precio_oferta) > 0)) {
-        return
-      }
-      let isPromoActive = false
-      setCart((prev) => {
-        const existing = prev.find((i) => i.product_id === productId)
-        if (existing && ((existing as any).en_promocion || (existing as any).es_oferta_personalizada)) {
-          isPromoActive = true
-        }
-        return prev
-      })
-      if (isPromoActive) return
+      let candidatePrice: number | null = null
 
       if (customerId && customerId !== DEFAULT_CUSTOMER.id) {
         const resolved = await api.priceLists.resolvePrice(customerId, productId, quantity).catch(() => null)
         const resolvedPrice = resolved && typeof resolved.precio !== "undefined" ? Number(resolved.precio) : null
-        if (resolvedPrice !== null && !isNaN(resolvedPrice)) {
-          setCart((prev) => prev.map((item) =>
-            item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
-              ? { ...item, precio: resolvedPrice }
-              : item
-          ))
-          return
+        if (resolvedPrice !== null && !isNaN(resolvedPrice) && resolvedPrice > 0) {
+          candidatePrice = resolvedPrice
         }
       }
-      const tier = await api.smartPricing.calculateTieredPrice(productId, quantity)
-      const tierPrice = tier && typeof tier.precio_unitario !== "undefined" ? Number(tier.precio_unitario) : null
+
+      if (candidatePrice === null) {
+        const tier = await api.smartPricing.calculateTieredPrice(productId, quantity)
+        const tierPrice = tier && typeof tier.precio_unitario !== "undefined" ? Number(tier.precio_unitario) : null
+        if (tierPrice !== null && !isNaN(tierPrice) && tierPrice > 0) {
+          candidatePrice = tierPrice
+        }
+      }
+
       setCart((prev) => prev.map((item) =>
-        item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
-          ? { ...item, precio: tierPrice !== null && !isNaN(tierPrice) ? tierPrice : item.precio_base }
-          : item
+        item.product_id === productId ? resolveBestPriceForItem(item, candidatePrice) : item
       ))
     } catch (e) {
+      // Fallback offline: nunca pisar promo ni oferta 1-a-1 vigente si falla la red
       setCart((prev) => prev.map((item) =>
-        item.product_id === productId && !(item as any).en_promocion && !(item as any).es_oferta_personalizada
-          ? { ...item, precio: item.precio_base }
-          : item
+        item.product_id === productId ? resolveBestPriceForItem(item, null) : item
       ))
     }
   }, [])
@@ -3788,11 +3822,13 @@ export default function POSPage() {
     const newCart = cart.map((item) => {
       const matchingOffer = activeCustomerOffers.find((o) => o.product_id === item.product_id)
       const offerPrice = matchingOffer ? Number(matchingOffer.precio_oferta) : NaN
+      const currentPrice = Number(item.precio) > 0 ? Number(item.precio) : Infinity
+      // Solo aplicar oferta 1-a-1 si mejora el precio actual (si ya rige una escala mejor, se respeta la escala)
       if (
         matchingOffer &&
         !isNaN(offerPrice) &&
         offerPrice > 0 &&
-        (Number(item.precio) !== offerPrice || !(item as any).es_oferta_personalizada)
+        (offerPrice < currentPrice || ((item as any).es_oferta_personalizada && currentPrice !== offerPrice))
       ) {
         cartUpdated = true
         latestAlert = {
@@ -3804,6 +3840,7 @@ export default function POSPage() {
         return {
           ...item,
           precio: offerPrice,
+          en_promocion: false,
           es_oferta_personalizada: true,
           oferta_personalizada_titulo: matchingOffer.titulo || "Oferta Te Extrañamos",
         }
