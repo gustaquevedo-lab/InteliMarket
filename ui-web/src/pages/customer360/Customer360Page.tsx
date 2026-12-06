@@ -907,6 +907,14 @@ export default function Customer360Page() {
     }
     setSendingMsg(true)
     try {
+      const waStatus = await api.whatsapp.getStatus().catch(() => null)
+      if (waStatus && waStatus.connected === false) {
+        toast.error(
+          "WhatsApp Desconectado",
+          `La sesión de WhatsApp está cerrada (${waStatus.state || "close"}). Ingresá al módulo /whatsapp y escaneá nuevamente el código QR antes de enviar.`
+        )
+        return
+      }
       let messageToSend = customMsg
       if (["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate)) {
         const activeOffers = customerOffers.filter(o => o.is_active)

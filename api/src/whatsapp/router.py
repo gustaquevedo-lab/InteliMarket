@@ -418,8 +418,15 @@ async def test_send_message(
     else:
         result = await evolution_client.send_text_message(phone, message)
     if not result.get("success"):
+        raw_detail = result.get("detail", "Error al enviar mensaje")
+        detail_str = str(raw_detail)
+        if any(k in detail_str.lower() for k in ("connection closed", "connection failure", "unauthorized")):
+            raise HTTPException(
+                status_code=503,
+                detail="WhatsApp desconectado (sesión cerrada). Ingresá al módulo /whatsapp y escaneá nuevamente el código QR.",
+            )
         status_code = 422 if result.get("status") == "sin_whatsapp_activo" else 500
-        raise HTTPException(status_code=status_code, detail=result.get("detail", "Error al enviar mensaje"))
+        raise HTTPException(status_code=status_code, detail=raw_detail)
 
     # Crear / actualizar conversación para que aparezca de inmediato en la bandeja de Chat en Vivo
     try:
