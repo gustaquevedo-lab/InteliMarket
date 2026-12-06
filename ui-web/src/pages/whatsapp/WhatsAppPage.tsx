@@ -107,7 +107,7 @@ export const SYSTEM_TRIGGERS: Record<string, {
     trigger: "Al registrarse un cobro o abono a cuenta corriente de cliente",
     badge: "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300 border-blue-200 dark:border-blue-800",
     sampleVars: {
-      cliente: "Distribuidora San José",
+      cliente: "María González",
       monto: "750.000",
       numero: "REC-001928",
       fecha: "20/09/2026",
@@ -503,9 +503,13 @@ export default function WhatsAppPage() {
     }
     setDisconnecting(true)
     try {
-      await api.whatsapp.disconnect()
-      toast.success("Desconectado", "Se cerró la sesión en el gateway")
-      setQrCodeData(null)
+      const res: any = await api.whatsapp.disconnect()
+      if (res && res.success === false) {
+        toast.error("No se pudo desconectar", res.error || res.response || "El gateway no confirmó la desconexión.")
+      } else {
+        toast.success("Desconectado", res?.reset ? "Sesión colgada limpiada en el gateway" : "Se cerró la sesión en el gateway")
+        setQrCodeData(null)
+      }
       fetchGatewayStatus()
     } catch (e: any) {
       toast.error("Error al desconectar", e?.message || "Error al solicitar logout")

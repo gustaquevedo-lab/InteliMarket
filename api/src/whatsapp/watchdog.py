@@ -9,6 +9,7 @@ permanezca activo.
 
 import asyncio
 from datetime import datetime, timezone
+import fcntl
 import logging
 from typing import Dict, Any, Optional
 
@@ -30,6 +31,7 @@ _watchdog_state: Dict[str, Any] = {
 }
 
 _watchdog_task: Optional[asyncio.Task] = None
+_watchdog_lock_fh = None
 
 
 async def _run_single_check() -> Dict[str, Any]:
@@ -54,11 +56,18 @@ async def _run_single_check() -> Dict[str, Any]:
                 _watchdog_state["settings_applied"] = True
                 logger.info("[WhatsApp Watchdog] Settings de blindaje (alwaysOnline, groupsIgnore) aplicados con éxito.")
 
-        # 3. Si está en 'close', intentar reconexión automática silenciosa
-        if state in ("close", "connecting") and not status.get("error"):
+        # 3. Si está en 'close', intentar reconexión automática silenciosa (evitando loops si requiere QR 401)
+        if state == "open":
+            _watchdog_state["requires_qr"] = False
+        elif state in ("close", "connecting") and not status.get("error") and not _watchdog_state.get("requires_qr"):
             logger.warning(f"[WhatsApp Watchdog] Detectada instancia en estado '{state}'. Disparando reconexión silenciosa...")
             reconnect_res = await evolution_client.reconnect_if_needed()
-            _watchdog_state["auto_reconnects_count"] += 1
+            if reconnect_res.get("requires_qr"):
+                _watchdog_state["requires_qr"] = True
+                _watchdog_state["error"] = reconnect_res.get("message")
+                logger.warning(f"[WhatsApp Watchdog] Reconexión pausada: {reconnect_res.get('message')}")
+            else:
+                _watchdog_state["auto_reconnects_count"] += 1
             _watchdog_state["last_reconnect_at"] = datetime.now(timezone.utc).isoformat()
             _watchdog_state["last_reconnect_result"] = reconnect_res
             logger.info(f"[WhatsApp Watchdog] Resultado reconexión: {reconnect_res}")
@@ -96,11 +105,19 @@ async def _watchdog_loop(interval_seconds: int = 60):
 
 
 def start_whatsapp_watchdog(interval_seconds: int = 60) -> Optional[asyncio.Task]:
-    """Inicia la tarea en segundo plano si no está corriendo."""
-    global _watchdog_task
+    """Inicia la tarea en segundo plano en un único worker mediante flock."""
+    global _watchdog_task, _watchdog_lock_fh
     if _watchdog_task and not _watchdog_task.done():
         logger.debug("[WhatsApp Watchdog] Ya está corriendo.")
         return _watchdog_task
+
+    try:
+        fh = open("/tmp/intelimarket_wa_watchdog.lock", "w")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _watchdog_lock_fh = fh
+    except OSError:
+        logger.info("[WhatsApp Watchdog] Otro worker ya posee el lock del watchdog; omitiendo en este proceso.")
+        return None
 
     loop = asyncio.get_event_loop()
     _watchdog_task = loop.create_task(_watchdog_loop(interval_seconds))

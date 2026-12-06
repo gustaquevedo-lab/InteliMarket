@@ -332,16 +332,38 @@ class EvolutionClient:
     async def disconnect_instance(self, instance_name: Optional[str] = None) -> Dict[str, Any]:
         """
         Desconecta la sesión de WhatsApp limpiamente.
+        Si logout falla porque el socket quedó colgado (ej. 401/connecting), elimina la instancia
+        colgada para destrabar el gateway y permitir re-emparejar con QR nuevo.
         """
         instance = instance_name or self.default_instance
-        url = f"{self.base_url}/instance/logout/{instance}"
+        logout_url = f"{self.base_url}/instance/logout/{instance}"
 
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
-                res = await client.delete(url, headers=self._headers())
+                res = await client.delete(logout_url, headers=self._headers())
+                if res.status_code in (200, 201, 204):
+                    return {
+                        "instance": instance,
+                        "success": True,
+                        "status_code": res.status_code,
+                        "response": res.text,
+                    }
+
+                # Fallback si logout falló o la sesión estaba colgada: eliminar instancia para limpiar auth Baileys
+                del_url = f"{self.base_url}/instance/delete/{instance}"
+                del_res = await client.delete(del_url, headers=self._headers())
+                if del_res.status_code in (200, 201, 204, 404):
+                    logger.info(f"Instancia {instance} limpiada via /instance/delete tras logout={res.status_code}")
+                    return {
+                        "instance": instance,
+                        "success": True,
+                        "reset": True,
+                        "status_code": del_res.status_code,
+                        "response": del_res.text,
+                    }
                 return {
                     "instance": instance,
-                    "success": res.status_code in (200, 201, 204),
+                    "success": False,
                     "status_code": res.status_code,
                     "response": res.text,
                 }
@@ -429,6 +451,29 @@ class EvolutionClient:
             return {"instance": instance, "reconnected": False, "state": "open", "message": "Ya conectado"}
 
         if state in ("close", "connecting"):
+            # Verificar si la desconexión fue 401 (sesión revocada, requiere QR humano; no spammear /connect)
+            try:
+                async with httpx.AsyncClient(timeout=6.0) as client:
+                    fi_res = await client.get(
+                        f"{self.base_url}/instance/fetchInstances",
+                        params={"instanceName": instance},
+                        headers=self._headers(),
+                    )
+                    if fi_res.status_code == 200:
+                        items = fi_res.json()
+                        if isinstance(items, list) and items:
+                            reason_code = items[0].get("disconnectionReasonCode")
+                            if reason_code == 401:
+                                return {
+                                    "instance": instance,
+                                    "reconnected": False,
+                                    "requires_qr": True,
+                                    "reason_code": 401,
+                                    "message": "Sesión cerrada (401). Requiere reescaneo de QR en /whatsapp.",
+                                }
+            except Exception:
+                pass
+
             logger.info(f"[Evolution Watchdog] Instancia '{instance}' en estado '{state}'. Intentando reconexión automática...")
             url = f"{self.base_url}/instance/connect/{instance}"
             try:

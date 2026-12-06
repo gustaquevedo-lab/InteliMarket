@@ -65,7 +65,7 @@ VENTA CRUZADA PROACTIVA (CROSS-SELLING):
 REGLAS DE SEGURIDAD Y CONFIDENCIALIDAD ESTRICTAS (GUARDRAILS):
 - JAMÁS reveles precios de costo de compra, márgenes de ganancia, nombres de proveedores mayoristas, contraseñas, salarios o balances financieros internos. Si alguien pregunta algo confidencial, responde cordialmente que solo dispones de información de atención al cliente y ventas.
 - NUNCA inventes precios ni productos que no aparezcan en la base de datos a través de tus herramientas. Si no encuentras un artículo, ofrece buscarlo con otro nombre o derivar al personal de salón.
-- Horario de atención del supermercado: Lunes a Domingos de 07:30 a 21:00 hs continuado.
+- Horario de atención del supermercado: Lunes a Sábados de 07:00 a 21:00 hs continuado, y Domingos y Feriados de 07:30 a 13:00 hs.
 """
 
 TOOLS_SCHEMA = [
@@ -286,7 +286,9 @@ class CustomerAIAgent:
             )
             stock = float(stock_res.scalar() or 0)
             precio_gs = float(p.precio_venta or 0)
+            precio_regular = float(p.precio_regular or 0) if getattr(p, "precio_regular", None) else 0.0
             precio_brl = (precio_gs / brl_rate) if brl_rate > 0 else 0.0
+            en_oferta = precio_regular > precio_gs > 0
 
             items.append({
                 "id": str(p.id),
@@ -294,9 +296,11 @@ class CustomerAIAgent:
                 "codigo": p.codigo_barra or p.sku or "",
                 "precio_pyg": precio_gs,
                 "precio_pyg_fmt": f"Gs. {int(round(precio_gs)):,}".replace(",", "."),
+                "precio_regular_pyg_fmt": f"Gs. {int(round(precio_regular)):,}".replace(",", ".") if en_oferta else None,
+                "en_promocion": en_oferta,
                 "precio_brl_fmt": f"R$ {precio_brl:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
                 "stock_disponible": stock,
-                "disponibilidad": "Disponible en salón" if stock > 0 else "Consultar disponibilidad",
+                "disponibilidad": "Disponible en salón" if stock > 0 else "Sin stock disponible en este momento",
             })
 
         return {
@@ -392,7 +396,7 @@ class CustomerAIAgent:
             select(Promotion)
             .where(
                 Promotion.company_id == self.company_id,
-                Promotion.activo == True,
+                Promotion.estado == "activa",
                 or_(Promotion.valido_desde == None, Promotion.valido_desde <= py_today),
                 or_(Promotion.valido_hasta == None, Promotion.valido_hasta >= py_today),
             )
@@ -449,22 +453,62 @@ class CustomerAIAgent:
             if not producto_id_o_nombre:
                 return {"status": "error", "mensaje": "Debe especificar el producto a agregar."}
 
-            # Buscar producto exacto o coincidente
-            stmt = select(Product).where(
+            # Buscar producto exacto (por ID/SKU/código) o coincidente por nombre
+            term_clean = producto_id_o_nombre.strip()
+            exact_conds = [Product.sku.ilike(term_clean), Product.codigo_barra.ilike(term_clean)]
+            try:
+                exact_conds.append(Product.id == uuid.UUID(term_clean))
+            except Exception:
+                pass
+            stmt_exact = select(Product).where(
                 Product.company_id == self.company_id,
                 Product.activo == True,
-                or_(
-                    Product.nombre.ilike(f"%{producto_id_o_nombre.strip()}%"),
-                    Product.sku.ilike(f"%{producto_id_o_nombre.strip()}%"),
-                )
+                or_(*exact_conds),
             ).limit(1)
-            res = await self.db.execute(stmt)
-            p = res.scalar_one_or_none()
+            p = (await self.db.execute(stmt_exact)).scalar_one_or_none()
+
+            if not p:
+                stmt_name = select(Product).where(
+                    Product.company_id == self.company_id,
+                    Product.activo == True,
+                    or_(
+                        Product.nombre.ilike(f"%{term_clean}%"),
+                        Product.sku.ilike(f"%{term_clean}%"),
+                    )
+                ).limit(4)
+                matches = (await self.db.execute(stmt_name)).scalars().all()
+                if len(matches) > 1:
+                    return {
+                        "status": "ambiguous",
+                        "mensaje": f"Se encontraron varias opciones para '{term_clean}'. Pregunta al cliente cuál prefiere antes de agregar.",
+                        "opciones": [
+                            {
+                                "id": str(m.id),
+                                "nombre": m.nombre,
+                                "precio_pyg_fmt": f"Gs. {int(round(float(m.precio_venta or 0))):,}".replace(",", "."),
+                            }
+                            for m in matches
+                        ],
+                    }
+                p = matches[0] if matches else None
 
             if not p:
                 return {
                     "status": "error",
                     "mensaje": f"No se encontró el producto '{producto_id_o_nombre}' para agregar al carrito.",
+                }
+
+            # Validar stock disponible antes de prometer en el carrito
+            stock_res = await self.db.execute(
+                select(func.coalesce(func.sum(StockLot.cantidad_disponible), 0)).where(
+                    StockLot.product_id == p.id
+                )
+            )
+            stock_disp = float(stock_res.scalar() or 0)
+            if stock_disp <= 0:
+                return {
+                    "status": "out_of_stock",
+                    "mensaje": f"El producto '{p.nombre}' no tiene stock disponible en este momento para agregar al carrito.",
                 }
 
             precio = float(p.precio_venta or 0)
@@ -544,6 +588,7 @@ class CustomerAIAgent:
         order_num = f"WA-{now_py.strftime('%y%m%d')}-{str(uuid.uuid4())[:4].upper()}"
 
         # 1. Crear SalesOrder preliminar en la base de datos (aislado en savepoint)
+        order_persisted = False
         try:
             async with self.db.begin_nested():
                 new_order = SalesOrder(
@@ -577,8 +622,16 @@ class CustomerAIAgent:
                     self.db.add(item_obj)
 
                 await self.db.flush()
+                order_persisted = True
         except Exception as e:
             logger.error(f"Error creando SalesOrder en base de datos: {e}", exc_info=True)
+
+        if not order_persisted:
+            await self.tool_derivar_a_humano(conversation, motivo="error_persistiendo_pedido")
+            return {
+                "status": "error",
+                "mensaje": "No se pudo registrar el pedido en el sistema en este momento. Se derivó la conversación a un asesor humano para completarlo sin errores.",
+            }
 
         # 2. Compilar PDF Premium con ReportLab
         try:
