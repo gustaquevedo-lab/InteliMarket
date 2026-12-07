@@ -1274,7 +1274,7 @@ async def craft_template_with_ai(
     vars_str = ", ".join([f"{{{v}}}" for v in available_vars]) if available_vars else "{cliente}, {ticket}, {monto}"
 
     system_prompt = (
-        "Eres un Copywriter experto en Marketing Conversacional por WhatsApp para 'Extra Supermercado Mayorista' en Ciudad del Este, Paraguay.\n"
+        "Eres un Copywriter experto en Marketing Conversacional por WhatsApp para 'Extra Supermercado Mayorista' en Pedro Juan Caballero, Paraguay.\n"
         "Tu objetivo es redactar la plantilla oficial de WhatsApp perfecta para el propósito indicado.\n\n"
         "REGLAS OBLIGATORIAS:\n"
         f"1. Variables permitidas: {vars_str}. Conserva exactamente las variables que tengan sentido usando llaves simples como {{cliente}} o {{monto}}. NUNCA inventes variables que no existan.\n"
@@ -1519,21 +1519,31 @@ async def evolution_webhook(
         wants_bot = lower_content in ["bot", "reactivar", "asistente", "menu", "reiniciar", "volver al bot"]
 
         session_data = dict(conv.session_data or {})
-        if wants_human:
+        welcome_state = session_data.get("welcome_mode_state")
+        clean_choice = lower_content.strip()
+        chose_human_option = clean_choice in ["2", "2️⃣", "atencion humana", "atención humana", "humana"] or wants_human
+        chose_ai_option = clean_choice in ["1", "1️⃣", "atencion automatizada", "atención automatizada", "automatizada", "ia", "extrabot"] or wants_bot
+
+        from sqlalchemy.orm.attributes import flag_modified
+        if chose_human_option:
             conv.handling_mode = "human_pending"
             conv.waiting_since = datetime.now(timezone.utc)
             session_data["human_takeover"] = True
-            session_data["human_takeover_reason"] = "Solicitud explícita del cliente"
+            session_data["human_takeover_reason"] = "Cliente eligió atención humana"
+            session_data["welcome_mode_state"] = "human"
             conv.session_data = session_data
+            flag_modified(conv, "session_data")
             logger.info(f"[Evolution Webhook] Conversación '{clean_phone}' pasada a 'human_pending' por solicitud de asesor")
-        elif wants_bot:
+        elif chose_ai_option:
             conv.handling_mode = "ai_bot"
             conv.waiting_since = None
             session_data["human_takeover"] = False
+            session_data["welcome_mode_state"] = "ai"
             session_data.pop("human_takeover_reason", None)
             conv.session_data = session_data
+            flag_modified(conv, "session_data")
             conv.session_state = "idle"
-            logger.info(f"[Evolution Webhook] Agente IA reactivado por cliente en '{clean_phone}'")
+            logger.info(f"[Evolution Webhook] Agente IA activado por cliente en '{clean_phone}'")
 
         # Incrementar contador de no leídos para el operador si está en cola o atendido por humano
         if conv.handling_mode in ("human_pending", "human_active") or session_data.get("human_takeover"):
@@ -1596,8 +1606,109 @@ async def evolution_webhook(
 
             # Si está en modo atención humana (human_takeover) y no reactivó el bot
             if session_data.get("human_takeover") and not wants_bot:
+                # Si recién eligió atención humana en este mensaje, confirmar derivación indicando quién le atenderá
+                if chose_human_option and welcome_state != "human":
+                    asesor_nombre = "un asesor de Atención al Cliente de Extra Supermercado"
+                    if conv.assigned_user_id:
+                        from api.src.auth.models import User as _AuthUser
+                        u_res = await db.execute(select(_AuthUser.nombre).where(_AuthUser.id == conv.assigned_user_id))
+                        u_name = u_res.scalar_one_or_none()
+                        if u_name:
+                            asesor_nombre = u_name
+                    elif bot_cfg.get("human_agent_name"):
+                        asesor_nombre = str(bot_cfg.get("human_agent_name"))
+
+                    handoff_msg = (
+                        f"¡Perfecto! 👤 Ya derivamos tu consulta a *Atención Humana*.\n\n"
+                        f"En breve te va a atender *{asesor_nombre}* de nuestro equipo. "
+                        f"El asistente automático quedó en pausa para que hables directamente con una persona.\n\n"
+                        f"_Si en otro momento querés volver al asistente automático, escribí *bot*._"
+                    )
+                    await evolution_client.send_text_message(clean_phone, handoff_msg)
+                    db.add(WhatsAppMessage(
+                        tenant_id=tenant.id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=handoff_msg,
+                        message_id=f"handoff-{datetime.now(timezone.utc).timestamp()}",
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot IA",
+                    ))
+                    conv.last_message_at = datetime.now(timezone.utc)
+                    await db.commit()
                 logger.info(f"[Evolution Webhook] Conversación '{clean_phone}' en ATENCIÓN HUMANA (Agente IA en pausa)")
                 should_reply = False
+
+            if should_reply and not welcome_state and not chose_human_option and not chose_ai_option:
+                # Verificar si tuvo interacción outbound reciente (últimas 12h); si es primer contacto, pedir elección AI vs Humano
+                from datetime import timedelta as _td
+                recent_out = (await db.execute(
+                    select(WhatsAppMessage.id).where(
+                        WhatsAppMessage.conversation_id == conv.id,
+                        WhatsAppMessage.direction == MessageDirection.outbound,
+                        WhatsAppMessage.created_at >= datetime.now(timezone.utc) - _td(hours=12),
+                    ).limit(1)
+                )).scalar_one_or_none()
+                if not recent_out:
+                    welcome_msg = (
+                        "¡Hola! 👋 Bienvenido a *Extra Supermercado Mayorista* (Pedro Juan Caballero).\n\n"
+                        "¿Cómo preferís que te atendamos hoy?\n"
+                        "1️⃣ *Atención Automatizada (ExtraBot IA)* — Precios, ofertas, stock, cotización y pedidos al instante.\n"
+                        "2️⃣ *Atención Humana* — Hablar directamente con un asesor de nuestro equipo.\n\n"
+                        "_Respondé *1* (o *Bot*) o *2* (o *Humano*) para continuar._"
+                    )
+                    session_data["welcome_mode_state"] = "awaiting_choice"
+                    conv.session_data = session_data
+                    flag_modified(conv, "session_data")
+                    await evolution_client.send_text_message(clean_phone, welcome_msg)
+                    db.add(WhatsAppMessage(
+                        tenant_id=tenant.id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=welcome_msg,
+                        message_id=f"welcome-{datetime.now(timezone.utc).timestamp()}",
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot IA",
+                    ))
+                    conv.last_message_at = datetime.now(timezone.utc)
+                    await db.commit()
+                    should_reply = False
+                else:
+                    session_data["welcome_mode_state"] = "ai"
+                    conv.session_data = session_data
+                    flag_modified(conv, "session_data")
+                    await db.commit()
+            elif should_reply and welcome_state == "awaiting_choice":
+                if clean_choice in ["1", "1️⃣", "bot", "ia", "automatizada", "atencion automatizada", "atención automatizada", "asistente", "extrabot"]:
+                    session_data["welcome_mode_state"] = "ai"
+                    conv.session_data = session_data
+                    flag_modified(conv, "session_data")
+                    ai_intro = (
+                        "🤖 ¡Genial! Soy *ExtraBot IA* de *Extra Supermercado Mayorista* (Pedro Juan Caballero).\n\n"
+                        "Contame, ¿qué producto, precio, promoción o pedido necesitás consultar hoy?"
+                    )
+                    await evolution_client.send_text_message(clean_phone, ai_intro)
+                    db.add(WhatsAppMessage(
+                        tenant_id=tenant.id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=ai_intro,
+                        message_id=f"ai-intro-{datetime.now(timezone.utc).timestamp()}",
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot IA",
+                    ))
+                    conv.last_message_at = datetime.now(timezone.utc)
+                    await db.commit()
+                    should_reply = False
+                else:
+                    # El cliente escribió directamente su consulta: activar ExtraBot IA y responder enseguida
+                    session_data["welcome_mode_state"] = "ai"
+                    conv.session_data = session_data
+                    flag_modified(conv, "session_data")
+                    await db.commit()
 
             if not should_reply:
                 logger.info(f"[Evolution Webhook] Agente IA en PAUSA para '{clean_phone}' (auto_reply={auto_reply_active}).")

@@ -38,7 +38,7 @@ from api.src.whatsapp.order_pdf import generate_whatsapp_order_pdf
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Virtual Oficial de "Extra Supermercado Mayorista" (Grupo Santa Teresa E.A.S., RUC: 80150377-9), ubicado en Ciudad del Este, Paraguay.
+DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Virtual Oficial de "Extra Supermercado Mayorista" (Grupo Santa Teresa E.A.S., RUC: 80150377-9), ubicado en Pedro Juan Caballero, Paraguay.
 
 TU MISIÓN:
 Brindar una atención al cliente excepcional, cálida, eficiente y comercialmente proactiva vía WhatsApp. Atiendes tanto en Español como en Portugués según el idioma en que te escriba el cliente.
