@@ -232,25 +232,39 @@ class MonthlyClosingService:
         nc_devoluciones = 0
         nc_faltantes = 0
 
+        is_hist_jan_jul = (year == 2026 and 1 <= month <= 7)
+
         if self.session:
             try:
                 # 1. CMV Mercaderías vendidas (Costo de venta de ítems despachados)
-                # REGLA ANTI-DUPLICACIÓN PANADERÍA: Se excluye el costo teórico POS de productos elaborados
-                # propios por KG en categorías de panadería/masas/repostería, porque su costo real ya se imputa
-                # al 100% vía facturas de Materias Primas (harina, levadura, grasa, etc.) en CMV_MATERIA_PRIMA.
-                q_cmv = text("""
-                    SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
-                    FROM sale_items si
-                    JOIN sales s ON s.id = si.sale_id
-                    LEFT JOIN products p ON p.id = si.product_id
-                    LEFT JOIN product_categories pc ON p.categoria_id = pc.id
-                    WHERE s.estado = 'confirmado'
-                      AND s.fecha >= :desde AND s.fecha <= :hasta
-                      AND NOT (
-                          (p.unidad_medida = 'KG' OR p.tipo_venta = 'peso')
-                          AND pc.nombre IN ('MASAS', 'PANIFICADOS', 'PANADERÍA Y REPOSTERÍA', 'PANIFICADOS Y PASTELERIA', 'REPOSTERIA Y PANADERIA')
-                      );
-                """)
+                # Para Ene-Jul 2026: el costo de materia prima NO integra el CMV (va a OPEX/Insumos),
+                # por lo que no se excluyen ítems de panadería de sale_items ni se suman compras de MP al CMV.
+                if is_hist_jan_jul:
+                    q_cmv = text("""
+                        SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
+                        FROM sale_items si
+                        JOIN sales s ON s.id = si.sale_id
+                        LEFT JOIN products p ON p.id = si.product_id
+                        WHERE s.estado = 'confirmado'
+                          AND s.fecha >= :desde AND s.fecha <= :hasta;
+                    """)
+                else:
+                    # REGLA ANTI-DUPLICACIÓN PANADERÍA (Ago 2026+): Se excluye el costo teórico POS de productos elaborados
+                    # propios por KG en categorías de panadería/masas/repostería, porque su costo real ya se imputa
+                    # al 100% vía facturas de Materias Primas (harina, levadura, grasa, etc.) en CMV_MATERIA_PRIMA.
+                    q_cmv = text("""
+                        SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
+                        FROM sale_items si
+                        JOIN sales s ON s.id = si.sale_id
+                        LEFT JOIN products p ON p.id = si.product_id
+                        LEFT JOIN product_categories pc ON p.categoria_id = pc.id
+                        WHERE s.estado = 'confirmado'
+                          AND s.fecha >= :desde AND s.fecha <= :hasta
+                          AND NOT (
+                              (p.unidad_medida = 'KG' OR p.tipo_venta = 'peso')
+                              AND pc.nombre IN ('MASAS', 'PANIFICADOS', 'PANADERÍA Y REPOSTERÍA', 'PANIFICADOS Y PASTELERIA', 'REPOSTERIA Y PANADERIA')
+                          );
+                    """)
                 res_cmv = await self.session.execute(q_cmv, {"desde": desde, "hasta": hasta})
                 row_cmv = res_cmv.fetchone()
                 if row_cmv and row_cmv[0]:
@@ -269,60 +283,61 @@ class MonthlyClosingService:
                 if row_reventa and row_reventa[0]:
                     cmv_comercial += int(row_reventa[0])
 
-                # 2. Materias Primas desde expenses y expense_allocations
-                q_mp = text("""
-                    WITH effective_allocations AS (
-                        SELECT 
-                            ea.monto,
-                            ea.naturaleza_economica,
-                            ea.production_area,
-                            cc.nombre as centro_costo
-                        FROM expense_allocations ea
-                        JOIN expenses e ON ea.expense_id = e.id
-                        LEFT JOIN cost_centers cc ON ea.cost_center_id = cc.id
-                        WHERE e.anulado = false
-                          AND e.fecha_gasto >= :desde AND e.fecha_gasto <= :hasta
-                        UNION ALL
-                        SELECT 
-                            e.monto,
-                            CASE 
-                                WHEN e.naturaleza_economica != 'OPEX_GASTO_OPERATIVO' THEN e.naturaleza_economica
-                                WHEN ec.nombre ILIKE 'INSUMOS DE PRODUCCIÓN%' OR ec.nombre ILIKE '%MATERIA%PRIMA%' 
-                                     OR e.descripcion ILIKE '%INSUMOS PARA PANADERIA%' OR e.descripcion ILIKE '%INSUMOS PANADERIA%' 
-                                     OR e.descripcion ILIKE '%COMPRA DE PANIFICADOS%' OR e.descripcion ILIKE '%HARINA%50%' 
-                                     OR e.descripcion ILIKE '%HARINA%25%' THEN 'CMV_MATERIA_PRIMA'
-                                WHEN e.descripcion ILIKE 'Pago proveedor%' OR e.es_pago_proveedor = true THEN 'CMV_REVENTA'
-                                WHEN ec.nombre ILIKE '%ANTICIPO%' OR e.descripcion ILIKE '%anticipo de sueldo%' THEN 'ANTICIPO_PERSONAL'
-                                WHEN COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
-                                ELSE e.naturaleza_economica
-                            END as naturaleza_economica,
-                            COALESCE(e.production_area,
+                # 2. Materias Primas desde expenses y expense_allocations (solo Ago 2026+; Ene-Jul van a OPEX)
+                if not is_hist_jan_jul:
+                    q_mp = text("""
+                        WITH effective_allocations AS (
+                            SELECT 
+                                ea.monto,
+                                ea.naturaleza_economica,
+                                ea.production_area,
+                                cc.nombre as centro_costo
+                            FROM expense_allocations ea
+                            JOIN expenses e ON ea.expense_id = e.id
+                            LEFT JOIN cost_centers cc ON ea.cost_center_id = cc.id
+                            WHERE e.anulado = false
+                              AND e.fecha_gasto >= :desde AND e.fecha_gasto <= :hasta
+                            UNION ALL
+                            SELECT 
+                                e.monto,
                                 CASE 
-                                    WHEN ec.nombre ILIKE '%ROTISER%' OR e.descripcion ILIKE '%ROTISER%' THEN 'rotiseria'
-                                    WHEN ec.nombre ILIKE '%CARNICER%' OR e.descripcion ILIKE '%CARNICER%' THEN 'carniceria'
-                                    WHEN ec.nombre ILIKE '%FLV%' THEN 'flv'
-                                    ELSE 'panaderia'
-                                END
-                            ) as production_area,
-                            cc.nombre as centro_costo
-                        FROM expenses e
-                        LEFT JOIN cost_centers cc ON e.cost_center_id = cc.id
-                        LEFT JOIN expense_categories ec ON e.category_id = ec.id
-                        WHERE e.anulado = false
-                          AND e.fecha_gasto >= :desde AND e.fecha_gasto <= :hasta
-                          AND NOT EXISTS (SELECT 1 FROM expense_allocations ea WHERE ea.expense_id = e.id)
-                    )
-                    SELECT 
-                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(production_area, centro_costo, '')) LIKE '%rotiser%' THEN monto ELSE 0 END), 0) as rotiseria,
-                        COALESCE(SUM(CASE WHEN LOWER(COALESCE(production_area, centro_costo, '')) NOT LIKE '%rotiser%' THEN monto ELSE 0 END), 0) as panaderia
-                    FROM effective_allocations
-                    WHERE naturaleza_economica = 'CMV_MATERIA_PRIMA';
-                """)
-                res_mp = await self.session.execute(q_mp, {"desde": desde_date, "hasta": hasta_date})
-                row_mp = res_mp.fetchone()
-                if row_mp:
-                    cmv_materia_prima_rotiseria = int(row_mp[0])
-                    cmv_materia_prima_panaderia = int(row_mp[1])
+                                    WHEN e.naturaleza_economica != 'OPEX_GASTO_OPERATIVO' THEN e.naturaleza_economica
+                                    WHEN ec.nombre ILIKE 'INSUMOS DE PRODUCCIÓN%' OR ec.nombre ILIKE '%MATERIA%PRIMA%' 
+                                         OR e.descripcion ILIKE '%INSUMOS PARA PANADERIA%' OR e.descripcion ILIKE '%INSUMOS PANADERIA%' 
+                                         OR e.descripcion ILIKE '%COMPRA DE PANIFICADOS%' OR e.descripcion ILIKE '%HARINA%50%' 
+                                         OR e.descripcion ILIKE '%HARINA%25%' THEN 'CMV_MATERIA_PRIMA'
+                                    WHEN e.descripcion ILIKE 'Pago proveedor%' OR e.es_pago_proveedor = true THEN 'CMV_REVENTA'
+                                    WHEN ec.nombre ILIKE '%ANTICIPO%' OR e.descripcion ILIKE '%anticipo de sueldo%' THEN 'ANTICIPO_PERSONAL'
+                                    WHEN COALESCE(e.es_inversion, false) = true OR COALESCE(ec.nombre, '') IN ('MUEBLES Y ÚTILES') THEN 'CAPEX_ACTIVO_FIJO'
+                                    ELSE e.naturaleza_economica
+                                END as naturaleza_economica,
+                                COALESCE(e.production_area,
+                                    CASE 
+                                        WHEN ec.nombre ILIKE '%ROTISER%' OR e.descripcion ILIKE '%ROTISER%' THEN 'rotiseria'
+                                        WHEN ec.nombre ILIKE '%CARNICER%' OR e.descripcion ILIKE '%CARNICER%' THEN 'carniceria'
+                                        WHEN ec.nombre ILIKE '%FLV%' THEN 'flv'
+                                        ELSE 'panaderia'
+                                    END
+                                ) as production_area,
+                                cc.nombre as centro_costo
+                            FROM expenses e
+                            LEFT JOIN cost_centers cc ON e.cost_center_id = cc.id
+                            LEFT JOIN expense_categories ec ON e.category_id = ec.id
+                            WHERE e.anulado = false
+                              AND e.fecha_gasto >= :desde AND e.fecha_gasto <= :hasta
+                              AND NOT EXISTS (SELECT 1 FROM expense_allocations ea WHERE ea.expense_id = e.id)
+                        )
+                        SELECT 
+                            COALESCE(SUM(CASE WHEN LOWER(COALESCE(production_area, centro_costo, '')) LIKE '%rotiser%' THEN monto ELSE 0 END), 0) as rotiseria,
+                            COALESCE(SUM(CASE WHEN LOWER(COALESCE(production_area, centro_costo, '')) NOT LIKE '%rotiser%' THEN monto ELSE 0 END), 0) as panaderia
+                        FROM effective_allocations
+                        WHERE naturaleza_economica = 'CMV_MATERIA_PRIMA';
+                    """)
+                    res_mp = await self.session.execute(q_mp, {"desde": desde_date, "hasta": hasta_date})
+                    row_mp = res_mp.fetchone()
+                    if row_mp:
+                        cmv_materia_prima_rotiseria = int(row_mp[0])
+                        cmv_materia_prima_panaderia = int(row_mp[1])
 
                 # 3. Notas de Crédito de Proveedores (Rebates y Bonificaciones Comerciales)
                 # REGLA CONTABLE SAGRADA: Solo los acuerdos comerciales, bonificaciones por volumen y rebates
@@ -508,10 +523,14 @@ class MonthlyClosingService:
         detalles_logistica = []
         detalles_administracion = []
 
+        is_hist_jan_jul = (year == 2026 and 1 <= month <= 7)
+
         if self.session:
             try:
                 # Query de asignaciones efectivas (soporta split de gastos y gastos directos)
-                q_opex = text("""
+                # En Ene-Jul 2026, CMV_MATERIA_PRIMA no integra el CMV y se incluye en OPEX (Insumos)
+                extra_nat = " OR naturaleza_economica = 'CMV_MATERIA_PRIMA'" if is_hist_jan_jul else ""
+                q_opex = text(f"""
                     WITH effective_allocations AS (
                         SELECT 
                             ea.monto,
@@ -565,7 +584,7 @@ class MonthlyClosingService:
                         centro_costo,
                         categoria_nombre
                     FROM effective_allocations
-                    WHERE (naturaleza_economica = 'OPEX_GASTO_OPERATIVO' OR naturaleza_economica = 'GASTO_DIFERIDO_CUOTAS')
+                    WHERE (naturaleza_economica = 'OPEX_GASTO_OPERATIVO' OR naturaleza_economica = 'GASTO_DIFERIDO_CUOTAS'{extra_nat})
                       AND (es_inversion = false AND naturaleza_economica != 'CAPEX_ACTIVO_FIJO');
                 """)
                 res_opex = await self.session.execute(q_opex, {"desde": desde, "hasta": hasta})
@@ -593,7 +612,7 @@ class MonthlyClosingService:
                         mantenimiento_total += monto
                         if len(detalles_mantenimiento) < 5:
                             detalles_mantenimiento.append({"rubro": item_text[:60], "monto": monto})
-                    elif any(k in cat or k in cc or k in prov or k in desc for k in ["BOBINA", "BOLSA", "CAJA", "CONSUMIBLE", "DESCARTE", "PALLET", "FILM", "ENVASES", "SUMINISTRO", "FLETE", "DEPÓSITO Y LOGÍSTICA"]):
+                    elif nat == "CMV_MATERIA_PRIMA" or any(k in cat or k in cc or k in prov or k in desc for k in ["BOBINA", "BOLSA", "CAJA", "CONSUMIBLE", "DESCARTE", "PALLET", "FILM", "ENVASES", "SUMINISTRO", "FLETE", "DEPÓSITO Y LOGÍSTICA"]):
                         logistica_total += monto
                         if len(detalles_logistica) < 5:
                             detalles_logistica.append({"rubro": item_text[:60], "monto": monto})
