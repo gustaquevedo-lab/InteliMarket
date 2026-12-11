@@ -239,7 +239,7 @@ class MonthlyClosingService:
                 # propios por KG en categorías de panadería/masas/repostería, porque su costo real ya se imputa
                 # al 100% vía facturas de Materias Primas (harina, levadura, grasa, etc.) en CMV_MATERIA_PRIMA.
                 q_cmv = text("""
-                    SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), NULLIF(si.costo_unitario, 0), 0)), 0)
+                    SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
                     FROM sale_items si
                     JOIN sales s ON s.id = si.sale_id
                     LEFT JOIN products p ON p.id = si.product_id
