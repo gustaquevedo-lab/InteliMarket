@@ -2521,23 +2521,52 @@ export default function Customer360Page() {
                     )}
                   </div>
 
+                  {offerSelectedProducts.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pb-1">
+                      {offerSelectedProducts.map((sp: any) => {
+                        const spId = sp.product_id || sp.id
+                        return (
+                          <span
+                            key={spId}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-100 dark:bg-purple-950/60 text-purple-800 dark:text-purple-200 text-[10px] font-bold border border-purple-200 dark:border-purple-800"
+                          >
+                            <span className="truncate max-w-[160px]">{sp.nombre || sp.producto}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectProductForOffer(sp, true)}
+                              className="text-purple-600 hover:text-rose-600 font-black cursor-pointer"
+                              title="Quitar"
+                            >
+                              ×
+                            </button>
+                          </span>
+                        )
+                      })}
+                    </div>
+                  )}
+
                   <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
                     {catalogResults.map((prod) => {
-                      const isSelected = (offerSelectedProduct?.product_id || offerSelectedProduct?.id) === prod.id
+                      const isSelected = offerSelectedProducts.some((x: any) => (x.product_id || x.id) === prod.id)
                       return (
                         <button
                           key={prod.id}
                           type="button"
-                          onClick={() => handleSelectProductForOffer(prod)}
-                          className={`w-full text-left p-2 rounded-xl text-xs flex items-center justify-between border transition ${
+                          onClick={() => handleSelectProductForOffer(prod, true)}
+                          className={`w-full text-left p-2 rounded-xl text-xs flex items-center justify-between border transition cursor-pointer ${
                             isSelected
-                              ? "bg-purple-50 dark:bg-purple-950/50 border-purple-500"
+                              ? "bg-purple-50 dark:bg-purple-950/50 border-purple-500 shadow-xs"
                               : "bg-gray-50 dark:bg-slate-800/40 border-gray-100 dark:border-slate-800 hover:border-gray-200"
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-bold text-gray-900 dark:text-white truncate">{prod.nombre}</p>
-                            <span className="text-[10px] text-gray-400 font-mono">Cód: {prod.codigo_barra || "S/C"}</span>
+                          <div className="min-w-0 flex-1 flex items-center gap-2">
+                            <span className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black shrink-0 ${isSelected ? "bg-purple-600 text-white" : "bg-gray-200 dark:bg-slate-700 text-gray-500"}`}>
+                              {isSelected ? "✓" : "+"}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-gray-900 dark:text-white truncate">{prod.nombre}</p>
+                              <span className="text-[10px] text-gray-400 font-mono">Cód: {prod.codigo_barra || "S/C"}</span>
+                            </div>
                           </div>
                           <span className="font-mono font-bold text-xs text-purple-600 dark:text-purple-400 ml-2">
                             {formatPYG(prod.precio_venta || 0)}
