@@ -1740,7 +1740,7 @@ export interface SupplierInvoiceWithPayments extends SupplierInvoice {
   items?: SupplierInvoiceItem[]
 }
 
-export interface SupplierInvoice { id: string; company_id?: string; supplier_id?: string; supplier_nombre?: string; supplier_ruc?: string; numero_factura?: string; timbrado?: string; cdc?: string; fecha_emision?: string; fecha_recepcion?: string; fecha_vencimiento?: string; subtotal?: number; descuento?: number; iva_10?: number; iva_5?: number; total?: number; saldo_pendiente?: number; moneda?: string; tipo_cambio?: number; total_brl?: number; saldo_pendiente_brl?: number; condicion?: string; tipo_comprobante?: string; estado?: string; concepto?: string; notas?: string; comprobante_url?: string; xml_sifen_url?: string; created_by?: string; approved_by?: string; purchase_order_id?: string; purchase_order_numero?: string; oc_numero?: string; receipt_id?: string; created_at?: string; notas_credito?: any[]; solicitudes_nc?: any[]; bloqueada_para_pago?: boolean; motivo_bloqueo?: string; monto_retenido_nc?: number; requiere_nc?: boolean }
+export interface SupplierInvoice { id: string; company_id?: string; supplier_id?: string; supplier_nombre?: string; supplier_ruc?: string; numero_factura?: string; timbrado?: string; cdc?: string; fecha_emision?: string; fecha_recepcion?: string; fecha_vencimiento?: string; subtotal?: number; descuento?: number; iva_10?: number; iva_5?: number; total?: number; saldo_pendiente?: number; moneda?: string; tipo_cambio?: number; total_brl?: number; saldo_pendiente_brl?: number; condicion?: string; tipo_comprobante?: string; clasificacion_pasivo?: string; estado?: string; concepto?: string; notas?: string; comprobante_url?: string; xml_sifen_url?: string; created_by?: string; approved_by?: string; purchase_order_id?: string; purchase_order_numero?: string; oc_numero?: string; receipt_id?: string; created_at?: string; notas_credito?: any[]; solicitudes_nc?: any[]; bloqueada_para_pago?: boolean; motivo_bloqueo?: string; monto_retenido_nc?: number; requiere_nc?: boolean }
 export interface SupplierInvoicePayment { id: string; invoice_id?: string; payment_method?: string; monto?: number; moneda?: string; fecha_pago?: string; referencia?: string; estado?: string; created_at?: string }
 export interface BankAccount { id: string; company_id?: string; alias?: string | null; banco?: string; tipo?: string; numero_cuenta?: string; moneda?: string; saldo_inicial?: number; saldo_actual?: number; titular?: string; activo?: boolean; saldo_minimo_alerta?: number | null; saldo_verificado_manualmente?: boolean; saldo_verificado_at?: string | null; saldo_verificado_por?: string | null; created_at?: string }
 export interface BankBalanceCorrection { id: string; company_id?: string; bank_account_id: string; origen: string; saldo_actual: number; saldo_propuesto: number; motivo?: string; estado: string; solicitado_por?: string | null; aprobado_supervisor_id?: string | null; aprobado_supervisor_at?: string | null; aprobado_gerente_id?: string | null; aprobado_gerente_at?: string | null; rechazado_por?: string | null; rechazado_motivo?: string | null; created_at?: string }
@@ -5249,6 +5249,8 @@ export const api = {
     closing: {
       getSummary: (month: number = 11, year: number = 2026, companyId: string = "80150377-9") =>
         client.get<any>(`/v1/financial/closing/summary?month=${month}&year=${year}&company_id=${companyId}`),
+      getExcelComparison: (companyId: string = COMPANY_ID) =>
+        client.get<any>(`/v1/financial/closing/excel-comparison?company_id=${companyId}`),
       getMagnitudeDetails: (magnitude: string, month: number = 11, year: number = 2026, companyId: string = "80150377-9") =>
         client.get<{ magnitude: string; month: number; year: number; count: number; items: any[] }>(
           `/v1/financial/closing/details/${magnitude}?month=${month}&year=${year}&company_id=${companyId}`
@@ -5278,6 +5280,8 @@ export const api = {
         cascade_to_products?: boolean
         items?: Array<{ product_id: string; tipo_producto: string }>
       }) => client.patch<SupplierInvoiceWithPayments>(`/v1/financial/invoices/${id}/classification`, payload),
+      reclassifyPasivo: (id: string, payload: { clasificacion_pasivo: string; notas?: string }) =>
+        client.patch<SupplierInvoiceWithPayments>(`/v1/financial/invoices/${id}/reclassify`, payload),
       updateItemClassification: (invoiceId: string, productId: string, tipo_producto: string) =>
         client.patch<{ success: boolean; product_id: string; nombre: string; tipo_producto: string }>(
           `/v1/financial/invoices/${invoiceId}/items/${productId}/classification`,

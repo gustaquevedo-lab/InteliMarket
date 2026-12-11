@@ -15,6 +15,7 @@ from api.src.financial import payment_order_pdf
 from api.src.auth.middleware import require_auth
 from api.src.financial.schemas import (
     SupplierInvoiceCreate, SupplierInvoiceResponse, SupplierInvoiceWithPayments,
+    SupplierInvoiceReclassifyRequest,
     SupplierInvoicePaymentCreate, SupplierInvoicePaymentResponse,
     PaidInvoicesListResponse, SupplierInvoiceBatchRevertRequest, SupplierInvoiceBatchVoidRequest,
     BankAccountCreate, BankAccountUpdate, BankAccountResponse,
@@ -145,6 +146,19 @@ async def update_invoice_classification(
     db: AsyncSession = Depends(get_db),
 ):
     inv = await service.update_invoice_classification(db, invoice_id, body)
+    if not inv:
+        raise HTTPException(status_code=404, detail="Factura no encontrada")
+    return inv
+
+
+@router.patch("/invoices/{invoice_id}/reclassify", response_model=SupplierInvoiceWithPayments)
+async def reclassify_invoice_pasivo(
+    invoice_id: str,
+    body: SupplierInvoiceReclassifyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Redestina la clasificación de pasivo de una factura (comercial, prestamo, inversion, gasto_operativo) sin borrarla."""
+    inv = await service.reclassify_invoice_pasivo(db, invoice_id, body.clasificacion_pasivo, body.notas)
     if not inv:
         raise HTTPException(status_code=404, detail="Factura no encontrada")
     return inv

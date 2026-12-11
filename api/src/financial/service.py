@@ -675,6 +675,26 @@ async def get_invoice_detail_with_items(db: AsyncSession, invoice_id: str) -> di
     return data
 
 
+async def reclassify_invoice_pasivo(
+    db: AsyncSession,
+    invoice_id: str,
+    clasificacion_pasivo: str,
+    notas: str | None = None,
+) -> dict | None:
+    """Reclasifica el destino del pasivo (comercial, prestamo, inversion, gasto_operativo) sin borrar ni alterar montos."""
+    invoice = await get_invoice(db, invoice_id)
+    if not invoice:
+        return None
+    invoice.clasificacion_pasivo = clasificacion_pasivo
+    if notas is not None and notas.strip():
+        prev = (invoice.notas or "").strip()
+        tag = f"[Redestinada -> {clasificacion_pasivo}] {notas.strip()}"
+        invoice.notas = f"{prev}\n{tag}".strip() if prev else tag
+    invoice.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    return await get_invoice_detail_with_items(db, invoice_id)
+
+
 async def update_invoice_classification(
     db: AsyncSession,
     invoice_id: str,

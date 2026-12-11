@@ -20,8 +20,10 @@ import {
   Receipt,
   RefreshCcw,
   Sparkles,
-  ChevronDown
+  ChevronDown,
+  Scale
 } from "lucide-react"
+import { ClosingExcelComparison } from "./ClosingExcelComparison"
 import { formatPYG } from "../../utils/format"
 import { ClosingPnlTable } from "../../components/financial/ClosingPnlTable"
 import { ClosingMagnitudeDetail } from "../../components/financial/ClosingMagnitudeDetail"
@@ -146,7 +148,8 @@ export default function MonthlyClosingPage() {
     { id: "nomina", label: "4. Nómina SueldOK", icon: Users, badge: formatPYG(kpis.costo_laboral_total || 0) },
     { id: "opex", label: "5. Gastos Operativos (No Laborales)", icon: Building2, badge: formatPYG(opexNoLaboral) },
     { id: "capex", label: "6. Inversiones / Activo Fijo (CAPEX)", icon: Layers, badge: formatPYG(kpis.total_capex || 0) },
-    { id: "anticipos", label: "7. Anticipos y No Operativos", icon: Landmark, badge: "Excluidos P&L" }
+    { id: "anticipos", label: "7. Anticipos y No Operativos", icon: Landmark, badge: "Excluidos P&L" },
+    { id: "comparativo_excel", label: "8. Comparativo Excel vs BD (Ene–Jul)", icon: Scale, badge: "Auditoría" }
   ]
 
   return (
@@ -395,6 +398,8 @@ export default function MonthlyClosingPage() {
             if (sub) setActiveSubTab(sub)
           }}
         />
+      ) : activeTab === "comparativo_excel" ? (
+        <ClosingExcelComparison />
       ) : (
         <ClosingMagnitudeDetail
           key={`${activeTab}-${activeSubTab}-${selectedMonth}-${selectedYear}`}

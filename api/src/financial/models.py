@@ -43,6 +43,7 @@ class SupplierInvoice(Base):
     receipt_id = Column(UUID(as_uuid=True))
     condicion = Column(String(20), default="credito")
     tipo_comprobante = Column(String(20), default="factura")
+    clasificacion_pasivo = Column(String(30), nullable=False, default="comercial", server_default="comercial")
     estado = Column(String(50), nullable=False, default="pendiente")
     concepto = Column(Text)
     notas = Column(Text)

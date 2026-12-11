@@ -118,6 +118,10 @@ export default function FinancialPage() {
   // Cheques diferidos en cartera y Acuerdos Comerciales de Proveedores
   const [allCheques, setAllCheques] = useState<any[]>([])
   const [editingAgreementsSupplier, setEditingAgreementsSupplier] = useState<any | null>(null)
+  const [showReclassifyModal, setShowReclassifyModal] = useState(false)
+  const [reclassifyFilter, setReclassifyFilter] = useState<"especiales" | "todos">("especiales")
+  const [reclassifyingId, setReclassifyingId] = useState<string | null>(null)
+  const [reclassifyNotes, setReclassifyNotes] = useState<Record<string, string>>({})
   const [savingAgreements, setSavingAgreements] = useState(false)
   const [agreementsForm, setAgreementsForm] = useState({
     plazo_credito_factura_dias: 0,
@@ -814,6 +818,29 @@ export default function FinancialPage() {
     if (dashboard?.total_vencido != null) return Number(dashboard.total_vencido)
     return facturasVencidas.reduce((sum, i) => sum + Number(i.saldo_pendiente ?? i.total ?? 0), 0)
   }, [dashboard, facturasVencidas])
+
+  const pasivosResumen = useMemo(() => {
+    const res = {
+      comercial: 0,
+      prestamo: 0,
+      inversion: 0,
+      gasto_operativo: 0,
+      especialesCount: 0,
+    }
+    invoices.forEach((inv) => {
+      if (!inv.estado || !["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(inv.estado)) return
+      const saldo = Number(inv.saldo_pendiente ?? inv.total ?? 0)
+      if (saldo <= 0) return
+      const clasif = (inv.clasificacion_pasivo || "comercial") as keyof typeof res
+      if (clasif === "prestamo" || clasif === "inversion" || clasif === "gasto_operativo") {
+        res[clasif] += saldo
+        res.especialesCount += 1
+      } else {
+        res.comercial += saldo
+      }
+    })
+    return res
+  }, [invoices])
 
   const cantFacturasPendientes = useMemo(() => {
     return dashboard?.facturas_pendientes ?? invoices.filter(i => !!i.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(i.estado) && Number(i.saldo_pendiente ?? i.total ?? 0) > 0).length
@@ -3531,6 +3558,34 @@ export default function FinancialPage() {
                         <span className="hidden sm:inline">|</span>
                         <span>Total NCs Pendientes: <b className="text-amber-600 dark:text-amber-400">{formatPYG(suppliersCardList.reduce((acc, s) => acc + s.ncNoRegistrada, 0))}</b></span>
                       </div>
+                    </div>
+
+                    {/* Desglose de Pasivos Comerciales vs. Especiales (Préstamo / Inversión / Gastos) */}
+                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 pt-2 border-t border-gray-100 dark:border-gray-800 text-xs">
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">Proveedores Comerciales</span>
+                        <span className="font-mono font-black text-slate-900 dark:text-white">{formatPYG(pasivosResumen.comercial)}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200/70 dark:border-purple-800/50">
+                        <span className="text-[10px] font-bold uppercase text-purple-600 dark:text-purple-400 block">Préstamo Gonzalito</span>
+                        <span className="font-mono font-black text-purple-700 dark:text-purple-300">{formatPYG(pasivosResumen.prestamo)}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/50">
+                        <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 block">Inversión (Chacomer)</span>
+                        <span className="font-mono font-black text-indigo-700 dark:text-indigo-300">{formatPYG(pasivosResumen.inversion)}</span>
+                      </div>
+                      <div className="p-2.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/50">
+                        <span className="text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 block">Gastos a Reclasificar</span>
+                        <span className="font-mono font-black text-amber-700 dark:text-amber-300">{formatPYG(pasivosResumen.gasto_operativo)}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowReclassifyModal(true)}
+                        className="p-2.5 rounded-xl bg-slate-900 hover:bg-indigo-700 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white font-bold flex flex-col justify-center items-center gap-0.5 cursor-pointer transition"
+                      >
+                        <span className="text-[11px] font-extrabold">Ver y Redestinar</span>
+                        <span className="text-[10px] text-slate-300">{pasivosResumen.especialesCount} pasivos especiales</span>
+                      </button>
                     </div>
 
                     {/* Filtros específicos según el modo de vista */}
@@ -6835,6 +6890,134 @@ export default function FinancialPage() {
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CANÓNICO: VER Y REDESTINAR PASIVOS ESPECIALES */}
+      {showReclassifyModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowReclassifyModal(false)}
+        >
+          <div
+            className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  Ver y Redestinar Pasivos Especiales (Sin borrar comprobantes)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Separá Préstamos, Inversiones o Gastos Operativos de la cartera de Proveedores Comerciales manteniendo su historial intacto.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={reclassifyFilter}
+                  onChange={(e) => setReclassifyFilter(e.target.value as any)}
+                  className="text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-1.5 font-semibold"
+                >
+                  <option value="especiales">Solo Pasivos Especiales ({pasivosResumen.especialesCount})</option>
+                  <option value="todos">Todas las Facturas Pendientes</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowReclassifyModal(false)}
+                  className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 text-slate-500 font-bold">
+                    <tr>
+                      <th className="px-3 py-2.5">Proveedor</th>
+                      <th className="px-3 py-2.5">Factura</th>
+                      <th className="px-3 py-2.5">Emisión</th>
+                      <th className="px-3 py-2.5 text-right whitespace-nowrap">Saldo</th>
+                      <th className="px-3 py-2.5">Destino / Clasificación</th>
+                      <th className="px-3 py-2.5">Nota (opcional)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    {invoices
+                      .filter((inv) => {
+                        const isPend = !!inv.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(inv.estado) && Number(inv.saldo_pendiente ?? inv.total ?? 0) > 0
+                        if (!isPend) return false
+                        if (reclassifyFilter === "especiales") return (inv.clasificacion_pasivo || "comercial") !== "comercial"
+                        return true
+                      })
+                      .slice(0, 100)
+                      .map((inv) => (
+                        <tr key={inv.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                          <td className="px-3 py-2.5 font-bold text-slate-900 dark:text-white">{inv.supplier_nombre || "—"}</td>
+                          <td className="px-3 py-2.5 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">{inv.numero_factura}</td>
+                          <td className="px-3 py-2.5 font-mono text-slate-500 whitespace-nowrap">{inv.fecha_emision || "—"}</td>
+                          <td className="px-3 py-2.5 text-right font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                            {formatPYG(inv.saldo_pendiente ?? inv.total ?? 0)}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <select
+                              disabled={reclassifyingId === inv.id}
+                              value={inv.clasificacion_pasivo || "comercial"}
+                              onChange={async (e) => {
+                                const nextVal = e.target.value
+                                setReclassifyingId(inv.id)
+                                try {
+                                  await api.financial.invoices.reclassifyPasivo(inv.id, {
+                                    clasificacion_pasivo: nextVal,
+                                    notas: reclassifyNotes[inv.id] || undefined,
+                                  })
+                                  toast.success(`Factura ${inv.numero_factura} redestinada a ${nextVal}`)
+                                  await fetchAll()
+                                } catch (err: any) {
+                                  toast.error(err?.message || "Error al redestinar factura")
+                                } finally {
+                                  setReclassifyingId(null)
+                                }
+                              }}
+                              className="text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 font-semibold cursor-pointer"
+                            >
+                              <option value="comercial">Proveedor Comercial (Mercadería)</option>
+                              <option value="prestamo">Préstamo / Parte Relacionada</option>
+                              <option value="inversion">Inversión / Activo Fijo</option>
+                              <option value="gasto_operativo">Gasto Operativo / CxP Varias</option>
+                            </select>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <input
+                              type="text"
+                              placeholder="Motivo de redestinación..."
+                              value={reclassifyNotes[inv.id] || ""}
+                              onChange={(e) => setReclassifyNotes((prev) => ({ ...prev, [inv.id]: e.target.value }))}
+                              className="text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1 w-full min-w-[160px]"
+                            />
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                Los cambios reclasifican la deuda sin eliminar ni modificar importes originales.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowReclassifyModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-900 dark:bg-slate-800 text-white hover:bg-slate-800 cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
         </div>
       )}

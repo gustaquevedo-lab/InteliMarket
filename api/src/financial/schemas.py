@@ -49,6 +49,11 @@ class SupplierInvoiceUpdate(BaseModel):
     concepto: Optional[str] = None
 
 
+class SupplierInvoiceReclassifyRequest(BaseModel):
+    clasificacion_pasivo: str = Field(pattern="^(comercial|prestamo|inversion|gasto_operativo)$")
+    notas: Optional[str] = None
+
+
 class SupplierInvoiceResponse(BaseModel):
     id: UUID
     company_id: UUID
@@ -77,6 +82,7 @@ class SupplierInvoiceResponse(BaseModel):
     receipt_id: Optional[UUID] = None
     condicion: Optional[str] = None
     tipo_comprobante: Optional[str] = None
+    clasificacion_pasivo: Optional[str] = "comercial"
     estado: str
     concepto: Optional[str] = None
     notas: Optional[str] = None

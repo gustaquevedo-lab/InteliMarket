@@ -45,6 +45,16 @@ async def get_closing_summary(
     return await service.get_monthly_closing_summary(company_id=company_id, month=month, year=year)
 
 
+@router.get("/excel-comparison")
+async def get_excel_comparison(
+    company_id: str = Query("00000000-0000-0000-0000-000000000010"),
+    db: AsyncSession = Depends(get_db)
+):
+    """Compara el Cierre Financiero Reconstruido Enero-Julio 2026 (Excel fuente de verdad) vs BD en vivo."""
+    from api.src.financial.excel_baseline_2026 import build_excel_comparison
+    return await build_excel_comparison(db=db, company_id=company_id)
+
+
 @router.get("/details/{magnitude}")
 async def get_closing_magnitude_details(
     magnitude: str,
