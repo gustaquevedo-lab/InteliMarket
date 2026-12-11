@@ -706,7 +706,8 @@ export default function Customer360Page() {
     const priceStyle = Math.floor(Math.random() * 2)
 
     const formatOfferLine = (nombre: string, pNorm: number, pOf: number) => {
-      const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
+      const pctNum = pNorm > 0 && pOf < pNorm ? Math.round(((pNorm - pOf) / pNorm) * 100) : 0
+      const pct = pctNum >= 1 ? ` (${pctNum}% OFF)` : ""
       if (priceStyle === 1 && pNorm > 0) {
         return `${bullet} *${nombre}*: *Gs. ${Math.round(pOf).toLocaleString("es-PY")}* (antes ~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~)${pct}`
       }
@@ -989,29 +990,54 @@ export default function Customer360Page() {
         if (pendingToActivate.length > 0) {
           const isPT = msgLanguage === "pt"
           const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
-          const pct = Math.max(1, offerDiscountPct || 10)
+          const pct = Math.max(2, offerDiscountPct || 10)
+          const skippedIds: string[] = []
+          const skippedNames: string[] = []
           for (const b of pendingToActivate) {
-            await api.customer360.createOffer({
-              customer_id: profile.customer.id,
-              product_id: b.product_id,
-              titulo: isPT ? `Oferta Especial: ${b.producto}` : `Promo Exclusiva: ${b.producto}`,
-              descripcion: isPT
-                ? `Desconto exclusivo de ${pct}% OFF para ${primerNombre}.`
-                : `Descuento exclusivo de ${pct}% OFF para ${primerNombre}.`,
-              tipo: "descuento_porcentaje",
-              valor: pct,
-              dias_validez: offerValidityDays || 7,
-            })
+            try {
+              await api.customer360.createOffer({
+                customer_id: profile.customer.id,
+                product_id: b.product_id,
+                titulo: isPT ? `Oferta Especial: ${b.producto}` : `Promo Exclusiva: ${b.producto}`,
+                descripcion: isPT
+                  ? `Desconto exclusivo de ${pct}% OFF para ${primerNombre}.`
+                  : `Descuento exclusivo de ${pct}% OFF para ${primerNombre}.`,
+                tipo: "descuento_porcentaje",
+                valor: pct,
+                dias_validez: offerValidityDays || 7,
+              })
+            } catch (offerErr: any) {
+              skippedIds.push(b.product_id)
+              skippedNames.push(`${b.producto} (${offerErr?.message || "margen insuficiente"})`)
+            }
+          }
+          const effectiveBasketIds = selectedBasketIds.filter(id => !skippedIds.includes(id))
+          if (skippedIds.length > 0) {
+            setSelectedBasketIds(effectiveBasketIds)
+            toast.warning(
+              "Productos omitidos por margen mínimo",
+              `No permiten descuento real (quedaría en 0%): ${skippedNames.join(" · ")}`
+            )
           }
           const freshRes = await api.customer360.getCustomerOffers(profile.customer.id)
-          const freshOffers = Array.isArray(freshRes) ? freshRes : []
-          setCustomerOffers(freshOffers)
-          messageToSend = generateTemplateMessage(activeTemplate, msgLanguage, selectedBasketIds, freshOffers)
+          const freshOffers = (Array.isArray(freshRes) ? freshRes : []).filter((o: any) => o.is_active)
+          setCustomerOffers(Array.isArray(freshRes) ? freshRes : [])
+          const activatedCount = pendingToActivate.length - skippedIds.length
+          if (activatedCount === 0 && freshOffers.length === 0) {
+            toast.error(
+              "Sin descuento real aplicable",
+              "Ninguno de los productos seleccionados tiene margen suficiente para ofrecer descuento. Elegí otros productos de la canasta."
+            )
+            return
+          }
+          messageToSend = generateTemplateMessage(activeTemplate, msgLanguage, effectiveBasketIds, freshOffers)
           setCustomMsg(messageToSend)
-          toast.success(
-            `✅ ${pendingToActivate.length} oferta(s) activada(s) en caja`,
-            "Todos los productos del mensaje ya tienen descuento vigente para pasar por caja."
-          )
+          if (activatedCount > 0) {
+            toast.success(
+              `✅ ${activatedCount} oferta(s) activada(s) en caja`,
+              "Todos los productos del mensaje tienen descuento real vigente para pasar por caja."
+            )
+          }
         }
       }
 

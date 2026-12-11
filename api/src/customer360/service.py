@@ -1312,6 +1312,14 @@ async def create_personalized_offer(
         tipo = "precio_fijo"
         final_offer_price = max(discount_val, safety_floor)
 
+    if precio_normal > 0:
+        real_discount_pct = ((precio_normal - final_offer_price) / precio_normal) * 100.0
+        if real_discount_pct < 2.0:
+            raise ValueError(
+                f"Margen insuficiente en '{product.nombre}': el piso seguro de costo "
+                f"(Gs. {safety_floor:,.0f}) solo permite {max(0.0, round(real_discount_pct, 1))}% de descuento (mínimo: 2%)."
+            )
+
     from zoneinfo import ZoneInfo
 
     now = datetime.now(timezone.utc)
@@ -1411,7 +1419,8 @@ async def get_customer_offers(db: AsyncSession, company_id: str, customer_id: st
         precio_promo = val if off.tipo == "precio_fijo" else (round(precio_normal * (1.0 - val / 100.0)) if off.tipo == "descuento_porcentaje" else val)
         if safety_floor > 0 and precio_promo < safety_floor:
             precio_promo = safety_floor
-        is_active = (not off.usado) and (off.valido_hasta is None or off.valido_hasta >= now)
+        real_pct = ((precio_normal - precio_promo) / precio_normal * 100.0) if precio_normal > 0 else 100.0
+        is_active = (not off.usado) and (off.valido_hasta is None or off.valido_hasta >= now) and (real_pct >= 1.0)
         result.append({
             "id": str(off.id),
             "customer_id": str(off.customer_id),
