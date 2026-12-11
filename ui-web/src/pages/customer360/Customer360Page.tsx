@@ -2409,18 +2409,25 @@ export default function Customer360Page() {
 
       {/* 🎁 MODAL HÍBRIDO: CREAR OFERTA 1-A-1 (CANASTA FRECUENTE O CATÁLOGO GENERAL) CON CURRENCYINPUT */}
       {showCreateOfferModal && profile && (
-        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-3xl max-w-xl w-full p-6 space-y-4 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
-              <div className="flex items-center gap-2">
-                <div className="p-2 rounded-xl bg-purple-500/10 text-purple-600">
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50 animate-in fade-in duration-200"
+          onClick={() => !submittingOffer && setShowCreateOfferModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* CABECERA FIJA */}
+            <div className="shrink-0 flex items-center justify-between border-b border-gray-100 dark:border-slate-800 px-6 py-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="p-2 rounded-xl bg-purple-500/10 text-purple-600 shrink-0">
                   <Gift className="w-5 h-5" />
                 </div>
-                <div>
-                  <h3 className="font-black text-sm text-gray-900 dark:text-white">
+                <div className="min-w-0">
+                  <h3 className="font-black text-sm text-gray-900 dark:text-white truncate">
                     Crear Oferta Dirigida "Te Extrañamos"
                   </h3>
-                  <p className="text-[10px] text-gray-400">
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
                     Cliente: {profile.customer.razon_social} (DOC: {profile.customer.ruc || profile.customer.ci})
                   </p>
                 </div>
@@ -2428,11 +2435,14 @@ export default function Customer360Page() {
               <button
                 type="button"
                 onClick={() => setShowCreateOfferModal(false)}
-                className="text-gray-400 hover:text-gray-600 text-lg font-black"
+                className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 text-lg font-black px-2 py-1 rounded-lg cursor-pointer shrink-0"
               >
                 ✕
               </button>
             </div>
+
+            {/* CUERPO CENTRAL SCROLLEABLE */}
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
 
             {/* PESTAÑAS DE SELECCIÓN DE PRODUCTO: FRECUENTES VS CATÁLOGO */}
             <div className="space-y-3">
@@ -2545,32 +2555,46 @@ export default function Customer360Page() {
                     </div>
                   )}
 
-                  <div className="max-h-40 overflow-y-auto space-y-1 pr-1">
-                    {catalogResults.map((prod) => {
+                  <div className="max-h-44 overflow-y-auto space-y-1.5 pr-1">
+                    {catalogResults.map((prod: any) => {
                       const isSelected = offerSelectedProducts.some((x: any) => (x.product_id || x.id) === prod.id)
+                      const prodCosto = Number(prod.ultimo_costo || prod.costo_promedio || 0)
+                      const prodVenta = Number(prod.precio_venta || 0)
+                      const hasRegularPromo = Number(prod.precio_regular || 0) > prodVenta
                       return (
                         <button
                           key={prod.id}
                           type="button"
                           onClick={() => handleSelectProductForOffer(prod, true)}
-                          className={`w-full text-left p-2 rounded-xl text-xs flex items-center justify-between border transition cursor-pointer ${
+                          className={`w-full text-left p-2.5 rounded-xl text-xs flex items-center justify-between border transition cursor-pointer ${
                             isSelected
                               ? "bg-purple-50 dark:bg-purple-950/50 border-purple-500 shadow-xs"
                               : "bg-gray-50 dark:bg-slate-800/40 border-gray-100 dark:border-slate-800 hover:border-gray-200"
                           }`}
                         >
-                          <div className="min-w-0 flex-1 flex items-center gap-2">
+                          <div className="min-w-0 flex-1 flex items-center gap-2.5">
                             <span className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black shrink-0 ${isSelected ? "bg-purple-600 text-white" : "bg-gray-200 dark:bg-slate-700 text-gray-500"}`}>
                               {isSelected ? "✓" : "+"}
                             </span>
                             <div className="min-w-0 flex-1">
                               <p className="font-bold text-gray-900 dark:text-white truncate">{prod.nombre}</p>
-                              <span className="text-[10px] text-gray-400 font-mono">Cód: {prod.codigo_barra || "S/C"}</span>
+                              <div className="flex items-center gap-2 text-[10px] text-gray-400 font-mono">
+                                <span>Cód: {prod.codigo_barra || "S/C"}</span>
+                                {prodCosto > 0 && <span>· Costo: {formatPYG(prodCosto)}</span>}
+                                {hasRegularPromo && (
+                                  <span className="text-amber-600 dark:text-amber-400 font-bold">
+                                    · En promo (Reg: {formatPYG(prod.precio_regular)})
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                          <span className="font-mono font-bold text-xs text-purple-600 dark:text-purple-400 ml-2">
-                            {formatPYG(prod.precio_venta || 0)}
-                          </span>
+                          <div className="text-right shrink-0 ml-2">
+                            <span className="font-mono font-black text-xs text-purple-600 dark:text-purple-400 block whitespace-nowrap">
+                              {formatPYG(prodVenta)}
+                            </span>
+                            <span className="text-[9px] text-gray-400 block">Precio venta</span>
+                          </div>
                         </button>
                       )
                     })}
@@ -2579,7 +2603,7 @@ export default function Customer360Page() {
               )}
             </div>
 
-            {/* PISO DE SEGURIDAD & CÁLCULO DE COSTO */}
+            {/* PISO DE SEGURIDAD & PREVIEW DE PRECIOS POR PRODUCTO */}
             {offerSelectedProduct && (() => {
               const normal = Number(offerSelectedProduct.precio_venta || offerSelectedProduct.precio_normal || (offerSelectedProduct.total ? offerSelectedProduct.total / Math.max(1, offerSelectedProduct.unidades) : offerPriceInput * 1.2))
               const costo = Number(offerSelectedProduct.ultimo_costo || offerSelectedProduct.costo_promedio || offerSelectedProduct.costo || 0)
@@ -2590,38 +2614,109 @@ export default function Customer360Page() {
               const estimatedMarginPct = offerPriceInput > 0 && costo > 0
                 ? Math.round(((offerPriceInput - costo) / offerPriceInput) * 100)
                 : 20
+              const isPctMode = offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1
 
               return (
                 <div className="space-y-3 pt-2 border-t border-gray-100 dark:border-slate-800">
-                  <div className="p-2 rounded-xl bg-purple-50/50 dark:bg-purple-950/20 border border-purple-200/60 dark:border-purple-800/40 text-xs flex items-center justify-between">
-                    <span className="font-bold text-gray-700 dark:text-gray-300 truncate">
-                      Seleccionado: <strong>{offerSelectedProduct.producto || offerSelectedProduct.nombre}</strong>
-                    </span>
-                    <span className="font-mono font-black text-purple-700 dark:text-purple-300 shrink-0 ml-2">
-                      Normal: {formatPYG(normal)}
-                    </span>
+                  {/* RESUMEN DETALLADO DE PRODUCTOS SELECCIONADOS Y SUS PRECIOS */}
+                  <div className="rounded-2xl border border-purple-200/70 dark:border-purple-800/50 bg-purple-50/40 dark:bg-purple-950/20 overflow-hidden">
+                    <div className="px-3 py-2 bg-purple-100/60 dark:bg-purple-900/30 border-b border-purple-200/60 dark:border-purple-800/40 flex items-center justify-between text-[11px] font-black text-purple-900 dark:text-purple-200">
+                      <span>Productos en la oferta ({offerSelectedProducts.length})</span>
+                      <span className="font-mono text-[10px] text-purple-700 dark:text-purple-300">
+                        {isPctMode ? `Simulando -${offerDiscountPct}% (piso +5%)` : "Precio Fijo"}
+                      </span>
+                    </div>
+                    <div className="divide-y divide-purple-100 dark:divide-purple-900/40 max-h-44 overflow-y-auto">
+                      {offerSelectedProducts.map((sp: any) => {
+                        const spId = sp.product_id || sp.id
+                        const spName = sp.nombre || sp.producto
+                        const spNormal = Number(
+                          sp.precio_venta ||
+                          sp.precio_normal ||
+                          (sp.total ? sp.total / Math.max(1, sp.unidades) : 0)
+                        )
+                        const spCosto = Number(sp.ultimo_costo || sp.costo_promedio || sp.costo || 0)
+                        const spFloor = spCosto > 0 ? Math.round(Math.max(spCosto * 1.05, 500)) : 500
+                        const rawTarget = isPctMode
+                          ? Math.round(spNormal * (1 - offerDiscountPct / 100))
+                          : Number(offerPriceInput || 0)
+                        const spFinal = isPctMode && spCosto > 0 ? Math.max(rawTarget, spFloor) : rawTarget
+                        const spOffPct = spNormal > 0 && spFinal < spNormal
+                          ? Math.round(((spNormal - spFinal) / spNormal) * 100)
+                          : 0
+                        const spTooTight = spNormal > 0 && (spOffPct < 2 || spFinal >= spNormal)
+                        const spClamped = isPctMode && spCosto > 0 && rawTarget < spFloor
+
+                        return (
+                          <div key={spId} className="px-3 py-2 flex items-center justify-between gap-2 text-xs bg-white/70 dark:bg-slate-900/60">
+                            <div className="min-w-0 flex-1">
+                              <p className="font-bold text-gray-900 dark:text-white truncate">{spName}</p>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-gray-500 dark:text-gray-400 font-mono">
+                                <span>Normal: <strong className="text-gray-700 dark:text-gray-200">{formatPYG(spNormal)}</strong></span>
+                                <span>· Costo: {spCosto > 0 ? formatPYG(spCosto) : "S/D"}</span>
+                                {spCosto > 0 && <span>· Piso: {formatPYG(spFloor)}</span>}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <span className={`font-mono font-black text-xs block whitespace-nowrap ${
+                                  spTooTight ? "text-rose-600 dark:text-rose-400" : "text-emerald-600 dark:text-emerald-400"
+                                }`}>
+                                  {formatPYG(spFinal)}
+                                </span>
+                                <span className={`text-[10px] font-black px-1.5 py-0.5 rounded inline-block whitespace-nowrap ${
+                                  spTooTight
+                                    ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                                    : spClamped
+                                    ? "bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                                    : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                }`}>
+                                  {spTooTight
+                                    ? "Margen <2% (bloqueado)"
+                                    : spClamped
+                                    ? `-${spOffPct}% (tope piso)`
+                                    : `-${spOffPct}% OFF`}
+                                </span>
+                              </div>
+                              {offerSelectedProducts.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSelectProductForOffer(sp, true)}
+                                  className="text-gray-400 hover:text-rose-600 font-black px-1 cursor-pointer"
+                                  title="Quitar producto"
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2 p-3 bg-gray-50 dark:bg-slate-800/60 rounded-2xl border border-gray-100 dark:border-slate-700 text-center">
-                    <div>
-                      <span className="text-[9px] font-bold text-gray-400 uppercase block">Costo Base</span>
-                      <span className="font-mono font-bold text-xs text-gray-700 dark:text-gray-300">
-                        {costo > 0 ? formatPYG(costo) : "S/D"}
-                      </span>
+                  {offerSelectedProducts.length === 1 && (
+                    <div className="grid grid-cols-3 gap-2 p-2.5 bg-gray-50 dark:bg-slate-800/60 rounded-2xl border border-gray-100 dark:border-slate-700 text-center">
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Costo Base</span>
+                        <span className="font-mono font-bold text-xs text-gray-700 dark:text-gray-300">
+                          {costo > 0 ? formatPYG(costo) : "S/D"}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Precio Regular</span>
+                        <span className="font-mono font-bold text-xs text-gray-700 dark:text-gray-300">
+                          {formatPYG(normal)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[9px] font-bold text-gray-400 uppercase block">Piso Seguridad (+5%)</span>
+                        <span className="font-mono font-black text-xs text-amber-600 dark:text-amber-400">
+                          {formatPYG(safetyFloor)}
+                        </span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[9px] font-bold text-gray-400 uppercase block">Precio Regular</span>
-                      <span className="font-mono font-bold text-xs text-gray-700 dark:text-gray-300">
-                        {formatPYG(normal)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[9px] font-bold text-gray-400 uppercase block">Piso Seguridad (+5%)</span>
-                      <span className="font-mono font-black text-xs text-amber-600 dark:text-amber-400">
-                        {formatPYG(safetyFloor)}
-                      </span>
-                    </div>
-                  </div>
+                  )}
 
                   {promoCheckInfo?.has_active_promo && (() => {
                     const isPctMode = offerType === "descuento_porcentaje" || offerSelectedProducts.length > 1
@@ -2787,33 +2882,43 @@ export default function Customer360Page() {
               )
             })()}
 
-            {/* BOTONES DE ACCIÓN */}
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-gray-100 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={() => setShowCreateOfferModal(false)}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-gray-600 hover:bg-gray-100 dark:hover:bg-slate-800"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmCreateOffer}
-                disabled={submittingOffer || offerPriceInput <= 0}
-                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-emerald-600 hover:from-purple-500 hover:to-emerald-500 text-white text-xs font-black transition flex items-center gap-2 shadow-lg shadow-purple-500/20 disabled:opacity-50"
-              >
-                {submittingOffer ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Guardando y Preparando WhatsApp...</span>
-                  </>
-                ) : (
-                  <>
-                    <Gift className="w-4 h-4" />
-                    <span>Activar Oferta & Preparar WhatsApp</span>
-                  </>
-                )}
-              </button>
+            </div>
+            {/* FIN CUERPO CENTRAL SCROLLEABLE */}
+
+            {/* PIE FIJO CON BOTONES SIEMPRE VISIBLES */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-3.5 border-t border-gray-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
+                {offerSelectedProducts.length === 0
+                  ? "Seleccioná al menos 1 producto"
+                  : `${offerSelectedProducts.length} producto${offerSelectedProducts.length > 1 ? "s" : ""} listo${offerSelectedProducts.length > 1 ? "s" : ""}`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateOfferModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-gray-600 dark:text-gray-300 hover:bg-gray-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmCreateOffer}
+                  disabled={submittingOffer || offerSelectedProducts.length === 0 || (offerSelectedProducts.length === 1 && offerType === "precio_fijo" && offerPriceInput <= 0)}
+                  className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-emerald-600 hover:from-purple-500 hover:to-emerald-500 text-white text-xs font-black transition flex items-center gap-2 shadow-lg shadow-purple-500/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {submittingOffer ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Guardando y Preparando WhatsApp...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Gift className="w-4 h-4" />
+                      <span>Activar Oferta & Preparar WhatsApp</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </div>
         </div>
