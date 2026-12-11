@@ -930,11 +930,17 @@ async def get_convenio_customer_detail(
     ai_model = getattr(settings, "ollama_model", None) or "qwen3:4b"
 
     cache_key = (str(comp_obj), str(cid_obj))
+    existing_ia = dict(getattr(cust, "ia_analisis", None) or {})
+    db_cached = existing_ia.get("convenio_habitos") if isinstance(existing_ia.get("convenio_habitos"), dict) else None
     cached = _CONVENIO_AI_CACHE.get(cache_key)
-    if cached and not force_ai and (time.time() - cached[0] < _CONVENIO_AI_TTL_SECONDS):
+    if db_cached and not force_ai and (time.time() - float(db_cached.get("ts", 0)) < _CONVENIO_AI_TTL_SECONDS):
+        ai_analysis = db_cached.get("data")
+        ai_cached = True
+    elif cached and not force_ai and (time.time() - cached[0] < _CONVENIO_AI_TTL_SECONDS):
         ai_analysis = cached[1]
         ai_cached = True
     elif include_ai:
+        from sqlalchemy.orm.attributes import flag_modified
         ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
         prompt_data = {
             "cliente": cust.razon_social,
@@ -945,12 +951,12 @@ async def get_convenio_customer_detail(
             "consumo_historico_pyg": int(vector.get("total_gastado", 0)),
             "ticket_promedio_pyg": int(vector.get("ticket_promedio", 0)),
             "dias_sin_comprar": vector.get("dias_sin_compra", 0),
-            "horarios_frecuentes": horarios_top,
+            "horarios_frecuentes": horarios_top[:3],
             "productos_top": [
                 {"producto": p["producto"], "categoria": p["categoria"], "veces": p["veces"], "monto_pyg": int(p["monto_total"])}
-                for p in vector.get("top_productos", [])[:6]
+                for p in vector.get("top_productos", [])[:4]
             ],
-            "consumo_ultimos_meses": consumo_mensual[:6],
+            "consumo_ultimos_meses": consumo_mensual[:4],
         }
         sys_msg = (
             "Eres el analista comercial IA de Extra Supermercado (Paraguay). "
@@ -965,14 +971,14 @@ async def get_convenio_customer_detail(
                 {"role": "user", "content": json.dumps(prompt_data, ensure_ascii=False)},
             ],
             "temperature": 0.2,
-            "max_tokens": 700,
+            "max_tokens": 350,
             "stream": False,
         }
         if "qwen3" in ai_model.lower():
             payload["reasoning_effort"] = "none"
 
         try:
-            async with httpx.AsyncClient(timeout=45.0) as client:
+            async with httpx.AsyncClient(timeout=90.0) as client:
                 resp = await client.post(f"{ollama_url}/chat/completions", json=payload)
                 if resp.status_code == 200:
                     raw = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
@@ -985,10 +991,14 @@ async def get_convenio_customer_detail(
                     except Exception:
                         ai_analysis = {"perfil_comprador": clean or "Sin datos suficientes para análisis."}
                     _CONVENIO_AI_CACHE[cache_key] = (time.time(), ai_analysis)
+                    existing_ia["convenio_habitos"] = {"ts": time.time(), "model": ai_model, "data": ai_analysis}
+                    cust.ia_analisis = existing_ia
+                    flag_modified(cust, "ia_analisis")
+                    await db.commit()
                 else:
                     ai_analysis = {"error": f"Ollama devolvió HTTP {resp.status_code}"}
         except Exception as err:
-            ai_analysis = {"error": f"No se pudo conectar con Qwen ({err})"}
+            ai_analysis = {"error": f"No se pudo conectar con Qwen ({type(err).__name__}: {err})"}
 
     return {
         "customer": {
