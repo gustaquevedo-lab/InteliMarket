@@ -959,7 +959,7 @@ async def get_convenio_customer_detail(
             "consumo_ultimos_meses": consumo_mensual[:4],
         }
         sys_msg = (
-            "Eres el analista comercial IA de Extra Supermercado (Paraguay). "
+            "Eres el analista comercial IA de Extra Supermercado (Paraguay).\n/no_think\n"
             "Analiza los datos reales de compra de este cliente de convenio corporativo y responde EXCLUSIVAMENTE un JSON válido "
             "con estas 5 claves en español claro y directo (sin inventar datos): "
             '{"perfil_comprador": "...", "habitos_frecuencia": "...", "categorias_preferidas": "...", "salud_crediticia": "...", "recomendacion_comercial": "..."}'
@@ -973,6 +973,7 @@ async def get_convenio_customer_detail(
             "temperature": 0.2,
             "max_tokens": 350,
             "stream": False,
+            "response_format": {"type": "json_object"},
         }
         if "qwen3" in ai_model.lower():
             payload["reasoning_effort"] = "none"
