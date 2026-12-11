@@ -418,6 +418,8 @@ export default function FinancialPage() {
   const [showNcKpiModal, setShowNcKpiModal] = useState(false)
   const [ncKpiSearch, setNcKpiSearch] = useState("")
   const [ncKpiFilterSaldo, setNcKpiFilterSaldo] = useState<"todas" | "pendientes" | "agotadas">("todas")
+  const [ncKpiFilterTipo, setNcKpiFilterTipo] = useState<"todos" | "devoluciones" | "acuerdos" | "promociones" | "faltantes" | "diferencias" | "otros">("todos")
+  const [ncKpiFilterImpacto, setNcKpiFilterImpacto] = useState<string>("todos")
   const [selectedNcDetail, setSelectedNcDetail] = useState<any | null>(null)
   const [ncDetailApplications, setNcDetailApplications] = useState<any[]>([])
   const [loadingNcDetailApps, setLoadingNcDetailApps] = useState(false)
@@ -751,6 +753,8 @@ export default function FinancialPage() {
     setNcDetailApplications([])
     setNcKpiSearch("")
     setNcKpiFilterSaldo("todas")
+    setNcKpiFilterTipo("todos")
+    setNcKpiFilterImpacto("todos")
     setShowNcKpiModal(true)
   }
 
@@ -915,6 +919,85 @@ export default function FinancialPage() {
     })
   }, [creditNotes, ncSearch, ncFilterSupplier, ncFilterMotivo, ncFilterImpacto, ncFilterSaldo])
 
+  const classifyCreditNoteType = (cn: any): {
+    id: "devoluciones" | "acuerdos" | "promociones" | "faltantes" | "diferencias" | "otros"
+    label: string
+    badgeClass: string
+  } => {
+    const motivo = (cn.motivo || "").toUpperCase()
+    const cat = (cn.motivo_categoria || "").toLowerCase()
+    const impacto = (cn.impacto_contable || "").toLowerCase()
+
+    if (motivo.includes("OTRA_CAUSA")) {
+      return { id: "otros", label: "Otros", badgeClass: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300" }
+    }
+    if (
+      motivo.includes("ACCIONES_PROMOCIONALES") ||
+      motivo.includes("ACCIONES VARIAS") ||
+      motivo.includes("ACCIONES 2X1") ||
+      motivo.includes("PROMO ")
+    ) {
+      return { id: "promociones", label: "Acciones Promo", badgeClass: "bg-fuchsia-100 text-fuchsia-800 dark:bg-fuchsia-950/70 dark:text-fuchsia-300" }
+    }
+    if (
+      cat === "descuento_acordado" ||
+      cat === "bonificacion_volumen" ||
+      motivo.includes("ACUERDO") ||
+      motivo.includes("BONIFICACION") ||
+      motivo.includes("DESCUENTO_GLOBAL") ||
+      motivo.includes("DESCUENTO ") ||
+      motivo.includes("CTO VTO")
+    ) {
+      return { id: "acuerdos", label: "Acuerdo / Desc.", badgeClass: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300" }
+    }
+    if (cat === "faltante_recepcion" || motivo.includes("FALTANTE") || motivo.includes("DIFERENCIA_RECEPCION")) {
+      return { id: "faltantes", label: "Faltante Rec.", badgeClass: "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300" }
+    }
+    if (
+      cat === "diferencia_precio" ||
+      cat === "error_facturacion" ||
+      cat === "flete_no_pactado" ||
+      motivo.includes("DIFERENCIA_PRECIO") ||
+      motivo.includes("DIFERENCIA EN PRECIO") ||
+      motivo.includes("ERROR") ||
+      motivo.includes("FLETE")
+    ) {
+      return { id: "diferencias", label: "Dif. Precio / Fact.", badgeClass: "bg-cyan-100 text-cyan-800 dark:bg-cyan-950/70 dark:text-cyan-300" }
+    }
+    if (
+      cat === "devolucion" ||
+      cat === "devolucion_rotura" ||
+      cat === "devolucion_vencimiento" ||
+      impacto === "devolucion_credito" ||
+      impacto === "recuperacion_merma" ||
+      motivo.includes("DEVOLUC") ||
+      motivo.includes("SIFEN")
+    ) {
+      return { id: "devoluciones", label: "Devolución", badgeClass: "bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300" }
+    }
+    return { id: "otros", label: "Otros", badgeClass: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300" }
+  }
+
+  const ncKpiTypeSummary = useMemo(() => {
+    const groups: Record<string, { count: number; total: number }> = {
+      todos: { count: creditNotes.length, total: 0 },
+      devoluciones: { count: 0, total: 0 },
+      acuerdos: { count: 0, total: 0 },
+      promociones: { count: 0, total: 0 },
+      faltantes: { count: 0, total: 0 },
+      diferencias: { count: 0, total: 0 },
+      otros: { count: 0, total: 0 },
+    }
+    creditNotes.forEach(cn => {
+      const monto = Number(cn.monto || 0)
+      const tipo = classifyCreditNoteType(cn).id
+      groups.todos.total += monto
+      groups[tipo].count += 1
+      groups[tipo].total += monto
+    })
+    return groups
+  }, [creditNotes])
+
   const ncKpiFilteredList = useMemo(() => {
     const q = ncKpiSearch.trim().toLowerCase()
     return creditNotes.filter(cn => {
@@ -931,13 +1014,16 @@ export default function FinancialPage() {
         : ncKpiFilterSaldo === "pendientes"
           ? (saldo > 0 && !cn.cancelado)
           : (saldo <= 0 || Boolean(cn.cancelado))
-      return matchSearch && matchSaldo
+      const tipo = classifyCreditNoteType(cn).id
+      const matchTipo = ncKpiFilterTipo === "todos" || tipo === ncKpiFilterTipo
+      const matchImpacto = ncKpiFilterImpacto === "todos" || (cn.impacto_contable || "otros_ingresos") === ncKpiFilterImpacto
+      return matchSearch && matchSaldo && matchTipo && matchImpacto
     }).sort((a, b) => {
       const dateA = new Date(a.fecha || a.created_at || 0).getTime()
       const dateB = new Date(b.fecha || b.created_at || 0).getTime()
       return dateB - dateA
     })
-  }, [creditNotes, ncKpiSearch, ncKpiFilterSaldo])
+  }, [creditNotes, ncKpiSearch, ncKpiFilterSaldo, ncKpiFilterTipo, ncKpiFilterImpacto])
 
   const weeklyDueData = useMemo(() => {
     const weeks: Record<string, number> = { "Vencidas": 0, "Semana 1": 0, "Semana 2": 0, "Semana 3": 0, "Semana 4+": 0 }
@@ -6156,8 +6242,48 @@ export default function FinancialPage() {
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {!selectedNcDetail ? (
                 <>
+                  {/* Chips rápidos por Tipo de NC */}
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: "todos", label: "Todas" },
+                      { id: "devoluciones", label: "Devoluciones" },
+                      { id: "acuerdos", label: "Acuerdos y Descuentos" },
+                      { id: "promociones", label: "Acciones Promo" },
+                      { id: "faltantes", label: "Faltantes Recepción" },
+                      { id: "diferencias", label: "Dif. Precio / Fact." },
+                      { id: "otros", label: "Otros" },
+                    ]
+                      .filter(t => t.id === "todos" || (ncKpiTypeSummary[t.id]?.count ?? 0) > 0)
+                      .map(t => {
+                        const info = ncKpiTypeSummary[t.id] || { count: 0, total: 0 }
+                        const active = ncKpiFilterTipo === t.id
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setNcKpiFilterTipo(t.id as any)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
+                              active
+                                ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
+                                : "bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
+                            }`}
+                          >
+                            <span>{t.label}</span>
+                            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-mono font-extrabold ${
+                              active ? "bg-white/20 text-white" : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
+                            }`}>
+                              {info.count}
+                            </span>
+                            <span className={`text-[10px] font-mono ${active ? "text-emerald-100" : "text-slate-400"}`}>
+                              · {formatPYG(info.total)}
+                            </span>
+                          </button>
+                        )
+                      })}
+                  </div>
+
                   {/* Filtros rápidos */}
-                  <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="flex flex-col md:flex-row gap-3">
                     <div className="relative flex-1">
                       <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
                       <input
@@ -6169,11 +6295,21 @@ export default function FinancialPage() {
                       />
                     </div>
                     <select
+                      value={ncKpiFilterImpacto}
+                      onChange={e => setNcKpiFilterImpacto(e.target.value)}
+                      className="input-field md:w-52 text-xs font-semibold"
+                    >
+                      <option value="todos">Todo Impacto Contable</option>
+                      <option value="otros_ingresos">Otros Ingresos</option>
+                      <option value="recuperacion_merma">Recuperación de Merma</option>
+                      <option value="devolucion_credito">Devolución / Crédito</option>
+                    </select>
+                    <select
                       value={ncKpiFilterSaldo}
                       onChange={e => setNcKpiFilterSaldo(e.target.value as any)}
-                      className="input-field sm:w-56 text-xs font-semibold"
+                      className="input-field md:w-52 text-xs font-semibold"
                     >
-                      <option value="todas">Todas ({creditNotes.length})</option>
+                      <option value="todas">Todos los estados ({creditNotes.length})</option>
                       <option value="pendientes">Con Saldo Disponible</option>
                       <option value="agotadas">Aplicadas / Sin Saldo</option>
                     </select>
@@ -6195,6 +6331,7 @@ export default function FinancialPage() {
                               <th className="p-3">N° NC / Timbrado</th>
                               <th className="p-3">Factura Origen</th>
                               <th className="p-3">Emisión</th>
+                              <th className="p-3">Tipo</th>
                               <th className="p-3">Motivo</th>
                               <th className="p-3 text-right">Monto</th>
                               <th className="p-3 text-right">Disponible</th>
@@ -6226,7 +6363,17 @@ export default function FinancialPage() {
                                   <td className="p-3 font-mono text-slate-500 whitespace-nowrap">
                                     {cn.fecha ? formatDate(cn.fecha) : "—"}
                                   </td>
-                                  <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[220px] truncate" title={cn.motivo || ""}>
+                                  <td className="p-3 whitespace-nowrap">
+                                    {(() => {
+                                      const tipo = classifyCreditNoteType(cn)
+                                      return (
+                                        <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${tipo.badgeClass}`}>
+                                          {tipo.label}
+                                        </span>
+                                      )
+                                    })()}
+                                  </td>
+                                  <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[200px] truncate" title={cn.motivo || ""}>
                                     {cn.motivo || MOTIVOS_NC.find(m => m.id === cn.motivo_categoria)?.label || "—"}
                                   </td>
                                   <td className="p-3 text-right font-mono font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
