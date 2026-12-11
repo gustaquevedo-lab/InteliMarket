@@ -77,6 +77,46 @@ async def _sync_cupones_from_live_sales(db: AsyncSession, company_id: str) -> No
                   AND regexp_replace(split_part(COALESCE(cc.documento, ''), '-', 1), '[^0-9]', '', 'g') = lc.doc_root
                   AND (cc.ultimo_consumo IS NULL OR lc.max_sale_at > cc.ultimo_consumo)
             """), {"cid": company_id})
+
+            # Insertar clientes reales de `customers` + `sales` que aún no existían en `cupones_clientes`
+            await db.execute(text("""
+                WITH live_new AS (
+                    SELECT
+                        regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g') AS doc_root,
+                        MAX(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci)) AS documento,
+                        MAX(c.razon_social) AS nombre,
+                        MAX(c.telefono) AS telefono,
+                        MAX(c.direccion) AS direccion,
+                        MAX(COALESCE(NULLIF(c.ciudad, ''), 'Pedro Juan Caballero')) AS ciudad,
+                        SUM(COALESCE(s.total, 0)) AS total_gastado,
+                        COUNT(s.id) AS cantidad_compras,
+                        AVG(COALESCE(s.total, 0)) AS ticket_promedio,
+                        MAX(COALESCE(s.fecha, s.created_at)) AS ultimo_consumo
+                    FROM sales s
+                    JOIN customers c ON s.customer_id = c.id
+                    WHERE s.company_id = CAST(:cid AS uuid)
+                      AND s.customer_id IS NOT NULL
+                      AND s.estado IN ('confirmado', 'completado', 'completada')
+                      AND regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g') <> ''
+                      AND UPPER(COALESCE(c.razon_social, '')) NOT LIKE '%CONSUMIDOR FINAL%'
+                      AND UPPER(COALESCE(c.razon_social, '')) NOT LIKE '%SIN NOMBRE%'
+                    GROUP BY 1
+                )
+                INSERT INTO cupones_clientes (
+                    company_id, documento, nombre, telefono, direccion, ciudad,
+                    total_gastado, cantidad_compras, ticket_promedio, ultimo_consumo, activo
+                )
+                SELECT
+                    CAST(:cid AS uuid), ln.documento, LEFT(COALESCE(ln.nombre, 'Cliente'), 200),
+                    ln.telefono, ln.direccion, COALESCE(ln.ciudad, 'Pedro Juan Caballero'),
+                    ln.total_gastado, ln.cantidad_compras, ln.ticket_promedio, ln.ultimo_consumo, TRUE
+                FROM live_new ln
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM cupones_clientes cc
+                    WHERE cc.company_id = CAST(:cid AS uuid)
+                      AND regexp_replace(split_part(COALESCE(cc.documento, ''), '-', 1), '[^0-9]', '', 'g') = ln.doc_root
+                )
+            """), {"cid": company_id})
     except Exception as e:
         logger.warning(f"[MarketingAgent] No se pudo sincronizar ventas POS vivas en cupones_clientes: {e}")
 

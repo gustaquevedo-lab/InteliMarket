@@ -1180,7 +1180,7 @@ async def _sync_customer_activity_on_sale(
             # 3. Sincronizar cupones_clientes (usado por Marketing Agent) por raíz de documento
             doc_root = _re.sub(r"[^0-9]", "", (cust_doc or "").split("-")[0])
             if doc_root:
-                await db.execute(
+                upd_res = await db.execute(
                     text("""
                         UPDATE cupones_clientes
                         SET
@@ -1198,6 +1198,31 @@ async def _sync_customer_activity_on_sale(
                     """),
                     {"sts": sale_ts, "stotal": sale_total, "cid": data.company_id, "droot": doc_root},
                 )
+                if (upd_res.rowcount or 0) == 0:
+                    from api.src.customers.models import Customer as _CustModel
+                    cust_obj = (await db.execute(select(_CustModel).where(_CustModel.id == data.customer_id))).scalar_one_or_none()
+                    if cust_obj and (cust_obj.razon_social or "").strip().upper() not in ("CONSUMIDOR FINAL", "SIN NOMBRE"):
+                        await db.execute(
+                            text("""
+                                INSERT INTO cupones_clientes (
+                                    company_id, documento, nombre, telefono, direccion, ciudad,
+                                    total_gastado, cantidad_compras, ticket_promedio, ultimo_consumo, activo
+                                ) VALUES (
+                                    :cid, :doc, :nom, :tel, :dir, :ciu,
+                                    :tot, 1, :tot, :sts, TRUE
+                                )
+                            """),
+                            {
+                                "cid": data.company_id,
+                                "doc": (cust_doc or cust_obj.ruc or cust_obj.ci or doc_root),
+                                "nom": (cust_obj.razon_social or "Cliente")[:200],
+                                "tel": cust_obj.telefono,
+                                "dir": cust_obj.direccion,
+                                "ciu": (getattr(cust_obj, "ciudad", None) or "Pedro Juan Caballero"),
+                                "tot": sale_total,
+                                "sts": sale_ts,
+                            },
+                        )
     except Exception as e:
         logger.warning(f"Error sincronizando actividad en vivo del cliente {data.customer_id}: {e}")
 
