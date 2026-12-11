@@ -878,6 +878,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
     await _deduct_stock_for_sale(db, sale, data)
     puntos_ganados = await _award_loyalty_points(db, sale, data)
     await _redeem_customer_offers(db, sale, data)
+    await _sync_customer_activity_on_sale(db, sale, data, cust_doc_resuelto)
 
     # Si la venta no vino con recibo_escpos_b64 (ej. ventas offline sincronizadas),
     # auto-generar el ticket térmico oficial de respaldo para habilitar reimpresión inmediata.
@@ -1126,6 +1127,79 @@ async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate
         off.usado_at = now
         off.used_sale_id = sale.id
         logger.info(f"Oferta personalizada {off.id} redimida en venta {sale.numero} para cliente {data.customer_id}")
+
+
+async def _sync_customer_activity_on_sale(
+    db: AsyncSession,
+    sale: Sale,
+    data: SaleCreate,
+    cust_doc: Optional[str] = None,
+) -> None:
+    """Actualiza en tiempo real Customer360 (churn/lifecycle) y cupones_clientes al confirmar una venta."""
+    if not data.customer_id:
+        return
+    if sale.estado not in ("confirmado", "completado", "completada"):
+        return
+
+    import re as _re
+    from api.src.customer360.models import CustomerChurnPrediction, CustomerLifecycleStage
+
+    now = datetime.now(timezone.utc)
+    sale_ts = sale.fecha or sale.created_at or now
+    sale_total = float(sale.total or 0)
+
+    try:
+        async with db.begin_nested():
+            # 1. Resetear riesgo churn en Customer 360
+            churn_res = await db.execute(
+                select(CustomerChurnPrediction).where(
+                    CustomerChurnPrediction.company_id == data.company_id,
+                    CustomerChurnPrediction.customer_id == data.customer_id,
+                )
+            )
+            for ch in churn_res.scalars().all():
+                ch.churn_score = 5.0
+                ch.churn_risk = "low"
+                ch.days_since_last_purchase = 0
+                ch.computed_at = now
+
+            # 2. Actualizar etapa de ciclo de vida en Customer 360
+            ls_res = await db.execute(
+                select(CustomerLifecycleStage).where(
+                    CustomerLifecycleStage.company_id == data.company_id,
+                    CustomerLifecycleStage.customer_id == data.customer_id,
+                )
+            )
+            ls = ls_res.scalar_one_or_none()
+            if ls:
+                ls.stage = "active"
+                ls.days_in_stage = 0
+                ls.total_lifetime_value = (ls.total_lifetime_value or Decimal("0")) + Decimal(str(round(sale_total)))
+                ls.computed_at = now
+
+            # 3. Sincronizar cupones_clientes (usado por Marketing Agent) por raíz de documento
+            doc_root = _re.sub(r"[^0-9]", "", (cust_doc or "").split("-")[0])
+            if doc_root:
+                await db.execute(
+                    text("""
+                        UPDATE cupones_clientes
+                        SET
+                            ultimo_consumo = GREATEST(COALESCE(ultimo_consumo, :sts), :sts),
+                            total_gastado = COALESCE(total_gastado, 0) + :stotal,
+                            cantidad_compras = COALESCE(cantidad_compras, 0) + 1,
+                            ticket_promedio = CASE
+                                WHEN (COALESCE(cantidad_compras, 0) + 1) > 0
+                                THEN (COALESCE(total_gastado, 0) + :stotal) / (COALESCE(cantidad_compras, 0) + 1)
+                                ELSE :stotal
+                            END,
+                            updated_at = NOW()
+                        WHERE company_id = :cid
+                          AND regexp_replace(split_part(COALESCE(documento, ''), '-', 1), '[^0-9]', '', 'g') = :droot
+                    """),
+                    {"sts": sale_ts, "stotal": sale_total, "cid": data.company_id, "droot": doc_root},
+                )
+    except Exception as e:
+        logger.warning(f"Error sincronizando actividad en vivo del cliente {data.customer_id}: {e}")
 
 
 async def finalize_approved_credit_sale(db: AsyncSession, request) -> Sale:

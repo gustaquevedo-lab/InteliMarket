@@ -12,6 +12,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import json
 import logging
+import re
 import secrets
 import uuid
 import zoneinfo
@@ -34,9 +35,56 @@ VIP_MIN_GASTO_GS = 1_500_000  # ₲ 1.500.000 gasto acumulado para VIP en retail
 DIAS_CHURN_RIESGO = 20        # > 20 días sin comprar en retail = riesgo de fuga
 
 
+async def _sync_cupones_from_live_sales(db: AsyncSession, company_id: str) -> None:
+    """Sincroniza en tiempo real cupones_clientes con las ventas confirmadas de POS (`sales`) por documento."""
+    try:
+        async with db.begin_nested():
+            await db.execute(text("""
+                WITH live_cust AS (
+                    SELECT
+                        regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g') AS doc_root,
+                        MAX(COALESCE(s.fecha, s.created_at)) AS max_sale_at,
+                        SUM(CASE WHEN COALESCE(s.fecha, s.created_at) > COALESCE(cc_ref.ult_base, TIMESTAMP '1970-01-01 00:00:00+00') THEN COALESCE(s.total, 0) ELSE 0 END) AS extra_total,
+                        COUNT(CASE WHEN COALESCE(s.fecha, s.created_at) > COALESCE(cc_ref.ult_base, TIMESTAMP '1970-01-01 00:00:00+00') THEN 1 END) AS extra_count
+                    FROM sales s
+                    JOIN customers c ON s.customer_id = c.id
+                    LEFT JOIN LATERAL (
+                        SELECT MAX(cc2.ultimo_consumo) AS ult_base
+                        FROM cupones_clientes cc2
+                        WHERE cc2.company_id = CAST(:cid AS uuid)
+                          AND regexp_replace(split_part(COALESCE(cc2.documento, ''), '-', 1), '[^0-9]', '', 'g') =
+                              regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g')
+                    ) cc_ref ON TRUE
+                    WHERE s.company_id = CAST(:cid AS uuid)
+                      AND s.customer_id IS NOT NULL
+                      AND s.estado IN ('confirmado', 'completado', 'completada')
+                      AND regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g') <> ''
+                    GROUP BY 1
+                )
+                UPDATE cupones_clientes cc
+                SET
+                    ultimo_consumo = GREATEST(COALESCE(cc.ultimo_consumo, lc.max_sale_at), lc.max_sale_at),
+                    total_gastado = COALESCE(cc.total_gastado, 0) + COALESCE(lc.extra_total, 0),
+                    cantidad_compras = COALESCE(cc.cantidad_compras, 0) + COALESCE(lc.extra_count, 0),
+                    ticket_promedio = CASE
+                        WHEN (COALESCE(cc.cantidad_compras, 0) + COALESCE(lc.extra_count, 0)) > 0
+                        THEN (COALESCE(cc.total_gastado, 0) + COALESCE(lc.extra_total, 0)) / (COALESCE(cc.cantidad_compras, 0) + COALESCE(lc.extra_count, 0))
+                        ELSE COALESCE(cc.ticket_promedio, 0)
+                    END,
+                    updated_at = NOW()
+                FROM live_cust lc
+                WHERE cc.company_id = CAST(:cid AS uuid)
+                  AND regexp_replace(split_part(COALESCE(cc.documento, ''), '-', 1), '[^0-9]', '', 'g') = lc.doc_root
+                  AND (cc.ultimo_consumo IS NULL OR lc.max_sale_at > cc.ultimo_consumo)
+            """), {"cid": company_id})
+    except Exception as e:
+        logger.warning(f"[MarketingAgent] No se pudo sincronizar ventas POS vivas en cupones_clientes: {e}")
+
+
 async def get_real_rfm_segments(db: AsyncSession, company_id: str) -> Dict[str, Any]:
     """Calcula la segmentación RFM viva sobre cupones_clientes y sales de Extra Supermercado."""
     now = datetime.now(PARAGUAY_TZ)
+    await _sync_cupones_from_live_sales(db, company_id)
     
     # 1. Agregado de cupones_clientes con compras y último consumo
     q = text("""
@@ -74,8 +122,8 @@ async def get_real_rfm_segments(db: AsyncSession, company_id: str) -> Dict[str, 
         t_gast = float(r[7] or 0)
         c_comp = int(r[8] or 0)
         u_cons = r[9]
-        
-        dias_inactivo = (now.date() - u_cons.date()).days if u_cons else 60
+        u_cons_py = u_cons.astimezone(PARAGUAY_TZ) if (u_cons and getattr(u_cons, "tzinfo", None) is not None) else u_cons
+        dias_inactivo = max(0, (now.date() - u_cons_py.date()).days) if u_cons_py else 60
         
         cli_obj = {
             "id": cid_str,
@@ -119,12 +167,13 @@ async def get_top_customers_with_favorite_products(
     """Recupera clientes reales con filtrado estricto por segmento RFM, búsqueda y hábitos de compra."""
     now = datetime.now(PARAGUAY_TZ)
     today = now.date()
+    await _sync_cupones_from_live_sales(db, company_id)
 
     filtros = ["cc.company_id = :cid", "cc.activo = true"]
     params: Dict[str, Any] = {"cid": company_id, "lim": limit, "today": today}
 
     if min_dias_inactivo is not None and min_dias_inactivo > 0:
-        filtros.append("(cc.ultimo_consumo IS NULL OR (CAST(:today AS date) - date(cc.ultimo_consumo)) >= :min_dias)")
+        filtros.append("(cc.ultimo_consumo IS NULL OR (CAST(:today AS date) - DATE(cc.ultimo_consumo AT TIME ZONE 'America/Asuncion')) >= :min_dias)")
         params["min_dias"] = min_dias_inactivo
 
     # 1. Filtro estricto por segmento RFM y Etiquetas Dinámicas
@@ -132,7 +181,7 @@ async def get_top_customers_with_favorite_products(
     if solo_inactivos or any(k in seg_clean for k in ("churn", "inactiv", "riesgo", "abandono")):
         filtros.append("""
             (
-                (cc.ultimo_consumo IS NULL OR (CURRENT_DATE - date(cc.ultimo_consumo)) >= :churn_dias)
+                (cc.ultimo_consumo IS NULL OR (CAST(:today AS date) - DATE(cc.ultimo_consumo AT TIME ZONE 'America/Asuncion')) >= :churn_dias)
                 AND (cc.total_gastado >= :min_gasto_churn OR cc.cantidad_compras >= 3)
             )
         """)
@@ -143,7 +192,7 @@ async def get_top_customers_with_favorite_products(
             (
                 cc.total_gastado >= :vip_min
                 AND cc.ultimo_consumo IS NOT NULL
-                AND (CURRENT_DATE - date(cc.ultimo_consumo)) < :churn_dias
+                AND (CAST(:today AS date) - DATE(cc.ultimo_consumo AT TIME ZONE 'America/Asuncion')) < :churn_dias
             )
         """)
         params["vip_min"] = VIP_MIN_GASTO_GS
@@ -207,25 +256,39 @@ async def get_top_customers_with_favorite_products(
         c_tot = float(r[7] or 0)
         c_compras = int(r[8] or 0)
         u_cons = r[9]
+        u_cons_py = u_cons.astimezone(PARAGUAY_TZ) if (u_cons and getattr(u_cons, "tzinfo", None) is not None) else u_cons
         c_segs_raw = r[10] or ""
         tags_list = [t.strip() for t in c_segs_raw.split(",") if t.strip()]
 
-        dias_inactivo = (now.date() - u_cons.date()).days if u_cons else 60
+        dias_inactivo = max(0, (now.date() - u_cons_py.date()).days) if u_cons_py else 60
         
-        # Consultar top 3 productos favoritos en cupon_ticket_items
+        # Consultar top 3 productos favoritos combinando historial legacy + compras vivas en cajas (sales/sale_items)
+        doc_root = re.sub(r"[^0-9]", "", (c_doc or "").split("-")[0])
         q_prod = text("""
-            SELECT 
-                cti.descripcion,
-                COUNT(*) as compras,
-                COALESCE(SUM(cti.total), 0) as total_gastado
-            FROM cupon_ticket_items cti
-            JOIN cupon_tickets ct ON cti.ticket_id = ct.id
-            WHERE ct.cliente_id = :clid
-            GROUP BY cti.descripcion
-            ORDER BY COUNT(*) DESC, SUM(cti.total) DESC
+            SELECT descripcion, SUM(compras) AS compras, SUM(total_gastado) AS total_gastado
+            FROM (
+                SELECT cti.descripcion, COUNT(*) AS compras, COALESCE(SUM(cti.total), 0) AS total_gastado
+                FROM cupon_ticket_items cti
+                JOIN cupon_tickets ct ON cti.ticket_id = ct.id
+                WHERE ct.cliente_id = :clid
+                GROUP BY cti.descripcion
+                UNION ALL
+                SELECT COALESCE(p.nombre, si.descripcion) AS descripcion, COUNT(*) AS compras, COALESCE(SUM(si.total), 0) AS total_gastado
+                FROM sale_items si
+                JOIN sales s ON si.sale_id = s.id
+                JOIN customers c ON s.customer_id = c.id
+                LEFT JOIN products p ON si.product_id = p.id
+                WHERE s.company_id = CAST(:cid AS uuid)
+                  AND s.estado IN ('confirmado', 'completado', 'completada')
+                  AND :doc_root <> ''
+                  AND regexp_replace(split_part(COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, ''), '-', 1), '[^0-9]', '', 'g') = :doc_root
+                GROUP BY COALESCE(p.nombre, si.descripcion)
+            ) merged
+            GROUP BY descripcion
+            ORDER BY SUM(compras) DESC, SUM(total_gastado) DESC
             LIMIT 3
         """)
-        prod_rows = (await db.execute(q_prod, {"clid": cid_val})).fetchall()
+        prod_rows = (await db.execute(q_prod, {"clid": cid_val, "cid": company_id, "doc_root": doc_root})).fetchall()
         favs = [
             TopProductHabit(
                 producto_nombre=str(p[0]),
@@ -1116,6 +1179,8 @@ async def recalculate_customer_rfm_and_habits(db: AsyncSession, company_id: str)
     """)
     await db.execute(q_recalc_metrics, {"cid": company_id})
     await db.commit()
+    await _sync_cupones_from_live_sales(db, company_id)
+    await db.commit()
 
     # 2. Asignar etiquetas básicas de valor y riesgo (VIP Platino, Oro, Frecuente, Riesgo Churn)
     q_all = text("""
@@ -1134,10 +1199,11 @@ async def recalculate_customer_rfm_and_habits(db: AsyncSession, company_id: str)
         tot = float(r[1] or 0)
         compras = int(r[2] or 0)
         ult = r[3]
+        ult_py = ult.astimezone(PARAGUAY_TZ) if (ult and getattr(ult, "tzinfo", None) is not None) else ult
         seg_actual = (r[4] or "").split(",") if r[4] else []
         seg_set = set([s.strip() for s in seg_actual if s.strip()])
 
-        dias_inactivo = (now.date() - ult.date()).days if ult else 60
+        dias_inactivo = max(0, (now.date() - ult_py.date()).days) if ult_py else 60
 
         # Nivel de valor
         if tot >= 3_000_000:
