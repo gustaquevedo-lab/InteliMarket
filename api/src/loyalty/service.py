@@ -964,14 +964,31 @@ async def get_convenio_customer_detail(
             "con estas 5 claves en español claro y directo (sin inventar datos): "
             '{"perfil_comprador": "...", "habitos_frecuencia": "...", "categorias_preferidas": "...", "salud_crediticia": "...", "recomendacion_comercial": "..."}'
         )
+        top_prod_txt = ", ".join(
+            f"{x['producto']} ({x['categoria']}, {x['veces']}x)"
+            for x in vector.get("top_productos", [])[:4]
+        ) or "Sin datos"
+        meses_txt = ", ".join(
+            f"{m['mes']}: Gs. {int(m['total_consumido']):,} ({m['pct_linea']}%)"
+            for m in consumo_mensual[:4]
+        ) or "Sin datos"
+        horarios_txt = "; ".join(horarios_top[:3]) or "Sin datos"
+        user_summary = (
+            f"Cliente: {cust.razon_social} (Convenio: {cust.empresa_vinculada_nombre}). "
+            f"Línea mensual: Gs. {int(linea_credito):,}. Deuda actual: Gs. {int(saldo_deuda):,}. "
+            f"Tickets: {vector.get('total_tickets', 0)}. Consumo histórico: Gs. {int(vector.get('total_gastado', 0)):,}. "
+            f"Ticket promedio: Gs. {int(vector.get('ticket_promedio', 0)):,}. Días sin comprar: {vector.get('dias_sin_compra', 0)}. "
+            f"Horarios frecuentes: {horarios_txt}. Productos top: {top_prod_txt}. Últimos meses: {meses_txt}.\n"
+            "Devuelve SOLO el JSON con las 5 claves de análisis en español."
+        )
         payload = {
             "model": ai_model,
             "messages": [
                 {"role": "system", "content": sys_msg},
-                {"role": "user", "content": json.dumps(prompt_data, ensure_ascii=False)},
+                {"role": "user", "content": user_summary},
             ],
             "temperature": 0.2,
-            "max_tokens": 350,
+            "max_tokens": 550,
             "stream": False,
             "response_format": {"type": "json_object"},
         }
