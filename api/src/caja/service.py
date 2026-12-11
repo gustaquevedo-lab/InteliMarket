@@ -4986,6 +4986,7 @@ async def create_payment_adjustment(
         select(CashSession, CashRegister)
         .join(CashRegister, CashRegister.id == CashSession.register_id)
         .where(CashSession.id == sid, CashRegister.company_id == cid)
+        .with_for_update(of=CashSession)
     )
     row = res.first()
     if not row:
@@ -5478,6 +5479,7 @@ async def confirm_session_cash_reception(
         select(CashSession, CashRegister)
         .join(CashRegister, CashRegister.id == CashSession.register_id)
         .where(CashSession.id == sid, CashRegister.company_id == cid)
+        .with_for_update(of=CashSession)
     )
     row = res.first()
     if not row:
@@ -5604,15 +5606,23 @@ async def confirm_session_cash_reception(
     session_obj.observaciones = (session_obj.observaciones or "") + nota_rec
 
     # ── Asegurar ingreso formal e inmediato en Bóveda Central (VaultEntry) ──
+    entrega_key = f"entrega_cajero:{sid}"
     ve_res = await db.execute(
         select(VaultEntry).where(
             VaultEntry.company_id == cid,
-            (VaultEntry.handoff_id == handoff.id) | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%"))
-        ).order_by(VaultEntry.created_at.desc()).limit(1)
+            (
+                (VaultEntry.session_entry_key == entrega_key)
+                | (VaultEntry.handoff_id == handoff.id)
+                | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%"))
+            ),
+            VaultEntry.origen == "entrega_cajero",
+        ).order_by(VaultEntry.created_at.asc()).limit(1)
     )
     existing_ve = ve_res.scalar_one_or_none()
 
     if existing_ve:
+        if not existing_ve.session_entry_key:
+            existing_ve.session_entry_key = entrega_key
         if existing_ve.estado == "en_boveda":
             existing_ve.monto_pyg = monto_recibido_pyg
             existing_ve.monto_brl = monto_recibido_brl
@@ -5634,6 +5644,7 @@ async def confirm_session_cash_reception(
                 monto_brl=monto_recibido_brl,
                 estado="en_boveda",
                 registrado_por=uuid.UUID(user_id) if user_id else None,
+                session_entry_key=entrega_key,
                 observaciones=f"Recepción y conteo físico en Tesorería [{str(sid)[:8]}] de {session_obj.cajero_nombre} ({register.nombre}). Obs: {observaciones or 'Conforme'}".strip(),
             ))
 
@@ -5884,6 +5895,7 @@ async def update_session_rendicion(
         select(CashSession, CashRegister)
         .join(CashRegister, CashRegister.id == CashSession.register_id)
         .where(CashSession.id == sid, CashRegister.company_id == cid)
+        .with_for_update(of=CashSession)
     )
     row = res.first()
     if not row:
@@ -6840,6 +6852,7 @@ async def incorporate_session_to_vault_and_banks(
         .join(CashCount, CashCount.session_id == CashSession.id)
         .join(CashRegister, CashRegister.id == CashSession.register_id)
         .where(CashSession.id == sid, CashRegister.company_id == cid)
+        .with_for_update(of=CashSession)
     )
     row = res.first()
     if not row:
@@ -6867,15 +6880,22 @@ async def incorporate_session_to_vault_and_banks(
     m_cheque = Decimal(str(count_obj.monto_cheque or 0))
 
     vault_entries_creados = []
-    # Verificar si ya existe VaultEntry directo para esta sesión
+    # Verificar si ya existe VaultEntry directo para esta sesión (serializado por lock de CashSession + clave única)
+    entrega_key = f"entrega_cajero:{sid}"
     ve_query = select(VaultEntry).where(
         VaultEntry.company_id == cid,
-        (VaultEntry.handoff_id == handoff_obj.id if handoff_obj else False)
-        | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%")),
-    ).order_by(VaultEntry.created_at.desc()).limit(1)
+        (
+            (VaultEntry.session_entry_key == entrega_key)
+            | (VaultEntry.handoff_id == handoff_obj.id if handoff_obj else False)
+            | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%"))
+        ),
+        VaultEntry.origen == "entrega_cajero",
+    ).order_by(VaultEntry.created_at.asc()).limit(1)
     existing_ve_obj = (await db.execute(ve_query)).scalar_one_or_none()
 
     if existing_ve_obj:
+        if not existing_ve_obj.session_entry_key:
+            existing_ve_obj.session_entry_key = entrega_key
         if existing_ve_obj.estado == "en_boveda":
             existing_ve_obj.monto_pyg = m_ef_pyg
             existing_ve_obj.monto_brl = m_ef_brl
@@ -6895,12 +6915,27 @@ async def incorporate_session_to_vault_and_banks(
                 monto_brl=m_ef_brl,
                 estado="en_boveda",
                 registrado_por=uuid.UUID(user_id),
+                session_entry_key=entrega_key,
                 observaciones=f"Incorporación automática arqueo [{str(sid)[:8]}] de {session_obj.cajero_nombre} ({reg.nombre}).{extra_obs} {observaciones or ''}".strip(),
             )
             db.add(ve_cash)
             vault_entries_creados.append({"tipo": "efectivo", "pyg": float(m_ef_pyg), "brl": float(m_ef_brl), "usd": float(m_ef_usd)})
 
-        if m_cheque > 0:
+    if m_cheque > 0:
+        cheque_key = f"cheque_caja:{sid}"
+        existing_chq_ve = (
+            await db.execute(
+                select(VaultEntry).where(
+                    VaultEntry.company_id == cid,
+                    (
+                        (VaultEntry.session_entry_key == cheque_key)
+                        | (VaultEntry.observaciones.ilike(f"%Cheques en custodia arqueo [{str(sid)[:8]}]%"))
+                    ),
+                    VaultEntry.origen == "cheque_caja",
+                ).limit(1)
+            )
+        ).scalar_one_or_none()
+        if not existing_chq_ve:
             ve_chq = VaultEntry(
                 company_id=cid,
                 branch_id=reg.branch_id,
@@ -6910,6 +6945,7 @@ async def incorporate_session_to_vault_and_banks(
                 monto_brl=Decimal("0"),
                 estado="en_boveda",
                 registrado_por=uuid.UUID(user_id),
+                session_entry_key=cheque_key,
                 observaciones=f"Cheques en custodia arqueo [{str(sid)[:8]}] de {session_obj.cajero_nombre} ({reg.nombre})",
             )
             db.add(ve_chq)

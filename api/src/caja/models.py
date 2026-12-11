@@ -151,6 +151,7 @@ class VaultEntry(Base):
     fecha_deposito = Column(DateTime(timezone=True))
     registrado_por = Column(UUID(as_uuid=True))
     observaciones = Column(Text)
+    session_entry_key = Column(String(120), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
