@@ -290,7 +290,7 @@ async def list_customers(
                 func.coalesce(func.sum(Account.saldo_pendiente), 0),
             )
             .where(
-                Account.company_id == cid,
+                Account.company_id == company_id,
                 Account.saldo_pendiente > 0,
                 Account.estado != "pagado",
             )

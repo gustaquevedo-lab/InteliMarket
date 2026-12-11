@@ -489,7 +489,7 @@ async def query_customers_by_criteria(
               FROM sale_items si3
               JOIN sales s3 ON si3.sale_id = s3.id
               JOIN products p3 ON si3.product_id = p3.id
-              JOIN categories cat3 ON p3.category_id = cat3.id
+              JOIN product_categories cat3 ON p3.categoria_id = cat3.id
               WHERE s3.customer_id = c.id
                 AND s3.company_id = CAST(:cid AS uuid)
                 AND s3.estado IN ('confirmado', 'completado', 'completada')
