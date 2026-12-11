@@ -424,6 +424,11 @@ export default function FinancialPage() {
   const [ncDetailApplications, setNcDetailApplications] = useState<any[]>([])
   const [loadingNcDetailApps, setLoadingNcDetailApps] = useState(false)
 
+  // Modal KPI: Deuda Total Compuesta (Facturas + Cheques Diferidos en Tránsito)
+  const [showDeudaCompuestaModal, setShowDeudaCompuestaModal] = useState(false)
+  const [deudaCompuestaTab, setDeudaCompuestaTab] = useState<"cheques" | "facturas">("cheques")
+  const [deudaCompuestaSearch, setDeudaCompuestaSearch] = useState("")
+
   // Filtros pestaña NC
   const [ncSearch, setNcSearch] = useState("")
   const [ncFilterSupplier, setNcFilterSupplier] = useState("todos")
@@ -883,6 +888,42 @@ export default function FinancialPage() {
   const cantFacturasPendientes = useMemo(() => {
     return dashboard?.facturas_pendientes ?? invoices.filter(i => !!i.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(i.estado) && Number(i.saldo_pendiente ?? i.total ?? 0) > 0).length
   }, [dashboard, invoices])
+
+  const facturasPendientesLista = useMemo(() => {
+    return invoices
+      .filter(i => !!i.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(i.estado) && Number(i.saldo_pendiente ?? i.total ?? 0) > 0)
+      .sort((a, b) => {
+        const da = a.fecha_vencimiento ? new Date(a.fecha_vencimiento).getTime() : Number.MAX_SAFE_INTEGER
+        const db = b.fecha_vencimiento ? new Date(b.fecha_vencimiento).getTime() : Number.MAX_SAFE_INTEGER
+        return da - db
+      })
+  }, [invoices])
+
+  const chequesDiferidosTransito = useMemo(() => {
+    return allCheques
+      .filter(c => {
+        const estado = String(c.estado || "pendiente").toLowerCase()
+        const isNoCompensado = estado === "pendiente" || estado === "entregado"
+        const isDiferido = Boolean(
+          c.diferido ||
+          (c.fecha_pago && c.fecha_emision && String(c.fecha_pago).slice(0, 10) > String(c.fecha_emision).slice(0, 10))
+        )
+        return isNoCompensado && isDiferido && Number(c.monto || 0) > 0
+      })
+      .sort((a, b) => {
+        const da = a.fecha_pago ? new Date(a.fecha_pago).getTime() : Number.MAX_SAFE_INTEGER
+        const db = b.fecha_pago ? new Date(b.fecha_pago).getTime() : Number.MAX_SAFE_INTEGER
+        return da - db
+      })
+  }, [allCheques])
+
+  const totalChequesDiferidosTransito = useMemo(() => {
+    return chequesDiferidosTransito.reduce((sum, c) => sum + Number(c.monto || 0), 0)
+  }, [chequesDiferidosTransito])
+
+  const deudaTotalCompuesta = useMemo(() => {
+    return totalDeudaAP + totalChequesDiferidosTransito
+  }, [totalDeudaAP, totalChequesDiferidosTransito])
 
   const cantFacturasVencidas = useMemo(() => {
     return dashboard?.facturas_vencidas ?? facturasVencidas.length
@@ -2138,9 +2179,14 @@ export default function FinancialPage() {
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
                 🏢 Extra Supermercado (Central)
               </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-300">
-                💰 {formatPYG(totalDeudaAP)} deuda total
-              </span>
+              <button
+                type="button"
+                onClick={() => { setDeudaCompuestaSearch(""); setDeudaCompuestaTab("cheques"); setShowDeudaCompuestaModal(true) }}
+                className="bg-slate-800/80 hover:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700/60 hover:border-amber-500/60 font-mono text-amber-300 transition cursor-pointer"
+                title="Ver composición de Deuda Total (Facturas + Cheques Diferidos en Tránsito)"
+              >
+                💰 {formatPYG(deudaTotalCompuesta)} deuda compuesta
+              </button>
               <button
                 type="button"
                 onClick={handleOpenNcKpiModal}
@@ -2181,16 +2227,30 @@ export default function FinancialPage() {
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS */}
         <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-800/80">
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => { setDeudaCompuestaSearch(""); setDeudaCompuestaTab("cheques"); setShowDeudaCompuestaModal(true) }}
+            className="text-left w-full space-y-2 bg-slate-900/60 hover:bg-slate-900/95 p-3.5 rounded-2xl border border-slate-800/80 hover:border-amber-500/60 transition cursor-pointer group focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+            title="Haz clic para ver el desglose de Facturas Pendientes y Cheques Diferidos en Tránsito"
+          >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Deuda Total (AP)</span>
-              <DollarSign className="w-4 h-4 text-amber-400" />
+              <span className="text-[11px] font-bold text-slate-400 group-hover:text-amber-300 uppercase tracking-wider transition">Deuda Total Compuesta</span>
+              <DollarSign className="w-4 h-4 text-amber-400 group-hover:scale-110 transition" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
-              {formatPYG(totalDeudaAP)}
+              {formatPYG(deudaTotalCompuesta)}
             </p>
-            <p className="text-[11px] text-slate-400">{cantFacturasPendientes} facturas ({dashboard?.proveedores_con_deuda || aging.length || 70} prov.)</p>
-          </div>
+            <div className="space-y-1 pt-1.5 border-t border-slate-800/90 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 truncate">Facturas Pendientes ({cantFacturasPendientes})</span>
+                <span className="font-mono font-bold text-slate-200 whitespace-nowrap">{formatPYG(totalDeudaAP)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400 truncate">Cheques Dif. en Tránsito ({chequesDiferidosTransito.length})</span>
+                <span className="font-mono font-bold text-violet-300 whitespace-nowrap">{formatPYG(totalChequesDiferidosTransito)}</span>
+              </div>
+            </div>
+          </button>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
@@ -6647,6 +6707,242 @@ export default function FinancialPage() {
                 <button
                   type="button"
                   onClick={() => setShowNcKpiModal(false)}
+                  className="btn-primary text-xs"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 💰 MODAL KPI: DEUDA TOTAL COMPUESTA (FACTURAS PENDIENTES + CHEQUES DIFERIDOS EN TRÁNSITO) */}
+      {showDeudaCompuestaModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowDeudaCompuestaModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-700/80 bg-gradient-to-r from-amber-50/70 via-slate-50 to-white dark:from-slate-900 dark:via-slate-900 dark:to-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-amber-500 text-white shadow-sm">
+                  <DollarSign className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                    Composición de Deuda Total
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Consolidado de Facturas Pendientes + Cheques Diferidos en Tránsito (no compensados)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeudaCompuestaModal(false)}
+                className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                aria-label="Cerrar modal"
+              >
+                <XCircle className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Tarjetas de desglose */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
+                    Deuda Total Compuesta
+                  </span>
+                  <span className="text-xl font-black font-mono text-amber-700 dark:text-amber-300 whitespace-nowrap">
+                    {formatPYG(deudaTotalCompuesta)}
+                  </span>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                    {cantFacturasPendientes} fact. + {chequesDiferidosTransito.length} cheques
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setDeudaCompuestaTab("facturas")}
+                  className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                    deudaCompuestaTab === "facturas"
+                      ? "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-400 dark:border-indigo-600 ring-1 ring-indigo-400/40"
+                      : "bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-indigo-300"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 block">
+                    Facturas Pendientes (AP)
+                  </span>
+                  <span className="text-xl font-black font-mono text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatPYG(totalDeudaAP)}
+                  </span>
+                  <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold block mt-0.5">
+                    {cantFacturasPendientes} facturas por pagar →
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDeudaCompuestaTab("cheques")}
+                  className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                    deudaCompuestaTab === "cheques"
+                      ? "bg-violet-50 dark:bg-violet-950/40 border-violet-400 dark:border-violet-600 ring-1 ring-violet-400/40"
+                      : "bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-violet-300"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 block">
+                    Cheques Diferidos en Tránsito
+                  </span>
+                  <span className="text-xl font-black font-mono text-violet-700 dark:text-violet-300 whitespace-nowrap">
+                    {formatPYG(totalChequesDiferidosTransito)}
+                  </span>
+                  <span className="text-[11px] text-violet-600 dark:text-violet-400 font-bold block mt-0.5">
+                    {chequesDiferidosTransito.length} cheques pendientes/entregados →
+                  </span>
+                </button>
+              </div>
+
+              {/* Buscador */}
+              <div className="relative">
+                <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder={
+                    deudaCompuestaTab === "cheques"
+                      ? "Buscar por beneficiario, N° cheque, banco o estado..."
+                      : "Buscar por proveedor o N° de factura..."
+                  }
+                  value={deudaCompuestaSearch}
+                  onChange={e => setDeudaCompuestaSearch(e.target.value)}
+                  className="input-field pl-9 text-xs"
+                />
+              </div>
+
+              {/* Tabla según tab */}
+              {deudaCompuestaTab === "cheques" ? (
+                (() => {
+                  const q = deudaCompuestaSearch.trim().toLowerCase()
+                  const list = chequesDiferidosTransito.filter(c =>
+                    !q ||
+                    c.beneficiario?.toLowerCase().includes(q) ||
+                    c.numero_cheque?.toLowerCase().includes(q) ||
+                    c.banco?.toLowerCase().includes(q) ||
+                    c.estado?.toLowerCase().includes(q)
+                  )
+                  return list.length === 0 ? (
+                    <div className="text-center py-12 text-slate-400 text-xs">
+                      No hay cheques diferidos en tránsito con ese criterio.
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                              <th className="p-3">Beneficiario / Proveedor</th>
+                              <th className="p-3">N° Cheque</th>
+                              <th className="p-3">Banco</th>
+                              <th className="p-3">Emisión</th>
+                              <th className="p-3">Fecha Pago</th>
+                              <th className="p-3">Estado</th>
+                              <th className="p-3 text-right">Monto</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                            {list.map(ch => (
+                              <tr key={ch.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                                <td className="p-3 font-bold text-slate-900 dark:text-white">{ch.beneficiario || "—"}</td>
+                                <td className="p-3 font-mono font-bold text-violet-700 dark:text-violet-300">{ch.numero_cheque || "—"}</td>
+                                <td className="p-3 text-slate-600 dark:text-slate-300">{ch.banco || "—"}</td>
+                                <td className="p-3 font-mono text-slate-500 whitespace-nowrap">{ch.fecha_emision ? formatDate(ch.fecha_emision) : "—"}</td>
+                                <td className="p-3 font-mono font-semibold text-amber-600 dark:text-amber-400 whitespace-nowrap">{ch.fecha_pago ? formatDate(ch.fecha_pago) : "—"}</td>
+                                <td className="p-3 whitespace-nowrap">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-violet-100 text-violet-800 dark:bg-violet-950 dark:text-violet-300">
+                                    {ch.estado || "pendiente"}
+                                  </span>
+                                </td>
+                                <td className="p-3 text-right font-mono font-black text-slate-900 dark:text-white whitespace-nowrap">{formatPYG(ch.monto)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )
+                })()
+              ) : (
+                (() => {
+                  const q = deudaCompuestaSearch.trim().toLowerCase()
+                  const list = facturasPendientesLista.filter(inv =>
+                    !q ||
+                    inv.supplier_nombre?.toLowerCase().includes(q) ||
+                    inv.numero_factura?.toLowerCase().includes(q)
+                  )
+                  return list.length === 0 ? (
+                    <div className="text-center py-12 text-slate-400 text-xs">
+                      No hay facturas pendientes con ese criterio.
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                              <th className="p-3">Proveedor</th>
+                              <th className="p-3">N° Factura</th>
+                              <th className="p-3">Emisión</th>
+                              <th className="p-3">Vencimiento</th>
+                              <th className="p-3 text-right">Total</th>
+                              <th className="p-3 text-right">Saldo Pendiente</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                            {list.map(inv => (
+                              <tr key={inv.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/60">
+                                <td className="p-3 font-bold text-slate-900 dark:text-white">{inv.supplier_nombre || "—"}</td>
+                                <td className="p-3 font-mono font-bold text-indigo-700 dark:text-indigo-300">{inv.numero_factura || "—"}</td>
+                                <td className="p-3 font-mono text-slate-500 whitespace-nowrap">{inv.fecha_emision ? formatDate(inv.fecha_emision) : "—"}</td>
+                                <td className="p-3 font-mono text-amber-600 dark:text-amber-400 whitespace-nowrap">{inv.fecha_vencimiento ? formatDate(inv.fecha_vencimiento) : "—"}</td>
+                                <td className="p-3 text-right font-mono text-slate-500 whitespace-nowrap">{formatPYG(inv.total)}</td>
+                                <td className="p-3 text-right font-mono font-black text-slate-900 dark:text-white whitespace-nowrap">{formatPYG(inv.saldo_pendiente ?? inv.total)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )
+                })()
+              )}
+            </div>
+
+            {/* Pie fijo */}
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                Facturas: <strong className="font-mono text-slate-800 dark:text-slate-200">{formatPYG(totalDeudaAP)}</strong> · Cheques Dif.:{" "}
+                <strong className="font-mono text-violet-700 dark:text-violet-300">{formatPYG(totalChequesDiferidosTransito)}</strong>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDeudaCompuestaModal(false)
+                    setTab("ap")
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition"
+                >
+                  Ir a Cuentas por Pagar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDeudaCompuestaModal(false)}
                   className="btn-primary text-xs"
                 >
                   Cerrar
