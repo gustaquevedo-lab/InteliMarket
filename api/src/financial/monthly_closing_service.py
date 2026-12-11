@@ -453,6 +453,46 @@ class MonthlyClosingService:
                         "empleados_activos": 44,
                         "estado_nomina": dossier.estado or "aprobado"
                     }
+
+                # Fallback devengado real: sueldos e IPS imputados al período vía periodo_devengado en expenses
+                q_exp_rrhh = text("""
+                    SELECT
+                        COALESCE(SUM(CASE WHEN descripcion ILIKE '%ips%' THEN monto ELSE 0 END), 0) AS ips_total,
+                        COALESCE(SUM(CASE WHEN descripcion NOT ILIKE '%ips%' THEN monto ELSE 0 END), 0) AS sueldos_total
+                    FROM expenses
+                    WHERE periodo_devengado = :periodo
+                      AND COALESCE(anulado, false) = false
+                      AND (
+                          descripcion ILIKE '%sueldo%'
+                          OR descripcion ILIKE '%salario%'
+                          OR descripcion ILIKE '%ips%'
+                      );
+                """)
+                res_exp_rrhh = (await self.session.execute(q_exp_rrhh, {"periodo": periodo_str})).fetchone()
+                if res_exp_rrhh and (int(res_exp_rrhh[0] or 0) + int(res_exp_rrhh[1] or 0)) > 0:
+                    ips_total = int(round(float(res_exp_rrhh[0] or 0)))
+                    sueldos_total = int(round(float(res_exp_rrhh[1] or 0)))
+                    total_costo_laboral = sueldos_total + ips_total
+                    aguinaldo_prov = round(sueldos_total / 12)
+                    return {
+                        "salario_base": sueldos_total,
+                        "horas_extras": 0,
+                        "masa_salarial_bruta": sueldos_total,
+                        "ips_obrero_retencion": 0,
+                        "ips_patronal": ips_total,
+                        "ips_patronal_pct": round((ips_total / sueldos_total * 100), 2) if sueldos_total > 0 else 0.0,
+                        "aguinaldo_provisional": aguinaldo_prov,
+                        "aguinaldo_diferido_acumulado": aguinaldo_prov,
+                        "aguinaldo_imputado_al_mes": 0,
+                        "aguinaldo_provisional_pct": 8.33,
+                        "gastos_directos_personal": 0,
+                        "descuento_compras_supermercado": 0,
+                        "anticipos_descontados": 0,
+                        "neto_percibido_empleados": sueldos_total,
+                        "total_costo_laboral": total_costo_laboral,
+                        "empleados_activos": 44,
+                        "estado_nomina": "devengado_expenses"
+                    }
             except Exception as e:
                 print(f"[MonthlyClosingService] Error fetching payroll for {periodo_str}: {e}")
 
