@@ -389,8 +389,8 @@ export default function Customer360Page() {
   }, [catalogSearch, offerMode])
 
   // Cargar ofertas del cliente
-  const loadOffers = useCallback(async (cid: string) => {
-    if (!cid) return
+  const loadOffers = useCallback(async (cid: string): Promise<any[]> => {
+    if (!cid) return []
     setLoadingOffers(true)
     try {
       const res = await api.customer360.getCustomerOffers(cid)
@@ -398,10 +398,12 @@ export default function Customer360Page() {
       setCustomerOffers(list)
       const activeIds = list.filter((o: any) => o.is_active && o.product_id).map((o: any) => o.product_id)
       if (activeIds.length > 0) {
-        setSelectedBasketIds(prev => (prev.some(id => activeIds.includes(id)) ? prev : Array.from(new Set(activeIds))))
+        setSelectedBasketIds(prev => (prev.length > 0 ? prev : Array.from(new Set(activeIds))))
       }
+      return list
     } catch (e) {
       setCustomerOffers([])
+      return []
     } finally {
       setLoadingOffers(false)
     }
@@ -566,19 +568,25 @@ export default function Customer360Page() {
       return
     }
     const pid = prod.product_id || prod.id
+    let targetForPrice = prod
     if (multiToggle) {
-      setOfferSelectedProducts(prev => {
-        const exists = prev.some(x => (x.product_id || x.id) === pid)
-        const next = exists ? prev.filter(x => (x.product_id || x.id) !== pid) : [...prev, prod]
-        setOfferSelectedProduct(next[0] || null)
-        return next
-      })
+      const exists = offerSelectedProducts.some(x => (x.product_id || x.id) === pid)
+      const next = exists
+        ? offerSelectedProducts.filter(x => (x.product_id || x.id) !== pid)
+        : [...offerSelectedProducts, prod]
+      setOfferSelectedProducts(next)
+      setOfferSelectedProduct(next[0] || null)
+      if (next.length === 0) {
+        setOfferPriceInput(0)
+        return
+      }
+      targetForPrice = exists ? next[0] : prod
     } else {
       setOfferSelectedProduct(prod)
       setOfferSelectedProducts([prod])
     }
-    const normal = Number(prod.precio_venta || prod.precio_normal || (prod.total ? prod.total / Math.max(1, prod.unidades) : 0))
-    const costo = Number(prod.ultimo_costo || prod.costo_promedio || prod.costo || 0)
+    const normal = Number(targetForPrice.precio_venta || targetForPrice.precio_normal || (targetForPrice.total ? targetForPrice.total / Math.max(1, targetForPrice.unidades) : 0))
+    const costo = Number(targetForPrice.ultimo_costo || targetForPrice.costo_promedio || targetForPrice.costo || 0)
     const piso = costo > 0 ? Math.round(Math.max(costo * 1.05, 500)) : 0
     const suggested = normal > 0 ? Math.max(Math.round(normal * 0.85), piso) : 0
     setOfferPriceInput(suggested)
@@ -637,13 +645,12 @@ export default function Customer360Page() {
     try {
       const isPT = profile.customer.idioma === "pt" || profile.customer.telefono?.startsWith("+55")
       const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
-      const createdLines: string[] = []
       const createdIds: string[] = []
+      const failedMsgs: string[] = []
 
       for (const prod of targets) {
         const pid = prod.product_id || prod.id
         const prodName = prod.producto || prod.nombre || "Producto"
-        const normal = Number(prod.precio_venta || prod.precio_normal || (prod.total ? prod.total / Math.max(1, prod.unidades) : 0))
         const isPct = offerType === "descuento_porcentaje" || targets.length > 1
         const val = isPct ? offerDiscountPct : offerPriceInput
         const promoTitle = isPT ? `Oferta Especial: ${prodName}` : `Promo Te Extrañamos: ${prodName}`
@@ -651,33 +658,49 @@ export default function Customer360Page() {
           ? (isPT ? `Desconto exclusivo de ${val}% OFF para ${primerNombre}.` : `Descuento exclusivo de ${val}% OFF para ${primerNombre}.`)
           : (isPT ? `Preço especial de Gs. ${val.toLocaleString("es-PY")} para ${primerNombre}.` : `Precio exclusivo de Gs. ${val.toLocaleString("es-PY")} para ${primerNombre}.`)
 
-        const res = await api.customer360.createOffer({
-          customer_id: profile.customer.id,
-          product_id: pid,
-          titulo: promoTitle,
-          descripcion: promoDesc,
-          tipo: isPct ? "descuento_porcentaje" : "precio_fijo",
-          valor: val,
-          dias_validez: offerValidityDays,
-        })
-        createdIds.push(pid)
-        const pOf = Number(res?.precio_oferta || (isPct ? Math.round(normal * (1 - val / 100)) : val))
-        const pctTxt = normal > 0 && pOf < normal ? ` (${Math.round(((normal - pOf) / normal) * 100)}% OFF)` : (isPct ? ` (${val}% OFF)` : "")
-        createdLines.push(`• *${prodName}*: ${normal > 0 ? `~Gs. ${Math.round(normal).toLocaleString("es-PY")}~ ` : ""}*Gs. ${pOf.toLocaleString("es-PY")}*${pctTxt}`)
+        try {
+          await api.customer360.createOffer({
+            customer_id: profile.customer.id,
+            product_id: pid,
+            titulo: promoTitle,
+            descripcion: promoDesc,
+            tipo: isPct ? "descuento_porcentaje" : "precio_fijo",
+            valor: val,
+            dias_validez: offerValidityDays,
+          })
+          createdIds.push(pid)
+        } catch (itemErr: any) {
+          failedMsgs.push(`${prodName}: ${itemErr?.message || "margen insuficiente"}`)
+        }
+      }
+
+      if (createdIds.length === 0) {
+        toast.error(
+          "No se pudo activar ningún producto",
+          failedMsgs.join(" · ") || "Verificá el margen y precio de los productos seleccionados."
+        )
+        return
+      }
+
+      if (failedMsgs.length > 0) {
+        toast.warning(
+          `${failedMsgs.length} producto(s) omitido(s) por margen`,
+          failedMsgs.join(" · ")
+        )
       }
 
       toast.success(
-        `🎉 ¡${targets.length} Oferta${targets.length > 1 ? "s" : ""} Activa${targets.length > 1 ? "s" : ""} en Caja!`,
+        `🎉 ¡${createdIds.length} Oferta${createdIds.length > 1 ? "s" : ""} Activa${createdIds.length > 1 ? "s" : ""} en Caja!`,
         "Precios especiales asignados y mensaje listo en el Hub IntelliZapp."
       )
       setShowCreateOfferModal(false)
       setSelectedBasketIds(createdIds)
-      await loadOffers(profile.customer.id)
+      const freshOffers = await loadOffers(profile.customer.id)
 
       setMsgLanguage(isPT ? "pt" : "es")
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
-      setCustomMsg(generateTemplateMessage("oferta", isPT ? "pt" : "es", createdIds))
+      setCustomMsg(generateTemplateMessage("oferta", isPT ? "pt" : "es", createdIds, freshOffers))
     } catch (e: any) {
       toast.error("Error al crear oferta", e.message)
     } finally {
@@ -715,24 +738,25 @@ export default function Customer360Page() {
     }
 
     const formatProductLines = () => {
-      if (selectedBasket.length > 0) {
+      if (ids.length > 0) {
         const seenProd = new Set<string>()
-        return selectedBasket
-          .filter(b => {
-            if (seenProd.has(b.product_id)) return false
-            seenProd.add(b.product_id)
-            return true
-          })
-          .map(b => {
-            const matched = activeOffers.find(o => o.product_id === b.product_id)
-            if (matched) {
-              return formatOfferLine(matched.producto_nombre, Number(matched.precio_normal || 0), Number(matched.precio_oferta || 0))
-            }
+        const lines: string[] = []
+        for (const id of ids) {
+          if (!id || seenProd.has(id)) continue
+          seenProd.add(id)
+          const matched = activeOffers.find(o => o.product_id === id)
+          if (matched) {
+            lines.push(formatOfferLine(matched.producto_nombre, Number(matched.precio_normal || 0), Number(matched.precio_oferta || 0)))
+            continue
+          }
+          const b = profile.frequent_basket.find(item => item.product_id === id)
+          if (b) {
             const pNorm = Math.round(b.total / Math.max(1, b.unidades))
             const pOf = Math.round(pNorm * (1 - fallbackPct / 100))
-            return formatOfferLine(b.producto, pNorm, pOf)
-          })
-          .join("\n")
+            lines.push(formatOfferLine(b.producto, pNorm, pOf))
+          }
+        }
+        if (lines.length > 0) return lines.join("\n")
       }
       if (activeOffers.length > 0) {
         const seenProd = new Set<string>()
@@ -2622,9 +2646,18 @@ export default function Customer360Page() {
                   <div className="rounded-2xl border border-purple-200/70 dark:border-purple-800/50 bg-purple-50/40 dark:bg-purple-950/20 overflow-hidden">
                     <div className="px-3 py-2 bg-purple-100/60 dark:bg-purple-900/30 border-b border-purple-200/60 dark:border-purple-800/40 flex items-center justify-between text-[11px] font-black text-purple-900 dark:text-purple-200">
                       <span>Productos en la oferta ({offerSelectedProducts.length})</span>
-                      <span className="font-mono text-[10px] text-purple-700 dark:text-purple-300">
-                        {isPctMode ? `Simulando -${offerDiscountPct}% (piso +5%)` : "Precio Fijo"}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-[10px] text-purple-700 dark:text-purple-300">
+                          {isPctMode ? `Simulando -${offerDiscountPct}% (piso +5%)` : "Precio Fijo"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectProductForOffer(null)}
+                          className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                        >
+                          Limpiar
+                        </button>
+                      </div>
                     </div>
                     <div className="divide-y divide-purple-100 dark:divide-purple-900/40 max-h-44 overflow-y-auto">
                       {offerSelectedProducts.map((sp: any) => {
@@ -2678,16 +2711,14 @@ export default function Customer360Page() {
                                     : `-${spOffPct}% OFF`}
                                 </span>
                               </div>
-                              {offerSelectedProducts.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleSelectProductForOffer(sp, true)}
-                                  className="text-gray-400 hover:text-rose-600 font-black px-1 cursor-pointer"
-                                  title="Quitar producto"
-                                >
-                                  ×
-                                </button>
-                              )}
+                              <button
+                                type="button"
+                                onClick={() => handleSelectProductForOffer(sp, true)}
+                                className="text-gray-400 hover:text-rose-600 font-black px-1 cursor-pointer"
+                                title="Quitar producto"
+                              >
+                                ×
+                              </button>
                             </div>
                           </div>
                         )
