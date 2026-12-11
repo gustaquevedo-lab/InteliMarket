@@ -148,7 +148,7 @@ export default function Customer360Page() {
   const [reanalyzingBatch, setReanalyzingBatch] = useState<boolean>(false)
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
-  const [bulkMsg, setBulkMsg] = useState<string>("🎁 *¡Aprovechá beneficios exclusivos esta semana en Extra Supermercado!* {nombre}, tenemos ofertas especiales esperándote. ¡Presentá tu cédula en caja!")
+  const [bulkMsg, setBulkMsg] = useState<string>("{Hola|Buenas|¡Qué tal!} {nombre}{, ¿cómo estás?|!} Te {escribimos|contactamos|avisamos} desde Extra Supermercado porque {habilitamos precios especiales para vos|tenés beneficios exclusivos esta semana|preparamos descuentos en tus productos habituales}. {Pasando por caja con tu cédula ya se aplican directo.|Solo mencioná tu cédula al pagar y listo.|Al pasar por caja informá tu documento para aprovecharlos.}")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false)
@@ -666,16 +666,9 @@ export default function Customer360Page() {
       await loadOffers(profile.customer.id)
 
       setMsgLanguage(isPT ? "pt" : "es")
-      const docTxt = profile.customer.ruc || "tu cédula"
-      const daysVal = Math.max(1, offerValidityDays || 7)
-      const endDt = new Date(Date.now() + daysVal * 86400000)
-      const endDtTxt = formatDate(endDt.toISOString())
-      const waMsg = isPT
-        ? `🎁 *Você ganhou ${targets.length > 1 ? "ofertas exclusivas" : "um preço exclusivo"} no Extra Supermercado!* ${primerNombre}, preparamos para você:\n${createdLines.join("\n")}\n\n⏳ *Validade:* ${daysVal} dias (até ${endDtTxt} · uso único).\nApresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa.`
-        : `🎁 *¡Ganaste ${targets.length > 1 ? "ofertas exclusivas" : "un precio exclusivo"} en Extra Supermercado!* ${primerNombre}, te preparamos:\n${createdLines.join("\n")}\n\n⏳ *Vigencia:* ${daysVal} días (hasta el ${endDtTxt} · uso único).\nPresentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja.`
-      setCustomMsg(waMsg)
       setActiveTemplate("oferta")
       setTab("campanias_retencion")
+      setCustomMsg(generateTemplateMessage("oferta", isPT ? "pt" : "es", createdIds))
     } catch (e: any) {
       toast.error("Error al crear oferta", e.message)
     } finally {
@@ -699,9 +692,16 @@ export default function Customer360Page() {
     const basketToUse = selectedBasket.length > 0 ? selectedBasket : profile.frequent_basket.slice(0, 1)
     const fallbackPct = Math.max(1, offerDiscountPct || 10)
 
+    const pick = <T,>(arr: T[]): T => arr[Math.floor(Math.random() * arr.length)]
+    const bullet = pick(["•", "-", "▸"])
+    const priceStyle = Math.floor(Math.random() * 2)
+
     const formatOfferLine = (nombre: string, pNorm: number, pOf: number) => {
       const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
-      return `• *${nombre}*: ${pNorm > 0 ? `~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~ ` : ""}*Gs. ${Math.round(pOf).toLocaleString("es-PY")}*${pct}`
+      if (priceStyle === 1 && pNorm > 0) {
+        return `${bullet} *${nombre}*: *Gs. ${Math.round(pOf).toLocaleString("es-PY")}* (antes ~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~)${pct}`
+      }
+      return `${bullet} *${nombre}*: ${pNorm > 0 ? `~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~ ` : ""}*Gs. ${Math.round(pOf).toLocaleString("es-PY")}*${pct}`
     }
 
     const formatProductLines = () => {
@@ -752,29 +752,66 @@ export default function Customer360Page() {
       ? formatDate(firstValidUntil)
       : formatDate(new Date(Date.now() + daysVal * 86400000).toISOString())
     const vigenciaLinea = isPT
-      ? `⏳ *Validade:* até ${validUntilTxt} (${daysVal} dias · uso único no caixa).`
-      : `⏳ *Vigencia:* hasta el ${validUntilTxt} (${daysVal} días · uso único en caja).`
+      ? pick([
+          `⏳ *Validade:* até ${validUntilTxt} (${daysVal} dias · uso único no caixa).`,
+          `Válido por *${daysVal} dias* (até ${validUntilTxt}, uso único no caixa).`,
+          `Aproveite até *${validUntilTxt}* (${daysVal} dias de validade · uso único).`,
+        ])
+      : pick([
+          `⏳ *Vigencia:* hasta el ${validUntilTxt} (${daysVal} días · uso único en caja).`,
+          `Válido por *${daysVal} días* (hasta el ${validUntilTxt}, un uso en caja).`,
+          `Tenés tiempo hasta el *${validUntilTxt}* (${daysVal} días · beneficio de uso único).`,
+        ])
     const cierreCaja = isPT
-      ? `Apresente o QR em anexo ou informe seu número de documento (${docTxt}) no caixa.`
-      : `Presentá el QR adjunto o mencioná tu número de cédula (${docTxt}) en caja.`
+      ? pick([
+          `Apresente o QR em anexo ou informe seu documento (${docTxt}) no caixa.`,
+          `Ao passar no caixa, informe seu número de documento (${docTxt}) ou mostre o QR.`,
+          `Só informar seu documento (${docTxt}) ou mostrar o QR no caixa para aplicar.`,
+        ])
+      : pick([
+          `Presentá el QR adjunto o mencioná tu cédula (${docTxt}) en caja.`,
+          `Al pasar por caja mencioná tu cédula (${docTxt}) o mostrá el QR para que se aplique.`,
+          `Solo decí tu número de cédula (${docTxt}) o mostrá el QR al cajero.`,
+        ])
     const cierreOferta = `${vigenciaLinea}\n${cierreCaja}`
 
     if (templateKey === "oferta") {
       const lines = formatProductLines()
       if (!lines) {
         return isPT
-          ? `🎁 *Você ganhou benefícios exclusivos no Extra Supermercado!* ${primerNombre}, temos condições especiais esperando por você.\n\n${cierreOferta}`
-          : `🎁 *¡Tenés beneficios exclusivos esperándote en Extra Supermercado!* ${primerNombre}, pasamos a contarte que ya están activos.\n\n${cierreOferta}`
+          ? `${pick([`Olá ${primerNombre}, tudo bem?`, `${primerNombre}, temos uma novidade no Extra Supermercado:`])} preparamos condições especiais para você.\n\n${cierreOferta}`
+          : `${pick([`Hola ${primerNombre}, ¿cómo estás?`, `${primerNombre}, te avisamos desde Extra Supermercado:`])} ya tenés beneficios exclusivos activos.\n\n${cierreOferta}`
       }
-      return isPT
-        ? `🎁 *Você ganhou preços exclusivos nos seus favoritos!* ${primerNombre}, no Extra Supermercado separamos:\n${lines}\n\n${cierreOferta}`
-        : `🎁 *¡Tenés precios exclusivos en tus favoritos!* ${primerNombre}, en Extra Supermercado preparamos:\n${lines}\n\n${cierreOferta}`
+      const header = isPT
+        ? pick([
+            `Olá ${primerNombre}! No Extra Supermercado preparamos preços exclusivos para você:`,
+            `${primerNombre}, separamos descontos especiais nos seus favoritos no Extra:`,
+            `👋 ${primerNombre}, você tem preços especiais liberados no caixa:`,
+            `Oi ${primerNombre}, ativamos condições exclusivas nestes produtos para você:`,
+          ])
+        : pick([
+            `Hola ${primerNombre}, ¿cómo estás? En Extra Supermercado te activamos precios especiales:`,
+            `👋 ${primerNombre}, preparamos descuentos exclusivos en tus favoritos:`,
+            `${primerNombre}, te contamos que ya tenés precios rebajados en caja en Extra Supermercado:`,
+            `¡Buenas ${primerNombre}! Te separamos estos precios promocionales para vos:`,
+          ])
+      return `${header}\n${lines}\n\n${cierreOferta}`
     }
     if (templateKey === "reactivacion") {
       const lines = formatProductLines()
-      return isPT
-        ? `🔥 *Você ganhou uma oferta especial para voltar ao Extra!* ${primerNombre}, sentimos sua falta e preparamos:\n${lines || "• Ofertas especiais na sua cesta habitual"}\n\n${cierreOferta}`
-        : `🔥 *¡Ganaste una oferta especial para tu regreso!* ${primerNombre}, te extrañamos en Extra Supermercado y te preparamos:\n${lines || "• Ofertas especiales en tu canasta habitual"}\n\n${cierreOferta}`
+      const header = isPT
+        ? pick([
+            `Olá ${primerNombre}! Sentimos sua falta no Extra Supermercado e liberamos preços especiais para sua volta:`,
+            `${primerNombre}, faz tempo que não te vemos por aqui! Separamos estas ofertas para você:`,
+            `👋 ${primerNombre}, preparamos uma condição especial para você voltar ao Extra:`,
+          ])
+        : pick([
+            `Hola ${primerNombre}, ¿cómo estás? Te extrañamos en Extra Supermercado y te preparamos:`,
+            `${primerNombre}, hace días que no te vemos por el súper. Te activamos estos precios para tu regreso:`,
+            `👋 ${primerNombre}, pasamos a dejarte una promo especial para cuando vuelvas al Extra:`,
+            `¡Buenas ${primerNombre}! Queremos verte de vuelta en Extra Supermercado con estos descuentos:`,
+          ])
+      return `${header}\n${lines || `${bullet} Ofertas especiales en tu canasta habitual`}\n\n${cierreOferta}`
     }
     if (templateKey === "ofertas_activas") {
       if (activeOffers.length === 0) {
@@ -782,20 +819,22 @@ export default function Customer360Page() {
           ? `No momento não há ofertas individuais ativas para ${primerNombre}. Crie uma oferta acima para incluí-la aqui.`
           : `Todavía no hay ofertas individuales activas para ${primerNombre}. Creá una desde el selector de canasta para incluirla aquí.`
       }
-      const list = activeOffers.map(o => {
-        const pNorm = Number(o.precio_normal || 0)
-        const pOf = Number(o.precio_oferta || 0)
-        const pct = pNorm > 0 && pOf < pNorm ? ` (${Math.round(((pNorm - pOf) / pNorm) * 100)}% OFF)` : ""
-        return `• *${o.producto_nombre}*: ${pNorm > 0 ? `~Gs. ${pNorm.toLocaleString("es-PY")}~ ` : ""}*Gs. ${pOf.toLocaleString("es-PY")}*${pct} · hasta ${formatDate(o.valido_hasta)}`
-      }).join("\n")
-      return isPT
-        ? `🎯 *Você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar!* ${primerNombre}, aproveite no caixa:\n${list}\n\n${cierreOferta}`
-        : `🎯 *¡Tenés ${activeOffers.length} oferta(s) activa(s) listas para usar!* ${primerNombre}, aprovechá en caja:\n${list}\n\n${cierreOferta}`
+      const list = activeOffers.map(o => formatOfferLine(o.producto_nombre, Number(o.precio_normal || 0), Number(o.precio_oferta || 0)) + ` · hasta ${formatDate(o.valido_hasta)}`).join("\n")
+      const header = isPT
+        ? pick([
+            `${primerNombre}, você tem ${activeOffers.length} oferta(s) ativa(s) prontas para usar no caixa:`,
+            `Olá ${primerNombre}! Lembrando que você tem ${activeOffers.length} preço(s) especial(is) vigente(s):`,
+          ])
+        : pick([
+            `${primerNombre}, tenés ${activeOffers.length} oferta(s) activa(s) listas para usar en caja:`,
+            `Hola ${primerNombre}, te recordamos tus ${activeOffers.length} precio(s) especial(es) vigentes:`,
+          ])
+      return `${header}\n${list}\n\n${cierreOferta}`
     }
     if (templateKey === "extraclub") {
       return isPT
-        ? `💰 *Você tem ${vales} (${pts} pontos) prontos para resgatar hoje!* ${primerNombre}, seu saldo no ExtraClub está liberado.\n\n${cierreCaja}`
-        : `💰 *¡Tenés ${vales} (${pts} puntos) listos para canjear hoy!* ${primerNombre}, tu saldo en ExtraClub ya está disponible.\n\n${cierreCaja}`
+        ? `${pick([`Olá ${primerNombre}!`, `${primerNombre},`])} você tem *${vales}* (${pts} pontos) no ExtraClub prontos para resgatar.\n\n${cierreCaja}`
+        : `${pick([`Hola ${primerNombre},`, `¡Buenas ${primerNombre}!`])} tenés *${vales}* (${pts} puntos) en ExtraClub listos para canjear.\n\n${cierreCaja}`
     }
     return ""
   }
@@ -854,6 +893,11 @@ export default function Customer360Page() {
       toast.warning("Sin destinatarios válidos", "Ninguno de los clientes marcados tiene WhatsApp activo.")
       return
     }
+    const waStatus = await api.whatsapp.getStatus().catch(() => null)
+    if (waStatus && waStatus.connected === false) {
+      toast.error("WhatsApp Desconectado", `La sesión está cerrada (${waStatus.state || "close"}). Reconectá en /whatsapp antes de enviar.`)
+      return
+    }
     setBulkSending(true)
     setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
     let sent = 0
@@ -879,19 +923,22 @@ export default function Customer360Page() {
         const msgErr = String(err?.message || err?.detail || "")
         if (msgErr.includes("sin WhatsApp activo") || err?.status === 422) {
           skippedInactive = true
+        } else if (err?.status === 503 || msgErr.toLowerCase().includes("desconectado") || msgErr.toLowerCase().includes("connection closed")) {
+          toast.error("WhatsApp Desconectado", "Se detuvo el envío masivo porque la sesión de WhatsApp se cerró.")
+          break
         } else {
           consecutiveErrors++
         }
       }
       setBulkProgress({ sent, failed, total: selectedCusts.length })
-      if (consecutiveErrors >= 5) {
-        toast.warning("Envío pausado por seguridad", "Se detectaron 5 errores seguidos. Pausado para proteger la línea de WhatsApp.")
+      if (consecutiveErrors >= 3) {
+        toast.warning("Envío pausado por seguridad", "Se detectaron 3 errores seguidos. Pausado para proteger la línea de WhatsApp.")
         break
       }
       if (!skippedInactive && idx < selectedCusts.length - 1) {
-        const pauseMs = sent > 0 && sent % 15 === 0
-          ? 90000 + Math.floor(Math.random() * 45000)
-          : 16000 + Math.floor(Math.random() * 20000)
+        const pauseMs = sent > 0 && sent % 10 === 0
+          ? 120000 + Math.floor(Math.random() * 60000)
+          : 35000 + Math.floor(Math.random() * 30000)
         await new Promise(r => setTimeout(r, pauseMs))
       }
     }
@@ -2126,13 +2173,25 @@ export default function Customer360Page() {
                         </div>
                       )}
                       <div className="space-y-2 bg-gray-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-gray-100 dark:border-slate-700/60">
-                        <div className="flex items-center justify-between text-xs">
+                        <div className="flex items-center justify-between text-xs gap-2">
                           <span className="font-bold text-gray-700 dark:text-gray-300">
                             Cuerpo del Mensaje (con soporte *negrita* y ~tachado~):
                           </span>
-                          <span className="text-[10px] text-gray-400 font-mono">
-                            {customMsg.length} caracteres
-                          </span>
+                          <div className="flex items-center gap-2">
+                            {activeTemplate !== "libre" && (
+                              <button
+                                type="button"
+                                onClick={() => setCustomMsg(generateTemplateMessage(activeTemplate, msgLanguage))}
+                                className="px-2 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-extrabold hover:bg-emerald-100 transition cursor-pointer"
+                                title="Generar otra redacción y estructura distinta (anti-spam)"
+                              >
+                                🎲 Variar texto
+                              </button>
+                            )}
+                            <span className="text-[10px] text-gray-400 font-mono">
+                              {customMsg.length} caracteres
+                            </span>
+                          </div>
                         </div>
                         <textarea
                           rows={7}
