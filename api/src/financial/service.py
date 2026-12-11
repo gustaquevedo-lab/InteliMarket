@@ -3740,7 +3740,8 @@ async def import_bank_statement_file(db: AsyncSession, company_id: str, bank_acc
                 func.coalesce(func.sum(case((BankTransaction.tipo == 'debito', BankTransaction.monto), else_=Decimal('0'))), Decimal('0')).label("debitos_post"),
             ).where(
                 BankTransaction.bank_account_id == account.id,
-                BankTransaction.fecha > fecha_corte
+                BankTransaction.fecha > fecha_corte,
+                BankTransaction.fecha <= _today(),
             )
         )
         post_row = post_res.fetchone()
