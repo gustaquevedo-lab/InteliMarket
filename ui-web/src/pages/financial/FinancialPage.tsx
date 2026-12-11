@@ -414,6 +414,14 @@ export default function FinancialPage() {
   const [applicationsList, setApplicationsList] = useState<any[]>([])
   const [loadingApplications, setLoadingApplications] = useState(false)
 
+  // Modal KPI: Listado y Detalle de Notas de Crédito
+  const [showNcKpiModal, setShowNcKpiModal] = useState(false)
+  const [ncKpiSearch, setNcKpiSearch] = useState("")
+  const [ncKpiFilterSaldo, setNcKpiFilterSaldo] = useState<"todas" | "pendientes" | "agotadas">("todas")
+  const [selectedNcDetail, setSelectedNcDetail] = useState<any | null>(null)
+  const [ncDetailApplications, setNcDetailApplications] = useState<any[]>([])
+  const [loadingNcDetailApps, setLoadingNcDetailApps] = useState(false)
+
   // Filtros pestaña NC
   const [ncSearch, setNcSearch] = useState("")
   const [ncFilterSupplier, setNcFilterSupplier] = useState("todos")
@@ -738,6 +746,28 @@ export default function FinancialPage() {
     }
   }
 
+  const handleOpenNcKpiModal = () => {
+    setSelectedNcDetail(null)
+    setNcDetailApplications([])
+    setNcKpiSearch("")
+    setNcKpiFilterSaldo("todas")
+    setShowNcKpiModal(true)
+  }
+
+  const handleSelectNcDetail = async (nc: any) => {
+    setSelectedNcDetail(nc)
+    setNcDetailApplications([])
+    setLoadingNcDetailApps(true)
+    try {
+      const data = await api.financial.creditNotes.applications(nc.id)
+      setNcDetailApplications(Array.isArray(data) ? data : [])
+    } catch {
+      setNcDetailApplications([])
+    } finally {
+      setLoadingNcDetailApps(false)
+    }
+  }
+
   useEffect(() => {
     fetchAll()
   }, [])
@@ -884,6 +914,30 @@ export default function FinancialPage() {
       return dateB - dateA
     })
   }, [creditNotes, ncSearch, ncFilterSupplier, ncFilterMotivo, ncFilterImpacto, ncFilterSaldo])
+
+  const ncKpiFilteredList = useMemo(() => {
+    const q = ncKpiSearch.trim().toLowerCase()
+    return creditNotes.filter(cn => {
+      const matchSearch =
+        !q ||
+        cn.numero?.toLowerCase().includes(q) ||
+        cn.numero_factura_origen?.toLowerCase().includes(q) ||
+        cn.supplier_nombre?.toLowerCase().includes(q) ||
+        cn.timbrado?.toLowerCase().includes(q) ||
+        cn.motivo?.toLowerCase().includes(q)
+      const saldo = Number(cn.saldo_disponible !== undefined ? cn.saldo_disponible : cn.monto)
+      const matchSaldo = ncKpiFilterSaldo === "todas"
+        ? true
+        : ncKpiFilterSaldo === "pendientes"
+          ? (saldo > 0 && !cn.cancelado)
+          : (saldo <= 0 || Boolean(cn.cancelado))
+      return matchSearch && matchSaldo
+    }).sort((a, b) => {
+      const dateA = new Date(a.fecha || a.created_at || 0).getTime()
+      const dateB = new Date(b.fecha || b.created_at || 0).getTime()
+      return dateB - dateA
+    })
+  }, [creditNotes, ncKpiSearch, ncKpiFilterSaldo])
 
   const weeklyDueData = useMemo(() => {
     const weeks: Record<string, number> = { "Vencidas": 0, "Semana 1": 0, "Semana 2": 0, "Semana 3": 0, "Semana 4+": 0 }
@@ -1953,9 +2007,14 @@ export default function FinancialPage() {
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-300">
                 💰 {formatPYG(totalDeudaAP)} deuda total
               </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
+              <button
+                type="button"
+                onClick={handleOpenNcKpiModal}
+                className="bg-slate-800/80 hover:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-700/60 hover:border-emerald-500/60 font-mono text-emerald-400 transition cursor-pointer"
+                title="Ver listado y detalle de Notas de Crédito"
+              >
                 🛡️ {formatPYG(totalNotasCredito)} NC a favor
-              </span>
+              </button>
             </div>
           </div>
 
@@ -2010,16 +2069,26 @@ export default function FinancialPage() {
             <p className="text-[11px] text-rose-400 font-bold font-mono">{cantFacturasVencidas} facturas vencidas</p>
           </div>
 
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
+          <button
+            type="button"
+            onClick={handleOpenNcKpiModal}
+            className="text-left w-full space-y-1 bg-slate-900/60 hover:bg-slate-900/95 p-3.5 rounded-2xl border border-slate-800/80 hover:border-emerald-500/60 transition cursor-pointer group focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+            title="Haz clic para ver el listado y detalle de Notas de Crédito"
+          >
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Notas de Crédito</span>
-              <ShieldCheck className="w-4 h-4 text-emerald-400" />
+              <span className="text-[11px] font-bold text-slate-400 group-hover:text-emerald-300 uppercase tracking-wider transition">Notas de Crédito</span>
+              <ShieldCheck className="w-4 h-4 text-emerald-400 group-hover:scale-110 transition" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
               {formatPYG(totalNotasCredito)}
             </p>
-            <p className="text-[11px] text-slate-400">{creditNotes.length} notas disponibles</p>
-          </div>
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>{creditNotes.length} notas disponibles</span>
+              <span className="text-emerald-400/80 group-hover:text-emerald-300 font-bold flex items-center gap-0.5 transition">
+                Ver detalle <ArrowRight className="w-3 h-3" />
+              </span>
+            </div>
+          </button>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
@@ -6023,6 +6092,367 @@ export default function FinancialPage() {
               <button onClick={() => setShowApplicationsModal(null)} className="btn-primary text-xs">
                 Cerrar
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 📋 MODAL KPI: LISTADO Y DETALLE DE NOTAS DE CRÉDITO */}
+      {showNcKpiModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowNcKpiModal(false)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-700/80 bg-gradient-to-r from-emerald-50/70 via-slate-50 to-white dark:from-slate-900 dark:via-slate-900 dark:to-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                {selectedNcDetail && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNcDetail(null)}
+                    className="p-2 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition"
+                    title="Volver al listado"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+                <div className="p-2.5 rounded-xl bg-emerald-600 text-white shadow-sm">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-slate-900 dark:text-white">
+                    {selectedNcDetail
+                      ? `Detalle NC N° ${selectedNcDetail.numero}`
+                      : "Notas de Crédito de Proveedores"}
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {selectedNcDetail
+                      ? `${selectedNcDetail.supplier_nombre || "Proveedor Desconocido"}${selectedNcDetail.timbrado ? ` · Timbrado ${selectedNcDetail.timbrado}` : ""}`
+                      : `${creditNotes.length} notas registradas · Total emitido ${formatPYG(totalNotasCredito)} · Disponible ${formatPYG(totalSaldoDisponibleNC)}`}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 self-end sm:self-auto">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 text-xs font-mono font-bold whitespace-nowrap">
+                  Disp: {formatPYG(totalSaldoDisponibleNC)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowNcKpiModal(false)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                  aria-label="Cerrar modal"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {!selectedNcDetail ? (
+                <>
+                  {/* Filtros rápidos */}
+                  <div className="flex flex-col sm:flex-row gap-3">
+                    <div className="relative flex-1">
+                      <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="Buscar por N° NC, proveedor, factura origen, timbrado o motivo..."
+                        value={ncKpiSearch}
+                        onChange={e => setNcKpiSearch(e.target.value)}
+                        className="input-field pl-9 text-xs"
+                      />
+                    </div>
+                    <select
+                      value={ncKpiFilterSaldo}
+                      onChange={e => setNcKpiFilterSaldo(e.target.value as any)}
+                      className="input-field sm:w-56 text-xs font-semibold"
+                    >
+                      <option value="todas">Todas ({creditNotes.length})</option>
+                      <option value="pendientes">Con Saldo Disponible</option>
+                      <option value="agotadas">Aplicadas / Sin Saldo</option>
+                    </select>
+                  </div>
+
+                  {/* Listado */}
+                  {ncKpiFilteredList.length === 0 ? (
+                    <div className="text-center py-14 text-slate-400 text-sm space-y-2">
+                      <FileText className="w-10 h-10 mx-auto text-slate-300 dark:text-slate-600" />
+                      <p className="font-medium">No se encontraron Notas de Crédito con ese criterio.</p>
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left">
+                          <thead>
+                            <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider border-b border-slate-200 dark:border-slate-700">
+                              <th className="p-3">Proveedor</th>
+                              <th className="p-3">N° NC / Timbrado</th>
+                              <th className="p-3">Factura Origen</th>
+                              <th className="p-3">Emisión</th>
+                              <th className="p-3">Motivo</th>
+                              <th className="p-3 text-right">Monto</th>
+                              <th className="p-3 text-right">Disponible</th>
+                              <th className="p-3 text-right">Detalle</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                            {ncKpiFilteredList.map(cn => {
+                              const saldo = Number(cn.saldo_disponible !== undefined ? cn.saldo_disponible : cn.monto)
+                              const tieneSaldo = saldo > 0
+                              return (
+                                <tr
+                                  key={cn.id}
+                                  onClick={() => handleSelectNcDetail(cn)}
+                                  className="hover:bg-emerald-50/50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                                >
+                                  <td className="p-3 font-bold text-slate-900 dark:text-white">
+                                    {cn.supplier_nombre || "Proveedor Desconocido"}
+                                  </td>
+                                  <td className="p-3 font-mono">
+                                    <div className="font-bold text-purple-700 dark:text-purple-300">{cn.numero}</div>
+                                    {cn.timbrado && (
+                                      <div className="text-[10px] text-slate-400">Timb: {cn.timbrado}</div>
+                                    )}
+                                  </td>
+                                  <td className="p-3 font-mono text-slate-600 dark:text-slate-300">
+                                    {cn.numero_factura_origen || "—"}
+                                  </td>
+                                  <td className="p-3 font-mono text-slate-500 whitespace-nowrap">
+                                    {cn.fecha ? formatDate(cn.fecha) : "—"}
+                                  </td>
+                                  <td className="p-3 text-slate-700 dark:text-slate-300 max-w-[220px] truncate" title={cn.motivo || ""}>
+                                    {cn.motivo || MOTIVOS_NC.find(m => m.id === cn.motivo_categoria)?.label || "—"}
+                                  </td>
+                                  <td className="p-3 text-right font-mono font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                    {formatPYG(cn.monto)}
+                                  </td>
+                                  <td className="p-3 text-right whitespace-nowrap">
+                                    <span className={`inline-block font-mono font-black px-2 py-0.5 rounded-full ${
+                                      tieneSaldo
+                                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                        : "bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400"
+                                    }`}>
+                                      {formatPYG(saldo)}
+                                    </span>
+                                  </td>
+                                  <td className="p-3 text-right whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={e => { e.stopPropagation(); handleSelectNcDetail(cn) }}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-600 text-slate-700 hover:text-white dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-emerald-600 font-bold transition"
+                                    >
+                                      <Eye className="w-3.5 h-3.5" /> Ver
+                                    </button>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                (() => {
+                  const nc = selectedNcDetail
+                  const montoOrig = Number(nc.monto || 0)
+                  const saldoDisp = Number(nc.saldo_disponible !== undefined ? nc.saldo_disponible : nc.monto || 0)
+                  const montoAplicado = Math.max(0, montoOrig - saldoDisp)
+                  const esMerma = nc.impacto_contable === "recuperacion_merma"
+                  const categoriaLabel = MOTIVOS_NC.find(m => m.id === nc.motivo_categoria)?.label || nc.motivo_categoria || "—"
+
+                  return (
+                    <div className="space-y-4">
+                      {/* Tarjetas resumen del comprobante */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">Monto Original NC</span>
+                          <span className="text-lg font-black font-mono text-slate-900 dark:text-white whitespace-nowrap">
+                            {formatPYG(montoOrig)}
+                          </span>
+                        </div>
+                        <div className="p-3.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900/60">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-500 block">Monto Aplicado</span>
+                          <span className="text-lg font-black font-mono text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                            {formatPYG(montoAplicado)}
+                          </span>
+                        </div>
+                        <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/60">
+                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">Saldo Disponible</span>
+                          <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                            {formatPYG(saldoDisp)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Ficha técnica de la NC */}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900/60 text-xs">
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Proveedor</span>
+                          <span className="font-bold text-slate-900 dark:text-white">{nc.supplier_nombre || "—"}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">N° Nota de Crédito / Timbrado</span>
+                          <span className="font-mono font-bold text-purple-700 dark:text-purple-300">
+                            {nc.numero} {nc.timbrado ? `· Timb. ${nc.timbrado}` : ""}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Factura Origen Vinculada</span>
+                          <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{nc.numero_factura_origen || "Sin factura origen especificada"}</span>
+                        </div>
+                        <div className="flex gap-6">
+                          <div>
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold">Fecha Emisión</span>
+                            <span className="font-mono text-slate-800 dark:text-slate-200">{nc.fecha ? formatDate(nc.fecha) : "—"}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px] uppercase font-bold">Fecha Recepción</span>
+                            <span className="font-mono text-indigo-600 dark:text-indigo-400 font-semibold">
+                              {nc.fecha_recepcion ? formatDate(nc.fecha_recepcion) : (nc.fecha ? formatDate(nc.fecha) : "—")}
+                            </span>
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Categoría & Impacto Contable</span>
+                          <div className="flex items-center gap-2 mt-1 flex-wrap">
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              esMerma
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                                : "bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300"
+                            }`}>
+                              {esMerma ? "Recuperación de Merma" : "Otros Ingresos"}
+                            </span>
+                            <span className="text-slate-600 dark:text-slate-300">{categoriaLabel}</span>
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Comprobante Adjunto</span>
+                          {nc.archivo_adjunto_path ? (
+                            <a
+                              href={nc.archivo_adjunto_path}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1.5 text-indigo-600 dark:text-indigo-400 hover:underline font-bold mt-1"
+                            >
+                              <Paperclip className="w-3.5 h-3.5" /> Ver comprobante adjunto <ExternalLink className="w-3 h-3" />
+                            </a>
+                          ) : (
+                            <span className="text-slate-400 mt-1 inline-block">Sin archivo adjunto</span>
+                          )}
+                        </div>
+                        <div className="md:col-span-2">
+                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Motivo / Descripción</span>
+                          <p className="text-slate-800 dark:text-slate-200 mt-0.5">{nc.motivo || "—"}</p>
+                          {nc.observaciones && (
+                            <p className="text-slate-500 dark:text-slate-400 mt-1 italic">Obs: {nc.observaciones}</p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Historial de aplicaciones de esta NC */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                            Imputaciones / Aplicaciones a Facturas
+                          </h4>
+                          {saldoDisp > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowNcKpiModal(false)
+                                handleOpenApplyModal(nc)
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition shadow-sm"
+                            >
+                              Aplicar saldo a factura
+                            </button>
+                          )}
+                        </div>
+
+                        {loadingNcDetailApps ? (
+                          <div className="flex justify-center py-6">
+                            <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
+                          </div>
+                        ) : ncDetailApplications.length === 0 ? (
+                          <div className="p-4 rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-400">
+                            Esta Nota de Crédito aún no tiene aplicaciones registradas a facturas.
+                          </div>
+                        ) : (
+                          <div className="border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+                            {ncDetailApplications.map(app => (
+                              <div key={app.id} className="p-3 flex items-center justify-between text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                                <div>
+                                  <div className="font-bold text-slate-900 dark:text-white">
+                                    Factura N° {app.numero_factura}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 mt-0.5">
+                                    {app.fecha ? formatDate(app.fecha) : "—"}
+                                    {app.observaciones ? ` · ${app.observaciones}` : ""}
+                                  </div>
+                                </div>
+                                <div className="font-mono font-black text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
+                                  {formatPYG(app.monto_aplicado)}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })()
+              )}
+            </div>
+
+            {/* Pie fijo */}
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-700/80 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {selectedNcDetail ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNcDetail(null)}
+                    className="inline-flex items-center gap-1.5 font-bold text-slate-700 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 transition"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" /> Volver al listado ({ncKpiFilteredList.length})
+                  </button>
+                ) : (
+                  <span>
+                    Mostrando <strong className="text-slate-800 dark:text-slate-200">{ncKpiFilteredList.length}</strong> de {creditNotes.length} notas · Subtotal:{" "}
+                    <strong className="font-mono text-slate-800 dark:text-slate-200">
+                      {formatPYG(ncKpiFilteredList.reduce((s, c) => s + Number(c.monto || 0), 0))}
+                    </strong>
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNcKpiModal(false)
+                    setNcFilterSaldo("todas")
+                    setTab("credit_notes")
+                  }}
+                  className="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 transition"
+                >
+                  Ir a pestaña Notas de Crédito
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowNcKpiModal(false)}
+                  className="btn-primary text-xs"
+                >
+                  Cerrar
+                </button>
+              </div>
             </div>
           </div>
         </div>
