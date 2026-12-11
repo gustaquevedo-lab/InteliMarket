@@ -977,8 +977,13 @@ async def list_all_credit_note_applications(
 # ── Supplier Returns (devoluciones a proveedor) ─────────────────────────────
 
 @router.get("/supplier-returns")
-async def list_supplier_returns(company_id: str = Query(), supplier_id: str | None = Query(None), db: AsyncSession = Depends(get_db)):
-    return await service.list_supplier_returns(db, company_id, supplier_id)
+async def list_supplier_returns(
+    company_id: str = Query(),
+    supplier_id: str | None = Query(None),
+    limit: int | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.list_supplier_returns(db, company_id, supplier_id, limit)
 
 
 # ── Nomina (rh_movimento) ────────────────────────────────────────────────────

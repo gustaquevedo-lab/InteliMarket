@@ -761,6 +761,10 @@ export default function FinancialPage() {
   const handleSelectNcDetail = async (nc: any) => {
     setSelectedNcDetail(nc)
     setNcDetailApplications([])
+    if (nc._source === "supplier_return") {
+      setLoadingNcDetailApps(false)
+      return
+    }
     setLoadingNcDetailApps(true)
     try {
       const data = await api.financial.creditNotes.applications(nc.id)
@@ -884,9 +888,50 @@ export default function FinancialPage() {
     return dashboard?.facturas_vencidas ?? facturasVencidas.length
   }, [dashboard, facturasVencidas])
 
+  const allCreditNotesWithReturns = useMemo(() => {
+    const existingKeys = new Set(
+      creditNotes
+        .filter(c => c.supplier_id && c.numero)
+        .map(c => `${c.supplier_id}::${String(c.numero).trim().toLowerCase()}`)
+    )
+    const base = creditNotes.map(c => ({ ...c, _source: "credit_note" as const }))
+    const returnsMapped = supplierReturns
+      .filter(ret => {
+        if (ret.estado === "anulado") return false
+        const obs = (ret.observaciones || "").toUpperCase()
+        if (obs.includes("[ANULADO]") || obs.includes("[ARCHIVADO]") || obs.includes("[CONSOLIDADO EN")) return false
+        const ncNum = ret.numero_nota_credito ? String(ret.numero_nota_credito).trim().toLowerCase() : ""
+        if (ncNum && ret.supplier_id && existingKeys.has(`${ret.supplier_id}::${ncNum}`)) {
+          return false
+        }
+        return Number(ret.monto || 0) > 0
+      })
+      .map(ret => ({
+        id: `ret-${ret.id}`,
+        _rawId: ret.id,
+        _source: "supplier_return" as const,
+        supplier_id: ret.supplier_id,
+        supplier_nombre: ret.supplier_nombre,
+        numero: ret.numero_nota_credito || "DEV-LEGACY",
+        numero_factura_origen: ret.numero_factura_origen,
+        timbrado: null,
+        fecha: ret.fecha,
+        fecha_recepcion: ret.fecha,
+        motivo: ret.observaciones || "Devolución a Proveedor (Legacy)",
+        motivo_categoria: "devolucion",
+        impacto_contable: "devolucion_credito",
+        archivo_adjunto_path: null,
+        monto: Number(ret.monto || 0),
+        saldo_disponible: 0,
+        moneda: ret.moneda || "PYG",
+        observaciones: ret.observaciones,
+      }))
+    return [...base, ...returnsMapped]
+  }, [creditNotes, supplierReturns])
+
   const totalNotasCredito = useMemo(() => {
-    return creditNotes.reduce((sum, c) => sum + Number(c.monto || 0), 0)
-  }, [creditNotes])
+    return allCreditNotesWithReturns.reduce((sum, c) => sum + Number(c.monto || 0), 0)
+  }, [allCreditNotesWithReturns])
 
   const totalSaldoDisponibleNC = useMemo(() => {
     return creditNotes.reduce((sum, c) => sum + Number(c.saldo_disponible !== undefined ? c.saldo_disponible : c.monto || 0), 0)
@@ -924,6 +969,9 @@ export default function FinancialPage() {
     label: string
     badgeClass: string
   } => {
+    if (cn._source === "supplier_return") {
+      return { id: "devoluciones", label: "Devolución Legacy", badgeClass: "bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300" }
+    }
     const motivo = (cn.motivo || "").toUpperCase()
     const cat = (cn.motivo_categoria || "").toLowerCase()
     const impacto = (cn.impacto_contable || "").toLowerCase()
@@ -980,7 +1028,7 @@ export default function FinancialPage() {
 
   const ncKpiTypeSummary = useMemo(() => {
     const groups: Record<string, { count: number; total: number }> = {
-      todos: { count: creditNotes.length, total: 0 },
+      todos: { count: allCreditNotesWithReturns.length, total: 0 },
       devoluciones: { count: 0, total: 0 },
       acuerdos: { count: 0, total: 0 },
       promociones: { count: 0, total: 0 },
@@ -988,7 +1036,7 @@ export default function FinancialPage() {
       diferencias: { count: 0, total: 0 },
       otros: { count: 0, total: 0 },
     }
-    creditNotes.forEach(cn => {
+    allCreditNotesWithReturns.forEach(cn => {
       const monto = Number(cn.monto || 0)
       const tipo = classifyCreditNoteType(cn).id
       groups.todos.total += monto
@@ -996,11 +1044,11 @@ export default function FinancialPage() {
       groups[tipo].total += monto
     })
     return groups
-  }, [creditNotes])
+  }, [allCreditNotesWithReturns])
 
   const ncKpiFilteredList = useMemo(() => {
     const q = ncKpiSearch.trim().toLowerCase()
-    return creditNotes.filter(cn => {
+    return allCreditNotesWithReturns.filter(cn => {
       const matchSearch =
         !q ||
         cn.numero?.toLowerCase().includes(q) ||
@@ -1012,18 +1060,18 @@ export default function FinancialPage() {
       const matchSaldo = ncKpiFilterSaldo === "todas"
         ? true
         : ncKpiFilterSaldo === "pendientes"
-          ? (saldo > 0 && !cn.cancelado)
-          : (saldo <= 0 || Boolean(cn.cancelado))
+          ? (saldo > 0 && !(cn as any).cancelado)
+          : (saldo <= 0 || Boolean((cn as any).cancelado))
       const tipo = classifyCreditNoteType(cn).id
       const matchTipo = ncKpiFilterTipo === "todos" || tipo === ncKpiFilterTipo
       const matchImpacto = ncKpiFilterImpacto === "todos" || (cn.impacto_contable || "otros_ingresos") === ncKpiFilterImpacto
       return matchSearch && matchSaldo && matchTipo && matchImpacto
     }).sort((a, b) => {
-      const dateA = new Date(a.fecha || a.created_at || 0).getTime()
-      const dateB = new Date(b.fecha || b.created_at || 0).getTime()
+      const dateA = new Date(a.fecha || (a as any).created_at || 0).getTime()
+      const dateB = new Date(b.fecha || (b as any).created_at || 0).getTime()
       return dateB - dateA
     })
-  }, [creditNotes, ncKpiSearch, ncKpiFilterSaldo, ncKpiFilterTipo, ncKpiFilterImpacto])
+  }, [allCreditNotesWithReturns, ncKpiSearch, ncKpiFilterSaldo, ncKpiFilterTipo, ncKpiFilterImpacto])
 
   const weeklyDueData = useMemo(() => {
     const weeks: Record<string, number> = { "Vencidas": 0, "Semana 1": 0, "Semana 2": 0, "Semana 3": 0, "Semana 4+": 0 }
@@ -2169,7 +2217,7 @@ export default function FinancialPage() {
               {formatPYG(totalNotasCredito)}
             </p>
             <div className="flex items-center justify-between text-[11px] text-slate-400">
-              <span>{creditNotes.length} notas disponibles</span>
+              <span>{allCreditNotesWithReturns.length} comprobantes</span>
               <span className="text-emerald-400/80 group-hover:text-emerald-300 font-bold flex items-center gap-0.5 transition">
                 Ver detalle <ArrowRight className="w-3 h-3" />
               </span>
@@ -2326,7 +2374,7 @@ export default function FinancialPage() {
                 <div className="space-y-1">
                   <h4 className="font-bold text-sm text-gray-900 dark:text-white">Recomendación de Tesorería Supermercado</h4>
                   <p className="text-xs text-gray-500 dark:text-gray-400 leading-relaxed">
-                    Existen <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatPYG(totalNotasCredito)}</span> en notas de crédito de proveedores de lácteos y carnes disponibles para compensar. Te sugerimos generar un <strong>Lote de Pago (Payment Run)</strong> para consolidar las facturas de la semana y aplicar las retenciones impositivas de IVA correspondientes.
+                    Existen <span className="font-bold text-emerald-600 dark:text-emerald-400">{formatPYG(totalSaldoDisponibleNC)}</span> en notas de crédito disponibles para compensar. Te sugerimos generar un <strong>Lote de Pago (Payment Run)</strong> para consolidar las facturas de la semana y aplicar las retenciones impositivas de IVA correspondientes.
                   </p>
                 </div>
               </div>
@@ -6218,7 +6266,7 @@ export default function FinancialPage() {
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     {selectedNcDetail
                       ? `${selectedNcDetail.supplier_nombre || "Proveedor Desconocido"}${selectedNcDetail.timbrado ? ` · Timbrado ${selectedNcDetail.timbrado}` : ""}`
-                      : `${creditNotes.length} notas registradas · Total emitido ${formatPYG(totalNotasCredito)} · Disponible ${formatPYG(totalSaldoDisponibleNC)}`}
+                      : `${allCreditNotesWithReturns.length} comprobantes (NC + Devoluciones Legacy) · Total ${formatPYG(totalNotasCredito)} · Disponible ${formatPYG(totalSaldoDisponibleNC)}`}
                   </p>
                 </div>
               </div>
@@ -6309,7 +6357,7 @@ export default function FinancialPage() {
                       onChange={e => setNcKpiFilterSaldo(e.target.value as any)}
                       className="input-field md:w-52 text-xs font-semibold"
                     >
-                      <option value="todas">Todos los estados ({creditNotes.length})</option>
+                      <option value="todas">Todos los estados ({allCreditNotesWithReturns.length})</option>
                       <option value="pendientes">Con Saldo Disponible</option>
                       <option value="agotadas">Aplicadas / Sin Saldo</option>
                     </select>
@@ -6524,7 +6572,11 @@ export default function FinancialPage() {
                           )}
                         </div>
 
-                        {loadingNcDetailApps ? (
+                        {nc._source === "supplier_return" ? (
+                          <div className="p-4 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 text-xs text-rose-800 dark:text-rose-200">
+                            Registro proveniente de <strong>Devoluciones a Proveedor (Sistema Legacy Nemuha)</strong>. Fue acreditado en la cuenta corriente del proveedor en el sistema anterior (sin saldo pendiente en la billetera actual).
+                          </div>
+                        ) : loadingNcDetailApps ? (
                           <div className="flex justify-center py-6">
                             <Loader2 className="w-5 h-5 animate-spin text-emerald-500" />
                           </div>
@@ -6572,7 +6624,7 @@ export default function FinancialPage() {
                   </button>
                 ) : (
                   <span>
-                    Mostrando <strong className="text-slate-800 dark:text-slate-200">{ncKpiFilteredList.length}</strong> de {creditNotes.length} notas · Subtotal:{" "}
+                    Mostrando <strong className="text-slate-800 dark:text-slate-200">{ncKpiFilteredList.length}</strong> de {allCreditNotesWithReturns.length} comprobantes · Subtotal:{" "}
                     <strong className="font-mono text-slate-800 dark:text-slate-200">
                       {formatPYG(ncKpiFilteredList.reduce((s, c) => s + Number(c.monto || 0), 0))}
                     </strong>

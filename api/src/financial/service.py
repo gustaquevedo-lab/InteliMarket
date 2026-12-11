@@ -6471,14 +6471,16 @@ async def list_credit_note_applications(db: AsyncSession, company_id: str, credi
     ]
 
 
-async def list_supplier_returns(db: AsyncSession, company_id: str, supplier_id: str | None = None, limit: int = 100) -> list[dict]:
+async def list_supplier_returns(db: AsyncSession, company_id: str, supplier_id: str | None = None, limit: int | None = None) -> list[dict]:
     cid = uuid.UUID(company_id)
     query = select(SupplierReturn, Supplier.razon_social).join(
         Supplier, Supplier.id == SupplierReturn.supplier_id, isouter=True
     ).where(SupplierReturn.company_id == cid)
     if supplier_id:
         query = query.where(SupplierReturn.supplier_id == uuid.UUID(supplier_id))
-    query = query.order_by(SupplierReturn.fecha.desc()).limit(limit)
+    query = query.order_by(SupplierReturn.fecha.desc())
+    if limit is not None:
+        query = query.limit(limit)
     result = await db.execute(query)
     return [
         {
