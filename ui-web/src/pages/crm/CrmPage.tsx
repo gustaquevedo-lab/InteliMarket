@@ -18,8 +18,9 @@ import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, formatDateTime } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import TarjetasSocioPage from "../loyalty/TarjetasSocioPage"
+import { ConveniosTab } from "./ConveniosTab"
 
-type CrmTab = "miembros" | "tarjetas" | "solicitudes" | "rfm" | "premios" | "reglas"
+type CrmTab = "miembros" | "convenios" | "tarjetas" | "solicitudes" | "rfm" | "premios" | "reglas"
 
 export default function CrmPage() {
   const toast = useToast()
@@ -29,7 +30,7 @@ export default function CrmPage() {
   const [tab, setTab] = useState<CrmTab>(() => {
     try {
       const p = new URLSearchParams(window.location.search).get("tab")
-      if (p === "tarjetas" || p === "solicitudes" || p === "rfm" || p === "premios" || p === "reglas" || p === "miembros") {
+      if (p === "convenios" || p === "tarjetas" || p === "solicitudes" || p === "rfm" || p === "premios" || p === "reglas" || p === "miembros") {
         return p as CrmTab
       }
     } catch {}
@@ -724,6 +725,7 @@ export default function CrmPage() {
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
         {[
           { id: "miembros", label: `Socios ExtraClub (${customers.length})`, icon: Users },
+          { id: "convenios", label: "Convenios", icon: Building },
           { id: "tarjetas", label: "Tarjetas Extra Club (Zebra ZC300)", icon: CreditCard },
           { id: "solicitudes", label: `Solicitudes Web (${solicitudes.length})`, icon: Clock },
           { id: "rfm", label: "Segmentación RFM (126.345 Ventas)", icon: BarChart2 },
@@ -994,6 +996,9 @@ export default function CrmPage() {
           </div>
         </div>
       )}
+
+      {/* TAB CONVENIOS CORPORATIVOS */}
+      {tab === "convenios" && <ConveniosTab />}
 
       {/* TAB RFM CON DATOS REALES DE LAS 126.345 VENTAS */}
       {tab === "rfm" && (

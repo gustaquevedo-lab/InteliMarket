@@ -280,7 +280,27 @@ async def list_customers(
         query = query.order_by(Customer.razon_social.asc().nulls_last())
     query = query.limit(limit).offset(offset)
     result = await db.execute(query)
-    return list(result.scalars().all())
+    customers = list(result.scalars().all())
+
+    if customers:
+        from api.src.accounts_receivable.models import Account
+        debt_q = await db.execute(
+            select(
+                Account.customer_id,
+                func.coalesce(func.sum(Account.saldo_pendiente), 0),
+            )
+            .where(
+                Account.company_id == cid,
+                Account.saldo_pendiente > 0,
+                Account.estado != "pagado",
+            )
+            .group_by(Account.customer_id)
+        )
+        debt_map = {row[0]: float(row[1] or 0) for row in debt_q.fetchall()}
+        for c in customers:
+            setattr(c, "saldo_deuda", debt_map.get(c.id, 0.0))
+
+    return customers
 
 
 async def create_customer(db: AsyncSession, data: CustomerCreate) -> Customer:

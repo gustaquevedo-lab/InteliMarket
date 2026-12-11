@@ -91,6 +91,7 @@ class CustomerResponse(BaseModel):
     credito_limite: float
     limite_credito: Optional[float] = 0.0
     credito_usado: float
+    saldo_deuda: float = 0.0
     pago_default: Optional[str] = None
     es_agente_retencion: Optional[bool] = False
     regimen_retencion: Optional[str] = "general"

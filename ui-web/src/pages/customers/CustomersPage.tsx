@@ -999,6 +999,7 @@ export default function CustomersPage() {
                 <th className="p-4">Contacto</th>
                 <th className="p-4">Ubicación</th>
                 <th className="p-4 text-right">Límite Crédito</th>
+                <th className="p-4 text-right">Saldo Deuda</th>
                 <th className="p-4 text-center">Estado</th>
                 <th className="p-4 text-center">Acciones</th>
               </tr>
@@ -1006,14 +1007,14 @@ export default function CustomersPage() {
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
               {loading ? (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center text-slate-400">
+                  <td colSpan={10} className="p-12 text-center text-slate-400">
                     <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-500" />
                     <span>Cargando padrón de clientes y convenios...</span>
                   </td>
                 </tr>
               ) : paginatedCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="p-12 text-center text-slate-400">
+                  <td colSpan={10} className="p-12 text-center text-slate-400">
                     No se encontraron clientes coincidentes con la búsqueda.
                   </td>
                 </tr>
@@ -1098,6 +1099,13 @@ export default function CustomersPage() {
                         <span className="text-emerald-600 dark:text-emerald-400">{formatPYG(getCreditoLimite(c))}</span>
                       ) : (
                         <span className="text-slate-400 font-normal">₲ 0</span>
+                      )}
+                    </td>
+                    <td className="p-4 text-right font-mono font-bold whitespace-nowrap">
+                      {(c.saldo_deuda || 0) > 0 ? (
+                        <span className="text-rose-600 dark:text-rose-400">{formatPYG(c.saldo_deuda || 0)}</span>
+                      ) : (
+                        <span className="text-slate-400 font-normal">{formatPYG(0)}</span>
                       )}
                     </td>
                     <td className="p-4 text-center">

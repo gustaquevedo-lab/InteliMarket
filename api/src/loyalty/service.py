@@ -697,3 +697,322 @@ async def estado_impresora_tarjetas(db: AsyncSession, company_id: str) -> dict:
         "paneles_iniciales": _entero(_campo(i, "ribbon.initial_panel_count")),
         "total_impresas": _entero(_campo(i, "card.total_printed")),
     }
+
+
+# ═══════════════════════════════════════════════════════════════
+# CONVENIOS CORPORATIVOS — LISTADO, CONSUMO MENSUAL & ANÁLISIS QWEN
+# ═══════════════════════════════════════════════════════════════
+
+_CONVENIO_AI_CACHE: dict[tuple[str, str], tuple[float, dict]] = {}
+_CONVENIO_AI_TTL_SECONDS = 6 * 3600
+
+
+async def list_convenios_customers(
+    db: AsyncSession,
+    company_id: str,
+    empresa: str | None = None,
+    search: str | None = None,
+) -> dict:
+    """Lista clientes con convenio corporativo (empresa_vinculada_nombre) + consumo histórico + línea mensual + deuda."""
+    from zoneinfo import ZoneInfo
+    from sqlalchemy import or_
+    from api.src.customers.models import Customer
+    from api.src.sales.models import Sale
+    from api.src.accounts_receivable.models import Account
+
+    cid = uuid.UUID(company_id)
+
+    # Empresas únicas disponibles para filtro desplegable
+    emp_q = await db.execute(
+        select(sa_func.trim(Customer.empresa_vinculada_nombre))
+        .where(
+            Customer.company_id == cid,
+            Customer.empresa_vinculada_nombre.isnot(None),
+            sa_func.trim(Customer.empresa_vinculada_nombre) != "",
+        )
+        .distinct()
+        .order_by(sa_func.trim(Customer.empresa_vinculada_nombre).asc())
+    )
+    empresas = [r[0] for r in emp_q.fetchall() if r[0]]
+
+    q = select(Customer).where(
+        Customer.company_id == cid,
+        Customer.empresa_vinculada_nombre.isnot(None),
+        sa_func.trim(Customer.empresa_vinculada_nombre) != "",
+    )
+    if empresa and empresa.strip():
+        q = q.where(sa_func.trim(Customer.empresa_vinculada_nombre).ilike(empresa.strip()))
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        q = q.where(
+            or_(
+                Customer.razon_social.ilike(term),
+                Customer.ci.ilike(term),
+                Customer.ruc.ilike(term),
+                Customer.empresa_vinculada_nombre.ilike(term),
+            )
+        )
+    q = q.order_by(Customer.empresa_vinculada_nombre.asc(), Customer.razon_social.asc())
+    custs = list((await db.execute(q)).scalars().all())
+    if not custs:
+        return {"empresas": empresas, "items": []}
+
+    cids = [c.id for c in custs]
+
+    # Consumo histórico acumulado por cliente
+    sales_q = await db.execute(
+        select(
+            Sale.customer_id,
+            sa_func.coalesce(sa_func.sum(Sale.total), 0),
+            sa_func.count(Sale.id),
+            sa_func.max(sa_func.coalesce(Sale.fecha, Sale.created_at)),
+        )
+        .where(
+            Sale.company_id == cid,
+            Sale.customer_id.in_(cids),
+            Sale.estado.in_(["confirmado", "completado", "completada"]),
+        )
+        .group_by(Sale.customer_id)
+    )
+    sales_map = {
+        r[0]: {
+            "consumo_historico": float(r[1] or 0),
+            "cantidad_compras": int(r[2] or 0),
+            "ultima_compra": r[3],
+        }
+        for r in sales_q.fetchall()
+    }
+
+    # Deuda vigente en cuenta corriente
+    debt_q = await db.execute(
+        select(
+            Account.customer_id,
+            sa_func.coalesce(sa_func.sum(Account.saldo_pendiente), 0),
+        )
+        .where(
+            Account.company_id == cid,
+            Account.customer_id.in_(cids),
+            Account.saldo_pendiente > 0,
+            Account.estado != "pagado",
+        )
+        .group_by(Account.customer_id)
+    )
+    debt_map = {r[0]: float(r[1] or 0) for r in debt_q.fetchall()}
+
+    asu = ZoneInfo("America/Asuncion")
+    items = []
+    for c in custs:
+        s_info = sales_map.get(c.id, {})
+        ult = s_info.get("ultima_compra")
+        ult_str = None
+        if ult:
+            if ult.tzinfo is None:
+                ult = ult.replace(tzinfo=timezone.utc)
+            ult_str = ult.astimezone(asu).strftime("%d/%m/%Y")
+        linea = float(c.limite_credito or c.credito_limite or 0)
+        items.append({
+            "id": str(c.id),
+            "razon_social": c.razon_social,
+            "ci": c.ci,
+            "ruc": c.ruc,
+            "telefono": c.telefono,
+            "extra_club_numero": c.extra_club_numero,
+            "empresa_vinculada_nombre": (c.empresa_vinculada_nombre or "").strip(),
+            "empresa_vinculada_ruc": c.empresa_vinculada_ruc,
+            "linea_credito_mensual": linea,
+            "consumo_historico": s_info.get("consumo_historico", 0.0),
+            "cantidad_compras": s_info.get("cantidad_compras", 0),
+            "ultima_compra": ult_str,
+            "saldo_deuda": debt_map.get(c.id, 0.0),
+        })
+
+    return {"empresas": empresas, "items": items}
+
+
+def _strip_think_tags(raw: str) -> str:
+    import re
+    return re.sub(r"<think>.*?</think>\s*", "", raw or "", flags=re.S).strip()
+
+
+async def get_convenio_customer_detail(
+    db: AsyncSession,
+    company_id: str,
+    customer_id: str,
+    include_ai: bool = True,
+    force_ai: bool = False,
+) -> dict | None:
+    """Retorna consumo mensual (America/Asuncion) + análisis de hábitos con Qwen para un cliente de convenio."""
+    import time
+    import json
+    import httpx
+    from sqlalchemy import text
+    from api.src.customers.models import Customer
+    from api.src.accounts_receivable.models import Account
+    from api.src.customer360.qwen_service import get_customer_consumption_vector
+    from api.src.config import get_settings
+
+    cid_obj = uuid.UUID(customer_id)
+    comp_obj = uuid.UUID(company_id)
+
+    cust = await db.get(Customer, cid_obj)
+    if not cust or cust.company_id != comp_obj:
+        return None
+
+    linea_credito = float(cust.limite_credito or cust.credito_limite or 0)
+
+    # Consumo detallado por mes (últimos 12 meses en America/Asuncion)
+    monthly_q = await db.execute(
+        text("""
+            SELECT
+                to_char(COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion', 'YYYY-MM') AS mes,
+                COUNT(s.id) AS cantidad_compras,
+                COALESCE(SUM(s.total), 0) AS total_consumido
+            FROM sales s
+            WHERE s.customer_id = :cid
+              AND s.company_id = :comp_id
+              AND s.estado IN ('confirmado', 'completado', 'completada')
+              AND COALESCE(s.fecha, s.created_at) >= (NOW() - INTERVAL '12 months')
+            GROUP BY 1
+            ORDER BY 1 DESC
+        """),
+        {"cid": str(cid_obj), "comp_id": str(comp_obj)},
+    )
+    consumo_mensual = []
+    for r in monthly_q.fetchall():
+        total_m = float(r.total_consumido or 0)
+        pct = round((total_m / linea_credito) * 100, 1) if linea_credito > 0 else 0.0
+        consumo_mensual.append({
+            "mes": r.mes,
+            "cantidad_compras": int(r.cantidad_compras or 0),
+            "total_consumido": total_m,
+            "pct_linea": pct,
+        })
+
+    # Deuda vigente
+    debt_q = await db.execute(
+        select(sa_func.coalesce(sa_func.sum(Account.saldo_pendiente), 0)).where(
+            Account.company_id == comp_obj,
+            Account.customer_id == cid_obj,
+            Account.saldo_pendiente > 0,
+            Account.estado != "pagado",
+        )
+    )
+    saldo_deuda = float(debt_q.scalar() or 0)
+
+    # Vector de consumo (reutiliza customer360) + días/horarios frecuentes en America/Asuncion
+    vector = await get_customer_consumption_vector(db, cust)
+    habits_q = await db.execute(
+        text("""
+            SELECT
+                EXTRACT(DOW FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))::int AS dow,
+                EXTRACT(HOUR FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))::int AS hr,
+                COUNT(*) AS cnt
+            FROM sales s
+            WHERE s.customer_id = :cid
+              AND s.company_id = :comp_id
+              AND s.estado IN ('confirmado', 'completado', 'completada')
+            GROUP BY 1, 2
+            ORDER BY cnt DESC
+            LIMIT 5
+        """),
+        {"cid": str(cid_obj), "comp_id": str(comp_obj)},
+    )
+    dias_es = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+    horarios_top = [
+        f"{dias_es[r.dow]} ~{int(r.hr):02d}:00 ({int(r.cnt)} compras)"
+        for r in habits_q.fetchall()
+        if 0 <= int(r.dow) <= 6
+    ]
+
+    ai_analysis = None
+    ai_cached = False
+    settings = get_settings()
+    ai_model = getattr(settings, "ollama_model", None) or "qwen3:4b"
+
+    cache_key = (str(comp_obj), str(cid_obj))
+    cached = _CONVENIO_AI_CACHE.get(cache_key)
+    if cached and not force_ai and (time.time() - cached[0] < _CONVENIO_AI_TTL_SECONDS):
+        ai_analysis = cached[1]
+        ai_cached = True
+    elif include_ai:
+        ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
+        prompt_data = {
+            "cliente": cust.razon_social,
+            "empresa_convenio": cust.empresa_vinculada_nombre,
+            "linea_credito_mensual_pyg": int(linea_credito),
+            "saldo_deuda_actual_pyg": int(saldo_deuda),
+            "total_tickets": vector.get("total_tickets", 0),
+            "consumo_historico_pyg": int(vector.get("total_gastado", 0)),
+            "ticket_promedio_pyg": int(vector.get("ticket_promedio", 0)),
+            "dias_sin_comprar": vector.get("dias_sin_compra", 0),
+            "horarios_frecuentes": horarios_top,
+            "productos_top": [
+                {"producto": p["producto"], "categoria": p["categoria"], "veces": p["veces"], "monto_pyg": int(p["monto_total"])}
+                for p in vector.get("top_productos", [])[:6]
+            ],
+            "consumo_ultimos_meses": consumo_mensual[:6],
+        }
+        sys_msg = (
+            "Eres el analista comercial IA de Extra Supermercado (Paraguay). "
+            "Analiza los datos reales de compra de este cliente de convenio corporativo y responde EXCLUSIVAMENTE un JSON válido "
+            "con estas 5 claves en español claro y directo (sin inventar datos): "
+            '{"perfil_comprador": "...", "habitos_frecuencia": "...", "categorias_preferidas": "...", "salud_crediticia": "...", "recomendacion_comercial": "..."}'
+        )
+        payload = {
+            "model": ai_model,
+            "messages": [
+                {"role": "system", "content": sys_msg},
+                {"role": "user", "content": json.dumps(prompt_data, ensure_ascii=False)},
+            ],
+            "temperature": 0.2,
+            "max_tokens": 700,
+            "stream": False,
+        }
+        if "qwen3" in ai_model.lower():
+            payload["reasoning_effort"] = "none"
+
+        try:
+            async with httpx.AsyncClient(timeout=45.0) as client:
+                resp = await client.post(f"{ollama_url}/chat/completions", json=payload)
+                if resp.status_code == 200:
+                    raw = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                    clean = _strip_think_tags(raw)
+                    # Extraer bloque JSON si viene envuelto en ```json ... ```
+                    if "{" in clean and "}" in clean:
+                        clean = clean[clean.find("{"):clean.rfind("}") + 1]
+                    try:
+                        ai_analysis = json.loads(clean)
+                    except Exception:
+                        ai_analysis = {"perfil_comprador": clean or "Sin datos suficientes para análisis."}
+                    _CONVENIO_AI_CACHE[cache_key] = (time.time(), ai_analysis)
+                else:
+                    ai_analysis = {"error": f"Ollama devolvió HTTP {resp.status_code}"}
+        except Exception as err:
+            ai_analysis = {"error": f"No se pudo conectar con Qwen ({err})"}
+
+    return {
+        "customer": {
+            "id": str(cust.id),
+            "razon_social": cust.razon_social,
+            "ci": cust.ci,
+            "ruc": cust.ruc,
+            "telefono": cust.telefono,
+            "extra_club_numero": cust.extra_club_numero,
+            "empresa_vinculada_nombre": cust.empresa_vinculada_nombre,
+            "empresa_vinculada_ruc": cust.empresa_vinculada_ruc,
+            "linea_credito_mensual": linea_credito,
+            "saldo_deuda": saldo_deuda,
+        },
+        "resumen": {
+            "total_tickets": vector.get("total_tickets", 0),
+            "consumo_historico": float(vector.get("total_gastado", 0)),
+            "ticket_promedio": float(vector.get("ticket_promedio", 0)),
+            "dias_sin_compra": vector.get("dias_sin_compra", 0),
+            "horarios_top": horarios_top,
+            "top_productos": vector.get("top_productos", []),
+        },
+        "consumo_mensual": consumo_mensual,
+        "ai_analysis": ai_analysis,
+        "ai_cached": ai_cached,
+        "ai_model": ai_model,
+    }

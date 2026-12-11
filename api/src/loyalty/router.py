@@ -238,3 +238,36 @@ async def auditar_puntos(
     Permite detectar y opcionalmente neutralizar puntos acumulados indebidamente por clientes sin tarjeta.
     """
     return await service.audit_loyalty_points(db, str(user["company_id"]), dry_run=dry_run)
+
+
+@router.get("/convenios")
+async def listar_convenios(
+    empresa: str | None = Query(None),
+    search: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Lista clientes con convenio corporativo, línea mensual, consumo histórico y saldo de deuda."""
+    return await service.list_convenios_customers(db, str(user["company_id"]), empresa=empresa, search=search)
+
+
+@router.get("/convenios/{customer_id}/detail")
+async def detalle_convenio_cliente(
+    customer_id: str,
+    include_ai: bool = Query(True),
+    force_ai: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Consumo mensual detallado (America/Asuncion) + análisis de hábitos de compra por Qwen."""
+    import uuid as _uuid
+    try:
+        _uuid.UUID(customer_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Identificador de cliente invalido")
+    res = await service.get_convenio_customer_detail(
+        db, str(user["company_id"]), customer_id, include_ai=include_ai, force_ai=force_ai
+    )
+    if res is None:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    return res
