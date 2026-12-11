@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
-import { Building, Loader2, RefreshCw, Search, Sparkles, X, TrendingUp, CreditCard, Calendar } from "lucide-react"
+import { Building, Loader2, RefreshCw, Search, Sparkles, X, TrendingUp, CreditCard, Calendar, Zap, CheckCircle2 } from "lucide-react"
 import { api } from "../../api"
+import { useToast } from "../../context/ToastContext"
 import { formatPYG } from "../../utils/format"
 
 interface ConvenioItem {
@@ -20,17 +21,20 @@ interface ConvenioItem {
 }
 
 export function ConveniosTab() {
+  const toast = useToast()
   const [empresas, setEmpresas] = useState<string[]>([])
   const [items, setItems] = useState<ConvenioItem[]>([])
   const [loading, setLoading] = useState(true)
   const [empresaFilter, setEmpresaFilter] = useState("")
   const [search, setSearch] = useState("")
 
-  // Modal detalle + análisis Qwen
+  // Modal detalle + análisis IA + ofertas 1 clic
   const [selected, setSelected] = useState<ConvenioItem | null>(null)
   const [detail, setDetail] = useState<any>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
   const [loadingAi, setLoadingAi] = useState(false)
+  const [activatingOfferId, setActivatingOfferId] = useState<string | null>(null)
+  const [activatedOffers, setActivatedOffers] = useState<Record<string, boolean>>({})
 
   const loadList = async (emp = empresaFilter, q = search) => {
     setLoading(true)
@@ -55,6 +59,7 @@ export function ConveniosTab() {
   const openCustomerDetail = async (item: ConvenioItem) => {
     setSelected(item)
     setDetail(null)
+    setActivatedOffers({})
     setLoadingDetail(true)
     setLoadingAi(true)
 
@@ -71,9 +76,31 @@ export function ConveniosTab() {
       const full = await api.loyalty.convenioDetail(item.id, { include_ai: true, force_ai: false })
       setDetail(full)
     } catch {
-      // mantiene el detalle mensual si Qwen falla
+      // mantiene el detalle mensual si IA falla
     } finally {
       setLoadingAi(false)
+    }
+  }
+
+  const handleActivateOffer = async (offer: any) => {
+    if (!selected) return
+    setActivatingOfferId(offer.product_id)
+    try {
+      await api.customer360.createOffer({
+        customer_id: selected.id,
+        product_id: offer.product_id,
+        titulo: offer.titulo,
+        descripcion: offer.descripcion,
+        tipo: "precio_fijo",
+        valor: offer.precio_oferta,
+        dias_validez: 7,
+      })
+      setActivatedOffers((prev) => ({ ...prev, [offer.product_id]: true }))
+      toast.success("Oferta activada", `${offer.producto} a ${formatPYG(offer.precio_oferta)} lista en caja por 7 días`)
+    } catch (e: any) {
+      toast.error("No se pudo activar la oferta", e?.message || "Error al crear oferta en Customer 360")
+    } finally {
+      setActivatingOfferId(null)
     }
   }
 
@@ -409,6 +436,62 @@ export function ConveniosTab() {
                             <p className="text-emerald-900 dark:text-emerald-100 leading-relaxed font-medium">
                               {detail.ai_analysis.recomendacion_comercial}
                             </p>
+                          </div>
+                        )}
+                        {Array.isArray(detail.ai_analysis.ofertas_sugeridas) && detail.ai_analysis.ofertas_sugeridas.length > 0 && (
+                          <div className="md:col-span-2 space-y-2 pt-1">
+                            <p className="text-[10px] font-black uppercase text-purple-700 dark:text-purple-300 flex items-center gap-1">
+                              <Zap className="w-3.5 h-3.5 text-amber-500" /> Ofertas Directas Sugeridas (Activar en Caja a 1 Clic)
+                            </p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              {detail.ai_analysis.ofertas_sugeridas.map((of: any) => {
+                                const isDone = Boolean(activatedOffers[of.product_id])
+                                const isBusy = activatingOfferId === of.product_id
+                                return (
+                                  <div
+                                    key={of.product_id}
+                                    className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-purple-200 dark:border-purple-800 flex flex-col justify-between gap-2"
+                                  >
+                                    <div>
+                                      <p className="font-bold text-slate-900 dark:text-white text-xs truncate" title={of.producto}>
+                                        {of.producto}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 mt-0.5 line-clamp-2">{of.descripcion}</p>
+                                      <div className="flex items-center gap-2 mt-1.5 font-mono">
+                                        <span className="text-xs font-black text-emerald-600 dark:text-emerald-400">
+                                          {formatPYG(of.precio_oferta)}
+                                        </span>
+                                        <span className="text-[10px] text-slate-400 line-through">
+                                          {formatPYG(of.precio_normal)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={isDone || isBusy}
+                                      onClick={() => handleActivateOffer(of)}
+                                      className={`w-full py-1.5 px-3 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                                        isDone
+                                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                          : "bg-amber-500 hover:bg-amber-600 text-white"
+                                      }`}
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : isDone ? (
+                                        <>
+                                          <CheckCircle2 className="w-3.5 h-3.5" /> Activa en Caja (7 días)
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Zap className="w-3.5 h-3.5" /> Activar Oferta 1 Clic
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                )
+                              })}
+                            </div>
                           </div>
                         )}
                       </div>

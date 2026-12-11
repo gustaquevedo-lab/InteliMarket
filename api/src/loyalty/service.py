@@ -941,82 +941,128 @@ async def get_convenio_customer_detail(
         ai_cached = True
     elif include_ai:
         from sqlalchemy.orm.attributes import flag_modified
-        ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
-        prompt_data = {
-            "cliente": cust.razon_social,
-            "empresa_convenio": cust.empresa_vinculada_nombre,
-            "linea_credito_mensual_pyg": int(linea_credito),
-            "saldo_deuda_actual_pyg": int(saldo_deuda),
-            "total_tickets": vector.get("total_tickets", 0),
-            "consumo_historico_pyg": int(vector.get("total_gastado", 0)),
-            "ticket_promedio_pyg": int(vector.get("ticket_promedio", 0)),
-            "dias_sin_comprar": vector.get("dias_sin_compra", 0),
-            "horarios_frecuentes": horarios_top[:3],
-            "productos_top": [
-                {"producto": p["producto"], "categoria": p["categoria"], "veces": p["veces"], "monto_pyg": int(p["monto_total"])}
-                for p in vector.get("top_productos", [])[:4]
-            ],
-            "consumo_ultimos_meses": consumo_mensual[:4],
-        }
-        sys_msg = (
-            "Eres el analista comercial IA de Extra Supermercado (Paraguay).\n/no_think\n"
-            "Analiza los datos reales de compra de este cliente de convenio corporativo y responde EXCLUSIVAMENTE un JSON válido "
-            "con estas 5 claves en español claro y directo (sin inventar datos): "
-            '{"perfil_comprador": "...", "habitos_frecuencia": "...", "categorias_preferidas": "...", "salud_crediticia": "...", "recomendacion_comercial": "..."}'
-        )
+        from api.src.customer360.qwen_service import GEMINI_MODEL
+
+        top_prods = vector.get("top_productos", [])[:4]
+        prod_by_id = {str(x["product_id"]): x for x in top_prods if x.get("product_id")}
         top_prod_txt = ", ".join(
-            f"{x['producto']} ({x['categoria']}, {x['veces']}x)"
-            for x in vector.get("top_productos", [])[:4]
+            f"{x['producto']} [id={x['product_id']}, cat={x['categoria']}, {x['veces']}x, precio={int(x['precio_normal'])}, costo={int(x['costo'])}]"
+            for x in top_prods
         ) or "Sin datos"
         meses_txt = ", ".join(
             f"{m['mes']}: Gs. {int(m['total_consumido']):,} ({m['pct_linea']}%)"
             for m in consumo_mensual[:4]
         ) or "Sin datos"
         horarios_txt = "; ".join(horarios_top[:3]) or "Sin datos"
+
+        sys_msg = (
+            "Eres el analista comercial IA de Extra Supermercado (Paraguay).\n/no_think\n"
+            "Analiza los datos reales del cliente de convenio y responde EXCLUSIVAMENTE un JSON válido en español (sin inventar productos ni IDs): "
+            "{\"perfil_comprador\": \"...\", \"habitos_frecuencia\": \"...\", \"categorias_preferidas\": \"...\", "
+            "\"salud_crediticia\": \"...\", \"recomendacion_comercial\": \"...\", "
+            "\"ofertas_sugeridas\": [{\"product_id\": \"UUID exacto\", \"producto\": \"...\", \"titulo\": \"...\", \"descripcion\": \"...\", \"precio_oferta\": 12345}]}. "
+            "Para ofertas_sugeridas elige 2 o 3 productos de la lista con precio_oferta estrictamente mayor al costo y menor al precio normal."
+        )
         user_summary = (
             f"Cliente: {cust.razon_social} (Convenio: {cust.empresa_vinculada_nombre}). "
             f"Línea mensual: Gs. {int(linea_credito):,}. Deuda actual: Gs. {int(saldo_deuda):,}. "
             f"Tickets: {vector.get('total_tickets', 0)}. Consumo histórico: Gs. {int(vector.get('total_gastado', 0)):,}. "
             f"Ticket promedio: Gs. {int(vector.get('ticket_promedio', 0)):,}. Días sin comprar: {vector.get('dias_sin_compra', 0)}. "
-            f"Horarios frecuentes: {horarios_txt}. Productos top: {top_prod_txt}. Últimos meses: {meses_txt}.\n"
-            "Devuelve SOLO el JSON con las 5 claves de análisis en español."
+            f"Horarios frecuentes: {horarios_txt}. Productos top: {top_prod_txt}. Últimos meses: {meses_txt}."
         )
-        payload = {
-            "model": ai_model,
-            "messages": [
-                {"role": "system", "content": sys_msg},
-                {"role": "user", "content": user_summary},
-            ],
-            "temperature": 0.2,
-            "max_tokens": 550,
-            "stream": False,
-            "response_format": {"type": "json_object"},
-        }
-        if "qwen3" in ai_model.lower():
-            payload["reasoning_effort"] = "none"
 
-        try:
-            async with httpx.AsyncClient(timeout=90.0) as client:
-                resp = await client.post(f"{ollama_url}/chat/completions", json=payload)
-                if resp.status_code == 200:
-                    raw = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
-                    clean = _strip_think_tags(raw)
-                    # Extraer bloque JSON si viene envuelto en ```json ... ```
-                    if "{" in clean and "}" in clean:
-                        clean = clean[clean.find("{"):clean.rfind("}") + 1]
-                    try:
-                        ai_analysis = json.loads(clean)
-                    except Exception:
-                        ai_analysis = {"perfil_comprador": clean or "Sin datos suficientes para análisis."}
-                    _CONVENIO_AI_CACHE[cache_key] = (time.time(), ai_analysis)
-                    existing_ia["convenio_habitos"] = {"ts": time.time(), "model": ai_model, "data": ai_analysis}
-                    cust.ia_analisis = existing_ia
-                    flag_modified(cust, "ia_analisis")
-                    await db.commit()
-                else:
-                    ai_analysis = {"error": f"Ollama devolvió HTTP {resp.status_code}"}
-        except Exception as err:
-            ai_analysis = {"error": f"No se pudo conectar con Qwen ({type(err).__name__}: {err})"}
+        # 1. Primario rápido: Gemini Flash (~1-2s)
+        gemini_key = getattr(settings, "gemini_api_key", "")
+        if gemini_key:
+            try:
+                from google import genai
+                from google.genai import types
+
+                g_client = genai.Client(api_key=gemini_key)
+                g_resp = await g_client.aio.models.generate_content(
+                    model=GEMINI_MODEL,
+                    contents=user_summary,
+                    config=types.GenerateContentConfig(
+                        system_instruction=sys_msg,
+                        temperature=0.25,
+                        response_mime_type="application/json",
+                    ),
+                )
+                if g_resp.text:
+                    ai_analysis = json.loads(g_resp.text)
+                    ai_model = GEMINI_MODEL
+            except Exception as g_err:
+                ai_analysis = None
+                _g_err_msg = f"{type(g_err).__name__}: {g_err}"
+
+        # 2. Fallback local: Ollama Qwen
+        if not ai_analysis or not isinstance(ai_analysis, dict) or "perfil_comprador" not in ai_analysis:
+            ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
+            payload = {
+                "model": ai_model,
+                "messages": [
+                    {"role": "system", "content": sys_msg},
+                    {"role": "user", "content": user_summary},
+                ],
+                "temperature": 0.2,
+                "max_tokens": 550,
+                "stream": False,
+                "response_format": {"type": "json_object"},
+            }
+            if "qwen3" in ai_model.lower():
+                payload["reasoning_effort"] = "none"
+            try:
+                async with httpx.AsyncClient(timeout=90.0) as client:
+                    resp = await client.post(f"{ollama_url}/chat/completions", json=payload)
+                    if resp.status_code == 200:
+                        raw = resp.json().get("choices", [{}])[0].get("message", {}).get("content", "")
+                        clean = _strip_think_tags(raw)
+                        if "{" in clean and "}" in clean:
+                            clean = clean[clean.find("{"):clean.rfind("}") + 1]
+                        try:
+                            ai_analysis = json.loads(clean)
+                        except Exception:
+                            ai_analysis = {"perfil_comprador": clean or "Sin datos suficientes para análisis."}
+                    else:
+                        ai_analysis = {"error": f"Ollama devolvió HTTP {resp.status_code}"}
+            except Exception as err:
+                ai_analysis = {"error": f"No se pudo conectar con IA ({type(err).__name__}: {err})"}
+
+        # Blindaje de margen para ofertas_sugeridas (nunca debajo de costo + 5%)
+        if isinstance(ai_analysis, dict) and isinstance(ai_analysis.get("ofertas_sugeridas"), list):
+            safe_offers = []
+            for of in ai_analysis["ofertas_sugeridas"][:3]:
+                if not isinstance(of, dict):
+                    continue
+                pid = str(of.get("product_id") or "")
+                p_info = prod_by_id.get(pid)
+                if not p_info:
+                    continue
+                p_norm = float(p_info.get("precio_normal") or 0)
+                p_cost = float(p_info.get("costo") or 0)
+                if p_norm <= 0:
+                    continue
+                min_safe = round(p_cost * 1.05) if p_cost > 0 else round(p_norm * 0.8)
+                raw_val = float(of.get("precio_oferta") or round(p_norm * 0.9))
+                safe_val = int(max(min_safe, min(round(p_norm * 0.96), round(raw_val))))
+                if safe_val >= p_norm:
+                    safe_val = int(round(p_norm * 0.92))
+                safe_offers.append({
+                    "product_id": pid,
+                    "producto": p_info["producto"],
+                    "precio_normal": int(p_norm),
+                    "precio_oferta": safe_val,
+                    "titulo": str(of.get("titulo") or f"Oferta Convenio: {p_info['producto']}")[:120],
+                    "descripcion": str(of.get("descripcion") or "Precio especial exclusivo para tu convenio.")[:200],
+                })
+            ai_analysis["ofertas_sugeridas"] = safe_offers
+
+        if isinstance(ai_analysis, dict) and not ai_analysis.get("error"):
+            _CONVENIO_AI_CACHE[cache_key] = (time.time(), ai_analysis)
+            existing_ia["convenio_habitos"] = {"ts": time.time(), "model": ai_model, "data": ai_analysis}
+            cust.ia_analisis = existing_ia
+            flag_modified(cust, "ia_analisis")
+            await db.commit()
 
     return {
         "customer": {
