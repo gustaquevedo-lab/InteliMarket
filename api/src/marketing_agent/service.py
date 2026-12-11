@@ -35,8 +35,17 @@ VIP_MIN_GASTO_GS = 1_500_000  # ₲ 1.500.000 gasto acumulado para VIP en retail
 DIAS_CHURN_RIESGO = 20        # > 20 días sin comprar en retail = riesgo de fuga
 
 
-async def _sync_cupones_from_live_sales(db: AsyncSession, company_id: str) -> None:
+_LAST_LIVE_SYNC_AT: Dict[str, float] = {}
+
+
+async def _sync_cupones_from_live_sales(db: AsyncSession, company_id: str, force: bool = False) -> None:
     """Sincroniza en tiempo real cupones_clientes con las ventas confirmadas de POS (`sales`) por documento."""
+    import time as _time
+    now_mono = _time.monotonic()
+    last_ts = _LAST_LIVE_SYNC_AT.get(str(company_id), 0.0)
+    if not force and (now_mono - last_ts) < 300.0:
+        return
+    _LAST_LIVE_SYNC_AT[str(company_id)] = now_mono
     try:
         async with db.begin_nested():
             await db.execute(text("""
@@ -1219,7 +1228,7 @@ async def recalculate_customer_rfm_and_habits(db: AsyncSession, company_id: str)
     """)
     await db.execute(q_recalc_metrics, {"cid": company_id})
     await db.commit()
-    await _sync_cupones_from_live_sales(db, company_id)
+    await _sync_cupones_from_live_sales(db, company_id, force=True)
     await db.commit()
 
     # 2. Asignar etiquetas básicas de valor y riesgo (VIP Platino, Oro, Frecuente, Riesgo Churn)
