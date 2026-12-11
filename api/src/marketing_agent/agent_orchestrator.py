@@ -77,6 +77,48 @@ TOOL_DEFINITIONS = [
     {
         "type": "function",
         "function": {
+            "name": "query_customers_by_criteria",
+            "description": "Arma una lista de clientes reales de caja (customers + sales) filtrando por cualquier combinación de criterios: producto comprado, categoría, día de la semana (ej: 'viernes'), solo ese día (ej: clientes que solo vienen los viernes), mínimo de compras, gasto total, ticket promedio, días inactivo o ciudad/barrio. Devuelve customer_id (UUID para Ver 360), documento, teléfono, compras, días inactivo, día preferido y productos favoritos.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "producto_comprado": {"type": "string", "description": "Nombre o parte del nombre del producto comprado (ej: 'costilla', 'red bull', 'leche')."},
+                    "categoria_comprada": {"type": "string", "description": "Nombre de categoría comprada (ej: 'carniceria', 'bebidas', 'panaderia')."},
+                    "dia_semana": {"type": "string", "description": "Día de la semana en español: 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'."},
+                    "solo_ese_dia": {"type": "boolean", "description": "True si el usuario pidió clientes que SOLO o mayoritariamente (>=70%) vienen ese día de la semana."},
+                    "min_compras": {"type": "integer", "description": "Cantidad mínima de tickets/compras."},
+                    "min_gasto_total": {"type": "number", "description": "Gasto total mínimo en Guaraníes."},
+                    "min_ticket_promedio": {"type": "number", "description": "Ticket promedio mínimo en Guaraníes."},
+                    "min_dias_inactivo": {"type": "integer", "description": "Mínimo de días desde la última compra."},
+                    "max_dias_inactivo": {"type": "integer", "description": "Máximo de días desde la última compra (ej: 7 para activos recientes)."},
+                    "ciudad_barrio": {"type": "string", "description": "Filtro por ciudad o dirección/barrio."},
+                    "solo_con_telefono": {"type": "boolean", "description": "True para traer solo clientes con teléfono registrado."},
+                    "limit": {"type": "integer", "description": "Cantidad máxima de clientes (máx 30, default 15)."}
+                }
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_customer_1to1_offer",
+            "description": "Crea una oferta personalizada 1-a-1 (uso único en caja, protegida contra venta bajo costo) para uno o varios clientes específicos de la lista. Requiere customer_ids reales (UUIDs de query_customers_by_criteria) y product_id real (UUID de search_products_for_promo o get_cfo_overstock_opportunities).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "customer_ids": {"type": "array", "items": {"type": "string"}, "description": "Lista de UUIDs reales de clientes."},
+                    "product_id": {"type": "string", "description": "UUID real del producto en promoción."},
+                    "descuento_pct": {"type": "number", "description": "Porcentaje de descuento (ej: 15)."},
+                    "dias_vigencia": {"type": "integer", "description": "Días de vigencia (default: 7)."},
+                    "titulo": {"type": "string", "description": "Título comercial corto de la oferta."}
+                },
+                "required": ["customer_ids", "product_id", "descuento_pct"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_customers_with_favorite_products",
             "description": "Obtiene clientes reales con su teléfono, barrio, gasto, días inactivo y sus 3 productos más comprados desde cupon_ticket_items.",
             "parameters": {
@@ -285,6 +327,54 @@ async def _execute_tool(db: AsyncSession, company_id: str, tool_name: str, args:
             "gasto_acumulado_vip_inactivos_gs": sum(c["total_gastado"] for c in rfm["vip_inactivos"])
         }
 
+    elif tool_name == "query_customers_by_criteria":
+        return await service.query_customers_by_criteria(
+            db,
+            company_id,
+            producto_comprado=args.get("producto_comprado"),
+            categoria_comprada=args.get("categoria_comprada"),
+            dia_semana=args.get("dia_semana"),
+            solo_ese_dia=bool(args.get("solo_ese_dia", False)),
+            min_compras=int(args["min_compras"]) if args.get("min_compras") is not None else None,
+            min_gasto_total=float(args["min_gasto_total"]) if args.get("min_gasto_total") is not None else None,
+            min_ticket_promedio=float(args["min_ticket_promedio"]) if args.get("min_ticket_promedio") is not None else None,
+            min_dias_inactivo=int(args["min_dias_inactivo"]) if args.get("min_dias_inactivo") is not None else None,
+            max_dias_inactivo=int(args["max_dias_inactivo"]) if args.get("max_dias_inactivo") is not None else None,
+            ciudad_barrio=args.get("ciudad_barrio"),
+            solo_con_telefono=bool(args.get("solo_con_telefono", False)),
+            limit=int(args.get("limit", 15)),
+        )
+
+    elif tool_name == "create_customer_1to1_offer":
+        from api.src.customer360.service import create_personalized_offer
+        cids = args.get("customer_ids") or []
+        pid = str(args.get("product_id") or "").strip()
+        pct = float(args.get("descuento_pct", 15.0))
+        dias = int(args.get("dias_vigencia", 7))
+        titulo_base = str(args.get("titulo") or f"Beneficio Exclusivo {pct:.0f}% OFF")
+        created = []
+        errors = []
+        for cid_item in cids[:30]:
+            try:
+                res_off = await create_personalized_offer(
+                    db, company_id, str(cid_item), pid,
+                    titulo=titulo_base,
+                    descripcion=f"Oferta 1-a-1 creada desde Copiloto CMO ({pct:.0f}% OFF).",
+                    tipo="descuento_porcentaje",
+                    valor=pct,
+                    dias_validez=dias,
+                )
+                created.append({
+                    "customer_id": str(cid_item),
+                    "offer_id": res_off["id"],
+                    "producto": res_off["producto_nombre"],
+                    "precio_oferta": res_off["precio_oferta"],
+                    "margen_pct": res_off["margen_estimado_pct"],
+                })
+            except Exception as err:
+                errors.append({"customer_id": str(cid_item), "error": str(err)})
+        return {"created_count": len(created), "created": created, "errors": errors}
+
     elif tool_name == "get_customers_with_favorite_products":
         lim = min(20, max(1, int(args.get("limit", 6))))
         inactivos = bool(args.get("solo_inactivos", False))
@@ -417,6 +507,15 @@ def _build_action_outcome(t_name: str, t_args: Dict[str, Any], tool_res: Any) ->
             data=tool_res,
             ejecutable=False
         )
+    if t_name == "create_customer_1to1_offer" and tool_res.get("created_count", 0) > 0:
+        first_it = (tool_res.get("created") or [{}])[0]
+        return ActionOutcome(
+            tipo="customer_1to1_offer",
+            titulo=f"Oferta 1-a-1 Activada ({tool_res.get('created_count')} cliente/s)",
+            descripcion=f"{first_it.get('producto', 'Producto')} · Margen {first_it.get('margen_pct', 0)}% · Lista para caja",
+            data=tool_res,
+            ejecutable=False,
+        )
     if t_name == "create_custom_audience_tag":
         return ActionOutcome(
             tipo="tag_created",
@@ -437,7 +536,7 @@ async def _run_gemini_react(
     attachment_name: Optional[str] = None,
     attachment_type: Optional[str] = None,
     attachment_data: Optional[str] = None,
-) -> tuple[str, Optional[ActionOutcome]]:
+) -> tuple[str, Optional[ActionOutcome], Optional[List[Dict[str, Any]]]]:
     """Ejecuta el ciclo ReAct con Gemini Function Calling real."""
     from google import genai
     from google.genai import types
@@ -484,6 +583,7 @@ async def _run_gemini_react(
     contents.append(types.Content(role="user", parts=user_parts))
 
     action_outcome: Optional[ActionOutcome] = None
+    customers_list: Optional[List[Dict[str, Any]]] = None
     final_reply = ""
 
     for _round in range(5):
@@ -513,6 +613,8 @@ async def _run_gemini_react(
             t_name = fc.name
             t_args = dict(fc.args) if fc.args else {}
             tool_res = await _execute_tool(db, company_id, t_name, t_args)
+            if t_name == "query_customers_by_criteria" and isinstance(tool_res, dict) and isinstance(tool_res.get("customers"), list):
+                customers_list = tool_res["customers"]
             outcome = _build_action_outcome(t_name, t_args, tool_res)
             if outcome:
                 action_outcome = outcome
@@ -526,7 +628,7 @@ async def _run_gemini_react(
 
         contents.append(types.Content(role="user", parts=tool_response_parts))
 
-    return _strip_think_tags(final_reply), action_outcome
+    return _strip_think_tags(final_reply), action_outcome, customers_list
 
 
 async def _run_ollama_react(
@@ -535,7 +637,7 @@ async def _run_ollama_react(
     system_prompt: str,
     conversation_history: Optional[List[Dict[str, Any]]],
     message: str,
-) -> tuple[str, Optional[ActionOutcome]]:
+) -> tuple[str, Optional[ActionOutcome], Optional[List[Dict[str, Any]]]]:
     """Fallback a Ollama local con parsing corregido para /api/chat y /v1/chat/completions."""
     base_u = settings.ollama_base_url.replace("/v1", "").rstrip("/")
     ollama_url = f"{base_u}/api/chat"
@@ -549,6 +651,7 @@ async def _run_ollama_react(
     messages.append({"role": "user", "content": message})
 
     action_outcome: Optional[ActionOutcome] = None
+    customers_list: Optional[List[Dict[str, Any]]] = None
     async with httpx.AsyncClient(timeout=25.0) as client:
         payload = {
             "model": model_name,
@@ -579,6 +682,8 @@ async def _run_ollama_react(
                         t_args = {}
 
                 tool_res = await _execute_tool(db, company_id, t_name, t_args)
+                if t_name == "query_customers_by_criteria" and isinstance(tool_res, dict) and isinstance(tool_res.get("customers"), list):
+                    customers_list = tool_res["customers"]
                 outcome = _build_action_outcome(t_name, t_args, tool_res)
                 if outcome:
                     action_outcome = outcome
@@ -604,10 +709,10 @@ async def _run_ollama_react(
                     if "message" in r2
                     else r2.get("choices", [{}])[0].get("message", {}).get("content", "")
                 )
-                return _strip_think_tags(raw_reply), action_outcome
-            return "Consultas ejecutadas sobre la base de datos.", action_outcome
+                return _strip_think_tags(raw_reply), action_outcome, customers_list
+            return "Consultas ejecutadas sobre la base de datos.", action_outcome, customers_list
 
-        return _strip_think_tags(msg_choice.get("content", "")), None
+        return _strip_think_tags(msg_choice.get("content", "")), None, None
 
 
 async def _run_sql_analytical_fallback(db: AsyncSession, company_id: str, message: str) -> str:
@@ -686,24 +791,27 @@ MEMORIA CORPORATIVA Y REGLAS APRENDIDAS:
 
 REGLAS ESTRICTAS DE RIGOR Y CERO ALUCINACIONES:
 1. NUNCA inventes clientes, cédulas, teléfonos, productos, UUIDs, precios, márgenes ni porcentajes. Consultá SIEMPRE las herramientas antes de afirmar cualquier dato.
-2. Si una herramienta devuelve lista vacía o 0 resultados, informalo con honestidad; jamás completes con ejemplos ficticios.
-3. Antes de llamar a 'create_pos_promotion', SIEMPRE obtené los UUIDs reales ('product_id') llamando a 'search_products_for_promo' o 'get_cfo_overstock_opportunities'. Nunca inventes un UUID.
-4. No prometas acciones imposibles en el sistema (como enviar emails masivos si no existe herramienta de email, o modificar contabilidad). Tus acciones ejecutables reales son: crear promociones en POS ('create_pos_promotion'), publicar banners en verificadores de precios ('publish_kiosk_banner'), crear etiquetas de audiencia ('create_custom_audience_tag'), re-perfilar clientes ('reprofile_customer_base') y guardar reglas ('record_marketing_rule').
-5. Expresá los montos en Guaraníes con formato paraguayo entero (ej: ₲ 1.500.000) y mantené un tono ejecutivo, conciso y accionable."""
+2. Si el usuario pide una lista de clientes bajo cualquier criterio (ej: "clientes que compraron costilla", "clientes que solo vienen los viernes", "clientes con ticket > 300.000"), usá SIEMPRE 'query_customers_by_criteria' para devolver la lista real (con sus UUIDs para que pueda abrir Cliente 360 o activarles promos).
+3. Analizá proactivamente los hábitos, ticket promedio y márgenes ('search_products_for_promo' / 'get_cfo_overstock_opportunities') para proponer promociones concretas y rentables, y si te piden activarla para uno o varios clientes usá 'create_customer_1to1_offer' (o 'create_pos_promotion' para todo el salón).
+4. Si una herramienta devuelve lista vacía o 0 resultados, informalo con honestidad; jamás completes con ejemplos ficticios.
+5. Antes de llamar a 'create_pos_promotion' o 'create_customer_1to1_offer', SIEMPRE obtené los UUIDs reales ('product_id' y 'customer_id').
+6. No prometas acciones imposibles en el sistema. Tus acciones ejecutables reales son: armar listas filtradas ('query_customers_by_criteria'), crear promos 1-a-1 en caja ('create_customer_1to1_offer'), crear promociones globales en POS ('create_pos_promotion'), publicar banners en verificadores ('publish_kiosk_banner'), crear etiquetas ('create_custom_audience_tag'), re-perfilar ('reprofile_customer_base') y guardar reglas ('record_marketing_rule').
+7. Expresá los montos en Guaraníes con formato paraguayo entero (ej: ₲ 1.500.000) y mantené un tono ejecutivo, proactivo, analítico y accionable."""
 
     action_outcome: Optional[ActionOutcome] = None
+    customers_list: Optional[List[Dict[str, Any]]] = None
     final_reply = ""
     suggested_prompts = [
-        "Ver estado de sincronización con el CFO",
-        "¿Cuáles son los VIPs en riesgo de abandono?",
+        "Clientes que solo vienen los viernes",
+        "Clientes que compraron costilla este mes",
         "Analizar oportunidades de sobre-stock del CFO",
-        "Ver reglas aprendidas de marketing"
+        "¿Cuáles son los VIPs en riesgo de abandono?"
     ]
 
     # 1. Intentar con Gemini Function Calling (rápido y preciso)
     if getattr(settings, "gemini_api_key", ""):
         try:
-            final_reply, action_outcome = await _run_gemini_react(
+            final_reply, action_outcome, customers_list = await _run_gemini_react(
                 db,
                 company_id,
                 system_prompt,
@@ -719,7 +827,7 @@ REGLAS ESTRICTAS DE RIGOR Y CERO ALUCINACIONES:
     # 2. Si Gemini no respondió, intentar con Ollama local
     if not final_reply:
         try:
-            final_reply, action_outcome = await _run_ollama_react(
+            final_reply, action_outcome, customers_list = await _run_ollama_react(
                 db, company_id, system_prompt, conversation_history, message
             )
         except Exception as e:
@@ -732,5 +840,6 @@ REGLAS ESTRICTAS DE RIGOR Y CERO ALUCINACIONES:
     return ChatMessageResponse(
         reply=final_reply,
         action_outcome=action_outcome,
+        customers_list=customers_list,
         suggested_prompts=suggested_prompts
     )

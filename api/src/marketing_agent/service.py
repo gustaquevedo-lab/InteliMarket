@@ -398,6 +398,188 @@ async def get_top_customers_with_favorite_products(
     return profiles
 
 
+async def query_customers_by_criteria(
+    db: AsyncSession,
+    company_id: str,
+    producto_comprado: Optional[str] = None,
+    categoria_comprada: Optional[str] = None,
+    dia_semana: Optional[str] = None,
+    solo_ese_dia: bool = False,
+    min_compras: Optional[int] = None,
+    min_gasto_total: Optional[float] = None,
+    min_ticket_promedio: Optional[float] = None,
+    min_dias_inactivo: Optional[int] = None,
+    max_dias_inactivo: Optional[int] = None,
+    ciudad_barrio: Optional[str] = None,
+    solo_con_telefono: bool = False,
+    limit: int = 15,
+) -> Dict[str, Any]:
+    """Consulta flexible en vivo sobre customers + sales + sale_items + products + categories."""
+    now_py = datetime.now(PARAGUAY_TZ)
+    today_py = now_py.date()
+    lim = min(30, max(1, int(limit or 15)))
+
+    dow_map = {
+        "domingo": 0, "dom": 0, "sunday": 0, "0": 0,
+        "lunes": 1, "lun": 1, "monday": 1, "1": 1,
+        "martes": 2, "mar": 2, "tuesday": 2, "2": 2,
+        "miercoles": 3, "miércoles": 3, "mie": 3, "wednesday": 3, "3": 3,
+        "jueves": 4, "jue": 4, "thursday": 4, "4": 4,
+        "viernes": 5, "vie": 5, "friday": 5, "5": 5,
+        "sabado": 6, "sábado": 6, "sab": 6, "saturday": 6, "6": 6,
+    }
+    dow_names = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"]
+    target_dow: Optional[int] = None
+    if dia_semana is not None and str(dia_semana).strip():
+        target_dow = dow_map.get(str(dia_semana).strip().lower())
+
+    params: Dict[str, Any] = {
+        "cid": company_id,
+        "today_py": today_py,
+        "lim": lim,
+    }
+    where_cust = [
+        "c.company_id = CAST(:cid AS uuid)",
+        "UPPER(COALESCE(c.razon_social, '')) NOT LIKE '%CONSUMIDOR FINAL%'",
+        "UPPER(COALESCE(c.razon_social, '')) NOT LIKE '%SIN NOMBRE%'",
+    ]
+    if ciudad_barrio and ciudad_barrio.strip():
+        params["city_q"] = f"%{ciudad_barrio.strip()}%"
+        where_cust.append("(COALESCE(c.ciudad, '') ILIKE :city_q OR COALESCE(c.direccion, '') ILIKE :city_q)")
+    if solo_con_telefono:
+        where_cust.append("LENGTH(regexp_replace(COALESCE(c.telefono, ''), '[^0-9]', '', 'g')) >= 6")
+
+    having_clauses = ["COUNT(DISTINCT s.id) >= 1"]
+    if min_compras is not None and min_compras > 0:
+        params["min_comp"] = int(min_compras)
+        having_clauses.append("COUNT(DISTINCT s.id) >= :min_comp")
+    if min_gasto_total is not None and min_gasto_total > 0:
+        params["min_gasto"] = float(min_gasto_total)
+        having_clauses.append("COALESCE(SUM(s.total), 0) >= :min_gasto")
+    if min_ticket_promedio is not None and min_ticket_promedio > 0:
+        params["min_tkt"] = float(min_ticket_promedio)
+        having_clauses.append("(COALESCE(SUM(s.total), 0) / GREATEST(COUNT(DISTINCT s.id), 1)) >= :min_tkt")
+    if min_dias_inactivo is not None and min_dias_inactivo >= 0:
+        params["min_inact"] = int(min_dias_inactivo)
+        having_clauses.append("(CAST(:today_py AS date) - MAX(DATE(COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))) >= :min_inact")
+    if max_dias_inactivo is not None and max_dias_inactivo >= 0:
+        params["max_inact"] = int(max_dias_inactivo)
+        having_clauses.append("(CAST(:today_py AS date) - MAX(DATE(COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))) <= :max_inact")
+
+    prod_filter_sql = ""
+    if producto_comprado and producto_comprado.strip():
+        params["prod_q"] = f"%{producto_comprado.strip()}%"
+        prod_filter_sql += """
+          AND EXISTS (
+              SELECT 1
+              FROM sale_items si2
+              JOIN sales s2 ON si2.sale_id = s2.id
+              LEFT JOIN products p2 ON si2.product_id = p2.id
+              WHERE s2.customer_id = c.id
+                AND s2.company_id = CAST(:cid AS uuid)
+                AND s2.estado IN ('confirmado', 'completado', 'completada')
+                AND (COALESCE(p2.nombre, '') ILIKE :prod_q OR COALESCE(si2.descripcion, '') ILIKE :prod_q)
+          )
+        """
+    if categoria_comprada and categoria_comprada.strip():
+        params["cat_q"] = f"%{categoria_comprada.strip()}%"
+        prod_filter_sql += """
+          AND EXISTS (
+              SELECT 1
+              FROM sale_items si3
+              JOIN sales s3 ON si3.sale_id = s3.id
+              JOIN products p3 ON si3.product_id = p3.id
+              JOIN categories cat3 ON p3.category_id = cat3.id
+              WHERE s3.customer_id = c.id
+                AND s3.company_id = CAST(:cid AS uuid)
+                AND s3.estado IN ('confirmado', 'completado', 'completada')
+                AND cat3.nombre ILIKE :cat_q
+          )
+        """
+
+    dow_select = "0 AS dow_count"
+    if target_dow is not None:
+        params["target_dow"] = target_dow
+        dow_select = "COUNT(DISTINCT CASE WHEN EXTRACT(DOW FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion')) = :target_dow THEN s.id END) AS dow_count"
+        if solo_ese_dia:
+            having_clauses.append(
+                "COUNT(DISTINCT CASE WHEN EXTRACT(DOW FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion')) = :target_dow THEN s.id END)::float / GREATEST(COUNT(DISTINCT s.id), 1) >= 0.70"
+            )
+        else:
+            having_clauses.append(
+                "COUNT(DISTINCT CASE WHEN EXTRACT(DOW FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion')) = :target_dow THEN s.id END) >= 1"
+            )
+
+    q = text(f"""
+        SELECT
+            c.id AS customer_id,
+            c.razon_social AS nombre,
+            COALESCE(NULLIF(c.ruc, 'S/R'), c.ci, 'S/D') AS documento,
+            c.telefono,
+            COALESCE(NULLIF(c.ciudad, ''), 'Pedro Juan Caballero') AS ciudad,
+            COUNT(DISTINCT s.id) AS cantidad_compras,
+            COALESCE(SUM(s.total), 0) AS total_gastado,
+            COALESCE(SUM(s.total), 0) / GREATEST(COUNT(DISTINCT s.id), 1) AS ticket_promedio,
+            MAX(COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion') AS ultima_compra_py,
+            (CAST(:today_py AS date) - MAX(DATE(COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))) AS dias_inactivo,
+            MODE() WITHIN GROUP (ORDER BY EXTRACT(DOW FROM (COALESCE(s.fecha, s.created_at) AT TIME ZONE 'America/Asuncion'))::int) AS top_dow,
+            {dow_select}
+        FROM customers c
+        JOIN sales s ON s.customer_id = c.id
+        WHERE {' AND '.join(where_cust)}
+          AND s.company_id = CAST(:cid AS uuid)
+          AND s.estado IN ('confirmado', 'completado', 'completada')
+          {prod_filter_sql}
+        GROUP BY c.id, c.razon_social, c.ruc, c.ci, c.telefono, c.ciudad
+        HAVING {' AND '.join(having_clauses)}
+        ORDER BY total_gastado DESC
+        LIMIT :lim
+    """)
+    rows = (await db.execute(q, params)).mappings().all()
+
+    customers_out = []
+    for r in rows:
+        cust_id = str(r["customer_id"])
+        fav_rows = (await db.execute(text("""
+            SELECT COALESCE(p.nombre, si.descripcion) AS nombre, COUNT(*) AS cnt
+            FROM sale_items si
+            JOIN sales s ON si.sale_id = s.id
+            LEFT JOIN products p ON si.product_id = p.id
+            WHERE s.customer_id = CAST(:cust_id AS uuid)
+              AND s.company_id = CAST(:cid AS uuid)
+              AND s.estado IN ('confirmado', 'completado', 'completada')
+            GROUP BY COALESCE(p.nombre, si.descripcion)
+            ORDER BY COUNT(*) DESC, SUM(si.total) DESC
+            LIMIT 3
+        """), {"cust_id": cust_id, "cid": company_id})).mappings().all()
+
+        top_dow_idx = int(r["top_dow"]) if r["top_dow"] is not None else None
+        dia_pref = dow_names[top_dow_idx] if top_dow_idx is not None and 0 <= top_dow_idx <= 6 else None
+        if target_dow is not None and int(r["cantidad_compras"] or 0) > 0:
+            pct = round((int(r["dow_count"] or 0) / int(r["cantidad_compras"])) * 100)
+            dia_pref = f"{dow_names[target_dow]} ({pct}% visitas)"
+
+        customers_out.append({
+            "customer_id": cust_id,
+            "nombre": r["nombre"] or "Cliente",
+            "documento": r["documento"] or "S/D",
+            "telefono": r["telefono"],
+            "ciudad": r["ciudad"] or "Pedro Juan Caballero",
+            "cantidad_compras": int(r["cantidad_compras"] or 0),
+            "total_gastado_gs": float(r["total_gastado"] or 0),
+            "ticket_promedio_gs": float(r["ticket_promedio"] or 0),
+            "dias_inactivo": max(0, int(r["dias_inactivo"] or 0)),
+            "ultima_compra": r["ultima_compra_py"].strftime("%d/%m/%Y") if r["ultima_compra_py"] else None,
+            "dia_preferido": dia_pref,
+            "productos_favoritos": [fr["nombre"] for fr in fav_rows if fr["nombre"]],
+        })
+
+    return {
+        "total_encontrados": len(customers_out),
+        "customers": customers_out,
+    }
+
+
 async def get_promotions_with_ai_pulse(db: AsyncSession, company_id: str) -> List[PromotionPulseItem]:
     """Obtiene todas las promociones con diagnóstico de IA, productos afectados, ventas reales en cajas
     y ordenamiento estricto: vigentes primero en orden de próximo vencimiento."""

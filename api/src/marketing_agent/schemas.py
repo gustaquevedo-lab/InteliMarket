@@ -138,6 +138,7 @@ class ChatMessageRequest(BaseModel):
 class ChatMessageResponse(BaseModel):
     reply: str
     action_outcome: Optional[ActionOutcome] = None
+    customers_list: Optional[List[Dict[str, Any]]] = None
     suggested_prompts: List[str] = Field(default_factory=list)
 
 

@@ -109,7 +109,13 @@ export default function Customer360Page() {
   const [customers, setCustomers] = useState<Customer[]>([])
   const [searchCust, setSearchCust] = useState("")
   const [debouncedSearch, setDebouncedSearch] = useState("")
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string>("")
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>(() => {
+    try {
+      return new URLSearchParams(window.location.search).get("customerId") || ""
+    } catch {
+      return ""
+    }
+  })
   const [profile, setProfile] = useState<Customer360Profile | null>(null)
   const [hasMore, setHasMore] = useState(true)
   const [offset, setOffset] = useState(0)
@@ -328,7 +334,10 @@ export default function Customer360Page() {
         cachedCustomersRef.current = list
         setOffset(list.length)
         if (list.length > 0) {
-          if (!selectedCustomerId || !list.some(c => c.id === selectedCustomerId)) {
+          const urlCid = (() => {
+            try { return new URLSearchParams(window.location.search).get("customerId") || "" } catch { return "" }
+          })()
+          if (!selectedCustomerId || (!urlCid && !list.some(c => c.id === selectedCustomerId))) {
             setSelectedCustomerId(list[0].id)
           }
         }
