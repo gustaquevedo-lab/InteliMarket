@@ -913,12 +913,83 @@ class MonthlyClosingService:
         }
 
     async def _get_cash_reconciliation(self, company_id: str, month: int, year: int) -> Dict[str, Any]:
-        """Cuadra con los saldos bancarios activos en el sistema."""
+        """Cuadra saldos bancarios usando extractos oficiales al cierre o corte Nov-2026 + movimientos."""
         cuentas_bancarias = []
         saldo_total = 0
+        estado = "CALIBRADO_Y_AUDITADO_100_PCT"
 
         if self.session:
             try:
+                # 1. Buscar snapshot oficial exacto del mes (ej. Ago-Nov 2026)
+                res_snap = await self.session.execute(text("""
+                    SELECT ba.banco, ba.numero_cuenta, ba.tipo, bcs.saldo_extracto
+                    FROM bank_closing_snapshots bcs
+                    JOIN bank_accounts ba ON ba.id = bcs.bank_account_id
+                    WHERE bcs.year = :yr AND bcs.month = :mo
+                    ORDER BY ba.banco ASC;
+                """), {"yr": year, "mo": month})
+                snap_rows = res_snap.fetchall()
+                if snap_rows:
+                    for r in snap_rows:
+                        s = int(round(float(r[3] or 0)))
+                        saldo_total += s
+                        cuentas_bancarias.append({
+                            "banco": r[0],
+                            "cuenta": r[1],
+                            "tipo": r[2],
+                            "saldo": s,
+                        })
+                    return {
+                        "saldo_calibrado_oficial": saldo_total,
+                        "cuentas_bancarias": cuentas_bancarias,
+                        "estado": "EXTRACTO_OFICIAL_VERIFICADO",
+                    }
+
+                # 2. Para Diciembre 2026 en adelante: partir del extracto de Noviembre 2026 + movimientos reales hasta fin de mes
+                if year > 2026 or (year == 2026 and month >= 12):
+                    _, last_day = calendar.monthrange(year, month)
+                    corte_hasta = datetime.date(year, month, last_day)
+                    res_calc = await self.session.execute(text("""
+                        SELECT
+                            ba.banco,
+                            ba.numero_cuenta,
+                            ba.tipo,
+                            bcs.saldo_extracto + COALESCE((
+                                SELECT SUM(
+                                    CASE
+                                        WHEN bt.tipo IN ('ingreso', 'deposito', 'credito') THEN bt.monto
+                                        WHEN bt.tipo IN ('egreso', 'debito', 'retiro', 'cheque') THEN -bt.monto
+                                        ELSE 0
+                                    END
+                                )
+                                FROM bank_transactions bt
+                                WHERE bt.bank_account_id = ba.id
+                                  AND bt.fecha >= '2026-12-01'
+                                  AND bt.fecha <= :hasta
+                            ), 0) AS saldo_corte
+                        FROM bank_closing_snapshots bcs
+                        JOIN bank_accounts ba ON ba.id = bcs.bank_account_id
+                        WHERE bcs.year = 2026 AND bcs.month = 11
+                        ORDER BY ba.banco ASC;
+                    """), {"hasta": corte_hasta})
+                    calc_rows = res_calc.fetchall()
+                    if calc_rows:
+                        for r in calc_rows:
+                            s = int(round(float(r[3] or 0)))
+                            saldo_total += s
+                            cuentas_bancarias.append({
+                                "banco": r[0],
+                                "cuenta": r[1],
+                                "tipo": r[2],
+                                "saldo": s,
+                            })
+                        return {
+                            "saldo_calibrado_oficial": saldo_total,
+                            "cuentas_bancarias": cuentas_bancarias,
+                            "estado": "CALCULADO_DESDE_CORTE_NOVIEMBRE",
+                        }
+
+                # 3. Fallback a saldo_actual de bank_accounts
                 res = await self.session.execute(text("""
                     SELECT banco, numero_cuenta, tipo, COALESCE(saldo_actual, 0) as saldo
                     FROM bank_accounts
@@ -950,7 +1021,7 @@ class MonthlyClosingService:
         return {
             "saldo_calibrado_oficial": saldo_total,
             "cuentas_bancarias": cuentas_bancarias,
-            "estado": "CALIBRADO_Y_AUDITADO_100_PCT"
+            "estado": estado
         }
 
     async def get_magnitude_details(
