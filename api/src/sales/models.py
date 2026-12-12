@@ -16,6 +16,10 @@ class Sale(Base):
     branch_id = Column(UUID(as_uuid=True))
     session_id = Column(UUID(as_uuid=True), index=True)
     customer_id = Column(UUID(as_uuid=True))
+    # Fallback de marketing cuando la venta salio sin factura (Consumidor Final)
+    # y luego el cliente registro un cupon; nunca pisa customer_id fiscal.
+    marketing_customer_id = Column(UUID(as_uuid=True), index=True, nullable=True)
+    identificacion_origen = Column(String(30), nullable=True)
     emission_point_id = Column(UUID(as_uuid=True))
     numero = Column(String(20), nullable=False, unique=True)
     # Correlativo interno propio (independiente del numero de factura fiscal

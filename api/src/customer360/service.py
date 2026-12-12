@@ -17,6 +17,21 @@ from api.src.products.models import Product, Category
 from api.src.sales.models import Sale, SaleItem
 
 
+CONSUMIDOR_FINAL_UUID_STR = "00000000-0000-0000-0000-000000000001"
+CONSUMIDOR_FINAL_UUID = uuid.UUID(CONSUMIDOR_FINAL_UUID_STR)
+_EFFECTIVE_CUST_SQL = (
+    f"COALESCE(NULLIF(s.customer_id, '{CONSUMIDOR_FINAL_UUID_STR}'::uuid), s.marketing_customer_id)"
+)
+
+
+def _effective_customer_id_expr():
+    """Cliente efectivo para perfilado: factura nominada primero, fallback cupón si es Consumidor Final."""
+    return sa_func.coalesce(
+        sa_func.nullif(Sale.customer_id, CONSUMIDOR_FINAL_UUID),
+        Sale.marketing_customer_id,
+    )
+
+
 # ── Basket Analysis ──────────────────────────────────────────────
 
 async def compute_basket_analysis(db: AsyncSession, company_id: str, customer_id: str) -> dict:
@@ -27,7 +42,7 @@ async def compute_basket_analysis(db: AsyncSession, company_id: str, customer_id
         return db.execute(
             select(Sale).where(
                 Sale.company_id == company_id,
-                Sale.customer_id == customer_id,
+                _effective_customer_id_expr() == customer_id,
                 Sale.fecha >= cut,
                 Sale.estado.in_(["completada", "entregada", "confirmada"]),
             )
@@ -146,7 +161,7 @@ async def compute_penetration(db: AsyncSession, company_id: str, customer_id: st
     total_spent = 0
     r = await db.execute(
         select(sa_func.coalesce(sa_func.sum(Sale.total), 0)).where(
-            Sale.company_id == company_id, Sale.customer_id == customer_id,
+            Sale.company_id == company_id, _effective_customer_id_expr() == customer_id,
             Sale.fecha >= cut_90d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
         )
     )
@@ -156,7 +171,7 @@ async def compute_penetration(db: AsyncSession, company_id: str, customer_id: st
     for cat in cats:
         r = await db.execute(
             select(Sale).where(
-                Sale.company_id == company_id, Sale.customer_id == customer_id,
+                Sale.company_id == company_id, _effective_customer_id_expr() == customer_id,
                 Sale.fecha >= cut_90d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
             )
         )
@@ -236,7 +251,7 @@ async def predict_churn(db: AsyncSession, company_id: str, customer_id: str) -> 
 
     r = await db.execute(
         select(Sale).where(
-            Sale.company_id == company_id, Sale.customer_id == customer_id,
+            Sale.company_id == company_id, _effective_customer_id_expr() == customer_id,
             Sale.fecha >= cut_180d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
         ).order_by(Sale.fecha)
     )
@@ -396,7 +411,7 @@ async def list_high_risk_churn(db: AsyncSession, company_id: str, min_score: flo
         return [ChurnPredictionResponse.model_validate(p).model_dump() for p in preds]
 
     # Fallback en vivo sobre ventas reales si c360_churn_predictions aún no fue poblada
-    q_live = text("""
+    q_live = text(f"""
         SELECT
             c.id AS customer_id,
             c.nombre AS customer_name,
@@ -405,10 +420,10 @@ async def list_high_risk_churn(db: AsyncSession, company_id: str, min_score: flo
             EXTRACT(DAY FROM (NOW() - MAX(s.fecha)))::int AS dias_sin_compra,
             SUM(s.total)::float AS ltv
         FROM sales s
-        JOIN customers c ON c.id = s.customer_id
+        JOIN customers c ON c.id = {_EFFECTIVE_CUST_SQL}
         WHERE s.company_id = :cid
           AND s.estado = 'confirmado'
-          AND s.customer_id IS NOT NULL
+          AND {_EFFECTIVE_CUST_SQL} IS NOT NULL
         GROUP BY c.id, c.nombre, c.telefono
         HAVING COUNT(s.id) >= 2
            AND MAX(s.fecha) < NOW() - interval '20 days'
@@ -543,7 +558,7 @@ async def compute_lifecycle(db: AsyncSession, company_id: str, customer_id: str)
 
     r = await db.execute(
         select(Sale).where(
-            Sale.company_id == company_id, Sale.customer_id == customer_id,
+            Sale.company_id == company_id, _effective_customer_id_expr() == customer_id,
             Sale.estado.in_(["completada", "entregada", "confirmada"]),
         ).order_by(Sale.fecha)
     )
@@ -670,14 +685,14 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     total_customers = r.scalar() or 0
 
     r = await db.execute(
-        select(sa_func.count(sa_func.distinct(Sale.customer_id))).where(
+        select(sa_func.count(sa_func.distinct(_effective_customer_id_expr()))).where(
             Sale.company_id == company_id, Sale.fecha >= cut_30d,
         )
     )
     active_30d = r.scalar() or 0
 
     r = await db.execute(
-        select(sa_func.count(sa_func.distinct(Sale.customer_id))).where(
+        select(sa_func.count(sa_func.distinct(_effective_customer_id_expr()))).where(
             Sale.company_id == company_id, Sale.fecha >= cut_30d, Sale.fecha < datetime.now(timezone.utc),
         )
     )
@@ -717,17 +732,17 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     avg_basket = float(r.scalar() or 0)
 
     if avg_ltv == 0 or avg_basket == 0:
-        r_live_avgs = await db.execute(text("""
+        r_live_avgs = await db.execute(text(f"""
             SELECT
                 COALESCE(AVG(cust_total), 0) AS avg_ltv,
                 COALESCE(AVG(cust_avg_ticket), 0) AS avg_basket
             FROM (
-                SELECT customer_id, SUM(total) AS cust_total, AVG(total) AS cust_avg_ticket
-                FROM sales
-                WHERE company_id = :cid
-                  AND estado IN ('confirmado', 'completado', 'completada')
-                  AND customer_id IS NOT NULL
-                GROUP BY customer_id
+                SELECT {_EFFECTIVE_CUST_SQL} AS eff_cid, SUM(s.total) AS cust_total, AVG(s.total) AS cust_avg_ticket
+                FROM sales s
+                WHERE s.company_id = :cid
+                  AND s.estado IN ('confirmado', 'completado', 'completada')
+                  AND {_EFFECTIVE_CUST_SQL} IS NOT NULL
+                GROUP BY {_EFFECTIVE_CUST_SQL}
             ) t
         """), {"cid": company_id})
         live_row = r_live_avgs.fetchone()
@@ -752,14 +767,14 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     )
     high_risk = r.scalar() or 0
     if high_risk == 0:
-        r_live_churn = await db.execute(text("""
+        r_live_churn = await db.execute(text(f"""
             SELECT COUNT(*) FROM (
-                SELECT s.customer_id
+                SELECT {_EFFECTIVE_CUST_SQL} AS eff_cid
                 FROM sales s
                 WHERE s.company_id = :cid
                   AND s.estado = 'confirmado'
-                  AND s.customer_id IS NOT NULL
-                GROUP BY s.customer_id
+                  AND {_EFFECTIVE_CUST_SQL} IS NOT NULL
+                GROUP BY {_EFFECTIVE_CUST_SQL}
                 HAVING COUNT(*) >= 2
                    AND MAX(s.fecha) < NOW() - interval '20 days'
                    AND MAX(s.fecha) >= NOW() - interval '120 days'
@@ -861,14 +876,14 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
             raise ValueError("Cliente no encontrado")
 
     # 2. Sales Stats from real sales table
-    sales_stats_q = await db.execute(text("""
+    sales_stats_q = await db.execute(text(f"""
         SELECT 
             COUNT(*) as total_tickets,
-            COALESCE(SUM(total), 0) as total_spent,
-            MIN(COALESCE(fecha, created_at)) as first_purchase,
-            MAX(COALESCE(fecha, created_at)) as last_purchase
-        FROM sales
-        WHERE customer_id = :cid AND estado = 'confirmado'
+            COALESCE(SUM(s.total), 0) as total_spent,
+            MIN(COALESCE(s.fecha, s.created_at)) as first_purchase,
+            MAX(COALESCE(s.fecha, s.created_at)) as last_purchase
+        FROM sales s
+        WHERE {_EFFECTIVE_CUST_SQL} = :cid AND s.estado = 'confirmado'
     """), {"cid": str(cid)})
     s_row = sales_stats_q.fetchone()
     total_tickets = int(s_row.total_tickets or 0)
@@ -974,7 +989,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         JOIN sales s ON si.sale_id = s.id
         LEFT JOIN products p ON si.product_id = p.id
         LEFT JOIN product_categories cat ON p.categoria_id = cat.id
-        WHERE s.customer_id = :cid AND s.estado = 'confirmado'
+        WHERE {_EFFECTIVE_CUST_SQL} = :cid AND s.estado = 'confirmado'
         GROUP BY si.product_id, p.nombre, cat.nombre
         ORDER BY SUM(si.total) DESC
         LIMIT 10
@@ -1025,11 +1040,11 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         ]
 
     # 6. Recent Sales
-    recent_sales_q = await db.execute(text("""
+    recent_sales_q = await db.execute(text(f"""
         SELECT s.id, s.numero, COALESCE(s.fecha, s.created_at) as fecha, s.total, s.estado,
                (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id) as items_count
         FROM sales s
-        WHERE s.customer_id = :cid AND s.estado = 'confirmado'
+        WHERE {_EFFECTIVE_CUST_SQL} = :cid AND s.estado = 'confirmado'
         ORDER BY COALESCE(s.fecha, s.created_at) DESC
         LIMIT 10
     """), {"cid": str(cid)})
@@ -1504,7 +1519,7 @@ async def get_offers_audit(
                 (co.used_sale_id IS NOT NULL AND s.id = co.used_sale_id)
                 OR (
                   co.used_sale_id IS NULL
-                  AND s.customer_id = co.customer_id
+                  AND {_EFFECTIVE_CUST_SQL} = co.customer_id
                   AND s.estado IN ('confirmado', 'completado', 'completada')
                   AND COALESCE(s.fecha, s.created_at) >= COALESCE(co.valido_desde, co.created_at) - interval '5 minutes'
                 )

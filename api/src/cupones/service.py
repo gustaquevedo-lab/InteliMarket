@@ -41,6 +41,127 @@ def clean_documento(doc: str) -> str:
     return re.sub(r"[^\w\d]", "", str(doc)).strip().upper()
 
 
+CONSUMIDOR_FINAL_ID = UUID("00000000-0000-0000-0000-000000000001")
+CONSUMIDOR_FINAL_RUC = "44444401"
+
+
+async def _es_venta_sin_cliente_real(db: AsyncSession, sale: Sale) -> bool:
+    """True si la venta no tiene cliente nominado (NULL, Consumidor Final o RUC genérico)."""
+    if not sale.customer_id or sale.customer_id == CONSUMIDOR_FINAL_ID:
+        return True
+    cust = await db.get(Customer, sale.customer_id)
+    if not cust:
+        return True
+    ruc_clean = clean_documento(cust.ruc or "")
+    ci_clean = clean_documento(cust.ci or "")
+    return ruc_clean.startswith(CONSUMIDOR_FINAL_RUC) or ci_clean == CONSUMIDOR_FINAL_RUC
+
+
+async def vincular_cupon_a_venta_y_cliente(
+    db: AsyncSession,
+    company_id: UUID,
+    sale: Optional[Sale],
+    documento: str,
+    nombre: Optional[str] = None,
+    telefono: Optional[str] = None,
+    direccion: Optional[str] = None,
+    ciudad: Optional[str] = None,
+) -> Optional[Customer]:
+    """
+    Resuelve o crea el Customer en `customers`, enriquece contacto faltante sin
+    pisar datos fiscales, y si la venta es Consumidor Final atribuye
+    `sale.marketing_customer_id` manteniendo intacto `sale.customer_id`.
+    """
+    cleaned_doc = clean_documento(documento)
+    if not cleaned_doc:
+        return None
+
+    doc_20 = cleaned_doc[:20]
+    q_cust = select(Customer).where(
+        Customer.company_id == company_id,
+        or_(
+            Customer.ci == doc_20,
+            Customer.ruc == doc_20,
+            Customer.ruc.like(f"{doc_20}%"),
+        ),
+    )
+    cust = (await db.execute(q_cust)).scalars().first()
+
+    clean_tel = (telefono or "").strip()[:20] or None
+    clean_dir = (direccion or "").strip() or None
+    clean_ciu = (ciudad or "").strip()[:100] or None
+    clean_nom = (nombre or "").strip()[:255] or "CLIENTE EXTRA"
+
+    if not cust:
+        cust = Customer(
+            company_id=company_id,
+            razon_social=clean_nom,
+            ci=doc_20,
+            ruc=doc_20,
+            telefono=clean_tel,
+            direccion=clean_dir,
+            ciudad=clean_ciu or "Pedro Juan Caballero",
+            tipo="cliente",
+            tipo_persona="fisica",
+            activo=True,
+        )
+        db.add(cust)
+        await db.flush()
+    else:
+        if not cust.ci:
+            cust.ci = doc_20
+        if not cust.telefono and clean_tel:
+            cust.telefono = clean_tel
+        if not cust.direccion and clean_dir:
+            cust.direccion = clean_dir
+        if not cust.ciudad and clean_ciu:
+            cust.ciudad = clean_ciu
+
+    if sale and await _es_venta_sin_cliente_real(db, sale):
+        sale.marketing_customer_id = cust.id
+        sale.identificacion_origen = "cupon_fallback"
+
+    return cust
+
+
+async def reconciliar_cupones_pendientes_venta(db: AsyncSession, sale: Sale) -> int:
+    """
+    Enlaza cupones que llegaron offline antes que la venta y atribuye
+    `marketing_customer_id` si la venta salió sin factura nominada.
+    """
+    if not sale or not sale.numero:
+        return 0
+    cleaned_num = sale.numero.strip().upper()
+    q_tickets = (
+        select(CuponTicket)
+        .options(selectinload(CuponTicket.cliente))
+        .where(
+            CuponTicket.company_id == sale.company_id,
+            CuponTicket.sale_id.is_(None),
+            func.upper(func.trim(CuponTicket.nro_ticket)) == cleaned_num,
+        )
+    )
+    tickets = list((await db.execute(q_tickets)).scalars().all())
+    if not tickets:
+        return 0
+
+    for tk in tickets:
+        tk.sale_id = sale.id
+        tk.sincronizado = True
+        if tk.cliente:
+            await vincular_cupon_a_venta_y_cliente(
+                db,
+                sale.company_id,
+                sale,
+                documento=tk.cliente.documento,
+                nombre=tk.cliente.nombre,
+                telefono=tk.cliente.telefono,
+                direccion=tk.cliente.direccion,
+                ciudad=tk.cliente.ciudad,
+            )
+    return len(tickets)
+
+
 async def lookup_cliente(db: AsyncSession, company_id: UUID, doc: str) -> Dict[str, Any]:
     """
     Busca un cliente por documento (C.I. / CPF) en cupones_clientes o en la tabla customers.
@@ -200,6 +321,17 @@ async def registrar_cupon(
                     total=float(it.total or 0)
                 )
             )
+
+    await vincular_cupon_a_venta_y_cliente(
+        db,
+        company_id,
+        sale,
+        documento=cleaned_doc,
+        nombre=cliente.nombre,
+        telefono=cliente.telefono,
+        direccion=cliente.direccion,
+        ciudad=cliente.ciudad,
+    )
 
     # 3. Crear el CuponTicket
     cupon_ticket = CuponTicket(
@@ -1142,37 +1274,17 @@ async def registrar_cupones_multiples(
         res_sale = await db.execute(sale_query)
         sale = res_sale.scalars().first()
 
-    # Si encontramos la venta y estaba como Consumidor Final, asignarla al cliente elegido
-    if sale:
-        final_cust_id = UUID("00000000-0000-0000-0000-000000000001")
-        if not sale.customer_id or sale.customer_id == final_cust_id:
-            # Buscar si existe en customers de Intelimarket o crearlo
-            q_cust = select(Customer).where(
-                Customer.company_id == company_id,
-                or_(
-                    Customer.ci == cleaned_doc,
-                    Customer.ruc == cleaned_doc,
-                    Customer.ruc.like(f"{cleaned_doc}%")
-                )
-            )
-            res_cust = await db.execute(q_cust)
-            cust = res_cust.scalars().first()
-            if not cust:
-                cust = Customer(
-                    company_id=company_id,
-                    razon_social=cliente.nombre,
-                    ci=cleaned_doc,
-                    ruc=cleaned_doc,
-                    telefono=cliente.telefono,
-                    direccion=cliente.direccion,
-                    ciudad=cliente.ciudad or "Pedro Juan Caballero",
-                    tipo="cliente",
-                    tipo_persona="fisica",
-                    activo=True
-                )
-                db.add(cust)
-                await db.flush()
-            sale.customer_id = cust.id
+    # Si encontramos la venta y estaba como Consumidor Final, atribuir fallback de marketing
+    await vincular_cupon_a_venta_y_cliente(
+        db,
+        company_id,
+        sale,
+        documento=cleaned_doc,
+        nombre=cliente.nombre,
+        telefono=cliente.telefono,
+        direccion=cliente.direccion,
+        ciudad=cliente.ciudad,
+    )
 
     # 3. Registrar cada lote de cupones por campaña
     total_cupones_creados = 0

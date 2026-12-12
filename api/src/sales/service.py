@@ -880,6 +880,14 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
     await _redeem_customer_offers(db, sale, data)
     await _sync_customer_activity_on_sale(db, sale, data, cust_doc_resuelto)
 
+    # Si un cupon llego offline antes que la venta, enlazarlo y aplicar fallback de marketing
+    try:
+        from api.src.cupones.service import reconciliar_cupones_pendientes_venta
+        async with db.begin_nested():
+            await reconciliar_cupones_pendientes_venta(db, sale)
+    except Exception as e:
+        logger.warning("Error reconciliando cupones pendientes en create_sale: %s", e)
+
     # Si la venta no vino con recibo_escpos_b64 (ej. ventas offline sincronizadas),
     # auto-generar el ticket térmico oficial de respaldo para habilitar reimpresión inmediata.
     if not sale.recibo_escpos_b64:
