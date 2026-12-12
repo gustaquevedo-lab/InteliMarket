@@ -66,6 +66,10 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
   // ── Estados Principales ──
   const [inboxTab, setInboxTab] = useState<InboxTab>("pending")
   const [departmentFilter, setDepartmentFilter] = useState<string>("all")
+  const [agentFilter, setAgentFilter] = useState<string>("")
+  const [dateFrom, setDateFrom] = useState<string>("")
+  const [dateTo, setDateTo] = useState<string>("")
+  const [agents, setAgents] = useState<{ id: string; nombre: string; email: string }[]>([])
   const [searchQuery, setSearchQuery] = useState<string>("")
   const [conversations, setConversations] = useState<WhatsAppConversation[]>([])
   const [selectedConv, setSelectedConv] = useState<WhatsAppConversation | null>(null)
@@ -167,6 +171,9 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
       const data = await api.whatsapp.listConversations({
         inbox: inboxTab === "all" ? undefined : inboxTab,
         department: departmentFilter === "all" ? undefined : departmentFilter,
+        sender_user_id: agentFilter || undefined,
+        fecha_desde: dateFrom || undefined,
+        fecha_hasta: dateTo || undefined,
         search: searchQuery.trim() || undefined,
       })
       const convList = data || []
@@ -210,8 +217,12 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
 
   // Recargar al cambiar pestaña o filtros
   useEffect(() => {
+    api.whatsapp.listAgents().then((res) => setAgents(res || [])).catch(() => {})
+  }, [])
+
+  useEffect(() => {
     fetchConversations()
-  }, [inboxTab, departmentFilter])
+  }, [inboxTab, departmentFilter, agentFilter, dateFrom, dateTo])
 
   // Polling sutil cada 4 segundos para chats activos
   useEffect(() => {
@@ -222,7 +233,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
       }
     }, 4000)
     return () => clearInterval(timer)
-  }, [selectedConv?.id, inboxTab, departmentFilter])
+  }, [selectedConv?.id, inboxTab, departmentFilter, agentFilter, dateFrom, dateTo])
 
   // ── Conteo de Bandejas ──
   const counts = useMemo(() => {
@@ -485,6 +496,53 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
               <option value="cajas">💵 Cajas / Pagos</option>
               <option value="atencion">🤝 Atención al Cliente</option>
             </select>
+          </div>
+
+          {/* Filtros por Agente y Rango de Fechas */}
+          <div className="space-y-1.5">
+            <select
+              value={agentFilter}
+              onChange={(e) => setAgentFilter(e.target.value)}
+              className="w-full text-[11px] py-1 px-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 focus:outline-none"
+              title="Filtrar por funcionario o agente que envió mensajes"
+            >
+              <option value="">👤 Todos los agentes / funcionarios</option>
+              {agents.map((ag) => (
+                <option key={ag.id} value={ag.id}>
+                  {ag.nombre}
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="flex-1 min-w-0 text-[10px] py-1 px-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 focus:outline-none"
+                title="Fecha desde (Paraguay)"
+              />
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="flex-1 min-w-0 text-[10px] py-1 px-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 focus:outline-none"
+                title="Fecha hasta (Paraguay)"
+              />
+              {(agentFilter || dateFrom || dateTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAgentFilter("")
+                    setDateFrom("")
+                    setDateTo("")
+                  }}
+                  className="px-1.5 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 text-[10px] font-bold text-slate-600 dark:text-slate-300 shrink-0"
+                  title="Limpiar filtros"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Buscador Rápido */}
@@ -829,6 +887,20 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                           </div>
                         )}
 
+                        {/* Cita / Respuesta a mensaje anterior */}
+                        {m.reply_to_content && (
+                          <div
+                            className={`mb-1.5 px-2.5 py-1.5 rounded-xl border-l-4 text-[11px] ${
+                              isOutbound
+                                ? "bg-black/15 border-white/70 text-white/90"
+                                : "bg-slate-100 dark:bg-slate-700/70 border-emerald-500 text-slate-600 dark:text-slate-300"
+                            }`}
+                          >
+                            <p className="text-[9px] font-bold uppercase opacity-75 mb-0.5">Respuesta a:</p>
+                            <p className="line-clamp-2 italic">{m.reply_to_content}</p>
+                          </div>
+                        )}
+
                         {/* Renderizado Multimedia Profesional */}
                         {m.media_url && (
                           <ChatMediaMessage
@@ -847,14 +919,38 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                           <p className="whitespace-pre-wrap leading-relaxed">{m.content}</p>
                         )}
 
-                        {/* Footer con hora y checks */}
-                        <div
-                          className={`mt-1.5 text-[9px] flex items-center justify-end gap-1 ${
-                            isOutbound ? "text-white/80" : "text-slate-400"
-                          }`}
-                        >
-                          {!isOutbound && <span>{formatTime(m.created_at)}</span>}
-                          {isOutbound && <CheckCheck className="w-3 h-3" />}
+                        {/* Footer con hora, reacciones y checks */}
+                        <div className="mt-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {m.reactions && Object.keys(m.reactions).length > 0 && (
+                              Object.entries(
+                                Object.values(m.reactions).reduce((acc: Record<string, number>, emo: string) => {
+                                  if (emo) acc[emo] = (acc[emo] || 0) + 1
+                                  return acc
+                                }, {})
+                              ).map(([emo, cnt]) => (
+                                <span
+                                  key={emo}
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold shadow-xs ${
+                                    isOutbound
+                                      ? "bg-white/20 text-white"
+                                      : "bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600"
+                                  }`}
+                                >
+                                  <span>{emo}</span>
+                                  {cnt > 1 && <span>{cnt}</span>}
+                                </span>
+                              ))
+                            )}
+                          </div>
+                          <div
+                            className={`text-[9px] flex items-center gap-1 ${
+                              isOutbound ? "text-white/80" : "text-slate-400"
+                            }`}
+                          >
+                            {!isOutbound && <span>{formatTime(m.created_at)}</span>}
+                            {isOutbound && <CheckCheck className="w-3 h-3" />}
+                          </div>
                         </div>
                       </div>
                     </div>

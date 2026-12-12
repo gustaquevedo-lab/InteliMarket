@@ -508,6 +508,9 @@ async def list_conversations(
     inbox: Optional[str] = Query(None, description="pending, mine, bot, all, resolved"),
     department: Optional[str] = Query(None),
     assigned_user_id: Optional[str] = Query(None),
+    sender_user_id: Optional[str] = Query(None),
+    fecha_desde: Optional[str] = Query(None, description="YYYY-MM-DD (America/Asuncion)"),
+    fecha_hasta: Optional[str] = Query(None, description="YYYY-MM-DD (America/Asuncion)"),
     search: Optional[str] = Query(None),
     limit: int = Query(50, le=500),
     offset: int = Query(0, ge=0),
@@ -563,6 +566,41 @@ async def list_conversations(
     if assigned_user_id:
         try:
             query = query.where(WhatsAppConversation.assigned_user_id == UUID(assigned_user_id))
+        except ValueError:
+            pass
+
+    if sender_user_id:
+        try:
+            su_uuid = UUID(sender_user_id)
+            sender_conv_subq = (
+                select(WhatsAppMessage.conversation_id)
+                .where(WhatsAppMessage.sender_user_id == su_uuid)
+                .distinct()
+            )
+            query = query.where(
+                or_(
+                    WhatsAppConversation.assigned_user_id == su_uuid,
+                    WhatsAppConversation.id.in_(sender_conv_subq),
+                )
+            )
+        except ValueError:
+            pass
+
+    asu_tz = ZoneInfo("America/Asuncion")
+    if fecha_desde:
+        try:
+            d_from = datetime.strptime(fecha_desde.strip(), "%Y-%m-%d").replace(
+                hour=0, minute=0, second=0, microsecond=0, tzinfo=asu_tz
+            ).astimezone(timezone.utc)
+            query = query.where(WhatsAppConversation.last_message_at >= d_from)
+        except ValueError:
+            pass
+    if fecha_hasta:
+        try:
+            d_to = datetime.strptime(fecha_hasta.strip(), "%Y-%m-%d").replace(
+                hour=23, minute=59, second=59, microsecond=999999, tzinfo=asu_tz
+            ).astimezone(timezone.utc)
+            query = query.where(WhatsAppConversation.last_message_at <= d_to)
         except ValueError:
             pass
 
@@ -724,6 +762,9 @@ async def get_messages(
             media_type=m.media_type,
             media_filename=m.media_filename,
             media_size_bytes=m.media_size_bytes,
+            reactions=m.reactions or {},
+            reply_to_message_id=m.reply_to_message_id,
+            reply_to_content=m.reply_to_content,
         )
         for m in messages
     ]
@@ -1397,8 +1438,7 @@ async def evolution_webhook(
     if event in ("messages.upsert", "MESSAGES_UPSERT"):
         msg_data = payload.get("data", {})
         key = msg_data.get("key", {})
-        if key.get("fromMe"):
-            return {"status": "ignored", "detail": "Outbound message"}
+        is_from_me = bool(key.get("fromMe"))
 
         remote_jid = key.get("remoteJid", "")
         if not remote_jid or remote_jid.endswith("@g.us") or remote_jid == "status@broadcast":
@@ -1420,6 +1460,56 @@ async def evolution_webhook(
         media_url = None
         msg_content = msg_data.get("message", {})
         msg_id = key.get("id") or uuid.uuid4().hex[:12]
+
+        # Reacciones (👍, ❤️, etc.) tanto de clientes como desde el teléfono
+        if "reactionMessage" in msg_content:
+            from sqlalchemy.orm.attributes import flag_modified
+            react = msg_content["reactionMessage"] or {}
+            target_id = (react.get("key") or {}).get("id")
+            emoji = react.get("text") or ""
+            if target_id:
+                t_res = await db.execute(
+                    select(WhatsAppMessage).where(WhatsAppMessage.message_id == target_id).limit(1)
+                )
+                target_msg = t_res.scalar_one_or_none()
+                if target_msg:
+                    curr_reacts = dict(target_msg.reactions or {})
+                    reactor_key = "agent" if is_from_me else (clean_phone or "customer")
+                    if emoji:
+                        curr_reacts[reactor_key] = emoji
+                    else:
+                        curr_reacts.pop(reactor_key, None)
+                    target_msg.reactions = curr_reacts
+                    flag_modified(target_msg, "reactions")
+                    await db.commit()
+                    return {"status": "reaction_saved", "target_id": target_id, "emoji": emoji}
+            return {"status": "ignored", "detail": "Reaction target not found"}
+
+        # Extraer cita (respuesta a otro mensaje)
+        ctx = (
+            msg_content.get("contextInfo")
+            or (msg_content.get("extendedTextMessage") or {}).get("contextInfo")
+            or (msg_content.get("imageMessage") or {}).get("contextInfo")
+            or (msg_content.get("audioMessage") or {}).get("contextInfo")
+            or (msg_content.get("videoMessage") or {}).get("contextInfo")
+            or (msg_content.get("documentMessage") or {}).get("contextInfo")
+            or msg_data.get("contextInfo")
+            or {}
+        )
+        reply_to_message_id = ctx.get("stanzaId")
+        quoted_msg = ctx.get("quotedMessage") or {}
+        reply_to_content = None
+        if quoted_msg:
+            reply_to_content = (
+                quoted_msg.get("conversation")
+                or (quoted_msg.get("extendedTextMessage") or {}).get("text")
+                or (quoted_msg.get("imageMessage") or {}).get("caption")
+                or ("📷 Imagen" if "imageMessage" in quoted_msg else None)
+                or ("🎵 Audio" if "audioMessage" in quoted_msg else None)
+                or ("📄 Documento" if "documentMessage" in quoted_msg else None)
+            )
+            if reply_to_content and len(reply_to_content) > 220:
+                reply_to_content = reply_to_content[:217] + "..."
 
         if "conversation" in msg_content:
             content = msg_content["conversation"]
@@ -1509,6 +1599,33 @@ async def evolution_webhook(
             return {"status": "ignored", "detail": "No tenant found"}
 
         conv = await whatsapp_service.get_or_create_conversation(db, tenant.id, clean_phone, push_name)
+
+        # Mensajes enviados directamente desde el teléfono / WhatsApp Web (fromMe=True):
+        # deduplicar por message_id para no duplicar los ya enviados desde el ERP.
+        if is_from_me:
+            if msg_id:
+                dup_res = await db.execute(
+                    select(WhatsAppMessage.id).where(WhatsAppMessage.message_id == msg_id).limit(1)
+                )
+                if dup_res.scalar_one_or_none():
+                    return {"status": "ignored", "detail": "Outbound already logged"}
+            outbound_sync = WhatsAppMessage(
+                tenant_id=tenant.id,
+                conversation_id=conv.id,
+                direction=MessageDirection.outbound,
+                content=content,
+                message_id=msg_id,
+                media_url=media_url,
+                status=MessageStatus.sent,
+                sender_type="agent",
+                sender_name=push_name if push_name and push_name != "Você" else "WhatsApp Teléfono",
+                reply_to_message_id=reply_to_message_id,
+                reply_to_content=reply_to_content,
+            )
+            db.add(outbound_sync)
+            conv.last_message_at = datetime.now(timezone.utc)
+            await db.commit()
+            return {"status": "outbound_synced", "message_id": msg_id}
         
         # Detectar si el cliente solicita explícitamente atención humana
         lower_content = content.lower().strip()
@@ -1559,6 +1676,8 @@ async def evolution_webhook(
             status=MessageStatus.delivered,
             sender_type="customer",
             sender_name=push_name,
+            reply_to_message_id=reply_to_message_id,
+            reply_to_content=reply_to_content,
         )
         db.add(inbound_msg)
         conv.last_message_at = datetime.now(timezone.utc)

@@ -91,6 +91,9 @@ class WhatsAppMessageResponse(BaseModel):
     media_type: Optional[str] = None
     media_filename: Optional[str] = None
     media_size_bytes: Optional[int] = None
+    reactions: Optional[dict] = None
+    reply_to_message_id: Optional[str] = None
+    reply_to_content: Optional[str] = None
 
 
 class AssignConversationRequest(BaseModel):

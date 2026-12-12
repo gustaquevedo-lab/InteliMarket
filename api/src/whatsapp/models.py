@@ -142,6 +142,11 @@ class WhatsAppMessage(Base):
     media_type = Column(String(30), nullable=True, index=True, comment="image, audio, video, document, sticker, location")
     media_filename = Column(String(255), nullable=True)
     media_size_bytes = Column(BigInteger, nullable=True)
+
+    # Reacciones y respuestas citadas
+    reactions = Column(JSONB, default=dict, server_default="{}")
+    reply_to_message_id = Column(String(100), nullable=True)
+    reply_to_content = Column(Text, nullable=True)
     
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
