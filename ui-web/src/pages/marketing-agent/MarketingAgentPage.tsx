@@ -17,6 +17,7 @@ import { useAuth } from "../../context/AuthContext"
 import { formatPYG } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { Promotion360Modal } from "../marketing/Promotion360Modal"
+import { CmoCustomer360Modal, CmoCreateOfferModal } from "./CmoCustomerModals"
 
 type Tab = "comando" | "audiencias" | "promociones_pos" | "kiosco" | "chat"
 
@@ -88,6 +89,13 @@ export default function MarketingAgentPage() {
   const [promotionsPulseList, setPromotionsPulseList] = useState<any[]>([])
   const [loadingPromosPulse, setLoadingPromosPulse] = useState(false)
   const [selectedPromo360Id, setSelectedPromo360Id] = useState<string | null>(null)
+  const [modal360Customer, setModal360Customer] = useState<{ id: string; nombre: string } | null>(null)
+  const [modalOfferTarget, setModalOfferTarget] = useState<{
+    id: string
+    nombre: string
+    favoritos?: string[]
+    preselectProduct?: { id: string; nombre: string } | null
+  } | null>(null)
 
   // Modal de Detalle en Vivo para Directivas Inter-Gerenciales (CFO -> CMO)
   const [selectedDirective, setSelectedDirective] = useState<any>(null)
@@ -2410,18 +2418,24 @@ export default function MarketingAgentPage() {
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <button
                                   type="button"
-                                  onClick={() => navigate(`/customer360?customerId=${c.customer_id}`)}
+                                  onClick={() => setModal360Customer({ id: c.customer_id, nombre: c.nombre })}
                                   className="px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer"
-                                  title="Abrir perfil completo en Customer 360"
+                                  title="Abrir perfil 360° directamente aquí"
                                 >
                                   <Eye className="w-3 h-3" />
                                   Ver 360
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleSendMessage(`Estudiá el perfil de ${c.nombre} (customer_id: ${c.customer_id}) y creale una promoción 1-a-1 específica en base a sus compras cuidando el margen.`)}
+                                  onClick={() =>
+                                    setModalOfferTarget({
+                                      id: c.customer_id,
+                                      nombre: c.nombre,
+                                      favoritos: Array.isArray(c.productos_favoritos) ? c.productos_favoritos : [],
+                                    })
+                                  }
                                   className="px-2.5 py-1.5 rounded-lg bg-purple-100 hover:bg-purple-200 dark:bg-purple-950/70 dark:hover:bg-purple-900 text-purple-800 dark:text-purple-200 text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer"
-                                  title="Pedir al CMO que analice y cree una promo específica"
+                                  title="Crear promoción 1x1 directamente aquí"
                                 >
                                   <Zap className="w-3 h-3" />
                                   Crear Promo
@@ -2553,6 +2567,29 @@ export default function MarketingAgentPage() {
             fetchPromotionsPulse()
             loadInitialData()
           }}
+        />
+      )}
+
+      {/* MODALES INLINE COPILOTO CMO: VER 360 & CREAR PROMO 1x1 */}
+      {modal360Customer && (
+        <CmoCustomer360Modal
+          customerId={modal360Customer.id}
+          customerName={modal360Customer.nombre}
+          onClose={() => setModal360Customer(null)}
+          onOpenCreateOffer={({ customerId, customerName, preselectProduct }) => {
+            setModal360Customer(null)
+            setModalOfferTarget({ id: customerId, nombre: customerName, preselectProduct: preselectProduct || null })
+          }}
+        />
+      )}
+
+      {modalOfferTarget && (
+        <CmoCreateOfferModal
+          customerId={modalOfferTarget.id}
+          customerName={modalOfferTarget.nombre}
+          favoritos={modalOfferTarget.favoritos}
+          preselectProduct={modalOfferTarget.preselectProduct}
+          onClose={() => setModalOfferTarget(null)}
         />
       )}
 
