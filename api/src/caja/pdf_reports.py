@@ -2155,6 +2155,8 @@ def generate_acta_verificacion_tesoreria_pdf(
     estado_cuadre_ef = "CUADRADO" if abs(dif_efectivo) < 5000 else ("SOBRANTE" if dif_efectivo > 0 else "FALTANTE")
     signo_ef = "+" if dif_efectivo >= 0 else ""
     dif_color_ef = "#059669" if abs(dif_efectivo) < 5000 else ("#D97706" if dif_efectivo > 0 else "#DC2626")
+    etiqueta_ef_cruce = " (CRUCE CON VOUCHERS)" if cruce_medios_prec else f" ({estado_cuadre_ef})"
+    color_ef_final = "#D97706" if cruce_medios_prec else dif_color_ef
 
     style_th = ParagraphStyle("TH_V", parent=styles["Normal"], fontName=FONT_BOLD, fontSize=7.2, leading=8.5, textColor=HexColor("#0F172A"))
     style_td_lbl = ParagraphStyle("TDL_V", parent=styles["Normal"], fontSize=6.8, leading=8.0, textColor=HexColor("#334155"))
@@ -2186,8 +2188,8 @@ def generate_acta_verificacion_tesoreria_pdf(
         [Paragraph(f"Efectivo Dólares (US$ {_fmt_val(c_usd, is_divisa=True)} x {_fmt_val(tasa_usd)}):", style_td_lbl), Paragraph(f"Gs. {_fmt_val(c_usd_gs)}", style_td_val)],
         [Paragraph("<b>TOTAL RECIBIDO EN BÓVEDA:</b>", ParagraphStyle("B3_V", parent=style_td_lbl, fontName=FONT_BOLD, textColor=HexColor("#047857"))),
          Paragraph(f"<font color='#047857'><b>Gs. {_fmt_val(c_total)}</b></font>", style_td_val)],
-        [Paragraph("<b>DIFERENCIA EFECTIVO EN GAVETA:</b>", ParagraphStyle("B4_V", parent=style_td_lbl, fontName=FONT_BOLD, textColor=HexColor("#D97706" if (cruce_medios_prec and dif_efectivo < 0) else dif_color_ef))),
-         Paragraph(f"<font color='{'#D97706' if (cruce_medios_prec and dif_efectivo < 0) else dif_color_ef}'><b>{signo_ef}Gs. {_fmt_val(dif_efectivo)} {(' (COMPENSADO POR VOUCHERS)' if (cruce_medios_prec and dif_efectivo < 0) else f' ({estado_cuadre_ef})')}</b></font>", style_td_val)],
+        [Paragraph("<b>DIFERENCIA EFECTIVO EN GAVETA:</b>", ParagraphStyle("B4_V", parent=style_td_lbl, fontName=FONT_BOLD, textColor=HexColor(color_ef_final))),
+         Paragraph(f"<font color='{color_ef_final}'><b>{signo_ef}Gs. {_fmt_val(dif_efectivo)}{etiqueta_ef_cruce}</b></font>", style_td_val)],
     ]
     if tot_adj_efectivo_a_voucher > 0:
         t_rec_data.append([
@@ -2207,6 +2209,12 @@ def generate_acta_verificacion_tesoreria_pdf(
             Paragraph("<font color='#059669'><i>Conforme (Compensado)</i></font>", ParagraphStyle("TDEV", parent=style_td_val, fontName="Helvetica-Oblique", fontSize=6.0)),
         ])
 
+    if cruce_medios_prec:
+        signo_n_p = "+" if dif_neto_prec >= 0 else ""
+        t_rec_data.append([
+            Paragraph("<b>CONSOLIDADO TURNO (Efec. + Vouchers):</b>", ParagraphStyle("B5_V", parent=style_td_lbl, fontName=FONT_BOLD, textColor=HexColor("#047857"))),
+            Paragraph(f"<font color='#047857'><b>{signo_n_p}Gs. {_fmt_val(dif_neto_prec)} (CUADRADO)</b></font>", style_td_val),
+        ])
     t_rec = Table(t_rec_data, colWidths=[58 * mm, 33 * mm])
     t_rec.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, 0), HexColor("#F1F5F9")),
@@ -2215,7 +2223,7 @@ def generate_acta_verificacion_tesoreria_pdf(
         ("TOPPADDING", (0, 0), (-1, -1), 1.8),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
         ("BACKGROUND", (0, 4), (-1, 4), HexColor("#DCFCE7")),
-        ("BACKGROUND", (0, 5), (-1, 5), HexColor("#FEF3C7" if (cruce_medios_prec and dif_efectivo < 0) else ("#FEF2F2" if dif_efectivo < 0 else "#F0FDF4"))),
+        ("BACKGROUND", (0, 5), (-1, 5), HexColor("#FEF3C7" if cruce_medios_prec else ("#FEF2F2" if dif_efectivo < 0 else "#F0FDF4"))),
     ]))
 
     t_bloque_ef = Table([[t_esp, t_rec]], colWidths=[92 * mm, 92 * mm])
