@@ -248,10 +248,21 @@ export default function Dashboard() {
     return Math.max(0, totalVentasMonto - margenBrutoGs)
   }, [salesSummary, totalVentasMonto, margenBrutoGs])
 
-  const saldoLiquidezTotal = useMemo(() => {
-    const bancario = Number(financialDash?.cash_flow?.saldo_bancario || financialDash?.saldo_bancos || financialDash?.total_disponible || 0)
-    return bancario
+  const saldoBancos = useMemo(() => {
+    return Number(financialDash?.cash_flow?.saldo_bancario ?? financialDash?.saldo_bancos ?? 0)
   }, [financialDash])
+
+  const saldoBoveda = useMemo(() => {
+    return Number(financialDash?.cash_flow?.disponibilidad_boveda ?? 0)
+  }, [financialDash])
+
+  const saldoLiquidezTotal = useMemo(() => {
+    if (financialDash?.cash_flow?.disponibilidad_total !== undefined && financialDash?.cash_flow?.disponibilidad_total !== null) {
+      return Number(financialDash.cash_flow.disponibilidad_total)
+    }
+    const suma = saldoBancos + saldoBoveda
+    return suma > 0 ? suma : Number(financialDash?.total_disponible || 0)
+  }, [financialDash, saldoBancos, saldoBoveda])
 
   const totalQuiebresIA = Number(replenishmentData?.total_quiebres ?? lowStockItems.length ?? 0)
   const totalBajosIA = Number(replenishmentData?.total_bajos ?? 0)
@@ -765,8 +776,15 @@ export default function Dashboard() {
           <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-blue-600 dark:text-blue-400 font-mono tracking-tight">
             {formatPYG(saldoLiquidezTotal)}
           </p>
-          <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-            <span>Caja + bancos disponibles</span>
+          <div className="flex flex-col gap-0.5 text-[11px] text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+            <div className="flex items-center justify-between gap-2">
+              <span>Bancos</span>
+              <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBancos)}</strong>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Bóveda</span>
+              <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBoveda)}</strong>
+            </div>
           </div>
         </div>
 
