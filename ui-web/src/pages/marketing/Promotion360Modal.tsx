@@ -169,6 +169,12 @@ export const Promotion360Modal: React.FC<Promotion360ModalProps> = ({
                     <span className="text-amber-700 dark:text-amber-300/90 font-medium">Prov: {data.supplier_nombre}</span>
                   </>
                 )}
+                {data?.usuario_registro && (
+                  <>
+                    <span>•</span>
+                    <span className="text-indigo-600 dark:text-indigo-400 font-semibold">Cargado por: {data.usuario_registro}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>

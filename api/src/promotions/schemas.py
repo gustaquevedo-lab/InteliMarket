@@ -445,6 +445,7 @@ class PromotionAnalytics360Response(BaseModel):
     valido_hasta: date
     supplier_nombre: Optional[str] = None
     supplier_ruc: Optional[str] = None
+    usuario_registro: Optional[str] = None
 
     # Métricas Financieras Globales
     total_ventas_promo_pyg: float = 0

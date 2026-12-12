@@ -1441,6 +1441,11 @@ export default function PromocionesPage() {
                           <div className="text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
                             {FINANCIAMIENTO_LABELS[promo.financiamiento || "propio_supermercado"]?.label}
                           </div>
+                          {promo.usuario_registro && (
+                            <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold mt-0.5 truncate max-w-[160px]" title={`Cargado por: ${promo.usuario_registro}`}>
+                              👤 {promo.usuario_registro}
+                            </div>
+                          )}
                         </td>
 
                         {/* Precio / Descuento */}

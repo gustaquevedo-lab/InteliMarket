@@ -49,6 +49,10 @@ async def get_current_user(
             if db_user_row:
                 if not db_user_row[0]:
                     raise HTTPException(status_code=403, detail="Usuario desactivado")
+                if db_user_row[1]:
+                    user["nombre"] = db_user_row[1]
+                if db_user_row[2]:
+                    user["email"] = db_user_row[2]
                 u_name = db_user_row[1] or user.get("nombre") or db_user_row[2] or user.get("email") or "Usuario"
                 try:
                     await db.execute(

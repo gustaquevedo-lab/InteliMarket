@@ -1810,6 +1810,7 @@ async def get_promotion_analytics_360(
         valido_hasta=p.valido_hasta,
         supplier_nombre=sup_nombre,
         supplier_ruc=sup_ruc,
+        usuario_registro=p.usuario_registro,
         total_ventas_promo_pyg=total_ventas_promo,
         total_ventas_regular_pyg=total_ventas_reg,
         total_descuento_cedido_pyg=total_descuento,
