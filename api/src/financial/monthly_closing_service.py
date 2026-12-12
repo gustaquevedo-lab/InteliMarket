@@ -239,6 +239,7 @@ class MonthlyClosingService:
                 # 1. CMV Mercaderías vendidas (Costo de venta de ítems despachados)
                 # Para Ene-Jul 2026: el costo de materia prima NO integra el CMV (va a OPEX/Insumos),
                 # por lo que no se excluyen ítems de panadería de sale_items ni se suman compras de MP al CMV.
+                is_legacy_period = (year < 2026) or (year == 2026 and month <= 8)
                 if is_hist_jan_jul:
                     q_cmv = text("""
                         SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
@@ -252,8 +253,14 @@ class MonthlyClosingService:
                     # REGLA ANTI-DUPLICACIÓN PANADERÍA (Ago 2026+): Se excluye el costo teórico POS de productos elaborados
                     # propios por KG en categorías de panadería/masas/repostería, porque su costo real ya se imputa
                     # al 100% vía facturas de Materias Primas (harina, levadura, grasa, etc.) en CMV_MATERIA_PRIMA.
-                    q_cmv = text("""
-                        SELECT COALESCE(SUM(si.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)), 0)
+                    # Para Ago 2026 (legacy) se prioriza si.costo_unitario; desde Sep 2026 se preserva la fórmula nativa.
+                    cost_expr = (
+                        "COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)"
+                        if is_legacy_period
+                        else "COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), NULLIF(si.costo_unitario, 0), 0)"
+                    )
+                    q_cmv = text(f"""
+                        SELECT COALESCE(SUM(si.cantidad * {cost_expr}), 0)
                         FROM sale_items si
                         JOIN sales s ON s.id = si.sale_id
                         LEFT JOIN products p ON p.id = si.product_id
@@ -345,10 +352,12 @@ class MonthlyClosingService:
                 # Las devoluciones físicas por avería/rotura/vencimiento (32.6M) y faltantes de camión (1.4M)
                 # NUNCA se vendieron en salón ni forman parte de las ventas del POS, por lo que NO deben deducir el CMV
                 # (su efecto es netamente patrimonial: disminuyen el inventario en depósito y la cuenta a pagar al proveedor).
-                q_nc = text("""
+                nc_cancel_filter = "" if is_legacy_period else "AND cancelado = false"
+                q_nc = text(f"""
                     SELECT COALESCE(SUM(monto), 0)
                     FROM supplier_credit_notes
                     WHERE fecha >= :desde AND fecha <= :hasta
+                      {nc_cancel_filter}
                       AND (
                           motivo_categoria = 'descuento_acordado'
                           OR motivo ILIKE '%accion%'
@@ -365,12 +374,13 @@ class MonthlyClosingService:
                     nc_acuerdos_proveedores = int(row_nc[0])
 
                 # Consultar también devoluciones y faltantes para auditoría y trazabilidad patrimonial
-                q_nc_extras = text("""
+                q_nc_extras = text(f"""
                     SELECT 
                         COALESCE(SUM(CASE WHEN motivo_categoria = 'devolucion_rotura' THEN monto ELSE 0 END), 0) as devoluciones,
                         COALESCE(SUM(CASE WHEN motivo_categoria = 'faltante_recepcion' THEN monto ELSE 0 END), 0) as faltantes
                     FROM supplier_credit_notes
-                    WHERE fecha >= :desde AND fecha <= :hasta;
+                    WHERE fecha >= :desde AND fecha <= :hasta
+                      {nc_cancel_filter};
                 """)
                 res_nc_extras = await self.session.execute(q_nc_extras, {"desde": desde_date, "hasta": hasta_date})
                 row_nc_extras = res_nc_extras.fetchone()
@@ -1070,7 +1080,9 @@ class MonthlyClosingService:
         elif magnitude == "cogs_nc":
             if self.session:
                 try:
-                    res = await self.session.execute(text("""
+                    is_legacy_period = (year < 2026) or (year == 2026 and month <= 8)
+                    scn_cancel_filter = "" if is_legacy_period else "AND scn.cancelado = false"
+                    res = await self.session.execute(text(f"""
                         SELECT 
                             scn.id::text as id,
                             scn.fecha::text as fecha,
@@ -1095,6 +1107,7 @@ class MonthlyClosingService:
                         FROM supplier_credit_notes scn
                         LEFT JOIN suppliers s ON scn.supplier_id = s.id
                         WHERE scn.fecha >= :desde AND scn.fecha <= :hasta
+                          {scn_cancel_filter}
                         ORDER BY 
                             CASE WHEN scn.motivo_categoria = 'descuento_acordado' THEN 0 ELSE 1 END,
                             scn.fecha ASC, scn.monto DESC;
