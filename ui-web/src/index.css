@@ -7,12 +7,33 @@
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
   }
 
   body {
     @apply text-gray-900 dark:text-gray-100;
     background: radial-gradient(circle at top left, #F8FAFC, #F1F5F9 100%);
     color-scheme: light;
+    overflow-wrap: break-word;
+  }
+
+  img, video {
+    max-inline-size: 100%;
+    block-size: auto;
+  }
+
+  @media (pointer: coarse) {
+    button, a, input, select, textarea, [role="button"] {
+      touch-action: manipulation;
+    }
+  }
+
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
   }
 
   .dark body {
@@ -230,6 +251,24 @@
   /* Currency display */
   .currency-pyg {
     @apply font-mono tabular-nums;
+  }
+
+  /* Contenedor seguro para tablas anchas en móvil */
+  .table-responsive-wrap {
+    @apply w-full max-w-full overflow-x-auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Contención de scroll para modales nativos <dialog> */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(4px);
   }
 }
 

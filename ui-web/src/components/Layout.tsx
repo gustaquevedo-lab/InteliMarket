@@ -17,6 +17,7 @@ import { usePermissions } from "../context/PermissionsContext"
 import { api } from "../api"
 import Logo from "./Logo"
 import NotificationBell from "./NotificationBell"
+import { PwaInstallPrompt } from "./pwa/PwaInstallPrompt"
 
 const isElectron = typeof window !== "undefined" && !!(window as any).electronAPI
 
@@ -199,6 +200,7 @@ export default function Layout() {
   const location = useLocation()
 
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [drawerFilter, setDrawerFilter] = useState("")
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false)
   const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   const [branches, setBranches] = useState<any[]>([])
@@ -288,15 +290,32 @@ export default function Layout() {
     )
   }
 
+  const isItemAllowed = (item: NavItem) => {
+    if (item.superadminOnly && !user?.is_superadmin) return false
+    if (item.permission && !hasPermission(item.permission)) return false
+    if (item.anyPermission && !hasAnyPermission(...item.anyPermission)) return false
+    return !item.feature || hasFeature(item.feature)
+  }
+
+  const mobileQuickTabs: NavItem[] = [
+    { icon: LayoutDashboard, label: "Inicio", path: "/" },
+    { icon: Warehouse, label: "Muelle", path: "/deposito" },
+    { icon: Radar, label: "Supervisor", path: "/supervisor" },
+    { icon: Package, label: "Stock", path: "/inventory", permission: "inventory:adjust" },
+    { icon: Receipt, label: "Ventas", path: "/sales" },
+  ].filter(isItemAllowed).slice(0, 4)
+
+  const normalizedDrawerFilter = drawerFilter.trim().toLowerCase()
+
   return (
-    <div className="h-screen bg-body-light dark:bg-body-dark flex overflow-hidden font-sans">
+    <div className="h-[100dvh] min-w-0 bg-body-light dark:bg-body-dark flex overflow-hidden font-sans">
       {sidebarOpen && <div className="fixed inset-0 z-[110] bg-black/50 lg:hidden" onClick={() => setSidebarOpen(false)} />}
 
       {/* ── Sidebar Estilo Vertical Distribuidora con Estilo Pill y Línea Vertical ── */}
-      <aside className={`fixed lg:static inset-y-0 left-0 z-[120] lg:z-30 w-64 sidebar-gradient transform transition-transform duration-300 lg:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"} flex flex-col`}>
+      <aside className={`fixed lg:static inset-y-0 left-0 z-[120] lg:z-30 w-72 lg:w-64 max-w-[85vw] sidebar-gradient transform transition-transform duration-300 lg:translate-x-0 ${sidebarOpen ? "translate-x-0" : "-translate-x-full"} flex flex-col pt-[env(safe-area-inset-top,0px)] pb-[env(safe-area-inset-bottom,0px)]`}>
         
         {/* Logo & Header */}
-        <div className="p-5 border-b border-white/10">
+        <div className="p-4 lg:p-5 border-b border-white/10">
           <div className="flex items-center justify-between">
             <div className="flex flex-col text-left">
               <Logo />
@@ -304,24 +323,43 @@ export default function Layout() {
                 Versión: Supermercado
               </span>
             </div>
-            <button onClick={() => setSidebarOpen(false)} className="lg:hidden text-white/70 hover:text-white">
-              <X className="w-5 h-5" />
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              aria-label="Cerrar menú"
+              className="lg:hidden text-white/70 hover:text-white min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
+          </div>
+          {/* Buscador rápido dentro del Drawer móvil */}
+          <div className="mt-3 lg:hidden relative">
+            <Search className="w-4 h-4 text-white/60 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+            <input
+              type="search"
+              value={drawerFilter}
+              onChange={(e) => setDrawerFilter(e.target.value)}
+              placeholder="Buscar módulo..."
+              aria-label="Buscar módulo"
+              className="keep-case w-full bg-white/10 border border-white/15 rounded-xl pl-9 pr-3 py-2 text-sm text-white placeholder-white/60 outline-none focus:border-emerald-400"
+            />
           </div>
         </div>
 
         {/* Menú de Navegación con Pills y Guía Vertical */}
-        <nav className="flex-1 p-3 space-y-3 overflow-y-auto">
+        <nav aria-label="Navegación principal" className="flex-1 p-3 space-y-3 overflow-y-auto">
           {navGroups.map((group) => {
             const visibleItems = group.items.filter((item) => {
-              if (item.superadminOnly && !user?.is_superadmin) return false
-              if (item.permission && !hasPermission(item.permission)) return false
-              if (item.anyPermission && !hasAnyPermission(...item.anyPermission)) return false
-              return !item.feature || hasFeature(item.feature)
+              if (!isItemAllowed(item)) return false
+              if (!normalizedDrawerFilter) return true
+              return (
+                item.label.toLowerCase().includes(normalizedDrawerFilter) ||
+                item.keywords?.some((k) => k.toLowerCase().includes(normalizedDrawerFilter))
+              )
             })
             if (visibleItems.length === 0) return null
 
-            const isExpanded = group.title === "Inicio" || expandedGroups.includes(group.title)
+            const isExpanded = group.title === "Inicio" || !!normalizedDrawerFilter || expandedGroups.includes(group.title)
 
             return (
               <div key={group.title} className="space-y-1 text-left">
@@ -414,11 +452,24 @@ export default function Layout() {
       </aside>
 
       {/* ── Main Content ───────────────────────────────────────────────────── */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
-        <header className="relative z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 px-4 lg:px-6 py-3 flex items-center gap-4 lg:gap-8 justify-between">
-          <div className="flex items-center gap-4 lg:hidden">
-            <button onClick={() => setSidebarOpen(true)} className="text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 p-2 rounded-lg transition-colors">
-              <Menu className="w-6 h-6" />
+      <div className="flex-1 flex flex-col h-[100dvh] min-w-0 overflow-hidden">
+        <header className="relative z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 px-3 sm:px-4 lg:px-6 py-2.5 lg:py-3 pt-[max(0.625rem,env(safe-area-inset-top,0px))] flex items-center gap-2 sm:gap-4 lg:gap-8 justify-between">
+          <div className="flex items-center gap-1 lg:hidden">
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Abrir menú"
+              className="text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors"
+            >
+              <Menu className="w-6 h-6" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Buscar módulo"
+              className="text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors"
+            >
+              <Search className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
           
@@ -472,18 +523,18 @@ export default function Layout() {
             <div className="relative">
               <div 
                 onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-                className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-gray-50 dark:bg-slate-800/50 rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors text-left"
+                className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 min-h-[38px] bg-gray-50 dark:bg-slate-800/50 rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors text-left"
               >
-                <div className="w-6 h-6 rounded bg-primary/10 flex items-center justify-center text-primary">
-                  <Store className="w-3.5 h-3.5" />
+                <div className="w-6 h-6 rounded bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                  <Store className="w-3.5 h-3.5" aria-hidden="true" />
                 </div>
-                <div className="flex flex-col text-left">
-                  <span className="text-[10px] text-gray-500 font-semibold uppercase tracking-wider leading-none text-left">Sucursal</span>
-                  <span className="text-xs font-medium text-gray-900 dark:text-white leading-tight mt-0.5 text-left truncate max-w-[150px]">
+                <div className="flex flex-col text-left min-w-0">
+                  <span className="hidden sm:block text-[10px] text-gray-500 font-semibold uppercase tracking-wider leading-none text-left">Sucursal</span>
+                  <span className="text-xs font-medium text-gray-900 dark:text-white leading-tight sm:mt-0.5 text-left truncate max-w-[95px] sm:max-w-[150px]">
                     {selectedBranch?.nombre || "Casa Central"}
                   </span>
                 </div>
-                <ChevronDown className="w-3.5 h-3.5 text-gray-400 ml-1" />
+                <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" aria-hidden="true" />
               </div>
 
               {branchDropdownOpen && branches.length > 0 && (
@@ -551,8 +602,49 @@ export default function Layout() {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto p-4 lg:p-6"><ErrorBoundary><Outlet /></ErrorBoundary></main>
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-4 lg:p-6 pb-24 md:pb-6">
+          <ErrorBoundary><Outlet /></ErrorBoundary>
+        </main>
       </div>
+
+      {/* ── Barra de Navegación Inferior Móvil (< 768px) ─────────────────── */}
+      <nav
+        aria-label="Accesos rápidos móviles"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-800 px-1 pt-1 pb-[max(0.375rem,env(safe-area-inset-bottom,0px))] flex items-center justify-around"
+      >
+        {mobileQuickTabs.map((tab) => {
+          const active = tab.path === "/"
+            ? (location.pathname === "/" || location.pathname === "/dashboard")
+            : location.pathname === tab.path
+          return (
+            <button
+              key={tab.path}
+              type="button"
+              onClick={() => navigate(tab.path)}
+              aria-current={active ? "page" : undefined}
+              className={`flex-1 flex flex-col items-center justify-center gap-0.5 min-h-[48px] px-1 rounded-xl text-[11px] font-semibold transition-colors ${
+                active
+                  ? "text-primary dark:text-emerald-400 bg-primary/10 dark:bg-emerald-500/15"
+                  : "text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
+              }`}
+            >
+              <tab.icon className="w-5 h-5 shrink-0" aria-hidden="true" />
+              <span className="truncate max-w-full leading-none">{tab.label}</span>
+            </button>
+          )
+        })}
+        <button
+          type="button"
+          onClick={() => setSidebarOpen(true)}
+          aria-label="Abrir menú completo"
+          className="flex-1 flex flex-col items-center justify-center gap-0.5 min-h-[48px] px-1 rounded-xl text-[11px] font-semibold text-gray-500 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white transition-colors"
+        >
+          <Menu className="w-5 h-5 shrink-0" aria-hidden="true" />
+          <span className="leading-none">Menú</span>
+        </button>
+      </nav>
+
+      <PwaInstallPrompt />
     </div>
   )
 }
