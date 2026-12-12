@@ -99,6 +99,13 @@ async def create_rule(db: AsyncSession, data: CommissionRuleCreate) -> dict:
     await db.flush()
     await db.refresh(rule)
 
+    if rule.activo:
+        if rule.tipo == "monto_fijo_producto" and (rule.monto_fijo or 0) > 0 and rule.producto_ids:
+            await _apply_fixed_product_rule(db, str(rule.company_id), rule)
+            await db.flush()
+        elif rule.tipo != "monto_fijo_producto":
+            await calculate_batch_commissions(db, str(rule.company_id))
+
     v_nombre = None
     if rule.vendedor_id:
         u_res = await db.execute(select(User.nombre).where(User.id == rule.vendedor_id))
@@ -151,6 +158,13 @@ async def update_rule(db: AsyncSession, rule_id: str, data: CommissionRuleUpdate
         setattr(rule, field, value)
     await db.flush()
     await db.refresh(rule)
+
+    if rule.activo:
+        if rule.tipo == "monto_fijo_producto" and (rule.monto_fijo or 0) > 0 and rule.producto_ids:
+            await _apply_fixed_product_rule(db, str(rule.company_id), rule)
+            await db.flush()
+        elif rule.tipo != "monto_fijo_producto":
+            await calculate_batch_commissions(db, str(rule.company_id))
 
     v_nombre = None
     if rule.vendedor_id:
@@ -359,6 +373,84 @@ async def _reconcile_annulled_sale_commissions(db: AsyncSession, company_id: str
     return annulled
 
 
+async def _apply_fixed_product_rule(
+    db: AsyncSession, company_id: str | uuid.UUID, rule: CommissionRule
+) -> tuple[int, Decimal]:
+    """Calcula e inserta comisiones históricas y vigentes para una regla de monto fijo por producto."""
+    comp_uuid = uuid.UUID(str(company_id))
+    existing_pairs_res = await db.execute(
+        select(SalesCommission.sale_id, SalesCommission.product_id).where(
+            SalesCommission.company_id == comp_uuid,
+            SalesCommission.rule_id == rule.id,
+        )
+    )
+    existing_pairs = {(r[0], r[1]) for r in existing_pairs_res.all()}
+
+    items_q = (
+        select(
+            Sale.id.label("sale_id"),
+            Sale.user_id.label("user_id"),
+            Sale.fecha.label("fecha"),
+            SaleItem.product_id.label("product_id"),
+            sa_func.coalesce(sa_func.sum(SaleItem.cantidad), 0).label("qty"),
+            sa_func.coalesce(sa_func.sum(SaleItem.total), 0).label("base_total"),
+        )
+        .join(Sale, SaleItem.sale_id == Sale.id)
+        .where(
+            Sale.company_id == comp_uuid,
+            Sale.estado == "confirmado",
+            SaleItem.product_id.in_(rule.producto_ids),
+        )
+        .group_by(Sale.id, Sale.user_id, Sale.fecha, SaleItem.product_id)
+        .order_by(Sale.fecha.desc())
+    )
+    if rule.vendedor_id:
+        items_q = items_q.where(Sale.user_id == rule.vendedor_id)
+
+    items_res = await db.execute(items_q)
+    monto_fijo_unit = Decimal(str(rule.monto_fijo))
+    created_count = 0
+    total_monto = Decimal("0")
+
+    for row in items_res.all():
+        if (row.sale_id, row.product_id) in existing_pairs:
+            continue
+        local_d = _sale_local_date(row.fecha)
+        if rule.valido_desde and local_d < rule.valido_desde:
+            continue
+        if rule.valido_hasta and local_d > rule.valido_hasta:
+            continue
+        qty = Decimal(str(row.qty or 0))
+        if qty <= Decimal("0"):
+            continue
+        monto_com = (qty * monto_fijo_unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        if monto_com <= Decimal("0"):
+            continue
+        qty_lbl = int(qty) if qty == int(qty) else float(qty)
+        comm = SalesCommission(
+            company_id=comp_uuid,
+            rule_id=rule.id,
+            sale_id=row.sale_id,
+            vendedor_id=row.user_id,
+            tipo_origen="producto_caja",
+            product_id=row.product_id,
+            periodo=local_d.strftime("%Y-%m"),
+            cantidad=qty,
+            base_calculo=Decimal(str(row.base_total or 0)),
+            porcentaje=Decimal("0"),
+            monto_comision=monto_com,
+            moneda="PYG",
+            estado="calculada",
+            notas=f"{qty_lbl} u. × ₲ {int(monto_fijo_unit):,}".replace(",", "."),
+        )
+        db.add(comm)
+        existing_pairs.add((row.sale_id, row.product_id))
+        created_count += 1
+        total_monto += monto_com
+
+    return created_count, total_monto
+
+
 async def calculate_batch_commissions(db: AsyncSession, company_id: str) -> dict:
     """Calcula comisiones por productos fijos en caja (ej. Telebingo) y por porcentaje general, y revierte anuladas."""
     anuladas = await _reconcile_annulled_sale_commissions(db, company_id)
@@ -386,63 +478,9 @@ async def calculate_batch_commissions(db: AsyncSession, company_id: str) -> dict
     # 1) Reglas de monto fijo por producto vendido en caja (ej. Telebingo)
     fixed_rules = [r for r in rules if r.tipo == "monto_fijo_producto" and (r.monto_fijo or 0) > 0 and r.producto_ids]
     for rule in fixed_rules:
-        existing_pairs_res = await db.execute(
-            select(SalesCommission.sale_id, SalesCommission.product_id).where(
-                SalesCommission.company_id == company_id,
-                SalesCommission.rule_id == rule.id,
-            )
-        )
-        existing_pairs = {(r[0], r[1]) for r in existing_pairs_res.all()}
-
-        items_res = await db.execute(
-            select(SaleItem, Sale)
-            .join(Sale, SaleItem.sale_id == Sale.id)
-            .where(
-                Sale.company_id == company_id,
-                Sale.estado == "confirmado",
-                SaleItem.product_id.in_(rule.producto_ids),
-            )
-            .order_by(Sale.fecha.desc())
-            .limit(500)
-        )
-        monto_fijo_unit = Decimal(str(rule.monto_fijo))
-        for item, sale in items_res.all():
-            if rule.vendedor_id and sale.user_id != rule.vendedor_id:
-                continue
-            if (sale.id, item.product_id) in existing_pairs:
-                continue
-            local_d = _sale_local_date(sale.fecha)
-            if rule.valido_desde and local_d < rule.valido_desde:
-                continue
-            if rule.valido_hasta and local_d > rule.valido_hasta:
-                continue
-            qty = Decimal(str(item.cantidad or 0))
-            if qty <= Decimal("0"):
-                continue
-            monto_com = (qty * monto_fijo_unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            if monto_com <= Decimal("0"):
-                continue
-            qty_lbl = int(qty) if qty == int(qty) else float(qty)
-            comm = SalesCommission(
-                company_id=company_id,
-                rule_id=rule.id,
-                sale_id=sale.id,
-                vendedor_id=sale.user_id,
-                tipo_origen="producto_caja",
-                product_id=item.product_id,
-                periodo=local_d.strftime("%Y-%m"),
-                cantidad=qty,
-                base_calculo=Decimal(str(item.total or 0)),
-                porcentaje=Decimal("0"),
-                monto_comision=monto_com,
-                moneda="PYG",
-                estado="calculada",
-                notas=f"{qty_lbl} u. × ₲ {int(monto_fijo_unit):,}".replace(",", "."),
-            )
-            db.add(comm)
-            existing_pairs.add((sale.id, item.product_id))
-            created_count += 1
-            total_monto += monto_com
+        c, m = await _apply_fixed_product_rule(db, company_id, rule)
+        created_count += c
+        total_monto += m
 
     # 2) Reglas porcentuales generales (comportamiento base)
     pct_rules = [r for r in rules if r.tipo != "monto_fijo_producto"]
