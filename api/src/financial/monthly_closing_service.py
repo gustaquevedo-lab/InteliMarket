@@ -349,9 +349,10 @@ class MonthlyClosingService:
                     SELECT COALESCE(SUM(monto), 0)
                     FROM supplier_credit_notes
                     WHERE fecha >= :desde AND fecha <= :hasta
-                      AND cancelado = false
                       AND (
                           motivo_categoria = 'descuento_acordado'
+                          OR motivo ILIKE '%accion%'
+                          OR motivo ILIKE '%promoc%'
                           OR motivo ILIKE '%acuerdo%'
                           OR motivo ILIKE '%rebate%'
                           OR motivo ILIKE '%bonificac%'
@@ -369,8 +370,7 @@ class MonthlyClosingService:
                         COALESCE(SUM(CASE WHEN motivo_categoria = 'devolucion_rotura' THEN monto ELSE 0 END), 0) as devoluciones,
                         COALESCE(SUM(CASE WHEN motivo_categoria = 'faltante_recepcion' THEN monto ELSE 0 END), 0) as faltantes
                     FROM supplier_credit_notes
-                    WHERE fecha >= :desde AND fecha <= :hasta
-                      AND cancelado = false;
+                    WHERE fecha >= :desde AND fecha <= :hasta;
                 """)
                 res_nc_extras = await self.session.execute(q_nc_extras, {"desde": desde_date, "hasta": hasta_date})
                 row_nc_extras = res_nc_extras.fetchone()
@@ -1083,6 +1083,8 @@ class MonthlyClosingService:
                             scn.numero_factura_origen as factura_afectada,
                             CASE 
                                 WHEN scn.motivo_categoria = 'descuento_acordado' 
+                                     OR scn.motivo ILIKE '%accion%'
+                                     OR scn.motivo ILIKE '%promoc%'
                                      OR scn.motivo ILIKE '%acuerdo%' 
                                      OR scn.motivo ILIKE '%rebate%' 
                                      OR scn.motivo ILIKE '%bonificac%' 
@@ -1093,7 +1095,6 @@ class MonthlyClosingService:
                         FROM supplier_credit_notes scn
                         LEFT JOIN suppliers s ON scn.supplier_id = s.id
                         WHERE scn.fecha >= :desde AND scn.fecha <= :hasta
-                          AND scn.cancelado = false
                         ORDER BY 
                             CASE WHEN scn.motivo_categoria = 'descuento_acordado' THEN 0 ELSE 1 END,
                             scn.fecha ASC, scn.monto DESC;
