@@ -28,6 +28,7 @@ interface ReceptionItemDraft {
   precio_unitario: number
   lote: string
   fecha_vencimiento: string
+  es_perecedero?: boolean
   cantidad_rechazada: number
   motivo_rechazo: string
   es_extraordinario?: boolean
@@ -533,6 +534,15 @@ export default function DepositoRecepcionPage() {
           it.nombre ||
           "Producto"
 
+        const esPerecedero = Boolean(
+          detail.tiene_vencimiento ||
+          detail.es_perecedero ||
+          it.tiene_vencimiento ||
+          it.es_perecedero ||
+          it.producto?.tiene_vencimiento ||
+          it.producto?.es_perecedero
+        )
+
         const uniqueId = typeof crypto !== "undefined" && crypto.randomUUID
           ? crypto.randomUUID()
           : `${prodId}-${idx}-${Date.now()}`
@@ -547,7 +557,8 @@ export default function DepositoRecepcionPage() {
           cantidad_recibir: pendiente > 0 ? pendiente : 0,
           precio_unitario: Number(it.precio_unitario || 0),
           lote: `L-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${String(prodId).slice(-4)}`,
-          fecha_vencimiento: defaultExpiry.toISOString().split("T")[0],
+          fecha_vencimiento: esPerecedero ? defaultExpiry.toISOString().split("T")[0] : "",
+          es_perecedero: esPerecedero,
           cantidad_rechazada: 0,
           motivo_rechazo: "Ninguno",
           es_extraordinario: false,
@@ -855,6 +866,10 @@ export default function DepositoRecepcionPage() {
 
     const defaultExpiry = new Date()
     defaultExpiry.setMonth(defaultExpiry.getMonth() + 6)
+    const esPerecedero = Boolean(
+      (selectedExtraProduct as any).tiene_vencimiento ||
+      (selectedExtraProduct as any).es_perecedero
+    )
 
     const uniqueId = typeof crypto !== "undefined" && crypto.randomUUID
       ? crypto.randomUUID()
@@ -870,7 +885,8 @@ export default function DepositoRecepcionPage() {
       cantidad_recibir: extraCantidad,
       precio_unitario: Number(selectedExtraProduct.costo_promedio || (selectedExtraProduct as any).costo || 0),
       lote: extraLote.trim() || `L-EXTRA-${Date.now().toString().slice(-4)}`,
-      fecha_vencimiento: extraVencimiento || defaultExpiry.toISOString().split("T")[0],
+      fecha_vencimiento: extraVencimiento || (esPerecedero ? defaultExpiry.toISOString().split("T")[0] : ""),
+      es_perecedero: esPerecedero,
       cantidad_rechazada: 0,
       motivo_rechazo: "Ninguno",
       es_extraordinario: true,
@@ -937,7 +953,7 @@ export default function DepositoRecepcionPage() {
               : `L-${todayISO}-${String(it.product_id).slice(-4)}`
             const safeExpiry = it.fecha_vencimiento && it.fecha_vencimiento.trim()
               ? it.fecha_vencimiento.trim()
-              : defaultExpiryStr
+              : (it.es_perecedero ? defaultExpiryStr : "")
 
             return {
               product_id: it.product_id,
@@ -946,7 +962,7 @@ export default function DepositoRecepcionPage() {
               costo_unitario: Number(it.precio_unitario || 0),
               total: Number(it.cantidad_recibir || 0) * Number(it.precio_unitario || 0),
               lote: safeLote,
-              fecha_vencimiento: safeExpiry.includes("T") ? safeExpiry : `${safeExpiry}T00:00:00Z`,
+              fecha_vencimiento: safeExpiry ? (safeExpiry.includes("T") ? safeExpiry : `${safeExpiry}T00:00:00Z`) : undefined,
               cantidad_rechazada: Number(it.cantidad_rechazada || 0),
               motivo_rechazo: it.motivo_rechazo && it.motivo_rechazo !== "Ninguno" ? it.motivo_rechazo.trim() : undefined,
               es_extraordinario: Boolean(it.es_extraordinario),
