@@ -392,7 +392,8 @@ export default function SalesAgentPage() {
         periodo_tipo: periodo,
         metric_type: paretoMetric,
         search: paretoSearch,
-        page_size: 100
+        clase: paretoClassFilter !== "todas" ? paretoClassFilter : undefined,
+        page_size: 20000
       })
       setParetoData(res)
     } catch (e: any) {
@@ -410,7 +411,7 @@ export default function SalesAgentPage() {
     if (tab === "pareto") {
       loadPareto()
     }
-  }, [tab, paretoMetric, periodo])
+  }, [tab, paretoMetric, periodo, paretoClassFilter, paretoSearch])
 
   useEffect(() => {
     if (tab === "chat") {
@@ -1194,59 +1195,100 @@ export default function SalesAgentPage() {
       {/* ══════════════════════ PESTAÑA 2: MATRIZ PARETO 80/20 REAL ══════════════════════ */}
       {!loading && tab === "pareto" && (
         <div className="space-y-6">
-          {/* Tarjetas Resumen ABC */}
+          {/* Tarjetas Resumen ABC (Clickeables para filtrar listado completo) */}
           {paretoData?.resumen && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2 relative overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setParetoClassFilter((prev) => (prev === "A" ? "todas" : "A"))}
+                className={`text-left p-6 rounded-3xl bg-white dark:bg-slate-900 border shadow-sm space-y-2 relative overflow-hidden transition-all cursor-pointer hover:shadow-md active:scale-[0.99] ${
+                  paretoClassFilter === "A"
+                    ? "border-emerald-500 ring-2 ring-emerald-500/30"
+                    : "border-slate-200 dark:border-slate-800 hover:border-emerald-300"
+                }`}
+              >
                 <div className="h-1.5 w-full bg-emerald-500 absolute top-0 left-0" />
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-emerald-600 uppercase tracking-wider">Clase A (Top SKUs)</span>
                   <span className="text-xs font-mono font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 px-2.5 py-0.5 rounded-full">
-                    80% Facturación
+                    80% {paretoMetric === "facturacion" ? "Facturación" : "Ganancia"}
                   </span>
                 </div>
                 <p className="text-2xl font-black font-mono text-slate-900 dark:text-white">
                   {paretoData.resumen.clase_a_skus} SKUs ({paretoData.resumen.clase_a_pct}%)
                 </p>
-                <p className="text-xs text-slate-500">Generadores de tráfico y volumen masivo del supermercado.</p>
-              </div>
+                <p className="text-xs text-slate-500">
+                  {paretoClassFilter === "A" ? "Filtro activo · Clic para ver todos" : "Clic para ver todos los productos Clase A"}
+                </p>
+              </button>
 
-              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2 relative overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setParetoClassFilter((prev) => (prev === "B" ? "todas" : "B"))}
+                className={`text-left p-6 rounded-3xl bg-white dark:bg-slate-900 border shadow-sm space-y-2 relative overflow-hidden transition-all cursor-pointer hover:shadow-md active:scale-[0.99] ${
+                  paretoClassFilter === "B"
+                    ? "border-blue-500 ring-2 ring-blue-500/30"
+                    : "border-slate-200 dark:border-slate-800 hover:border-blue-300"
+                }`}
+              >
                 <div className="h-1.5 w-full bg-blue-500 absolute top-0 left-0" />
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-blue-600 uppercase tracking-wider">Clase B (Margin Drivers)</span>
                   <span className="text-xs font-mono font-bold bg-blue-50 dark:bg-blue-950/60 text-blue-700 px-2.5 py-0.5 rounded-full">
-                    15% Facturación
+                    15% {paretoMetric === "facturacion" ? "Facturación" : "Ganancia"}
                   </span>
                 </div>
                 <p className="text-2xl font-black font-mono text-slate-900 dark:text-white">
                   {paretoData.resumen.clase_b_skus} SKUs ({paretoData.resumen.clase_b_pct}%)
                 </p>
-                <p className="text-xs text-slate-500">Motores de ganancia bruta con rotación intermedia.</p>
-              </div>
+                <p className="text-xs text-slate-500">
+                  {paretoClassFilter === "B" ? "Filtro activo · Clic para ver todos" : "Clic para ver todos los productos Clase B"}
+                </p>
+              </button>
 
-              <div className="p-6 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-2 relative overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setParetoClassFilter((prev) => (prev === "C" ? "todas" : "C"))}
+                className={`text-left p-6 rounded-3xl bg-white dark:bg-slate-900 border shadow-sm space-y-2 relative overflow-hidden transition-all cursor-pointer hover:shadow-md active:scale-[0.99] ${
+                  paretoClassFilter === "C"
+                    ? "border-purple-500 ring-2 ring-purple-500/30"
+                    : "border-slate-200 dark:border-slate-800 hover:border-purple-300"
+                }`}
+              >
                 <div className="h-1.5 w-full bg-purple-500 absolute top-0 left-0" />
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-bold text-purple-600 uppercase tracking-wider">Clase C (Surtido & Nicho)</span>
                   <span className="text-xs font-mono font-bold bg-purple-50 dark:bg-purple-950/60 text-purple-700 px-2.5 py-0.5 rounded-full">
-                    5% Facturación
+                    5% {paretoMetric === "facturacion" ? "Facturación" : "Ganancia"}
                   </span>
                 </div>
                 <p className="text-2xl font-black font-mono text-slate-900 dark:text-white">
                   {paretoData.resumen.clase_c_skus} SKUs ({paretoData.resumen.clase_c_pct}%)
                 </p>
-                <p className="text-xs text-slate-500">Variedad de góndola y artículos de baja rotación.</p>
-              </div>
+                <p className="text-xs text-slate-500">
+                  {paretoClassFilter === "C" ? "Filtro activo · Clic para ver todos" : "Clic para ver todos los productos Clase C"}
+                </p>
+              </button>
             </div>
           )}
 
           {/* Tabla Interactiva de Pareto */}
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
             <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-                Desglose de SKUs en Curva ABC ({paretoData?.total_items || 0} productos)
-              </h3>
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                  Desglose de SKUs en Curva ABC ({paretoData?.items?.length || 0} de {paretoData?.total_items || 0} productos{paretoClassFilter !== "todas" ? ` · Clase ${paretoClassFilter}` : ""})
+                </h3>
+                {paretoClassFilter !== "todas" && (
+                  <button
+                    type="button"
+                    onClick={() => setParetoClassFilter("todas")}
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+                  >
+                    Ver todas las clases
+                  </button>
+                )}
+              </div>
               <div className="flex items-center gap-2 w-full sm:w-auto">
                 <div className="relative flex-1 sm:w-64">
                   <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />

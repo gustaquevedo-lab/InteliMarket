@@ -42,14 +42,15 @@ async def get_pareto_analysis(
     metric_type: str = Query("facturacion"),
     search: Optional[str] = Query(None),
     categoria_id: Optional[str] = Query(None),
+    clase: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
+    page_size: int = Query(50, ge=1, le=20000),
     db: AsyncSession = Depends(get_db)
 ):
     """Retorna la matriz Pareto 80/20 matemática real sobre las ventas de la empresa."""
     return await service.get_pareto_analysis(
         db, company_id, periodo_tipo, fecha_desde, fecha_hasta,
-        metric_type, search, categoria_id, page, page_size
+        metric_type, search, categoria_id, page, page_size, clase
     )
 
 

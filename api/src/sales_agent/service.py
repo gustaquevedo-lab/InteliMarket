@@ -575,7 +575,8 @@ async def get_pareto_analysis(
     search: Optional[str] = None,
     categoria_id: Optional[str] = None,
     page: int = 1,
-    page_size: int = 50
+    page_size: int = 50,
+    clase: Optional[str] = None
 ) -> ParetoResponse:
     """Calcula matemáticamente la clasificación ABC de Pareto 80/20 sobre la base de datos real."""
     where_period, params = _get_period_clause(periodo_tipo, fecha_desde, fecha_hasta)
@@ -678,6 +679,9 @@ async def get_pareto_analysis(
         ))
 
     filtered = items
+    if clase and clase.upper() in ("A", "B", "C"):
+        clase_u = clase.upper()
+        filtered = [it for it in filtered if it.clase == clase_u]
     if search:
         s_low = search.lower()
         filtered = [it for it in filtered if s_low in it.nombre.lower() or (it.codigo_barra and s_low in it.codigo_barra.lower())]
