@@ -76,6 +76,10 @@ interface SummaryData {
   total_pendiente: number
   pagados: number
   pendientes: number
+  pendientes_directos?: number
+  monto_pendiente_directo?: number
+  remitidos_empresa?: number
+  monto_remitido_empresa?: number
   vencidos: number
   monto_vencido: number
   dso?: number | null
@@ -2283,6 +2287,11 @@ export default function AccountsReceivablePage() {
               {formatPYG(summary?.total_pendiente || 0)}
             </p>
             <p className="text-[11px] text-slate-400">{summary?.pendientes || 0} facturas por cobrar</p>
+            {(summary?.remitidos_empresa || 0) > 0 && (
+              <p className="text-[10px] text-slate-500 font-mono">
+                Directo: {formatPYG(summary?.monto_pendiente_directo || 0)} ({summary?.pendientes_directos || 0}) · Remit.: {formatPYG(summary?.monto_remitido_empresa || 0)} ({summary?.remitidos_empresa || 0})
+              </p>
+            )}
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">

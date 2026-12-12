@@ -366,9 +366,13 @@ async def get_receivable_summary(db: AsyncSession, company_id: str) -> dict:
     query = text("""
         SELECT
             COUNT(*) as total,
-            COALESCE(SUM(saldo_pendiente), 0) as total_pendiente,
+            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as total_pendiente,
             COALESCE(SUM(CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END), 0) as pagados,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' THEN 1 ELSE 0 END), 0) as pendientes,
+            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes,
+            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes_directos,
+            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_pendiente_directo,
+            COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as remitidos_empresa,
+            COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_remitido_empresa,
             COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN 1 ELSE 0 END), 0) as vencidos,
             COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN saldo_pendiente ELSE 0 END), 0) as monto_vencido
         FROM accounts_receivable
@@ -378,7 +382,9 @@ async def get_receivable_summary(db: AsyncSession, company_id: str) -> dict:
     row = result.fetchone()
     summary = dict(row._mapping) if row else {
         "total": 0, "total_pendiente": 0, "pagados": 0,
-        "pendientes": 0, "vencidos": 0, "monto_vencido": 0,
+        "pendientes": 0, "pendientes_directos": 0, "monto_pendiente_directo": 0,
+        "remitidos_empresa": 0, "monto_remitido_empresa": 0,
+        "vencidos": 0, "monto_vencido": 0,
     }
     summary["dso"] = await get_dso(db, company_id)
     return summary
@@ -1941,7 +1947,7 @@ async def get_deuda_detallada_data(
     params = {"company_id": company_id, "today": today}
 
     if solo_con_saldo:
-        query += " AND ar.estado = 'pendiente' AND ar.saldo_pendiente > 0"
+        query += " AND ar.estado IN ('pendiente', 'REMITIDO_EMPRESA') AND ar.saldo_pendiente > 0"
     if customer_id:
         query += " AND ar.customer_id = :customer_id"
         params["customer_id"] = customer_id
@@ -2005,6 +2011,10 @@ async def get_deuda_detallada_data(
     clientes_dict: dict = {}
     total_general_saldo = Decimal("0")
     total_general_original = Decimal("0")
+    total_pendiente_directo = Decimal("0")
+    total_remitido_empresa = Decimal("0")
+    facturas_pendiente_directo = 0
+    facturas_remitido_empresa = 0
     total_facturas = len(rows)
 
     b_al_dia = Decimal("0")
@@ -2021,6 +2031,12 @@ async def get_deuda_detallada_data(
 
         total_general_saldo += saldo
         total_general_original += orig
+        if r.estado == "REMITIDO_EMPRESA":
+            total_remitido_empresa += saldo
+            facturas_remitido_empresa += 1
+        else:
+            total_pendiente_directo += saldo
+            facturas_pendiente_directo += 1
 
         if dias <= 0:
             b_al_dia += saldo
@@ -2103,6 +2119,10 @@ async def get_deuda_detallada_data(
     return {
         "total_saldo_general": total_general_saldo,
         "total_original_general": total_general_original,
+        "total_pendiente_directo": total_pendiente_directo,
+        "total_remitido_empresa": total_remitido_empresa,
+        "facturas_pendiente_directo": facturas_pendiente_directo,
+        "facturas_remitido_empresa": facturas_remitido_empresa,
         "total_facturas": total_facturas,
         "total_clientes": len(clientes_list),
         "total_vencido": b_1_30 + b_31_60 + b_61_90 + b_91_plus,

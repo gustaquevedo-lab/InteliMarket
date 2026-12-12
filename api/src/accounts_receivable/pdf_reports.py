@@ -306,6 +306,10 @@ def generate_deuda_detallada_pdf(
 
     # KPI Cards panorámicas (4 cards, 46.5mm c/u = 186mm)
     total_saldo = data.get("total_saldo_general") or Decimal("0")
+    total_directo = data.get("total_pendiente_directo") or Decimal("0")
+    total_remitido = data.get("total_remitido_empresa") or Decimal("0")
+    f_directo = data.get("facturas_pendiente_directo") or 0
+    f_remitido = data.get("facturas_remitido_empresa") or 0
     total_vencido = data.get("total_vencido") or Decimal("0")
     total_clientes = data.get("total_clientes") or 0
     total_facturas = data.get("total_facturas") or 0
@@ -315,7 +319,7 @@ def generate_deuda_detallada_pdf(
         [
             Paragraph("<font size=6 color='#64748B'><b>TOTAL SALDO PENDIENTE</b></font><br/>"
                       f"<font size=10 color='#0F172A'><b>{_fmt_gs(total_saldo)}</b></font><br/>"
-                      "<font size=5.5 color='#94A3B8'>Cartera activa por cobrar</font>", styles["Normal"]),
+                      f"<font size=5.2 color='#64748B'>Directo: {_fmt_gs(total_directo)} · Remit.: {_fmt_gs(total_remitido)}</font>", styles["Normal"]),
             Paragraph("<font size=6 color='#64748B'><b>TOTAL EN MORA VENCIDA</b></font><br/>"
                       f"<font size=10 color='{'#DC2626' if total_vencido > 0 else '#059669'}'><b>{_fmt_gs(total_vencido)}</b></font><br/>"
                       f"<font size=5.5 color='{'#DC2626' if total_vencido > 0 else '#059669'}'><b>{porc_vencido:.1f}% de la cartera vencida</b></font>", styles["Normal"]),
@@ -324,7 +328,7 @@ def generate_deuda_detallada_pdf(
                       "<font size=5.5 color='#94A3B8'>Con cuentas pendientes</font>", styles["Normal"]),
             Paragraph("<font size=6 color='#64748B'><b>TOTAL FACTURAS</b></font><br/>"
                       f"<font size=10 color='#0F172A'><b>{total_facturas} Facturas</b></font><br/>"
-                      "<font size=5.5 color='#94A3B8'>Créditos pendientes</font>", styles["Normal"]),
+                      f"<font size=5.2 color='#64748B'>{f_directo} directas · {f_remitido} remitidas</font>", styles["Normal"]),
         ]
     ]
     t_kpis = Table(kpis_data, colWidths=[46.5 * mm, 46.5 * mm, 46.5 * mm, 46.5 * mm])
