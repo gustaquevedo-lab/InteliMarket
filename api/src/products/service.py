@@ -2169,11 +2169,31 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
         "tickets_totales_count": tickets_count,
     }
 
+    kardex_agg = (
+        await db.execute(
+            text("""
+                SELECT
+                    COALESCE(SUM(CASE WHEN cantidad > 0 THEN cantidad ELSE 0 END), 0) AS total_entradas,
+                    COALESCE(SUM(CASE WHEN cantidad < 0 THEN ABS(cantidad) ELSE 0 END), 0) AS total_salidas,
+                    COUNT(*) AS total_count
+                FROM inventory_movements
+                WHERE product_id = :p_id AND tipo != 'salida_venta_lote'
+            """),
+            {"p_id": p_uuid},
+        )
+    ).first()
+    if kardex_agg and kardex_agg[2] > 0:
+        total_entradas_kardex = float(kardex_agg[0] or 0)
+        total_salidas_kardex = float(kardex_agg[1] or 0)
+        total_movs_count = int(kardex_agg[2] or 0)
+    else:
+        total_movs_count = len(movements)
+
     kardex_resumen = {
         "total_entradas": total_entradas_kardex,
         "total_salidas": total_salidas_kardex,
         "saldo_neto_periodo": total_entradas_kardex - total_salidas_kardex,
-        "movimientos_count": len(movements),
+        "movimientos_count": total_movs_count,
         "total_valorizado_salidas": round(total_salidas_kardex * costo_principal, 0),
         "total_valorizado_entradas": round(total_entradas_kardex * costo_principal, 0),
     }
