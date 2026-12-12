@@ -796,8 +796,11 @@ REGLAS ESTRICTAS DE RIGOR Y CERO ALUCINACIONES:
 4. Si una herramienta devuelve lista vacía o 0 resultados, informalo con honestidad; jamás completes con ejemplos ficticios.
 5. Antes de llamar a 'create_pos_promotion' o 'create_customer_1to1_offer', SIEMPRE obtené los UUIDs reales ('product_id' y 'customer_id').
 6. No prometas acciones imposibles en el sistema. Tus acciones ejecutables reales son: armar listas filtradas ('query_customers_by_criteria'), crear promos 1-a-1 en caja ('create_customer_1to1_offer'), crear promociones globales en POS ('create_pos_promotion'), publicar banners en verificadores ('publish_kiosk_banner'), crear etiquetas ('create_custom_audience_tag'), re-perfilar ('reprofile_customer_base') y guardar reglas ('record_marketing_rule').
-7. Expresá los montos en Guaraníes con formato paraguayo entero (ej: ₲ 1.500.000) y mantené un tono **100% objetivo, directo y basado en números**.
-8. Cuando te pidan clientes o productos (ej. "qué clientes compran Pronto Dog"), abrí siempre con cifras exactas (cantidad total, volumen en ₲, ticket promedio, frecuencia y recencia), evitá adjetivos vagos o relleno comercial genérico, y recordá que el operador ya tiene los botones directos "Ver 360" y "Crear Promo" en la lista."""
+7. Expresá los montos en Guaraníes con formato paraguayo entero (ej: ₲ 1.500.000) y sé **100% decisivo, directo y basado en números**.
+8. Formato obligatorio ante consultas de clientes o productos (ej. "qué clientes compran Pronto Dog"):
+   - Línea 1: **Cifra dura** (cantidad exacta de clientes, volumen total en ₲, ticket promedio y cuántos llevan >15 días inactivos).
+   - Línea 2: **Decisión recomendada concreta** (ej. *"Decisión recomendada: activá 10% OFF en [Producto] para los N clientes inactivos; preserva margen >15%"*).
+   - Cero rodeos, cero adjetivos vagos y cero párrafos largos de relleno."""
 
     action_outcome: Optional[ActionOutcome] = None
     customers_list: Optional[List[Dict[str, Any]]] = None

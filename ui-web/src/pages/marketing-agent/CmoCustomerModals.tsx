@@ -1,15 +1,22 @@
-import { useEffect, useState } from "react"
-import { Eye, Loader2, Search, ShieldAlert, Sparkles, Tag, X, Zap } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import {
+  CheckSquare, Eye, Loader2, MessageCircle, Receipt, Search, Send,
+  Sparkles, Square, Tag, X, Zap,
+} from "lucide-react"
 import { api, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG } from "../../utils/format"
-import CurrencyInput from "../../components/CurrencyInput"
 
 interface CmoCustomer360ModalProps {
   customerId: string
   customerName: string
   onClose: () => void
-  onOpenCreateOffer: (opts: { customerId: string; customerName: string; preselectProduct?: { id: string; nombre: string } }) => void
+  onOpenCreateOffer: (opts: {
+    customerId: string
+    customerName: string
+    telefono?: string
+    preselectProduct?: { id: string; producto: string }
+  }) => void
 }
 
 export function CmoCustomer360Modal({
@@ -44,6 +51,8 @@ export function CmoCustomer360Modal({
 
   const cust = profile?.customer
   const basket: any[] = Array.isArray(profile?.frequent_basket) ? profile.frequent_basket : []
+  const recentSales: any[] = Array.isArray(profile?.recent_sales) ? profile.recent_sales : []
+  const ba = profile?.basket_analysis
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
@@ -99,21 +108,26 @@ export function CmoCustomer360Modal({
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Límite Crédito</p>
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Ticket Promedio</p>
                   <p className="text-sm font-black text-emerald-600 dark:text-emerald-400 mt-1 whitespace-nowrap">
-                    {formatPYG(cust?.limite_credito || cust?.credito_limite || 0)}
+                    {formatPYG(ba?.avg_ticket || 0)}
                   </p>
+                  {(ba?.preferred_day || ba?.preferred_hour != null) && (
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {ba?.preferred_day || ""} {ba?.preferred_hour != null ? `~${ba.preferred_hour}h` : ""}
+                    </p>
+                  )}
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
-                  <p className="text-[10px] font-bold uppercase text-slate-400">Canasta Top</p>
-                  <p className="text-sm font-black text-slate-900 dark:text-white mt-1">
-                    {basket.length} productos
+                  <p className="text-[10px] font-bold uppercase text-slate-400">Límite Crédito</p>
+                  <p className="text-sm font-black text-slate-900 dark:text-white mt-1 whitespace-nowrap">
+                    {formatPYG(cust?.limite_credito || cust?.credito_limite || 0)}
                   </p>
                 </div>
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700">
                   <p className="text-[10px] font-bold uppercase text-slate-400">Ofertas 1x1</p>
                   <p className="text-sm font-black text-purple-600 dark:text-purple-400 mt-1">
-                    {offers.filter((o) => !o.usado).length} activas
+                    {offers.filter((o) => o.is_active || !o.usado).length} activas
                   </p>
                 </div>
               </div>
@@ -121,24 +135,23 @@ export function CmoCustomer360Modal({
               {/* Canasta frecuente */}
               <section className="space-y-2">
                 <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
-                  Canasta Frecuente (Clic para ofertar)
+                  Productos Que Más Compra ({basket.length})
                 </h4>
                 {basket.length === 0 ? (
-                  <p className="text-xs text-slate-400 italic">Sin productos frecuentes calculados aún.</p>
+                  <p className="text-xs text-slate-400 italic">Sin productos registrados en historial.</p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {basket.slice(0, 6).map((b: any) => (
+                    {basket.slice(0, 8).map((b: any) => (
                       <div
                         key={b.product_id}
                         className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 flex items-center justify-between gap-2"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
-                            {b.product_name || b.nombre || "Producto"}
+                            {b.producto || "Producto"}
                           </p>
                           <p className="text-[10px] text-slate-500">
-                            {b.purchase_count || b.veces || 0} compras
-                            {b.total_spent ? ` · ${formatPYG(b.total_spent)}` : ""}
+                            {b.veces || 0} compras · {formatPYG(b.total || 0)}
                           </p>
                         </div>
                         <button
@@ -147,13 +160,14 @@ export function CmoCustomer360Modal({
                             onOpenCreateOffer({
                               customerId,
                               customerName: cust?.razon_social || customerName,
+                              telefono: cust?.telefono,
                               preselectProduct: {
                                 id: b.product_id,
-                                nombre: b.product_name || b.nombre || "Producto",
+                                producto: b.producto || "Producto",
                               },
                             })
                           }
-                          className="px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold shrink-0 flex items-center gap-1"
+                          className="px-2 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[10px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
                         >
                           <Zap className="w-3 h-3" /> Ofertar
                         </button>
@@ -162,6 +176,39 @@ export function CmoCustomer360Modal({
                   </div>
                 )}
               </section>
+
+              {/* Últimas compras */}
+              {recentSales.length > 0 && (
+                <section className="space-y-2">
+                  <h4 className="text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
+                    <Receipt className="w-3.5 h-3.5 text-emerald-500" /> Últimas Compras
+                  </h4>
+                  <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/70 text-[10px] uppercase text-slate-400 font-bold">
+                        <tr>
+                          <th className="p-2 text-left">Ticket</th>
+                          <th className="p-2 text-left">Fecha</th>
+                          <th className="p-2 text-center">Ítems</th>
+                          <th className="p-2 text-right">Total</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {recentSales.slice(0, 5).map((s: any) => (
+                          <tr key={s.id}>
+                            <td className="p-2 font-mono font-bold text-slate-700 dark:text-slate-200">{s.numero}</td>
+                            <td className="p-2 text-slate-500">
+                              {s.fecha ? new Date(s.fecha).toLocaleDateString("es-PY", { timeZone: "America/Asuncion" }) : "—"}
+                            </td>
+                            <td className="p-2 text-center text-slate-500">{s.items_count ?? "—"}</td>
+                            <td className="p-2 text-right font-mono font-bold whitespace-nowrap">{formatPYG(s.total || 0)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
 
               {/* Ofertas 1x1 existentes */}
               <section className="space-y-2">
@@ -183,7 +230,7 @@ export function CmoCustomer360Modal({
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
                           <span className="font-mono font-black text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                            {formatPYG(o.valor || 0)}
+                            {o.tipo === "descuento_porcentaje" ? `${o.valor}% OFF` : formatPYG(o.valor || 0)}
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
@@ -212,11 +259,12 @@ export function CmoCustomer360Modal({
               onOpenCreateOffer({
                 customerId,
                 customerName: cust?.razon_social || customerName,
+                telefono: cust?.telefono,
               })
             }
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5"
+            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
           >
-            <Zap className="w-3.5 h-3.5" /> Crear Promo 1x1
+            <Zap className="w-3.5 h-3.5" /> Crear Oferta "Te Extrañamos"
           </button>
           <button
             type="button"
@@ -234,8 +282,8 @@ export function CmoCustomer360Modal({
 interface CmoCreateOfferModalProps {
   customerId: string
   customerName: string
-  favoritos?: string[]
-  preselectProduct?: { id: string; nombre: string } | null
+  telefono?: string
+  preselectProduct?: { id: string; producto: string } | null
   onClose: () => void
   onCreated?: () => void
 }
@@ -243,88 +291,175 @@ interface CmoCreateOfferModalProps {
 export function CmoCreateOfferModal({
   customerId,
   customerName,
-  favoritos = [],
+  telefono: initialPhone,
   preselectProduct = null,
   onClose,
   onCreated,
 }: CmoCreateOfferModalProps) {
   const toast = useToast()
-  const [searchProd, setSearchProd] = useState(preselectProduct?.nombre || favoritos[0] || "")
-  const [products, setProducts] = useState<Product[]>([])
-  const [searching, setSearching] = useState(false)
-  const [selectedProd, setSelectedProd] = useState<{ id: string; nombre: string } | null>(preselectProduct)
-  const [promoCheck, setPromoCheck] = useState<any>(null)
-  const [checkingPromo, setCheckingPromo] = useState(false)
+  const [loadingProfile, setLoadingProfile] = useState(true)
+  const [basket, setBasket] = useState<{ product_id: string; producto: string; veces?: number; total?: number }[]>([])
+  const [selectedIds, setSelectedIds] = useState<string[]>(preselectProduct ? [preselectProduct.id] : [])
+  const [phone, setPhone] = useState(initialPhone || "")
 
-  const [titulo, setTitulo] = useState("")
-  const [descripcion, setDescripcion] = useState("")
-  const [valor, setValor] = useState<number>(0)
-  const [diasValidez, setDiasValidez] = useState<number>(7)
+  // Buscador de producto extra
+  const [searchProd, setSearchProd] = useState("")
+  const [searchResults, setSearchResults] = useState<Product[]>([])
+  const [searching, setSearching] = useState(false)
+
+  // Parámetros estilo Te Extrañamos
+  const [discountPct, setDiscountPct] = useState<number>(10)
+  const [validityDays, setValidityDays] = useState<number>(7)
+  const [lang, setLang] = useState<"es" | "pt">("es")
+  const [msgEdited, setMsgEdited] = useState(false)
+  const [customMsg, setCustomMsg] = useState("")
   const [submitting, setSubmitting] = useState(false)
 
   useEffect(() => {
-    if (!searchProd.trim() || selectedProd?.nombre === searchProd) return
+    let active = true
+    setLoadingProfile(true)
+    api.customer360
+      .getProfile(customerId)
+      .then((res) => {
+        if (!active) return
+        const cust = res?.customer
+        if (cust?.telefono && !initialPhone) setPhone(cust.telefono)
+        if (cust?.idioma === "pt" || cust?.telefono?.startsWith("+55")) setLang("pt")
+
+        const fb: any[] = Array.isArray(res?.frequent_basket) ? res.frequent_basket : []
+        const normalized: { product_id: string; producto: string; veces?: number; total?: number }[] = fb.map((b) => ({
+          product_id: String(b.product_id),
+          producto: b.producto || "Producto",
+          veces: b.veces,
+          total: b.total,
+        }))
+        if (preselectProduct && !normalized.some((x) => x.product_id === preselectProduct.id)) {
+          normalized.unshift({ product_id: preselectProduct.id, producto: preselectProduct.producto })
+        }
+        setBasket(normalized)
+        if (preselectProduct) {
+          setSelectedIds([preselectProduct.id])
+        } else if (normalized.length > 0) {
+          setSelectedIds([normalized[0].product_id])
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingProfile(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [customerId, preselectProduct?.id])
+
+  useEffect(() => {
+    if (!searchProd.trim()) {
+      setSearchResults([])
+      return
+    }
     const t = setTimeout(async () => {
       setSearching(true)
       try {
-        const res = await api.products.list({ search: searchProd.trim(), limit: 10 })
-        setProducts(Array.isArray(res) ? res : [])
+        const res = await api.products.list({ search: searchProd.trim(), limit: 8 })
+        setSearchResults(Array.isArray(res) ? res : [])
       } catch {
-        setProducts([])
+        setSearchResults([])
       } finally {
         setSearching(false)
       }
     }, 250)
     return () => clearTimeout(t)
-  }, [searchProd, selectedProd?.nombre])
+  }, [searchProd])
 
-  const selectProduct = async (p: { id: string; nombre: string }) => {
-    setSelectedProd(p)
-    setSearchProd(p.nombre)
-    setProducts([])
-    setCheckingPromo(true)
-    try {
-      const chk = await api.customer360.checkProductPromo(p.id)
-      setPromoCheck(chk)
-      const sug = Math.round(chk?.precio_sugerido || chk?.precio_venta || 0)
-      setValor(sug)
-      setTitulo(`Oferta 1x1: ${p.nombre.slice(0, 60)}`)
-      setDescripcion(`Precio especial exclusivo para ${customerName}`)
-    } catch {
-      setPromoCheck(null)
-    } finally {
-      setCheckingPromo(false)
+  const selectedItems = useMemo(
+    () => basket.filter((b) => selectedIds.includes(b.product_id)),
+    [basket, selectedIds]
+  )
+
+  const autoMessage = useMemo(() => {
+    const first = (customerName || "Cliente").split(",")[0].split(" ")[0]
+    const prodsTxt = selectedItems.map((p) => `• *${p.producto}* (${discountPct}% OFF)`).join("\n")
+    if (lang === "pt") {
+      return `Olá *${first}*! 👋 Sentimos sua falta no *Extra Supermercado*.\n\nPreparamos um desconto exclusivo para você por *${validityDays} dias*:\n${prodsTxt || "• *Produtos selecionados* (" + discountPct + "% OFF)"}\n\nApresente seu documento no caixa para aproveitar!`
     }
-  }
+    return `¡Hola *${first}*! 👋 Te extrañamos en *Extra Supermercado*.\n\nPreparamos un descuento exclusivo para vos por *${validityDays} días*:\n${prodsTxt || "• *Productos seleccionados* (" + discountPct + "% OFF)"}\n\n¡Presentá tu cédula/RUC en caja para aprovecharlo!`
+  }, [customerName, selectedItems, discountPct, validityDays, lang])
 
   useEffect(() => {
-    if (preselectProduct) {
-      selectProduct(preselectProduct)
-    }
-  }, [preselectProduct?.id])
+    if (!msgEdited) setCustomMsg(autoMessage)
+  }, [autoMessage, msgEdited])
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!selectedProd || valor <= 0) {
-      toast.error("Faltan datos", "Seleccioná un producto y un precio oferta válido")
+  const toggleProduct = (pid: string) => {
+    setSelectedIds((prev) => (prev.includes(pid) ? prev.filter((x) => x !== pid) : [...prev, pid]))
+  }
+
+  const addExtraProduct = (p: Product) => {
+    if (!basket.some((b) => b.product_id === p.id)) {
+      setBasket((prev) => [{ product_id: p.id, producto: p.nombre }, ...prev])
+    }
+    if (!selectedIds.includes(p.id)) {
+      setSelectedIds((prev) => [...prev, p.id])
+    }
+    setSearchProd("")
+    setSearchResults([])
+  }
+
+  const activateAndMaybeSend = async (sendWhatsapp: boolean) => {
+    if (selectedItems.length === 0) {
+      toast.error("Sin productos", "Seleccioná al menos un producto para activar el descuento en caja.")
       return
     }
     setSubmitting(true)
+    const first = (customerName || "Cliente").split(",")[0].split(" ")[0]
+    const pct = Math.max(2, discountPct || 10)
+    const skipped: string[] = []
+    let createdCount = 0
+
     try {
-      await api.customer360.createOffer({
-        customer_id: customerId,
-        product_id: selectedProd.id,
-        titulo: titulo.trim() || `Oferta 1x1: ${selectedProd.nombre}`,
-        descripcion: descripcion.trim() || "Oferta personalizada Copiloto CMO",
-        tipo: "precio_fijo",
-        valor,
-        dias_validez: diasValidez || 7,
-      })
-      toast.success("Promo 1x1 activada en caja", `${selectedProd.nombre} a ${formatPYG(valor)} para ${customerName}`)
+      for (const b of selectedItems) {
+        try {
+          await api.customer360.createOffer({
+            customer_id: customerId,
+            product_id: b.product_id,
+            titulo: lang === "pt" ? `Oferta Especial: ${b.producto}` : `Promo Exclusiva: ${b.producto}`,
+            descripcion:
+              lang === "pt"
+                ? `Desconto exclusivo de ${pct}% OFF para ${first}.`
+                : `Descuento exclusivo de ${pct}% OFF para ${first}.`,
+            tipo: "descuento_porcentaje",
+            valor: pct,
+            dias_validez: validityDays || 7,
+          })
+          createdCount += 1
+        } catch (err: any) {
+          skipped.push(`${b.producto} (${err?.message || "margen insuficiente"})`)
+        }
+      }
+
+      if (skipped.length > 0) {
+        toast.warning("Omitidos por margen mínimo", skipped.join(" · "))
+      }
+      if (createdCount === 0) {
+        toast.error("Sin descuento aplicable", "Ninguno de los productos seleccionados tiene margen suficiente.")
+        return
+      }
+
+      if (sendWhatsapp && phone) {
+        await api.whatsapp.sendTestMessage({
+          phone,
+          message: customMsg || autoMessage,
+        })
+        toast.success(
+          `✅ ${createdCount} oferta(s) activadas y enviadas`,
+          `Descuento activo en caja (${validityDays}d) y enviado a ${phone}`
+        )
+      } else {
+        toast.success(`✅ ${createdCount} oferta(s) activadas en caja`, `Vigentes por ${validityDays} días para ${customerName}`)
+      }
       onCreated?.()
       onClose()
-    } catch (err: any) {
-      toast.error("No se pudo crear la promo", err?.message || "Verificá el margen mínimo")
+    } catch (e: any) {
+      toast.error("Error al enviar WhatsApp", e?.message || "La oferta se creó en caja pero falló el envío por WhatsApp.")
     } finally {
       setSubmitting(false)
     }
@@ -332,17 +467,17 @@ export function CmoCreateOfferModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
-      >
+      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
         {/* Cabecera fija */}
         <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
           <div>
             <h3 className="text-base font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Zap className="w-4 h-4 text-purple-600" /> Crear Promo 1x1 Directa
+              <Zap className="w-4 h-4 text-purple-600" /> Oferta 1-a-1 "Te Extrañamos"
             </h3>
-            <p className="text-xs text-slate-500 mt-0.5">Cliente: <b className="text-slate-700 dark:text-slate-200">{customerName}</b></p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Cliente: <b className="text-slate-700 dark:text-slate-200">{customerName}</b>
+              {phone ? ` · 📱 ${phone}` : " · Sin teléfono"}
+            </p>
           </div>
           <button type="button" onClick={onClose} className="p-2 rounded-xl text-slate-400 hover:text-slate-700">
             <X className="w-5 h-5" />
@@ -351,150 +486,203 @@ export function CmoCreateOfferModal({
 
         {/* Cuerpo scrolleable */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
-          {favoritos.length > 0 && (
-            <div>
-              <p className="text-[10px] font-bold uppercase text-slate-400 mb-1.5">Favoritos del cliente</p>
-              <div className="flex flex-wrap gap-1.5">
-                {favoritos.slice(0, 4).map((fav) => (
-                  <button
-                    key={fav}
-                    type="button"
-                    onClick={() => {
-                      setSelectedProd(null)
-                      setSearchProd(fav)
-                    }}
-                    className="px-2.5 py-1 rounded-full text-[11px] font-bold bg-purple-50 hover:bg-purple-100 text-purple-700 dark:bg-purple-950/60 dark:text-purple-200"
-                  >
-                    {fav}
-                  </button>
-                ))}
-              </div>
+          {/* Canasta frecuente con checkboxes */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-black uppercase text-slate-500">
+                1. Productos a Ofertar (Canasta habitual)
+              </p>
+              <span className="text-[11px] font-bold text-purple-600">{selectedIds.length} seleccionados</span>
             </div>
-          )}
 
-          <div className="relative">
-            <label className="label-sm">Producto *</label>
-            <div className="relative">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            {loadingProfile ? (
+              <div className="py-4 text-xs text-slate-400 flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-purple-500" /> Cargando productos del cliente...
+              </div>
+            ) : basket.length === 0 ? (
+              <p className="text-xs text-slate-400 italic">Sin canasta frecuente aún. Buscá un producto abajo.</p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
+                {basket.map((b) => {
+                  const checked = selectedIds.includes(b.product_id)
+                  return (
+                    <button
+                      key={b.product_id}
+                      type="button"
+                      onClick={() => toggleProduct(b.product_id)}
+                      className={`p-2 rounded-xl border text-left text-xs flex items-center gap-2 transition-colors ${
+                        checked
+                          ? "border-purple-500 bg-purple-50 dark:bg-purple-950/40 text-purple-900 dark:text-purple-100"
+                          : "border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      {checked ? (
+                        <CheckSquare className="w-4 h-4 text-purple-600 shrink-0" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold truncate">{b.producto}</p>
+                        {b.veces != null && (
+                          <p className="text-[10px] text-slate-400">
+                            {b.veces}x · {formatPYG(b.total || 0)}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+
+            {/* Buscador para sumar otro producto */}
+            <div className="relative pt-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-3.5" />
               <input
                 type="text"
                 value={searchProd}
-                onChange={(e) => {
-                  setSelectedProd(null)
-                  setSearchProd(e.target.value)
-                }}
-                placeholder="Buscar producto por nombre o código..."
-                className="input pl-9 text-xs w-full"
+                onChange={(e) => setSearchProd(e.target.value)}
+                placeholder="Agregar otro producto del catálogo..."
+                className="input pl-8 text-xs w-full py-1.5"
               />
-              {searching && <Loader2 className="w-4 h-4 animate-spin text-purple-500 absolute right-3 top-1/2 -translate-y-1/2" />}
-            </div>
-            {products.length > 0 && !selectedProd && (
-              <div className="mt-1 max-h-44 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
-                {products.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => selectProduct({ id: p.id, nombre: p.nombre })}
-                    className="w-full text-left px-3 py-2 hover:bg-purple-50 dark:hover:bg-purple-950/30 flex items-center justify-between text-xs"
-                  >
-                    <span className="font-bold text-slate-800 dark:text-slate-100 truncate">{p.nombre}</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400 shrink-0 ml-2">
-                      {formatPYG(p.precio_venta || 0)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {checkingPromo && (
-            <div className="text-xs text-purple-600 flex items-center gap-2">
-              <Loader2 className="w-3.5 h-3.5 animate-spin" /> Validando costo y margen mínimo...
-            </div>
-          )}
-
-          {promoCheck && (
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-1">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Precio venta actual:</span>
-                <span className="font-mono font-bold">{formatPYG(promoCheck.precio_venta || 0)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Piso seguro (+5% margen):</span>
-                <span className="font-mono font-bold text-amber-600">{formatPYG(promoCheck.safety_floor || 0)}</span>
-              </div>
-              {promoCheck.has_active_promo && (
-                <p className="text-[11px] text-amber-600 flex items-center gap-1 pt-1">
-                  <ShieldAlert className="w-3.5 h-3.5" /> Ya tiene promo activa: {promoCheck.promo_vigente_nombre} ({formatPYG(promoCheck.promo_vigente_precio || 0)})
-                </p>
+              {searching && <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-500 absolute right-3 top-3.5" />}
+              {searchResults.length > 0 && (
+                <div className="mt-1 max-h-36 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg divide-y divide-slate-100 dark:divide-slate-800">
+                  {searchResults.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => addExtraProduct(p)}
+                      className="w-full text-left px-3 py-1.5 hover:bg-purple-50 dark:hover:bg-purple-950/30 flex items-center justify-between text-xs"
+                    >
+                      <span className="font-bold truncate">{p.nombre}</span>
+                      <span className="font-mono text-emerald-600 ml-2 shrink-0">{formatPYG(p.precio_venta || 0)}</span>
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
-          )}
+          </section>
 
-          <div className="grid grid-cols-2 gap-3">
+          {/* Porcentaje de descuento y validez */}
+          <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="label-sm">Precio Oferta (PYG) *</label>
-              <CurrencyInput
-                value={valor}
-                onChangeValue={(v) => setValor(v || 0)}
-                className="input text-xs font-mono font-black w-full"
-              />
+              <p className="text-[10px] font-black uppercase text-slate-500 mb-1.5">2. Descuento % (validado vs costo)</p>
+              <div className="flex items-center gap-1.5">
+                {[5, 10, 15, 20].map((pct) => (
+                  <button
+                    key={pct}
+                    type="button"
+                    onClick={() => setDiscountPct(pct)}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-black transition-colors ${
+                      discountPct === pct
+                        ? "bg-purple-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {pct}%
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={2}
+                  max={50}
+                  value={discountPct}
+                  onChange={(e) => setDiscountPct(parseInt(e.target.value) || 10)}
+                  className="input w-16 text-xs font-mono font-bold text-center py-1"
+                />
+              </div>
             </div>
             <div>
-              <label className="label-sm">Validez (días)</label>
-              <input
-                type="number"
-                min={1}
-                max={60}
-                value={diasValidez}
-                onChange={(e) => setDiasValidez(parseInt(e.target.value) || 7)}
-                className="input text-xs font-mono font-bold w-full"
-              />
+              <p className="text-[10px] font-black uppercase text-slate-500 mb-1.5">Validez & Idioma WhatsApp</p>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={validityDays}
+                  onChange={(e) => setValidityDays(parseInt(e.target.value) || 7)}
+                  className="input w-20 text-xs font-mono font-bold text-center py-1"
+                />
+                <span className="text-xs text-slate-500">días</span>
+                <button
+                  type="button"
+                  onClick={() => { setLang("es"); setMsgEdited(false) }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${lang === "es" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
+                >
+                  🇵🇾 ES
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setLang("pt"); setMsgEdited(false) }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${lang === "pt" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
+                >
+                  🇧🇷 PT
+                </button>
+              </div>
             </div>
-          </div>
+          </section>
 
-          <div>
-            <label className="label-sm">Título de la Oferta</label>
-            <input
-              type="text"
-              value={titulo}
-              onChange={(e) => setTitulo(e.target.value)}
-              className="input text-xs w-full"
-              placeholder="Ej: Oferta Especial Pronto Dog"
+          {/* Vista previa editable de WhatsApp */}
+          <section className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <p className="text-[10px] font-black uppercase text-slate-500 flex items-center gap-1">
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-500" /> 3. Mensaje WhatsApp "Te Extrañamos"
+              </p>
+              {msgEdited && (
+                <button
+                  type="button"
+                  onClick={() => setMsgEdited(false)}
+                  className="text-[10px] font-bold text-purple-600 hover:underline"
+                >
+                  Restaurar plantilla
+                </button>
+              )}
+            </div>
+            <textarea
+              rows={5}
+              value={customMsg}
+              onChange={(e) => {
+                setMsgEdited(true)
+                setCustomMsg(e.target.value)
+              }}
+              className="input text-xs w-full resize-none font-sans leading-relaxed"
             />
-          </div>
-
-          <div>
-            <label className="label-sm">Descripción</label>
-            <input
-              type="text"
-              value={descripcion}
-              onChange={(e) => setDescripcion(e.target.value)}
-              className="input text-xs w-full"
-              placeholder="Detalle visible para caja / WhatsApp"
-            />
-          </div>
+          </section>
         </div>
 
         {/* Pie fijo */}
-        <div className="shrink-0 flex items-center justify-end gap-2 px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+        <div className="shrink-0 flex items-center justify-between gap-2 px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex-wrap">
           <button
             type="button"
             onClick={onClose}
-            className="px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
+            className="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200"
           >
             Cancelar
           </button>
-          <button
-            type="submit"
-            disabled={submitting || !selectedProd || valor <= 0}
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5"
-          >
-            {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            Activar Promo 1x1 en Caja
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={submitting || selectedItems.length === 0}
+              onClick={() => activateAndMaybeSend(false)}
+              className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              Solo Activar en Caja
+            </button>
+            <button
+              type="button"
+              disabled={submitting || selectedItems.length === 0 || !phone}
+              onClick={() => activateAndMaybeSend(true)}
+              title={!phone ? "El cliente no tiene teléfono registrado" : "Activar en caja y enviar por WhatsApp"}
+              className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+              Activar + Enviar WhatsApp
+            </button>
+          </div>
         </div>
-      </form>
+      </div>
     </div>
   )
 }

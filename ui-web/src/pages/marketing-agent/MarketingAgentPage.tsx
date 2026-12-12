@@ -93,8 +93,8 @@ export default function MarketingAgentPage() {
   const [modalOfferTarget, setModalOfferTarget] = useState<{
     id: string
     nombre: string
-    favoritos?: string[]
-    preselectProduct?: { id: string; nombre: string } | null
+    telefono?: string
+    preselectProduct?: { id: string; producto: string } | null
   } | null>(null)
 
   // Modal de Detalle en Vivo para Directivas Inter-Gerenciales (CFO -> CMO)
@@ -2431,7 +2431,7 @@ export default function MarketingAgentPage() {
                                     setModalOfferTarget({
                                       id: c.customer_id,
                                       nombre: c.nombre,
-                                      favoritos: Array.isArray(c.productos_favoritos) ? c.productos_favoritos : [],
+                                      telefono: c.telefono,
                                     })
                                   }
                                   className="px-2.5 py-1.5 rounded-lg bg-purple-100 hover:bg-purple-200 dark:bg-purple-950/70 dark:hover:bg-purple-900 text-purple-800 dark:text-purple-200 text-[10px] font-extrabold flex items-center gap-1 transition cursor-pointer"
@@ -2576,9 +2576,9 @@ export default function MarketingAgentPage() {
           customerId={modal360Customer.id}
           customerName={modal360Customer.nombre}
           onClose={() => setModal360Customer(null)}
-          onOpenCreateOffer={({ customerId, customerName, preselectProduct }) => {
+          onOpenCreateOffer={({ customerId, customerName, telefono, preselectProduct }) => {
             setModal360Customer(null)
-            setModalOfferTarget({ id: customerId, nombre: customerName, preselectProduct: preselectProduct || null })
+            setModalOfferTarget({ id: customerId, nombre: customerName, telefono, preselectProduct: preselectProduct || null })
           }}
         />
       )}
@@ -2587,7 +2587,7 @@ export default function MarketingAgentPage() {
         <CmoCreateOfferModal
           customerId={modalOfferTarget.id}
           customerName={modalOfferTarget.nombre}
-          favoritos={modalOfferTarget.favoritos}
+          telefono={modalOfferTarget.telefono}
           preselectProduct={modalOfferTarget.preselectProduct}
           onClose={() => setModalOfferTarget(null)}
         />
