@@ -307,6 +307,10 @@ export function CmoCreateOfferModal({
   const [searchResults, setSearchResults] = useState<Product[]>([])
   const [searching, setSearching] = useState(false)
 
+  // Info de precios y promos vigentes por product_id (checkProductPromo)
+  const [promoInfoMap, setPromoInfoMap] = useState<Record<string, any>>({})
+  const [loadingPromos, setLoadingPromos] = useState(false)
+
   // Parámetros estilo Te Extrañamos
   const [discountPct, setDiscountPct] = useState<number>(10)
   const [validityDays, setValidityDays] = useState<number>(7)
@@ -314,6 +318,33 @@ export function CmoCreateOfferModal({
   const [msgEdited, setMsgEdited] = useState(false)
   const [customMsg, setCustomMsg] = useState("")
   const [submitting, setSubmitting] = useState(false)
+
+  // Cargar precios y detectar si los productos seleccionados ya tienen promoción vigente
+  useEffect(() => {
+    const missing = selectedIds.filter((id) => !promoInfoMap[id])
+    if (missing.length === 0) return
+    let active = true
+    setLoadingPromos(true)
+    Promise.allSettled(missing.map((id) => api.customer360.checkProductPromo(id)))
+      .then((results) => {
+        if (!active) return
+        setPromoInfoMap((prev) => {
+          const next = { ...prev }
+          results.forEach((r, idx) => {
+            if (r.status === "fulfilled" && r.value) {
+              next[missing[idx]] = r.value
+            }
+          })
+          return next
+        })
+      })
+      .finally(() => {
+        if (active) setLoadingPromos(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [selectedIds])
 
   useEffect(() => {
     let active = true
@@ -376,14 +407,53 @@ export function CmoCreateOfferModal({
     [basket, selectedIds]
   )
 
+  const getOfferPricing = (productId: string) => {
+    const info = promoInfoMap[productId]
+    if (!info) return null
+    const normal = Number(info.precio_regular > info.precio_venta ? info.precio_regular : info.precio_venta || 0)
+    if (info.has_active_promo && info.promo_vigente_precio) {
+      return {
+        hasActivePromo: true,
+        promoName: info.promo_vigente_nombre || "Promo vigente",
+        normal,
+        finalPrice: Number(info.promo_vigente_precio),
+      }
+    }
+    const rawOffer = Math.round(normal * (1 - (discountPct || 10) / 100))
+    const floor = Number(info.safety_floor || 0)
+    const finalPrice = floor > 0 ? Math.max(floor, rawOffer) : rawOffer
+    return {
+      hasActivePromo: false,
+      promoName: null,
+      normal,
+      finalPrice: Math.min(normal, finalPrice),
+    }
+  }
+
   const autoMessage = useMemo(() => {
     const first = (customerName || "Cliente").split(",")[0].split(" ")[0]
-    const prodsTxt = selectedItems.map((p) => `• *${p.producto}* (${discountPct}% OFF)`).join("\n")
+    const prodsTxt = selectedItems
+      .map((p) => {
+        const pr = getOfferPricing(p.product_id)
+        if (pr && pr.normal > 0) {
+          if (pr.hasActivePromo) {
+            return lang === "pt"
+              ? `• *${p.producto}* *(Promo Ativa)*: De ~${formatPYG(pr.normal)}~ → *Por ${formatPYG(pr.finalPrice)}*`
+              : `• *${p.producto}* *(Promo Vigente)*: Antes ~${formatPYG(pr.normal)}~ → *Ahora ${formatPYG(pr.finalPrice)}*`
+          }
+          return lang === "pt"
+            ? `• *${p.producto}*: De ~${formatPYG(pr.normal)}~ → *Por ${formatPYG(pr.finalPrice)}*`
+            : `• *${p.producto}*: Antes ~${formatPYG(pr.normal)}~ → *Ahora ${formatPYG(pr.finalPrice)}*`
+        }
+        return `• *${p.producto}* (${discountPct}% OFF)`
+      })
+      .join("\n")
+
     if (lang === "pt") {
-      return `Olá *${first}*! 👋 Sentimos sua falta no *Extra Supermercado*.\n\nPreparamos um desconto exclusivo para você por *${validityDays} dias*:\n${prodsTxt || "• *Produtos selecionados* (" + discountPct + "% OFF)"}\n\nApresente seu documento no caixa para aproveitar!`
+      return `Olá *${first}*! 👋 Sentimos sua falta no *Extra Supermercado*.\n\nPreparamos preços especiais para você por *${validityDays} dias*:\n${prodsTxt || "• *Produtos selecionados*"}\n\nApresente seu documento no caixa para aproveitar!`
     }
-    return `¡Hola *${first}*! 👋 Te extrañamos en *Extra Supermercado*.\n\nPreparamos un descuento exclusivo para vos por *${validityDays} días*:\n${prodsTxt || "• *Productos seleccionados* (" + discountPct + "% OFF)"}\n\n¡Presentá tu cédula/RUC en caja para aprovecharlo!`
-  }, [customerName, selectedItems, discountPct, validityDays, lang])
+    return `¡Hola *${first}*! 👋 Te extrañamos en *Extra Supermercado*.\n\nPreparamos estos precios especiales para vos por *${validityDays} días*:\n${prodsTxt || "• *Productos selecionados*"}\n\n¡Presentá tu cédula/RUC en caja para aprovecharlos!`
+  }, [customerName, selectedItems, discountPct, validityDays, lang, promoInfoMap])
 
   useEffect(() => {
     if (!msgEdited) setCustomMsg(autoMessage)
@@ -416,7 +486,10 @@ export function CmoCreateOfferModal({
     let createdCount = 0
 
     try {
-      for (const b of selectedItems) {
+      const toCreate = selectedItems.filter((b) => !promoInfoMap[b.product_id]?.has_active_promo)
+      const alreadyInPromoCount = selectedItems.length - toCreate.length
+
+      for (const b of toCreate) {
         try {
           await api.customer360.createOffer({
             customer_id: customerId,
@@ -439,7 +512,7 @@ export function CmoCreateOfferModal({
       if (skipped.length > 0) {
         toast.warning("Omitidos por margen mínimo", skipped.join(" · "))
       }
-      if (createdCount === 0) {
+      if (createdCount === 0 && alreadyInPromoCount === 0) {
         toast.error("Sin descuento aplicable", "Ninguno de los productos seleccionados tiene margen suficiente.")
         return
       }
@@ -450,11 +523,16 @@ export function CmoCreateOfferModal({
           message: customMsg || autoMessage,
         })
         toast.success(
-          `✅ ${createdCount} oferta(s) activadas y enviadas`,
-          `Descuento activo en caja (${validityDays}d) y enviado a ${phone}`
+          `✅ Mensaje enviado (${createdCount} nueva(s), ${alreadyInPromoCount} ya en promo)`,
+          `Enviado con precios vigentes a ${phone}`
         )
       } else {
-        toast.success(`✅ ${createdCount} oferta(s) activadas en caja`, `Vigentes por ${validityDays} días para ${customerName}`)
+        toast.success(
+          `✅ ${createdCount} oferta(s) activadas en caja`,
+          alreadyInPromoCount > 0
+            ? `${alreadyInPromoCount} producto(s) ya tenían promo vigente y no se duplicaron.`
+            : `Vigentes por ${validityDays} días para ${customerName}`
+        )
       }
       onCreated?.()
       onClose()
@@ -528,6 +606,19 @@ export function CmoCreateOfferModal({
                             {b.veces}x · {formatPYG(b.total || 0)}
                           </p>
                         )}
+                        {checked && promoInfoMap[b.product_id] && (() => {
+                          const pr = getOfferPricing(b.product_id)
+                          if (!pr || pr.normal <= 0) return null
+                          return pr.hasActivePromo ? (
+                            <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 mt-0.5 truncate">
+                              🏷️ Ya en promo: {formatPYG(pr.normal)} → {formatPYG(pr.finalPrice)}
+                            </p>
+                          ) : (
+                            <p className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 truncate">
+                              {formatPYG(pr.normal)} → {formatPYG(pr.finalPrice)}
+                            </p>
+                          )
+                        })()}
                       </div>
                     </button>
                   )
@@ -628,6 +719,7 @@ export function CmoCreateOfferModal({
             <div className="flex items-center justify-between">
               <p className="text-[10px] font-black uppercase text-slate-500 flex items-center gap-1">
                 <MessageCircle className="w-3.5 h-3.5 text-emerald-500" /> 3. Mensaje WhatsApp "Te Extrañamos"
+                {loadingPromos && <Loader2 className="w-3 h-3 animate-spin text-purple-500 ml-1" />}
               </p>
               {msgEdited && (
                 <button
