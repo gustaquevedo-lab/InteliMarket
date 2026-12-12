@@ -281,13 +281,47 @@ async def replenish_fund(db: AsyncSession, company_id: str, fund_id: str, data, 
     por ejemplo)."""
     from api.src.financial.models import BankAccount, BankTransaction
 
-    fund = await get_fund(db, fund_id)
-    if not fund or str(fund.company_id) != company_id:
+    fund_res = await db.execute(
+        select(PettyCashFund)
+        .where(PettyCashFund.id == _safe_uuid(fund_id), PettyCashFund.company_id == uuid.UUID(company_id))
+        .with_for_update()
+    )
+    fund = fund_res.scalar_one_or_none()
+    if not fund:
         return {"error": "Fondo no encontrado"}
 
     monto = Decimal(str(data.monto))
     if monto <= 0:
         return {"error": "El monto de reposición debe ser mayor a cero"}
+
+    saldo_anterior = Decimal(str(fund.saldo_actual or 0))
+    monto_autorizado = Decimal(str(fund.monto_autorizado or 0))
+    if monto_autorizado > 0 and (saldo_anterior + monto) > monto_autorizado:
+        max_reponer = max(Decimal("0"), monto_autorizado - saldo_anterior)
+        return {
+            "error": (
+                f"La reposición de ₲ {monto:,.0f} supera el límite autorizado del fondo "
+                f"(₲ {monto_autorizado:,.0f}). Saldo actual: ₲ {saldo_anterior:,.0f} | "
+                f"Máximo a reponer: ₲ {max_reponer:,.0f}."
+            )
+        }
+
+    cutoff_dup = datetime.now(timezone.utc) - timedelta(minutes=5)
+    dup_res = await db.execute(
+        select(PettyCashFundMovement.id).where(
+            PettyCashFundMovement.fund_id == fund.id,
+            PettyCashFundMovement.tipo == "reposicion",
+            PettyCashFundMovement.monto == monto,
+            PettyCashFundMovement.created_at >= cutoff_dup,
+        ).limit(1)
+    )
+    if dup_res.scalar_one_or_none():
+        return {
+            "error": (
+                f"Ya se registró una reposición idéntica de ₲ {monto:,.0f} en los últimos 5 minutos. "
+                "Verifique el Libro Mayor de Movimientos antes de reintentar."
+            )
+        }
 
     bank_transaction_id = None
     if data.bank_account_id:
@@ -302,7 +336,7 @@ async def replenish_fund(db: AsyncSession, company_id: str, fund_id: str, data, 
         bt = BankTransaction(
             company_id=uuid.UUID(company_id),
             bank_account_id=account.id,
-            fecha=date.today(),
+            fecha=datetime.now(TZ_ASUNCION).date(),
             tipo="debito",
             monto=monto,
             moneda=account.moneda,
@@ -3418,7 +3452,9 @@ async def audit_rendicion(
     rid = uuid.UUID(rendicion_id)
 
     r_res = await db.execute(
-        select(PettyCashRendicion).where(PettyCashRendicion.id == rid, PettyCashRendicion.company_id == cid)
+        select(PettyCashRendicion)
+        .where(PettyCashRendicion.id == rid, PettyCashRendicion.company_id == cid)
+        .with_for_update()
     )
     rendicion = r_res.scalar_one_or_none()
     if not rendicion:
@@ -3491,7 +3527,9 @@ async def replenish_rendicion(
     rid = uuid.UUID(rendicion_id)
 
     r_res = await db.execute(
-        select(PettyCashRendicion).where(PettyCashRendicion.id == rid, PettyCashRendicion.company_id == cid)
+        select(PettyCashRendicion)
+        .where(PettyCashRendicion.id == rid, PettyCashRendicion.company_id == cid)
+        .with_for_update()
     )
     rendicion = r_res.scalar_one_or_none()
     if not rendicion:

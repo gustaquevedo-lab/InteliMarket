@@ -1850,6 +1850,17 @@ export default function ExpensesPage() {
   const handleReplenish = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!replenishFund || !replenishForm.monto || Number(replenishForm.monto) <= 0) return
+    const montoNum = Number(replenishForm.monto)
+    const saldoActual = Number(replenishFund.saldo_actual || 0)
+    const limiteAutorizado = Number(replenishFund.monto_autorizado || 0)
+    if (limiteAutorizado > 0 && saldoActual + montoNum > limiteAutorizado) {
+      const maxReponer = Math.max(0, limiteAutorizado - saldoActual)
+      toast.error(
+        "Límite de Fondo Excedido",
+        `La reposición de ${formatPYG(montoNum)} superaría el límite autorizado (${formatPYG(limiteAutorizado)}). Máximo permitido: ${formatPYG(maxReponer)}.`
+      )
+      return
+    }
     setSubmittingReplenish(true)
     try {
       await api.expenses.funds.replenish(replenishFund.id, {
