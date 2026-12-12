@@ -412,6 +412,7 @@ export interface Warehouse {
   id: string
   codigo?: string
   nombre: string
+  usuario_registro?: string
   direccion?: string
   ciudad?: string
   tipo?: string
@@ -1478,6 +1479,7 @@ export interface Promotion {
   numero?: number
   codigo?: string
   nombre: string
+  usuario_registro?: string
   descripcion?: string
   tipo: string
   valor?: number
