@@ -163,6 +163,161 @@ async def get_sales_by_category(db: AsyncSession, company_id: str, fecha_desde: 
     ]
 
 
+async def get_sales_by_section(
+    db: AsyncSession,
+    company_id: str,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+) -> list:
+    """Agrupa las ventas reales por Sección (nivel superior de taxonomía)."""
+    params: dict = {"company_id": company_id}
+    where = "v.estado IN ('confirmado', 'completado', 'completada') AND v.company_id = :company_id"
+    where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
+
+    query = f"""
+        SELECT
+            ps.id::text as section_id,
+            COALESCE(ps.nombre, 'Sin Sección') as seccion,
+            COALESCE(SUM(vi.cantidad), 0) as cantidad,
+            COALESCE(SUM(vi.total), 0) as monto
+        FROM sales v
+        JOIN sale_items vi ON vi.sale_id = v.id
+        JOIN products p ON p.id = vi.product_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
+        LEFT JOIN product_sections ps ON ps.id = c.section_id
+        WHERE {where}
+        GROUP BY ps.id, COALESCE(ps.nombre, 'Sin Sección')
+        ORDER BY monto DESC
+    """
+    results = (await _exec(db, query, params)).all()
+    total = float(sum(r["monto"] for r in results)) or 1.0
+    return [
+        {
+            "section_id": r["section_id"] or "sin-seccion",
+            "seccion": r["seccion"],
+            "cantidad": float(r["cantidad"] or 0),
+            "monto": float(r["monto"] or 0),
+            "porcentaje": round((float(r["monto"] or 0) / total) * 100, 1),
+        }
+        for r in results
+    ]
+
+
+async def get_sales_by_section_categories(
+    db: AsyncSession,
+    company_id: str,
+    section_key: str,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+) -> dict:
+    """Retorna el desglose por Categoría / Línea dentro de una Sección."""
+    params: dict = {"company_id": company_id}
+    where = "v.estado IN ('confirmado', 'completado', 'completada') AND v.company_id = :company_id"
+    where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
+
+    if section_key == "sin-seccion":
+        where += " AND c.section_id IS NULL"
+        sec_name = "Sin Sección"
+    else:
+        where += " AND ps.id = CAST(:section_id AS uuid)"
+        params["section_id"] = section_key
+        sec_res = (await _exec(db, "SELECT nombre FROM product_sections WHERE id = CAST(:sid AS uuid)", {"sid": section_key})).first()
+        sec_name = sec_res["nombre"] if sec_res else "Sección"
+
+    query = f"""
+        SELECT
+            c.id::text as categoria_id,
+            COALESCE(c.nombre, 'Sin Categoría') as categoria,
+            COALESCE(SUM(vi.cantidad), 0) as cantidad,
+            COALESCE(SUM(vi.total), 0) as monto
+        FROM sales v
+        JOIN sale_items vi ON vi.sale_id = v.id
+        JOIN products p ON p.id = vi.product_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
+        LEFT JOIN product_sections ps ON ps.id = c.section_id
+        WHERE {where}
+        GROUP BY c.id, COALESCE(c.nombre, 'Sin Categoría')
+        ORDER BY monto DESC
+    """
+    results = (await _exec(db, query, params)).all()
+    total = float(sum(r["monto"] for r in results)) or 0.0
+    denom = total or 1.0
+    return {
+        "section_id": section_key,
+        "seccion": sec_name,
+        "monto_total": total,
+        "categorias": [
+            {
+                "categoria_id": r["categoria_id"] or "sin-categoria",
+                "categoria": r["categoria"],
+                "cantidad": float(r["cantidad"] or 0),
+                "monto": float(r["monto"] or 0),
+                "porcentaje": round((float(r["monto"] or 0) / denom) * 100, 1),
+            }
+            for r in results
+        ],
+    }
+
+
+async def get_sales_by_category_products(
+    db: AsyncSession,
+    company_id: str,
+    category_key: str,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+) -> dict:
+    """Retorna todos los productos vendidos de una Categoría / Línea en el período."""
+    params: dict = {"company_id": company_id}
+    where = "v.estado IN ('confirmado', 'completado', 'completada') AND v.company_id = :company_id"
+    where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
+
+    if category_key == "sin-categoria":
+        where += " AND p.categoria_id IS NULL"
+        cat_name = "Sin Categoría"
+    else:
+        where += " AND c.id = CAST(:category_id AS uuid)"
+        params["category_id"] = category_key
+        cat_res = (await _exec(db, "SELECT nombre FROM product_categories WHERE id = CAST(:cid AS uuid)", {"cid": category_key})).first()
+        cat_name = cat_res["nombre"] if cat_res else "Categoría"
+
+    query = f"""
+        SELECT
+            p.id::text as product_id,
+            COALESCE(p.sku, '') as sku,
+            COALESCE(p.codigo_barra, '') as codigo_barra,
+            p.nombre,
+            COALESCE(SUM(vi.cantidad), 0) as cantidad,
+            COALESCE(SUM(vi.total), 0) as monto
+        FROM sales v
+        JOIN sale_items vi ON vi.sale_id = v.id
+        JOIN products p ON p.id = vi.product_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
+        WHERE {where}
+        GROUP BY p.id, p.sku, p.codigo_barra, p.nombre
+        ORDER BY monto DESC
+    """
+    results = (await _exec(db, query, params)).all()
+    total = float(sum(r["monto"] for r in results)) or 0.0
+    denom = total or 1.0
+    return {
+        "categoria_id": category_key,
+        "categoria": cat_name,
+        "monto_total": total,
+        "productos": [
+            {
+                "product_id": r["product_id"],
+                "sku": r["sku"],
+                "codigo_barra": r["codigo_barra"],
+                "nombre": r["nombre"],
+                "cantidad": float(r["cantidad"] or 0),
+                "monto": float(r["monto"] or 0),
+                "porcentaje": round((float(r["monto"] or 0) / denom) * 100, 1),
+            }
+            for r in results
+        ],
+    }
+
+
 async def get_sales_by_payment_method(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
     params = {"company_id": company_id}
     where = "sp.company_id = :company_id"
@@ -1467,7 +1622,6 @@ async def get_expenses_by_category(db: AsyncSession, company_id: str, fecha_desd
         }
         for r in results
     ]
-
 
 
 async def get_chart_comparison(

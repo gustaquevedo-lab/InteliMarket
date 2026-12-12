@@ -6,7 +6,8 @@ import {
   Sparkles, RefreshCw, BarChart3, PieChart as PieChartIcon, ShieldAlert,
   Truck, CheckCircle2, Building2, Flame, Layers, Box, Scale, Calendar,
   ArrowRight, Activity, Wallet, Cpu, Bell, CheckCircle, ArrowUpDown,
-  Zap, FileText, Download, ExternalLink, HelpCircle, Heart
+  Zap, FileText, Download, ExternalLink, HelpCircle, Heart,
+  X, Search, ArrowLeft, Loader2
 } from "lucide-react"
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, ComposedChart, Line,
@@ -86,6 +87,16 @@ export default function Dashboard() {
   const [purchaseSuggestions, setPurchaseSuggestions] = useState<any[]>([])
   const [donationsStats, setDonationsStats] = useState<any>(null)
 
+  // Drill-down Mix de Ventas (Sección -> Categoría/Línea -> Productos)
+  const [mixModalOpen, setMixModalOpen] = useState(false)
+  const [mixModalLevel, setMixModalLevel] = useState<"categories" | "products">("categories")
+  const [mixLoading, setMixLoading] = useState(false)
+  const [mixSearch, setMixSearch] = useState("")
+  const [selectedSection, setSelectedSection] = useState<{ section_id: string; seccion: string } | null>(null)
+  const [sectionCategoriesData, setSectionCategoriesData] = useState<any>(null)
+  const [selectedCategory, setSelectedCategory] = useState<{ categoria_id: string; categoria: string } | null>(null)
+  const [categoryProductsData, setCategoryProductsData] = useState<any>(null)
+
   // Cache en memoria para transiciones instantáneas (0ms)
   const cacheRef = useMemo(() => new Map<string, { summary: any; byCat: any[]; byProd: any[]; period: any[]; comparison: any[] }>(), [])
 
@@ -108,7 +119,7 @@ export default function Dashboard() {
     try {
       const [summaryRes, byCatRes, byProdRes, periodRes, comparisonRes] = await Promise.allSettled([
         api.reports.salesSummary({ fecha_desde, fecha_hasta }),
-        api.reports.salesByCategory({ fecha_desde, fecha_hasta }),
+        api.reports.salesBySection({ fecha_desde, fecha_hasta }),
         api.reports.salesByProduct({ fecha_desde, fecha_hasta, limit: 6 }),
         api.reports.salesByPeriod({ fecha_desde, fecha_hasta, agrupar_por: agrupar }),
         api.reports.salesChartComparison({ fecha_desde, fecha_hasta, agrupar_por: agrupar }),
@@ -325,14 +336,52 @@ export default function Dashboard() {
     return []
   }, [chartComparisonData, salesPeriodData])
 
+  const openSectionDrilldown = useCallback(async (sectionId: string, sectionName: string) => {
+    setSelectedSection({ section_id: sectionId, seccion: sectionName })
+    setSelectedCategory(null)
+    setCategoryProductsData(null)
+    setMixModalLevel("categories")
+    setMixSearch("")
+    setMixModalOpen(true)
+    setMixLoading(true)
+    try {
+      const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
+      const res = await api.reports.salesBySectionCategories(sectionId, { fecha_desde, fecha_hasta })
+      setSectionCategoriesData(res)
+    } catch (e: any) {
+      console.error("Error cargando categorías de sección:", e)
+      toast.error("Error al cargar categorías", e?.message || "No se pudo consultar el detalle")
+    } finally {
+      setMixLoading(false)
+    }
+  }, [timeRange, customFrom, customTo, toast])
+
+  const openCategoryDrilldown = useCallback(async (categoryId: string, categoryName: string) => {
+    setSelectedCategory({ categoria_id: categoryId, categoria: categoryName })
+    setMixModalLevel("products")
+    setMixSearch("")
+    setMixLoading(true)
+    try {
+      const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
+      const res = await api.reports.salesByCategoryProducts(categoryId, { fecha_desde, fecha_hasta })
+      setCategoryProductsData(res)
+    } catch (e: any) {
+      console.error("Error cargando productos de categoría:", e)
+      toast.error("Error al cargar productos", e?.message || "No se pudo consultar el detalle")
+    } finally {
+      setMixLoading(false)
+    }
+  }, [timeRange, customFrom, customTo, toast])
+
   const categoryMixData = useMemo(() => {
     if (!salesByCat || salesByCat.length === 0) return []
-    const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#14b8a6"]
+    const colors = ["#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#06b6d4", "#f97316", "#14b8a6", "#64748b", "#ef4444", "#84cc16", "#0ea5e9"]
     const totalMonto = salesByCat.reduce((acc: number, c: any) => acc + Number(c.monto || c.total || 0), 0) || 1
-    return salesByCat.slice(0, 6).map((c: any, i: number) => {
+    return salesByCat.map((c: any, i: number) => {
       const val = Number(c.monto || c.total || 0)
       return {
-        name: c.categoria || c.name || "Categoría",
+        section_id: c.section_id || "sin-seccion",
+        name: c.seccion || c.categoria || c.name || "Sección",
         value: val,
         percentage: ((val / totalMonto) * 100).toFixed(1),
         color: colors[i % colors.length],
@@ -1062,22 +1111,22 @@ export default function Dashboard() {
           </div>
         </div>
 
-        {/* GRÁFICO 2: Mix de Ventas por Categoría con IA Insights (1 Col) */}
+        {/* GRÁFICO 2: Mix de Ventas por Sección con Drill-down (1 Col) */}
         <div className="card p-6 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 shadow-sm space-y-4 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-700/60 pb-3">
               <div>
                 <h3 className="font-extrabold text-sm text-gray-900 dark:text-white flex items-center gap-2">
                   <PieChartIcon className="w-4 h-4 text-indigo-500" />
-                  Mix de Ventas por Categoría
+                  Mix de Ventas por Sección
                 </h3>
                 <p className="text-xs text-gray-400 mt-0.5">
-                  Participación real en cajas según sector de góndola.
+                  Clic en una sección para ver categorías y productos.
                 </p>
               </div>
               {categoryMixData.length > 0 && (
                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                  {categoryMixData.length} sectores
+                  {categoryMixData.length} secciones
                 </span>
               )}
             </div>
@@ -1088,16 +1137,22 @@ export default function Dashboard() {
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
                       <Pie
-                        data={categoryMixData}
+                        data={categoryMixData.slice(0, 7)}
                         cx="50%"
                         cy="50%"
                         innerRadius={50}
                         outerRadius={72}
                         paddingAngle={3}
                         dataKey="value"
+                        className="cursor-pointer"
+                        onClick={(entry: any) => {
+                          if (entry?.section_id) {
+                            openSectionDrilldown(entry.section_id, entry.name)
+                          }
+                        }}
                       >
-                        {categoryMixData.map((entry, index) => (
-                          <Cell key={`cell-${index}`} fill={entry.color} stroke="#1e293b" strokeWidth={1.5} />
+                        {categoryMixData.slice(0, 7).map((entry, index) => (
+                          <Cell key={`cell-${index}`} fill={entry.color} stroke="#1e293b" strokeWidth={1.5} className="cursor-pointer" />
                         ))}
                       </Pie>
                       <Tooltip
@@ -1115,19 +1170,27 @@ export default function Dashboard() {
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-1">
+                <div className="space-y-1.5 pt-1 max-h-60 overflow-y-auto pr-1">
                   {categoryMixData.map((c, i) => (
-                    <div key={i} className="space-y-1">
+                    <button
+                      key={c.section_id || i}
+                      type="button"
+                      onClick={() => openSectionDrilldown(c.section_id, c.name)}
+                      className="w-full text-left space-y-1 p-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors cursor-pointer group"
+                    >
                       <div className="flex items-center justify-between text-xs">
-                        <div className="flex items-center gap-1.5 truncate max-w-[160px]">
+                        <div className="flex items-center gap-1.5 truncate max-w-[165px]">
                           <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: c.color }} />
-                          <span className="text-gray-700 dark:text-gray-300 font-medium truncate text-[11px]">{c.name}</span>
+                          <span className="text-gray-700 dark:text-gray-300 font-medium truncate text-[11px] group-hover:text-indigo-600 dark:group-hover:text-indigo-300">
+                            {c.name}
+                          </span>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <span className="text-[10px] font-bold text-gray-400">{c.percentage}%</span>
-                          <span className="font-mono font-bold text-gray-900 dark:text-white text-[11px]">
+                          <span className="font-mono font-bold text-gray-900 dark:text-white text-[11px] whitespace-nowrap">
                             {formatPYG(c.value)}
                           </span>
+                          <ChevronRight className="w-3 h-3 text-gray-400 group-hover:text-indigo-500 transition-colors" />
                         </div>
                       </div>
                       <div className="w-full bg-slate-100 dark:bg-slate-700/50 h-1.5 rounded-full overflow-hidden">
@@ -1136,7 +1199,7 @@ export default function Dashboard() {
                           style={{ width: `${Math.min(100, Math.max(3, parseFloat(c.percentage)))}%`, backgroundColor: c.color }}
                         />
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </>
@@ -1328,6 +1391,198 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+      {/* MODAL DRILL-DOWN: SECCIÓN -> CATEGORÍAS/LÍNEAS -> PRODUCTOS */}
+      {mixModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            {/* Cabecera fija */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-3 min-w-0">
+                {mixModalLevel === "products" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMixModalLevel("categories")
+                      setMixSearch("")
+                    }}
+                    className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+                    title="Volver a categorías"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                )}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                    <span>{selectedSection?.seccion || "Sección"}</span>
+                    {mixModalLevel === "products" && selectedCategory && (
+                      <>
+                        <ChevronRight className="w-3 h-3" />
+                        <span className="truncate">{selectedCategory.categoria}</span>
+                      </>
+                    )}
+                  </div>
+                  <h3 className="text-base font-extrabold text-slate-900 dark:text-white truncate">
+                    {mixModalLevel === "categories"
+                      ? `Categorías / Líneas — ${selectedSection?.seccion || ""}`
+                      : `Productos Vendidos — ${selectedCategory?.categoria || ""}`}
+                  </h3>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMixModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={mixSearch}
+                    onChange={(e) => setMixSearch(e.target.value)}
+                    placeholder={mixModalLevel === "categories" ? "Buscar categoría o línea..." : "Buscar producto o código..."}
+                    className="w-full pl-9 pr-3 py-2 text-xs rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div className="text-xs text-slate-500 font-mono">
+                  Total:{" "}
+                  <strong className="text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatPYG(
+                      mixModalLevel === "categories"
+                        ? Number(sectionCategoriesData?.monto_total || 0)
+                        : Number(categoryProductsData?.monto_total || 0)
+                    )}
+                  </strong>
+                </div>
+              </div>
+
+              {mixLoading ? (
+                <div className="py-12 flex items-center justify-center">
+                  <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+                </div>
+              ) : mixModalLevel === "categories" ? (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  {(sectionCategoriesData?.categorias || [])
+                    .filter((c: any) => !mixSearch.trim() || String(c.categoria || "").toLowerCase().includes(mixSearch.trim().toLowerCase()))
+                    .map((c: any) => (
+                      <button
+                        key={c.categoria_id}
+                        type="button"
+                        onClick={() => openCategoryDrilldown(c.categoria_id, c.categoria)}
+                        className="w-full text-left px-4 py-3 hover:bg-indigo-50/50 dark:hover:bg-slate-800/60 transition flex items-center justify-between gap-4 cursor-pointer group"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-xs text-slate-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-300">
+                              {c.categoria}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              {Number(c.cantidad || 0).toLocaleString("es-PY")} un.
+                            </span>
+                          </div>
+                          <div className="w-full max-w-md bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+                            <div
+                              className="h-full bg-indigo-500 rounded-full"
+                              style={{ width: `${Math.min(100, Math.max(2, Number(c.porcentaje || 0)))}%` }}
+                            />
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="text-xs font-mono font-bold text-slate-500">{c.porcentaje}%</span>
+                          <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                            {formatPYG(Number(c.monto || 0))}
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-500" />
+                        </div>
+                      </button>
+                    ))}
+                  {(sectionCategoriesData?.categorias || []).length === 0 && (
+                    <div className="py-10 text-center text-xs text-slate-400">No hay categorías con ventas en este período.</div>
+                  )}
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/80 text-[10px] font-bold uppercase text-slate-500">
+                      <tr>
+                        <th className="py-2.5 px-3">Producto / Código</th>
+                        <th className="py-2.5 px-3 text-right">Cant.</th>
+                        <th className="py-2.5 px-3 text-right">Monto</th>
+                        <th className="py-2.5 px-3 text-right">Part. %</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
+                      {(categoryProductsData?.productos || [])
+                        .filter((p: any) => {
+                          if (!mixSearch.trim()) return true
+                          const q = mixSearch.trim().toLowerCase()
+                          return (
+                            String(p.nombre || "").toLowerCase().includes(q) ||
+                            String(p.codigo_barra || "").toLowerCase().includes(q) ||
+                            String(p.sku || "").toLowerCase().includes(q)
+                          )
+                        })
+                        .map((p: any) => (
+                          <tr key={p.product_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-sans">
+                              <div className="font-bold text-slate-900 dark:text-white">{p.nombre}</div>
+                              {(p.codigo_barra || p.sku) && (
+                                <div className="text-[10px] font-mono text-slate-400">{p.codigo_barra || p.sku}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300">
+                              {Number(p.cantidad || 0).toLocaleString("es-PY")}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                              {formatPYG(Number(p.monto || 0))}
+                            </td>
+                            <td className="py-2.5 px-3 text-right text-indigo-600 dark:text-indigo-400 font-bold">
+                              {p.porcentaje}%
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                  {(categoryProductsData?.productos || []).length === 0 && (
+                    <div className="py-10 text-center text-xs text-slate-400">No hay productos con ventas en este período.</div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Pie fijo */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              {mixModalLevel === "products" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMixModalLevel("categories")
+                    setMixSearch("")
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-1.5"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Volver a Categorías
+                </button>
+              ) : (
+                <span className="text-[11px] text-slate-500">Clic en una categoría para ver sus productos</span>
+              )}
+              <button
+                type="button"
+                onClick={() => setMixModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

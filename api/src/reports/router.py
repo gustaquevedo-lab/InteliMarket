@@ -81,6 +81,21 @@ async def sales_by_category(fecha_desde: date | None = Query(None), fecha_hasta:
     return await service.get_sales_by_category(db, user["company_id"], fecha_desde, fecha_hasta)
 
 
+@router.get("/sales/by-section")
+async def sales_by_section(fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.get_sales_by_section(db, user["company_id"], fecha_desde, fecha_hasta)
+
+
+@router.get("/sales/by-section/{section_key}/categories")
+async def sales_by_section_categories(section_key: str, fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.get_sales_by_section_categories(db, user["company_id"], section_key, fecha_desde, fecha_hasta)
+
+
+@router.get("/sales/by-category-detail/{category_key}/products")
+async def sales_by_category_products(category_key: str, fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.get_sales_by_category_products(db, user["company_id"], category_key, fecha_desde, fecha_hasta)
+
+
 @router.get("/sales/by-payment-method")
 async def sales_by_payment_method(fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     return await service.get_sales_by_payment_method(db, user["company_id"], fecha_desde, fecha_hasta)

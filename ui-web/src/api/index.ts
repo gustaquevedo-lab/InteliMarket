@@ -3895,6 +3895,12 @@ export const api = {
     }) =>
       downloadAuthenticated("/api/reports/export/purchases-vs-sales-by-category.xlsx", params, `compras_vs_ventas_categoria_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
     salesByPaymentMethod: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ forma_pago: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/sales/by-payment-method", params),
+    salesBySection: (params?: { fecha_desde?: string; fecha_hasta?: string }) =>
+      client.get<{ section_id: string; seccion: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/sales/by-section", params),
+    salesBySectionCategories: (sectionKey: string, params?: { fecha_desde?: string; fecha_hasta?: string }) =>
+      client.get<{ section_id: string; seccion: string; monto_total: number; categorias: { categoria_id: string; categoria: string; cantidad: number; monto: number; porcentaje: number }[] }>(`/api/reports/sales/by-section/${encodeURIComponent(sectionKey)}/categories`, params),
+    salesByCategoryProducts: (categoryKey: string, params?: { fecha_desde?: string; fecha_hasta?: string }) =>
+      client.get<{ categoria_id: string; categoria: string; monto_total: number; productos: { product_id: string; sku: string; codigo_barra: string; nombre: string; cantidad: number; monto: number; porcentaje: number }[] }>(`/api/reports/sales/by-category-detail/${encodeURIComponent(categoryKey)}/products`, params),
     expensesByCategory: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ categoria: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/expenses/by-category", params),
     getDashboardAllKPIs: async (params?: { fecha_desde?: string; fecha_hasta?: string }) => {
       const [summary, byCat, byProd, period] = await Promise.allSettled([
