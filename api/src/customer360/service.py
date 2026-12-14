@@ -977,7 +977,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         risk_level = "Alto"
 
     # 5. Top Frequent Products (Canasta Habitual)
-    top_prods_q = await db.execute(text("""
+    top_prods_q = await db.execute(text(f"""
         SELECT 
             si.product_id,
             COALESCE(p.nombre, 'Producto ' || SUBSTRING(si.product_id::text, 1, 8)) as producto_nombre,
