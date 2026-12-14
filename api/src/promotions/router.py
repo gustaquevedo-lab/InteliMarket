@@ -11,7 +11,8 @@ from api.src.promotions.schemas import (
     ProductDualPriceResponse, ReactivatePromoInput, RecordVendorCreditNoteInput,
     VendorClaimResponse, ApproveLossPromoInput,
     AuthorizeFlashGraceInput, AuthorizeFlashGraceResponse,
-    ExpiringPromotionAlert, PromotionAnalytics360Response
+    ExpiringPromotionAlert, PromotionAnalytics360Response,
+    HoraLocaAnalyticsResponse
 )
 
 router = APIRouter(
@@ -232,6 +233,23 @@ async def get_promotion_analytics_360(
     except ValueError:
         raise HTTPException(status_code=400, detail="ID de promoción inválido")
     return await service.get_promotion_analytics_360(db, cid, pid)
+
+
+@router.get("/{promo_id}/hora-loca-analytics", response_model=HoraLocaAnalyticsResponse)
+async def get_hora_loca_analytics(
+    promo_id: str,
+    baseline_days: int = Query(28, ge=7, le=90),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """KPIs comparativos de Hora Loca vs misma franja horaria y días sin Hora Loca."""
+    import uuid
+    try:
+        pid = uuid.UUID(promo_id)
+        cid = uuid.UUID(str(user["company_id"]))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ID de promoción inválido")
+    return await service.get_hora_loca_analytics(db, cid, pid, baseline_days=baseline_days)
 
 
 @router.get("/{promo_id}/report-pdf")

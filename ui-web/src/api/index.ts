@@ -1519,6 +1519,11 @@ export interface Promotion {
   horario_desde?: string
   horario_hasta?: string
   dias_semana?: number[]
+  excluir_categoria_ids?: string[]
+  excluir_producto_ids?: string[]
+  excluir_en_promocion?: boolean
+  es_hora_loca?: boolean
+  excluir_fechas?: string[]
   codigo_cupon?: string
   requiere_cupon?: boolean
   
@@ -1546,6 +1551,63 @@ export interface Promotion {
   // Productos detalle (enriquecido por el backend tras fetch)
   productos_detalle?: Array<{ id: string; nombre: string; sku?: string; codigo_barra?: string; precio_venta?: number; costo_promedio?: number; precio_regular?: number }>
 }
+export interface HoraLocaPeriodMetrics {
+  ventas_total_pyg: number
+  tickets_count: number
+  ticket_promedio_pyg: number
+  unidades_totales: number
+  items_por_ticket: number
+  descuento_total_pyg: number
+  costo_total_pyg: number
+  margen_bruto_pyg: number
+  margen_bruto_pct: number
+  ventas_con_hora_loca_pyg: number
+  ventas_halo_sin_descuento_pyg: number
+  dias_operativos: number
+}
+
+export interface HoraLocaAnalyticsResponse {
+  promotion_id: string
+  nombre: string
+  porcentaje_descuento: number
+  horario_desde: string
+  horario_hasta: string
+  dias_semana: number[]
+  valido_desde: string
+  valido_hasta: string
+  baseline_desde: string
+  baseline_hasta: string
+  periodo_actual: HoraLocaPeriodMetrics
+  periodo_baseline: HoraLocaPeriodMetrics
+  lift_ventas_pct: number
+  lift_tickets_pct: number
+  lift_ticket_promedio_pct: number
+  productos_elegibles_count: number
+  productos_excluidos_categoria_count: number
+  productos_excluidos_promo_count: number
+  productos_excluidos_puntual_count: number
+  items_hora_loca_count: number
+  items_escala_ganadora_count: number
+  serie_diaria: Array<{
+    fecha: string
+    dia_semana: string
+    en_hora_loca: boolean
+    ventas_pyg: number
+    tickets: number
+    descuento_pyg: number
+    ticket_promedio_pyg: number
+  }>
+  serie_horaria: Array<{
+    hora: string
+    ventas_actual_pyg: number
+    tickets_actual: number
+    ventas_baseline_pyg: number
+    tickets_baseline: number
+  }>
+  top_productos: Array<{ id: string; nombre: string; unidades: number; ventas_pyg: number; descuento_pyg: number }>
+  top_categorias: Array<{ id: string; nombre: string; unidades: number; ventas_pyg: number; descuento_pyg: number }>
+}
+
 export interface PromotionUsage { id: string; promotion_id?: string; sale_id?: string; customer_id?: string; branch_id?: string; codigo_cupon?: string; descuento_aplicado?: number; items_aplicados?: string[]; created_at?: string }
 export interface MobileDashboard { recepciones_pendientes: number; inventarios_pendientes: number; sugerencias_pendientes: number; entregas_hoy: number }
 export interface InventoryCountItem { product_id: string; cantidad_real: number; lote?: string; fecha_vencimiento?: string }
@@ -5124,6 +5186,7 @@ export const api = {
     calculate: (data: any) => client.post<any>("/v1/promotions/calculate", data),
     usage: (id: string, params?: { limit?: number; offset?: number }) => client.get<PromotionUsage[]>(`/v1/promotions/${id}/usage`, params as any),
     analytics360: (id: string) => client.get<any>(`/v1/promotions/${id}/analytics-360`),
+    horaLocaAnalytics: (id: string, baselineDays = 28) => client.get<HoraLocaAnalyticsResponse>(`/v1/promotions/${id}/hora-loca-analytics`, { baseline_days: baselineDays }),
     downloadReportPdf: (id: string, nombre?: string) => {
       const cleanName = (nombre || "promocion").toLowerCase().replace(/[^a-z0-9]/gi, "_");
       return downloadAuthenticated(`/v1/promotions/${id}/report-pdf`, {}, `informe_promocion_${cleanName}.pdf`);

@@ -23,6 +23,10 @@ class PromotionCreate(BaseModel):
     aplica_a: str = "producto"
     producto_ids: Optional[list[str]] = None
     categoria_ids: Optional[list[str]] = None
+    excluir_categoria_ids: Optional[list[str]] = None
+    excluir_producto_ids: Optional[list[str]] = None
+    excluir_en_promocion: Optional[bool] = True
+    es_hora_loca: Optional[bool] = False
 
     # Trade Marketing
     origen: Optional[str] = "iniciativa_propia"  # corto_vencimiento | accion_proveedor | iniciativa_propia
@@ -59,6 +63,7 @@ class PromotionCreate(BaseModel):
     horario_desde: Optional[time] = None
     horario_hasta: Optional[time] = None
     dias_semana: Optional[list[int]] = None  # 0=Dom, 1=Lun ... 6=Sab
+    excluir_fechas: Optional[list[date]] = None
 
     # Cupón
     codigo_cupon: Optional[str] = None
@@ -109,6 +114,10 @@ class PromotionUpdate(BaseModel):
     aplica_a: Optional[str] = None
     producto_ids: Optional[list[str]] = None
     categoria_ids: Optional[list[str]] = None
+    excluir_categoria_ids: Optional[list[str]] = None
+    excluir_producto_ids: Optional[list[str]] = None
+    excluir_en_promocion: Optional[bool] = None
+    es_hora_loca: Optional[bool] = None
     
     origen: Optional[str] = None
     financiamiento: Optional[str] = None
@@ -137,6 +146,7 @@ class PromotionUpdate(BaseModel):
     horario_desde: Optional[time] = None
     horario_hasta: Optional[time] = None
     dias_semana: Optional[list[int]] = None
+    excluir_fechas: Optional[list[date]] = None
     codigo_cupon: Optional[str] = None
     requiere_cupon: Optional[bool] = None
     usos_maximos: Optional[int] = None
@@ -168,6 +178,10 @@ class PromotionResponse(BaseModel):
     aplica_a: str
     producto_ids: Optional[Any] = None
     categoria_ids: Optional[Any] = None
+    excluir_categoria_ids: Optional[Any] = None
+    excluir_producto_ids: Optional[Any] = None
+    excluir_en_promocion: Optional[bool] = True
+    es_hora_loca: Optional[bool] = False
     
     origen: Optional[str] = "iniciativa_propia"
     financiamiento: Optional[str] = "propio_supermercado"
@@ -201,6 +215,7 @@ class PromotionResponse(BaseModel):
     horario_desde: Optional[str] = None
     horario_hasta: Optional[str] = None
     dias_semana: Optional[list[int]] = None
+    excluir_fechas: Optional[list[date]] = None
     codigo_cupon: Optional[str] = None
     requiere_cupon: bool = False
     
@@ -469,4 +484,73 @@ class PromotionAnalytics360Response(BaseModel):
 
     # Inteligencia de Trade Marketing
     trade_intelligence: PromotionAIInsight
+
+
+class HoraLocaPeriodMetrics(BaseModel):
+    ventas_total_pyg: float = 0
+    tickets_count: int = 0
+    ticket_promedio_pyg: float = 0
+    unidades_totales: float = 0
+    items_por_ticket: float = 0
+    descuento_total_pyg: float = 0
+    costo_total_pyg: float = 0
+    margen_bruto_pyg: float = 0
+    margen_bruto_pct: float = 0
+    ventas_con_hora_loca_pyg: float = 0
+    ventas_halo_sin_descuento_pyg: float = 0
+    dias_operativos: int = 0
+
+
+class HoraLocaDailyPoint(BaseModel):
+    fecha: str
+    dia_semana: str
+    en_hora_loca: bool
+    ventas_pyg: float = 0
+    tickets: int = 0
+    descuento_pyg: float = 0
+    ticket_promedio_pyg: float = 0
+
+
+class HoraLocaHourlyPoint(BaseModel):
+    hora: str
+    ventas_actual_pyg: float = 0
+    tickets_actual: int = 0
+    ventas_baseline_pyg: float = 0
+    tickets_baseline: int = 0
+
+
+class HoraLocaTopItem(BaseModel):
+    id: str
+    nombre: str
+    unidades: float = 0
+    ventas_pyg: float = 0
+    descuento_pyg: float = 0
+
+
+class HoraLocaAnalyticsResponse(BaseModel):
+    promotion_id: str
+    nombre: str
+    porcentaje_descuento: float = 0
+    horario_desde: str
+    horario_hasta: str
+    dias_semana: list[int] = []
+    valido_desde: date
+    valido_hasta: date
+    baseline_desde: date
+    baseline_hasta: date
+    periodo_actual: HoraLocaPeriodMetrics
+    periodo_baseline: HoraLocaPeriodMetrics
+    lift_ventas_pct: float = 0
+    lift_tickets_pct: float = 0
+    lift_ticket_promedio_pct: float = 0
+    productos_elegibles_count: int = 0
+    productos_excluidos_categoria_count: int = 0
+    productos_excluidos_promo_count: int = 0
+    productos_excluidos_puntual_count: int = 0
+    items_hora_loca_count: int = 0
+    items_escala_ganadora_count: int = 0
+    serie_diaria: list[HoraLocaDailyPoint] = []
+    serie_horaria: list[HoraLocaHourlyPoint] = []
+    top_productos: list[HoraLocaTopItem] = []
+    top_categorias: list[HoraLocaTopItem] = []
 

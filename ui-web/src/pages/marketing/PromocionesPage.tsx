@@ -16,8 +16,9 @@ import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { Promotion360Modal } from "./Promotion360Modal"
+import { HoraLocaPanel } from "./HoraLocaPanel"
 
-type PromoTab = "activas" | "vencimientos" | "sell_out" | "pendientes" | "pausadas" | "todas"
+type PromoTab = "activas" | "hora_loca" | "vencimientos" | "sell_out" | "pendientes" | "pausadas" | "todas"
 
 interface SelectedPromoProduct {
   product: Product
@@ -1239,6 +1240,7 @@ export default function PromocionesPage() {
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
         {[
           { id: "activas", label: `🟢 Activas en Salón (${analytics.activasCount})`, icon: Sparkles },
+          { id: "hora_loca", label: "⚡ Hora Loca", icon: Zap },
           { id: "vencimientos", label: `⚠️ Corto Vencimiento (${analytics.alertasVencimientoCount})`, icon: AlertTriangle },
           { id: "sell_out", label: `🧾 Reclamos Sell-Out NC (${analytics.sellOutCount})`, icon: Receipt },
           { id: "pendientes", label: `🔒 Pendientes Gerencia (${analytics.pendientesCount})`, icon: ShieldAlert },
@@ -1265,6 +1267,13 @@ export default function PromocionesPage() {
       </div>
 
       {/* CONTENEDOR PRINCIPAL / TABLA */}
+      {tab === "hora_loca" ? (
+        <HoraLocaPanel
+          promotions={promotions}
+          categories={categories}
+          onReloadPromotions={loadData}
+        />
+      ) : (
       <div className="space-y-4">
         {/* Barra de Filtro y Búsqueda */}
         <div className="p-3 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl flex items-center gap-3 flex-wrap text-xs shadow-xs">
@@ -1613,6 +1622,7 @@ export default function PromocionesPage() {
           )}
         </div>
       </div>
+      )}
 
       {/* ── DRAWER LATERAL: FICHA TÉCNICA DE PROMOCIÓN (`viewingPromo`) ────── */}
       {viewingPromo && createPortal(

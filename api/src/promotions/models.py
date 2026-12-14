@@ -25,6 +25,9 @@ class Promotion(Base):
     producto_ids = Column(ARRAY(UUID))  # when aplica_a=producto
     categoria_ids = Column(ARRAY(UUID))  # when aplica_a=categoria
     excluir_categoria_ids = Column(ARRAY(UUID))  # categorías excluidas (ej. en aplica_a=carrito)
+    excluir_producto_ids = Column(ARRAY(UUID), nullable=True)  # productos puntuales excluidos (ej. en Hora Loca)
+    excluir_en_promocion = Column(Boolean, server_default="true")  # no aplicar sobre ítems que ya tienen otra promo activa
+    es_hora_loca = Column(Boolean, server_default="false")  # marca campañas tipo Hora Loca / relámpago de carrito
 
     # Origen & Justificación Comercial (Trade Marketing)
     # corto_vencimiento | accion_proveedor | iniciativa_propia
@@ -83,6 +86,7 @@ class Promotion(Base):
     horario_desde = Column(Time)
     horario_hasta = Column(Time)
     dias_semana = Column(ARRAY(Integer))  # 0=domingo, 1=lunes ... 6=sabado
+    excluir_fechas = Column(ARRAY(Date), nullable=True)  # fechas de excepción (ej. 24/12, 31/12)
 
     # Cupón
     codigo_cupon = Column(String(50))

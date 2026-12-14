@@ -3,7 +3,7 @@ import logging
 import os
 import uuid
 from decimal import Decimal
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
 from zoneinfo import ZoneInfo
@@ -21,6 +21,8 @@ from api.src.promotions.schemas import (
     DailyPerformancePoint, ProductPerformancePoint, CustomerBuyerPoint,
     PromotionAIInsight, PromotionAnalytics360Response,
     AuthorizeFlashGraceInput, AuthorizeFlashGraceResponse,
+    HoraLocaPeriodMetrics, HoraLocaDailyPoint, HoraLocaHourlyPoint,
+    HoraLocaTopItem, HoraLocaAnalyticsResponse,
 )
 from api.src.products.models import Product
 from api.src.purchases.models import Supplier, PurchaseOrder, PurchaseOrderItem
@@ -63,6 +65,13 @@ async def _touch_products_for_promo(
             await db.execute(
                 update(Product)
                 .where(Product.categoria_id.in_(list(cids)))
+                .values(updated_at=func.now())
+            )
+
+        if promo.aplica_a == "carrito" and promo.company_id:
+            await db.execute(
+                update(Product)
+                .where(Product.company_id == promo.company_id, Product.activo == True)
                 .values(updated_at=func.now())
             )
     except Exception as e:
@@ -214,6 +223,10 @@ async def create_promotion(db: AsyncSession, company_id: str, data: PromotionCre
         aplica_a=data.aplica_a,
         producto_ids=[uuid.UUID(p) for p in (data.producto_ids or [])] if data.producto_ids else None,
         categoria_ids=[uuid.UUID(c) for c in (data.categoria_ids or [])] if data.categoria_ids else None,
+        excluir_categoria_ids=[uuid.UUID(c) for c in (data.excluir_categoria_ids or [])] if data.excluir_categoria_ids else None,
+        excluir_producto_ids=[uuid.UUID(p) for p in (data.excluir_producto_ids or [])] if data.excluir_producto_ids else None,
+        excluir_en_promocion=data.excluir_en_promocion if data.excluir_en_promocion is not None else True,
+        es_hora_loca=bool(data.es_hora_loca),
         
         origen=data.origen or "iniciativa_propia",
         financiamiento=data.financiamiento or "propio_supermercado",
@@ -248,6 +261,7 @@ async def create_promotion(db: AsyncSession, company_id: str, data: PromotionCre
         horario_desde=data.horario_desde,
         horario_hasta=data.horario_hasta,
         dias_semana=data.dias_semana,
+        excluir_fechas=data.excluir_fechas,
         codigo_cupon=data.codigo_cupon,
         requiere_cupon=data.requiere_cupon,
         usos_maximos=data.usos_maximos,
@@ -392,6 +406,12 @@ async def update_promotion(db: AsyncSession, promo_id: str, data: PromotionUpdat
     if "categoria_ids" in update_data:
         cids = update_data["categoria_ids"]
         update_data["categoria_ids"] = [uuid.UUID(c) for c in cids] if cids else None
+    if "excluir_categoria_ids" in update_data:
+        ecids = update_data["excluir_categoria_ids"]
+        update_data["excluir_categoria_ids"] = [uuid.UUID(c) for c in ecids] if ecids else None
+    if "excluir_producto_ids" in update_data:
+        epids = update_data["excluir_producto_ids"]
+        update_data["excluir_producto_ids"] = [uuid.UUID(p) for p in epids] if epids else None
     if "supplier_id" in update_data:
         sid = update_data["supplier_id"]
         update_data["supplier_id"] = uuid.UUID(sid) if sid else None
@@ -588,8 +608,13 @@ async def resolve_product_promotions(
             continue
         if p.tipo not in volume_types and p.cantidad_minima and p.cantidad_minima > 1 and qty < p.cantidad_minima:
             continue
-        # Excluir categorías explícitamente excluidas
+        # Fechas de excepción
+        if getattr(p, "excluir_fechas", None) and today in p.excluir_fechas:
+            continue
+        # Excluir categorías y productos explícitamente excluidos
         if getattr(p, "excluir_categoria_ids", None) and categoria_id and categoria_id in p.excluir_categoria_ids:
+            continue
+        if getattr(p, "excluir_producto_ids", None) and pid in p.excluir_producto_ids:
             continue
         # Verificar cupo de stock limite
         if p.limitar_unidades and p.stock_limite_unidades:
@@ -963,6 +988,7 @@ async def calculate_applicable(
     total_descuento_mayorista = Decimal("0")
 
     # 1. Evaluar Escalas Mayoristas (TieredPrice)
+    best_tier_by_pid: dict[str, Decimal] = {}
     for item in input.items:
         try:
             pid = uuid.UUID(item.producto_id)
@@ -976,6 +1002,7 @@ async def calculate_applicable(
             )
             best_tier = tiers_res.scalar_one_or_none()
             if best_tier and best_tier.precio_unitario < item.precio_unitario:
+                best_tier_by_pid[item.producto_id] = Decimal(str(best_tier.precio_unitario))
                 dif = (item.precio_unitario - best_tier.precio_unitario) * Decimal(str(item.cantidad))
                 total_descuento_mayorista += dif
         except Exception:
@@ -989,15 +1016,20 @@ async def calculate_applicable(
     # sobre los items que tocan -- antes "combinable" se guardaba pero nunca se
     # respetaba, el motor sumaba el descuento de TODAS las promos aplicables.
     claimed_items: set[str] = set()
-    # Evaluar primero las no combinables, y dentro de ellas las de menor precio fijo (mayor descuento al cliente)
+    # Evaluar primero las específicas (producto/categoria) antes que las de carrito,
+    # y dentro de cada grupo las no combinables y de menor precio fijo.
     for p in sorted(
         promos,
         key=lambda pr: (
+            1 if pr.aplica_a == "carrito" else 0,
             pr.combinable,
             pr.precio_fijo_promocional if pr.precio_fijo_promocional is not None else Decimal("999999999"),
             pr.valido_hasta,
         ),
     ):
+        excluir_fechas = getattr(p, "excluir_fechas", None) or []
+        if excluir_fechas and today in excluir_fechas:
+            continue
         # Verificar límite de stock
         if p.limitar_unidades and p.stock_limite_unidades:
             if (p.unidades_vendidas_promo or Decimal("0")) >= p.stock_limite_unidades:
@@ -1052,12 +1084,15 @@ async def calculate_applicable(
         # evaluada antes (ver sorted() arriba).
         aplica_items = []
         for item in input.items:
-            if item.producto_id in claimed_items:
+            if item.producto_id in claimed_items and (p.aplica_a != "carrito" or getattr(p, "excluir_en_promocion", True)):
                 continue
             try:
                 pid = uuid.UUID(item.producto_id)
                 excluir_cats = getattr(p, "excluir_categoria_ids", None) or []
                 if excluir_cats and item.categoria_id and uuid.UUID(item.categoria_id) in excluir_cats:
+                    continue
+                excluir_prods = getattr(p, "excluir_producto_ids", None) or []
+                if excluir_prods and pid in excluir_prods:
                     continue
                 if p.aplica_a == "carrito":
                     aplica_items.append(item)
@@ -1133,7 +1168,13 @@ async def calculate_applicable(
                     precio_producto_especifico=precio_especifico,
                 )
                 if precio_promo_unitario < it.precio_unitario:
-                    descuento_item = (it.precio_unitario - precio_promo_unitario) * qty_promo
+                    # Regla de competencia: si el producto ya tiene un precio de escala
+                    # más barato (o igual) que el precio de Hora Loca/carrito, rige la escala.
+                    tier_p = best_tier_by_pid.get(it.producto_id)
+                    if p.aplica_a == "carrito" and tier_p is not None and tier_p <= precio_promo_unitario:
+                        descuento_item = Decimal("0")
+                    else:
+                        descuento_item = (it.precio_unitario - precio_promo_unitario) * qty_promo
 
             if descuento_item > 0:
                 descuento_item = round(descuento_item)
@@ -2076,3 +2117,416 @@ async def _build_products_pdf(
     }
 
     return generate_promotion_products_pdf(company, promo_dict, products_details, user_name)
+
+
+async def get_hora_loca_analytics(
+    db: AsyncSession,
+    company_id: uuid.UUID,
+    promo_id: uuid.UUID,
+    baseline_days: int = 28,
+) -> HoraLocaAnalyticsResponse:
+    """KPIs comparativos de Hora Loca vs misma franja horaria y días sin Hora Loca."""
+    res_promo = await db.execute(
+        select(Promotion).where(
+            Promotion.id == promo_id,
+            Promotion.company_id == company_id,
+        )
+    )
+    promo = res_promo.scalar_one_or_none()
+    if not promo:
+        raise HTTPException(status_code=404, detail="Promoción no encontrada")
+
+    now_py = datetime.now(PY_TZ)
+    today_py = now_py.date()
+    h_desde = promo.horario_desde or time(0, 0)
+    h_hasta = promo.horario_hasta or time(23, 59)
+    dias_cfg = list(promo.dias_semana) if promo.dias_semana else [0, 1, 2, 3, 4, 5, 6]
+    excluir_fechas = list(getattr(promo, "excluir_fechas", None) or [])
+
+    actual_desde = promo.valido_desde
+    actual_hasta = min(promo.valido_hasta, today_py)
+    if actual_hasta < actual_desde:
+        actual_hasta = actual_desde
+
+    baseline_hasta = promo.valido_desde - timedelta(days=1)
+    baseline_desde = baseline_hasta - timedelta(days=max(baseline_days - 1, 6))
+
+    # 1. Conteo de productos elegibles vs excluidos
+    excluir_cats = [str(c) for c in (getattr(promo, "excluir_categoria_ids", None) or [])]
+    excluir_prods = [str(p) for p in (getattr(promo, "excluir_producto_ids", None) or [])]
+
+    prod_counts_sql = text("""
+        SELECT
+            COUNT(*) AS total_activos,
+            COUNT(*) FILTER (WHERE categoria_id::text = ANY(:ex_cats)) AS excl_cat,
+            COUNT(*) FILTER (WHERE id::text = ANY(:ex_prods)) AS excl_prod,
+            COUNT(*) FILTER (
+                WHERE (precio_regular IS NOT NULL AND precio_regular > precio_venta)
+                   OR en_promocion = true
+            ) AS excl_promo
+        FROM products
+        WHERE company_id = :cid AND activo = true
+    """)
+    pc_row = (await db.execute(prod_counts_sql, {
+        "cid": str(company_id),
+        "ex_cats": excluir_cats,
+        "ex_prods": excluir_prods,
+    })).mappings().first() or {}
+    total_activos = int(pc_row.get("total_activos") or 0)
+    excl_cat_cnt = int(pc_row.get("excl_cat") or 0)
+    excl_prod_cnt = int(pc_row.get("excl_prod") or 0)
+    excl_promo_cnt = int(pc_row.get("excl_promo") or 0) if getattr(promo, "excluir_en_promocion", True) else 0
+    elegibles_cnt = max(0, total_activos - excl_cat_cnt - excl_prod_cnt - excl_promo_cnt)
+
+    async def _query_window_metrics(d_from: date, d_to: date, is_actual: bool) -> HoraLocaPeriodMetrics:
+        sql = text("""
+            WITH filtered_sales AS (
+                SELECT
+                    s.id,
+                    s.total,
+                    s.descuento_total,
+                    (s.fecha AT TIME ZONE 'America/Asuncion')::date AS local_date
+                FROM sales s
+                WHERE s.company_id = :cid
+                  AND s.estado NOT IN ('anulada', 'cancelada')
+                  AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :d_from AND :d_to
+                  AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+                  AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+                  AND NOT ((s.fecha AT TIME ZONE 'America/Asuncion')::date = ANY(:ex_fechas))
+            ),
+            items_agg AS (
+                SELECT
+                    COALESCE(SUM(si.cantidad), 0) AS unidades,
+                    COALESCE(SUM(COALESCE(si.costo_unitario, 0) * si.cantidad), 0) AS costo_total
+                FROM sale_items si
+                JOIN filtered_sales fs ON fs.id = si.sale_id
+            ),
+            promo_agg AS (
+                SELECT
+                    COALESCE(SUM(pu.descuento_aplicado), 0) AS descuento_promo,
+                    COALESCE(SUM(pu.precio_promo_unitario * pu.cantidad_items), 0) AS ventas_promo
+                FROM promotion_usages pu
+                JOIN filtered_sales fs ON fs.id = pu.sale_id
+                WHERE pu.promotion_id = :pid
+            )
+            SELECT
+                COALESCE((SELECT SUM(total) FROM filtered_sales), 0) AS ventas_total,
+                COALESCE((SELECT COUNT(*) FROM filtered_sales), 0) AS tickets_count,
+                COALESCE((SELECT COUNT(DISTINCT local_date) FROM filtered_sales), 0) AS dias_operativos,
+                COALESCE((SELECT unidades FROM items_agg), 0) AS unidades,
+                COALESCE((SELECT costo_total FROM items_agg), 0) AS costo_total,
+                COALESCE((SELECT descuento_promo FROM promo_agg), 0) AS descuento_promo,
+                COALESCE((SELECT ventas_promo FROM promo_agg), 0) AS ventas_promo
+        """)
+        row = (await db.execute(sql, {
+            "cid": str(company_id),
+            "pid": str(promo_id),
+            "d_from": d_from,
+            "d_to": d_to,
+            "h_from": h_desde,
+            "h_to": h_hasta,
+            "dias": dias_cfg,
+            "ex_fechas": excluir_fechas if is_actual else [],
+        })).mappings().first() or {}
+
+        ventas_tot = float(row.get("ventas_total") or 0)
+        tickets = int(row.get("tickets_count") or 0)
+        dias_op = int(row.get("dias_operativos") or 0)
+        unidades = float(row.get("unidades") or 0)
+        costo_tot = float(row.get("costo_total") or 0)
+        desc_promo = float(row.get("descuento_promo") or 0)
+        ventas_promo = float(row.get("ventas_promo") or 0) if is_actual else 0.0
+        margen = ventas_tot - costo_tot
+
+        return HoraLocaPeriodMetrics(
+            ventas_total_pyg=round(ventas_tot, 0),
+            tickets_count=tickets,
+            ticket_promedio_pyg=round(ventas_tot / tickets, 0) if tickets > 0 else 0,
+            unidades_totales=round(unidades, 2),
+            items_por_ticket=round(unidades / tickets, 2) if tickets > 0 else 0,
+            descuento_total_pyg=round(desc_promo, 0) if is_actual else 0,
+            costo_total_pyg=round(costo_tot, 0),
+            margen_bruto_pyg=round(margen, 0),
+            margen_bruto_pct=round((margen / ventas_tot * 100), 2) if ventas_tot > 0 else 0,
+            ventas_con_hora_loca_pyg=round(ventas_promo, 0),
+            ventas_halo_sin_descuento_pyg=round(max(0.0, ventas_tot - ventas_promo), 0),
+            dias_operativos=dias_op,
+        )
+
+    actual_m = await _query_window_metrics(actual_desde, actual_hasta, True)
+    baseline_m = await _query_window_metrics(baseline_desde, baseline_hasta, False)
+
+    # Lift comparando promedio por día operativo en la franja (para ser justo aunque diciembre lleve menos días)
+    avg_act_v = actual_m.ventas_total_pyg / actual_m.dias_operativos if actual_m.dias_operativos > 0 else 0
+    avg_base_v = baseline_m.ventas_total_pyg / baseline_m.dias_operativos if baseline_m.dias_operativos > 0 else 0
+    lift_ventas = round(((avg_act_v - avg_base_v) / avg_base_v * 100), 1) if avg_base_v > 0 else 0.0
+
+    avg_act_t = actual_m.tickets_count / actual_m.dias_operativos if actual_m.dias_operativos > 0 else 0
+    avg_base_t = baseline_m.tickets_count / baseline_m.dias_operativos if baseline_m.dias_operativos > 0 else 0
+    lift_tickets = round(((avg_act_t - avg_base_t) / avg_base_t * 100), 1) if avg_base_t > 0 else 0.0
+
+    lift_tp = (
+        round(((actual_m.ticket_promedio_pyg - baseline_m.ticket_promedio_pyg) / baseline_m.ticket_promedio_pyg * 100), 1)
+        if baseline_m.ticket_promedio_pyg > 0 else 0.0
+    )
+
+    # Serie diaria dentro del período vigente (en la franja horaria)
+    daily_sql = text("""
+        SELECT
+            (s.fecha AT TIME ZONE 'America/Asuncion')::date AS local_date,
+            EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int AS dow,
+            SUM(s.total) AS ventas,
+            COUNT(*) AS tickets,
+            COALESCE((
+                SELECT SUM(pu.descuento_aplicado)
+                FROM promotion_usages pu
+                WHERE pu.promotion_id = :pid
+                  AND pu.sale_id = ANY(ARRAY_AGG(s.id))
+            ), 0) AS descuento
+        FROM sales s
+        WHERE s.company_id = :cid
+          AND s.estado NOT IN ('anulada', 'cancelada')
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :d_from AND :d_to
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+        GROUP BY local_date, dow
+        ORDER BY local_date ASC
+    """)
+    daily_rows = (await db.execute(daily_sql, {
+        "cid": str(company_id),
+        "pid": str(promo_id),
+        "d_from": actual_desde,
+        "d_to": actual_hasta,
+        "h_from": h_desde,
+        "h_to": h_hasta,
+    })).mappings().all()
+
+    nombres_dias = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
+    serie_diaria = []
+    for r in daily_rows:
+        ld = r["local_date"]
+        dow = int(r["dow"])
+        tks = int(r["tickets"] or 0)
+        vts = float(r["ventas"] or 0)
+        en_hl = (dow in dias_cfg) and (ld not in excluir_fechas)
+        serie_diaria.append(HoraLocaDailyPoint(
+            fecha=ld.isoformat(),
+            dia_semana=nombres_dias[dow] if 0 <= dow <= 6 else "",
+            en_hora_loca=en_hl,
+            ventas_pyg=round(vts, 0),
+            tickets=tks,
+            descuento_pyg=round(float(r["descuento"] or 0), 0),
+            ticket_promedio_pyg=round(vts / tks, 0) if tks > 0 else 0,
+        ))
+
+    # Serie horaria (actual vs baseline)
+    hourly_sql = text("""
+        WITH act AS (
+            SELECT
+                EXTRACT(HOUR FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int AS hr,
+                SUM(s.total) AS ventas,
+                COUNT(*) AS tickets
+            FROM sales s
+            WHERE s.company_id = :cid
+              AND s.estado NOT IN ('anulada', 'cancelada')
+              AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :a_from AND :a_to
+              AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+              AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+              AND NOT ((s.fecha AT TIME ZONE 'America/Asuncion')::date = ANY(:ex_fechas))
+            GROUP BY hr
+        ),
+        base AS (
+            SELECT
+                EXTRACT(HOUR FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int AS hr,
+                SUM(s.total) AS ventas,
+                COUNT(*) AS tickets
+            FROM sales s
+            WHERE s.company_id = :cid
+              AND s.estado NOT IN ('anulada', 'cancelada')
+              AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :b_from AND :b_to
+              AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+              AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+            GROUP BY hr
+        )
+        SELECT
+            COALESCE(act.hr, base.hr) AS hr,
+            COALESCE(act.ventas, 0) AS v_act,
+            COALESCE(act.tickets, 0) AS t_act,
+            COALESCE(base.ventas, 0) AS v_base,
+            COALESCE(base.tickets, 0) AS t_base
+        FROM act FULL OUTER JOIN base ON act.hr = base.hr
+        ORDER BY hr ASC
+    """)
+    hourly_rows = (await db.execute(hourly_sql, {
+        "cid": str(company_id),
+        "a_from": actual_desde,
+        "a_to": actual_hasta,
+        "b_from": baseline_desde,
+        "b_to": baseline_hasta,
+        "h_from": h_desde,
+        "h_to": h_hasta,
+        "dias": dias_cfg,
+        "ex_fechas": excluir_fechas,
+    })).mappings().all()
+
+    serie_horaria = [
+        HoraLocaHourlyPoint(
+            hora=f"{int(r['hr']):02d}:00",
+            ventas_actual_pyg=round(float(r["v_act"] or 0), 0),
+            tickets_actual=int(r["t_act"] or 0),
+            ventas_baseline_pyg=round(float(r["v_base"] or 0), 0),
+            tickets_baseline=int(r["t_base"] or 0),
+        )
+        for r in hourly_rows if r["hr"] is not None
+    ]
+
+    # Top productos y categorías en la franja Hora Loca
+    top_prod_sql = text("""
+        SELECT
+            COALESCE(p.id::text, si.product_id::text) AS pid,
+            COALESCE(p.nombre, si.descripcion, 'Producto') AS nombre,
+            SUM(si.cantidad) AS unidades,
+            SUM(si.total) AS ventas,
+            COALESCE(SUM(pu.descuento_aplicado), 0) AS descuento
+        FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
+        LEFT JOIN products p ON p.id = si.product_id
+        LEFT JOIN promotion_usages pu ON pu.sale_id = s.id AND pu.product_id = si.product_id AND pu.promotion_id = :pid
+        WHERE s.company_id = :cid
+          AND s.estado NOT IN ('anulada', 'cancelada')
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :a_from AND :a_to
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+          AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+          AND NOT ((s.fecha AT TIME ZONE 'America/Asuncion')::date = ANY(:ex_fechas))
+        GROUP BY pid, COALESCE(p.nombre, si.descripcion, 'Producto')
+        ORDER BY ventas DESC
+        LIMIT 10
+    """)
+    tp_rows = (await db.execute(top_prod_sql, {
+        "cid": str(company_id),
+        "pid": str(promo_id),
+        "a_from": actual_desde,
+        "a_to": actual_hasta,
+        "h_from": h_desde,
+        "h_to": h_hasta,
+        "dias": dias_cfg,
+        "ex_fechas": excluir_fechas,
+    })).mappings().all()
+
+    top_productos = [
+        HoraLocaTopItem(
+            id=str(r["pid"] or ""),
+            nombre=str(r["nombre"] or "Producto"),
+            unidades=round(float(r["unidades"] or 0), 2),
+            ventas_pyg=round(float(r["ventas"] or 0), 0),
+            descuento_pyg=round(float(r["descuento"] or 0), 0),
+        )
+        for r in tp_rows
+    ]
+
+    top_cat_sql = text("""
+        SELECT
+            COALESCE(c.id::text, 'sin-cat') AS cid_cat,
+            COALESCE(c.nombre, 'Sin Categoría') AS nombre,
+            SUM(si.cantidad) AS unidades,
+            SUM(si.total) AS ventas,
+            COALESCE(SUM(pu.descuento_aplicado), 0) AS descuento
+        FROM sale_items si
+        JOIN sales s ON s.id = si.sale_id
+        LEFT JOIN products p ON p.id = si.product_id
+        LEFT JOIN categories c ON c.id = p.categoria_id
+        LEFT JOIN promotion_usages pu ON pu.sale_id = s.id AND pu.product_id = si.product_id AND pu.promotion_id = :pid
+        WHERE s.company_id = :cid
+          AND s.estado NOT IN ('anulada', 'cancelada')
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :a_from AND :a_to
+          AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+          AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+          AND NOT ((s.fecha AT TIME ZONE 'America/Asuncion')::date = ANY(:ex_fechas))
+        GROUP BY cid_cat, COALESCE(c.nombre, 'Sin Categoría')
+        ORDER BY ventas DESC
+        LIMIT 8
+    """)
+    tc_rows = (await db.execute(top_cat_sql, {
+        "cid": str(company_id),
+        "pid": str(promo_id),
+        "a_from": actual_desde,
+        "a_to": actual_hasta,
+        "h_from": h_desde,
+        "h_to": h_hasta,
+        "dias": dias_cfg,
+        "ex_fechas": excluir_fechas,
+    })).mappings().all()
+
+    top_categorias = [
+        HoraLocaTopItem(
+            id=str(r["cid_cat"] or ""),
+            nombre=str(r["nombre"] or "Sin Categoría"),
+            unidades=round(float(r["unidades"] or 0), 2),
+            ventas_pyg=round(float(r["ventas"] or 0), 0),
+            descuento_pyg=round(float(r["descuento"] or 0), 0),
+        )
+        for r in tc_rows
+    ]
+
+    # Conteo de ítems con Hora Loca vs ítems donde ganó la Escala Mayorista
+    comp_sql = text("""
+        SELECT
+            (SELECT COUNT(*) FROM promotion_usages pu
+             JOIN sales s ON s.id = pu.sale_id
+             WHERE pu.promotion_id = :pid AND s.company_id = :cid
+               AND s.estado NOT IN ('anulada', 'cancelada')) AS items_hl,
+            (SELECT COUNT(*) FROM sale_items si
+             JOIN sales s ON s.id = si.sale_id
+             WHERE s.company_id = :cid
+               AND s.estado NOT IN ('anulada', 'cancelada')
+               AND (s.fecha AT TIME ZONE 'America/Asuncion')::date BETWEEN :a_from AND :a_to
+               AND (s.fecha AT TIME ZONE 'America/Asuncion')::time BETWEEN :h_from AND :h_to
+               AND EXTRACT(DOW FROM (s.fecha AT TIME ZONE 'America/Asuncion'))::int = ANY(:dias)
+               AND NOT ((s.fecha AT TIME ZONE 'America/Asuncion')::date = ANY(:ex_fechas))
+               AND EXISTS (
+                   SELECT 1 FROM sp_tiered_prices tp
+                   WHERE tp.company_id = :cid AND tp.product_id = si.product_id
+                     AND tp.activo = true AND si.cantidad >= tp.min_qty
+               )
+               AND NOT EXISTS (
+                   SELECT 1 FROM promotion_usages pu2
+                   WHERE pu2.sale_id = s.id AND pu2.product_id = si.product_id AND pu2.promotion_id = :pid
+               )) AS items_escala
+    """)
+    comp_row = (await db.execute(comp_sql, {
+        "cid": str(company_id),
+        "pid": str(promo_id),
+        "a_from": actual_desde,
+        "a_to": actual_hasta,
+        "h_from": h_desde,
+        "h_to": h_hasta,
+        "dias": dias_cfg,
+        "ex_fechas": excluir_fechas,
+    })).mappings().first() or {}
+
+    return HoraLocaAnalyticsResponse(
+        promotion_id=str(promo.id),
+        nombre=promo.nombre,
+        porcentaje_descuento=float(promo.valor or 0),
+        horario_desde=h_desde.strftime("%H:%M"),
+        horario_hasta=h_hasta.strftime("%H:%M"),
+        dias_semana=dias_cfg,
+        valido_desde=promo.valido_desde,
+        valido_hasta=promo.valido_hasta,
+        baseline_desde=baseline_desde,
+        baseline_hasta=baseline_hasta,
+        periodo_actual=actual_m,
+        periodo_baseline=baseline_m,
+        lift_ventas_pct=lift_ventas,
+        lift_tickets_pct=lift_tickets,
+        lift_ticket_promedio_pct=lift_tp,
+        productos_elegibles_count=elegibles_cnt,
+        productos_excluidos_categoria_count=excl_cat_cnt,
+        productos_excluidos_promo_count=excl_promo_cnt,
+        productos_excluidos_puntual_count=excl_prod_cnt,
+        items_hora_loca_count=int(comp_row.get("items_hl") or 0),
+        items_escala_ganadora_count=int(comp_row.get("items_escala") or 0),
+        serie_diaria=serie_diaria,
+        serie_horaria=serie_horaria,
+        top_productos=top_productos,
+        top_categorias=top_categorias,
+    )

@@ -1398,12 +1398,20 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
     # Filtrar promociones que cumplan restricciones de tiempo, cupo y usos
     active_promos = []
     for pr in all_promos:
-        dias = pr.dias_semana or []
-        if dias and sunday_dow not in dias:
+        excluir_fechas = getattr(pr, "excluir_fechas", None) or []
+        if excluir_fechas and today in excluir_fechas:
             continue
-        if pr.horario_desde and pr.horario_hasta:
-            if not (pr.horario_desde <= now_time <= pr.horario_hasta):
+        # Para campañas Hora Loca (es_hora_loca=True), el POS ya valida
+        # promo_dias_semana y promo_horario_desde/hasta contra su reloj local.
+        # Si la filtráramos aquí por now_time, un sync hecho antes de las 19:00
+        # no llevaría la regla al caché offline del POS.
+        if not getattr(pr, "es_hora_loca", False):
+            dias = pr.dias_semana or []
+            if dias and sunday_dow not in dias:
                 continue
+            if pr.horario_desde and pr.horario_hasta:
+                if not (pr.horario_desde <= now_time <= pr.horario_hasta):
+                    continue
         if pr.limitar_unidades and pr.stock_limite_unidades:
             if (pr.unidades_vendidas_promo or Decimal("0")) >= pr.stock_limite_unidades:
                 continue
@@ -1428,11 +1436,21 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
 
     for p in products:
         p_cat_id = getattr(p, "categoria_id", None)
-        candidates = promo_by_pid.get(p.id, [])
+        specific_candidates = promo_by_pid.get(p.id, [])
         if p_cat_id and p_cat_id in promo_by_cat:
-            candidates = candidates + promo_by_cat[p_cat_id]
-        if cart_promos:
-            candidates = candidates + cart_promos
+            specific_candidates = specific_candidates + promo_by_cat[p_cat_id]
+
+        eligible_cart_promos = []
+        for cp in cart_promos:
+            excluir_cats = getattr(cp, "excluir_categoria_ids", None) or []
+            if excluir_cats and p_cat_id and p_cat_id in excluir_cats:
+                continue
+            excluir_prods = getattr(cp, "excluir_producto_ids", None) or []
+            if excluir_prods and p.id in excluir_prods:
+                continue
+            eligible_cart_promos.append(cp)
+
+        candidates = specific_candidates + eligible_cart_promos
 
         if not candidates:
             p.__dict__["precio_promo"] = None
@@ -1462,10 +1480,20 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
         best_promo = None
         best_price = None
         best_regular_base = None
+        has_specific_promo = False
 
         volume_types = ("dos_por_uno", "tres_por_dos", "nxm", "cantidad_lleva", "segunda_unidad_pct")
 
-        for pr in candidates:
+        # Evaluar primero promos específicas (producto / categoría) y luego promos globales de carrito
+        ordered_candidates = sorted(candidates, key=lambda pr: 1 if pr.aplica_a == "carrito" else 0)
+
+        for pr in ordered_candidates:
+            # Si es promo de carrito con excluir_en_promocion=True y el producto ya tiene
+            # una promo específica activa (o precio_regular > pv de catálogo), no aplicar
+            if pr.aplica_a == "carrito" and getattr(pr, "excluir_en_promocion", True):
+                if has_specific_promo or (pr_val > pv):
+                    continue
+
             # Promos con umbral mínimo de compra de volumen mayorista (ej. a partir de 6 unidades)
             # que no correspondan a mecánicas de promoción directa (2x1, 3x2) se excluyen de la ficha unitaria
             if pr.tipo not in volume_types and pr.cantidad_minima and pr.cantidad_minima > 1:
@@ -1501,6 +1529,8 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             if calc_p > pv:
                 continue
             if calc_p < calc_base:
+                if pr.aplica_a != "carrito":
+                    has_specific_promo = True
                 if best_price is None or calc_p < best_price:
                     best_price = calc_p
                     best_promo = pr
