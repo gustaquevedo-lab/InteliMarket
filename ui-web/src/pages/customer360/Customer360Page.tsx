@@ -193,7 +193,7 @@ export default function Customer360Page() {
       if (Array.isArray(res?.archetypes) && res.archetypes.length > 0) {
         setArchetypeOptions(res.archetypes)
       }
-    }).catch(() => {})
+    }).catch((err) => console.error("Error cargando arquetipos:", err))
   }, [])
 
   const handleCreateArchetype = async () => {
@@ -220,7 +220,7 @@ export default function Customer360Page() {
       toast.success("Re-análisis en lote completado", `${res.processed} clientes perfilados${res.errors > 0 ? `, ${res.errors} con error` : ""}.`)
       loadCustomers(true)
       if (selectedCustomerId) {
-        api.customer360.getProfile(selectedCustomerId).then(setProfile).catch(() => {})
+        api.customer360.getProfile(selectedCustomerId).then(setProfile).catch((err) => console.error("Error refrescando perfil:", err))
       }
     } catch (e: any) {
       toast.error("Error en re-análisis masivo", e.message)
@@ -647,10 +647,16 @@ export default function Customer360Page() {
       const primerNombre = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
       const createdIds: string[] = []
       const failedMsgs: string[] = []
+      const alreadyPromoMsgs: string[] = []
 
       for (const prod of targets) {
         const pid = prod.product_id || prod.id
         const prodName = prod.producto || prod.nombre || "Producto"
+        const promoCheck = await api.customer360.checkProductPromo(String(pid)).catch(() => null)
+        if (promoCheck?.has_active_promo) {
+          alreadyPromoMsgs.push(`${prodName} (${promoCheck.promo_vigente_nombre || "Promo activa"})`)
+          continue
+        }
         const isPct = offerType === "descuento_porcentaje" || targets.length > 1
         const val = isPct ? offerDiscountPct : offerPriceInput
         const promoTitle = isPT ? `Oferta Especial: ${prodName}` : `Promo Te Extrañamos: ${prodName}`
@@ -674,11 +680,20 @@ export default function Customer360Page() {
         }
       }
 
-      if (createdIds.length === 0) {
-        toast.error(
-          "No se pudo activar ningún producto",
-          failedMsgs.join(" · ") || "Verificá el margen y precio de los productos seleccionados."
+      if (alreadyPromoMsgs.length > 0) {
+        toast.warning(
+          "Producto(s) ya en promoción activa (no duplicado)",
+          alreadyPromoMsgs.join(" · ")
         )
+      }
+
+      if (createdIds.length === 0) {
+        if (alreadyPromoMsgs.length === 0) {
+          toast.error(
+            "No se pudo activar ningún producto",
+            failedMsgs.join(" · ") || "Verificá el margen y precio de los productos seleccionados."
+          )
+        }
         return
       }
 
@@ -1018,6 +1033,12 @@ export default function Customer360Page() {
           const skippedIds: string[] = []
           const skippedNames: string[] = []
           for (const b of pendingToActivate) {
+            const promoCheck = await api.customer360.checkProductPromo(String(b.product_id)).catch(() => null)
+            if (promoCheck?.has_active_promo) {
+              skippedIds.push(b.product_id)
+              skippedNames.push(`${b.producto} (ya en promo vigente)`)
+              continue
+            }
             try {
               await api.customer360.createOffer({
                 customer_id: profile.customer.id,

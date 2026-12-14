@@ -414,7 +414,7 @@ async def list_high_risk_churn(db: AsyncSession, company_id: str, min_score: flo
     q_live = text(f"""
         SELECT
             c.id AS customer_id,
-            c.nombre AS customer_name,
+            c.razon_social AS customer_name,
             c.telefono AS customer_phone,
             COUNT(s.id) AS compras,
             EXTRACT(DAY FROM (NOW() - MAX(s.fecha)))::int AS dias_sin_compra,
@@ -424,7 +424,7 @@ async def list_high_risk_churn(db: AsyncSession, company_id: str, min_score: flo
         WHERE s.company_id = :cid
           AND s.estado = 'confirmado'
           AND {_EFFECTIVE_CUST_SQL} IS NOT NULL
-        GROUP BY c.id, c.nombre, c.telefono
+        GROUP BY c.id, c.razon_social, c.telefono
         HAVING COUNT(s.id) >= 2
            AND MAX(s.fecha) < NOW() - interval '20 days'
            AND MAX(s.fecha) >= NOW() - interval '120 days'
@@ -1205,7 +1205,7 @@ async def check_product_promo_and_margin(
 
     from zoneinfo import ZoneInfo
     today_py = datetime.now(ZoneInfo("America/Asuncion")).date()
-    cat_id = getattr(product, "category_id", None)
+    cat_id = getattr(product, "categoria_id", None)
     promo_rows = (await db.execute(text("""
         SELECT nombre, tipo, valor, precio_fijo_promocional, aplica_a, precios_por_producto
         FROM promotions
