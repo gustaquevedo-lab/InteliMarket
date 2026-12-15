@@ -1415,6 +1415,9 @@ async def enrich_dossier_with_payment_orders(db: AsyncSession, dossier) -> dict:
                     )
                     if "banco" in p_type or "sipap" in p_type:
                         stmt = stmt.where(SupplierPaymentOrder.beneficiario_nombre.ilike("%SIPAP%"))
+                        bank_token = p_type.replace("salario_neto_banco_", "").replace("_", " ").strip()
+                        if bank_token and bank_token != "sipap":
+                            stmt = stmt.where(SupplierPaymentOrder.beneficiario_nombre.ilike(f"%{bank_token}%"))
                     elif "efectivo" in p_type:
                         stmt = stmt.where(SupplierPaymentOrder.beneficiario_nombre.ilike("%Efectivo%"))
                     elif "convenio_tercero" in p_type:
@@ -1649,8 +1652,8 @@ async def sync_payroll_dossier_from_sueldok(
         if "cheque" in method:
             lote_cheque_entries.append(entry)
             lote_cheque_total += net_sal
-        elif "efectivo" in method:
-            # Lote consolidado único de Efectivo
+        elif "efectivo" in method or (not banco and not cuenta):
+            # Lote consolidado único de Efectivo (sin banco ni cuenta => efectivo)
             key_efectivo = "General"
             if key_efectivo not in lotes_efectivo:
                 lotes_efectivo[key_efectivo] = BankBatch(employees=[], total=0.0)
