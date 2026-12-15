@@ -535,17 +535,64 @@ async def _record_treasury_ingress(
     bank_tx_id = None
 
     # 1. Ingreso de Efectivo en Bóveda / Caja (si aplica)
+    # REGLA INMUTABLE: Para cobro simple (no mixto) sin divisas extranjeras, SIEMPRE usar `monto`
+    # (= monto_efectivo_recibido neto de retención), jamás el bruto `data.monto_pyg` que pueda enviar el cliente.
     monto_pyg = Decimal(str(getattr(data, "monto_pyg", 0) or 0))
     monto_brl = Decimal(str(getattr(data, "monto_brl", 0) or 0))
     monto_usd = Decimal(str(getattr(data, "monto_usd", 0) or 0))
-    if forma_pago == "efectivo" and monto_pyg == 0 and monto_brl == 0 and monto_usd == 0:
+    tasa_brl = Decimal(str(getattr(data, "tasa_brl", 1450) or 1450))
+    tasa_usd = Decimal(str(getattr(data, "tasa_usd", 7800) or 7800))
+    if forma_pago == "efectivo" and monto_brl == 0 and monto_usd == 0:
         mon_str = (getattr(data, "moneda", "PYG") or "PYG").upper()
         if mon_str == "BRL":
             monto_brl = monto
+            monto_pyg = Decimal("0")
         elif mon_str == "USD":
             monto_usd = monto
+            monto_pyg = Decimal("0")
         else:
             monto_pyg = monto
+
+    # En cobro mixto o multimoneda con retención: si la suma de componentes supera `monto` (neto),
+    # descontar el excedente (retención no restada en UI) empezando por efectivo PYG y luego canales bancarios.
+    aplica_ret = bool(getattr(data, "aplica_retencion", False))
+    m_transf = Decimal(str(getattr(data, "monto_transferencia", 0) or 0))
+    m_deposito = Decimal(str(getattr(data, "monto_deposito", 0) or 0))
+    m_debito = Decimal(str(getattr(data, "monto_tarjeta_debito", 0) or 0))
+    m_credito = Decimal(str(getattr(data, "monto_tarjeta_credito", 0) or 0))
+    m_qr = Decimal(str(getattr(data, "monto_qr", 0) or 0))
+    m_pix = Decimal(str(getattr(data, "monto_pix", 0) or 0))
+    m_cheque_total = Decimal(str(getattr(data, "monto_cheque", 0) or 0))
+    if forma_pago == "mixto" and aplica_ret:
+        total_comp_gs = (
+            monto_pyg
+            + (monto_brl * tasa_brl).quantize(Decimal("1"))
+            + (monto_usd * tasa_usd).quantize(Decimal("1"))
+            + m_transf + m_deposito + m_debito + m_credito + m_qr + m_pix + m_cheque_total
+        )
+        exceso = total_comp_gs - monto
+        if exceso > Decimal("0"):
+            for attr_val_name in ("monto_pyg", "m_transf", "m_deposito", "m_debito", "m_credito", "m_qr", "m_pix"):
+                if exceso <= Decimal("0"):
+                    break
+                cur = locals()[attr_val_name]
+                if cur > Decimal("0"):
+                    ded = min(cur, exceso)
+                    if attr_val_name == "monto_pyg":
+                        monto_pyg -= ded
+                    elif attr_val_name == "m_transf":
+                        m_transf -= ded
+                    elif attr_val_name == "m_deposito":
+                        m_deposito -= ded
+                    elif attr_val_name == "m_debito":
+                        m_debito -= ded
+                    elif attr_val_name == "m_credito":
+                        m_credito -= ded
+                    elif attr_val_name == "m_qr":
+                        m_qr -= ded
+                    elif attr_val_name == "m_pix":
+                        m_pix -= ded
+                    exceso -= ded
 
     # Solo ingresa a Bóveda Central si el destino configurado es efectivamente 'boveda'
     # Si el destino es 'caja' va a la sesión de caja; si es 'banco' va a la cuenta bancaria.
@@ -585,25 +632,18 @@ async def _record_treasury_ingress(
 
     # 2. Canales Bancarios y Medios Digitales (Transferencia, Depósito, Tarjetas, QR, PIX)
     if bank_account_id:
-        m_transf = Decimal(str(getattr(data, "monto_transferencia", 0) or 0))
-        m_deposito = Decimal(str(getattr(data, "monto_deposito", 0) or 0))
-        m_debito = Decimal(str(getattr(data, "monto_tarjeta_debito", 0) or 0))
-        m_credito = Decimal(str(getattr(data, "monto_tarjeta_credito", 0) or 0))
-        m_qr = Decimal(str(getattr(data, "monto_qr", 0) or 0))
-        m_pix = Decimal(str(getattr(data, "monto_pix", 0) or 0))
-
-        # Si el usuario seleccionó un método simple (no mixto) y no especificó desglose:
-        if forma_pago == "transferencia" and m_transf == 0:
+        # Si el usuario seleccionó un método simple (no mixto), usar siempre `monto` (neto de retención)
+        if forma_pago == "transferencia":
             m_transf = monto
-        elif forma_pago in ("deposito", "deposito_bancario") and m_deposito == 0:
+        elif forma_pago in ("deposito", "deposito_bancario"):
             m_deposito = monto
-        elif forma_pago == "tarjeta_debito" and m_debito == 0:
+        elif forma_pago == "tarjeta_debito":
             m_debito = monto
-        elif forma_pago in ("tarjeta_credito", "tarjeta") and m_credito == 0:
+        elif forma_pago in ("tarjeta_credito", "tarjeta"):
             m_credito = monto
-        elif forma_pago == "qr" and m_qr == 0:
+        elif forma_pago == "qr":
             m_qr = monto
-        elif forma_pago == "pix" and m_pix == 0:
+        elif forma_pago == "pix":
             m_pix = monto
 
         bank_items = [
@@ -899,7 +939,7 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
             "retencion_fecha": retencion_fecha,
             "retencion_porcentaje": float(retencion_porcentaje),
             "monto_efectivo_recibido": float(monto_efectivo_recibido),
-            "monto_pyg": float(monto_pyg),
+            "monto_pyg": float(monto_efectivo_recibido if (data.forma_pago or "efectivo").lower() == "efectivo" and monto_brl == 0 and monto_usd == 0 and (data.moneda or "PYG").upper() == "PYG" else monto_pyg),
             "monto_brl": float(monto_brl),
             "monto_usd": float(monto_usd),
             "tasa_brl": float(tasa_brl),
@@ -1594,7 +1634,7 @@ async def apply_global_payment(
             "retencion_fecha": retencion_fecha,
             "retencion_porcentaje": float(retencion_porcentaje),
             "monto_efectivo_recibido": float(monto_efectivo_recibido),
-            "monto_pyg": float(monto_pyg),
+            "monto_pyg": float(monto_efectivo_recibido if (data.forma_pago or "efectivo").lower() == "efectivo" and monto_brl == 0 and monto_usd == 0 and (data.moneda or "PYG").upper() == "PYG" else monto_pyg),
             "monto_brl": float(monto_brl),
             "monto_usd": float(monto_usd),
             "tasa_brl": float(tasa_brl),
@@ -2995,7 +3035,7 @@ async def pay_corporate_remission(db: AsyncSession, company_id: str, remission_i
                 "retencion_fecha": retencion_fecha,
                 "retencion_porcentaje": float(retencion_porcentaje),
                 "monto_efectivo_recibido": float(monto_efectivo_recibido),
-                "monto_pyg": float(monto_pyg),
+                "monto_pyg": float(monto_efectivo_recibido if forma_pago == "efectivo" and monto_brl == 0 and monto_usd == 0 else monto_pyg),
                 "monto_brl": float(monto_brl),
                 "monto_usd": float(monto_usd),
                 "tasa_brl": float(tasa_brl),

@@ -1006,6 +1006,7 @@ export default function AccountsReceivablePage() {
 
     setPayingRemission(true)
     try {
+      const netoRem = payRemForm.aplica_retencion ? Math.max(0, monto - (payRemForm.monto_retencion || 0)) : monto
       const res = await api.accountsReceivable.payCorporateRemission(showPayRemissionModal.id, {
         monto,
         forma_pago: payRemForm.forma_pago,
@@ -1021,17 +1022,17 @@ export default function AccountsReceivablePage() {
         fecha_cheque_cobro: payRemForm.es_cheque_diferido ? payRemForm.fecha_cheque_cobro : (payRemForm.fecha_cheque_emision || undefined),
         titular_cheque: payRemForm.titular_cheque.trim() || undefined,
         // Medios combinados / multimedio
-        monto_pyg: isMixto ? payRemForm.monto_pyg : (payRemForm.forma_pago === "efectivo" ? monto : 0),
+        monto_pyg: isMixto ? payRemForm.monto_pyg : (payRemForm.forma_pago === "efectivo" ? netoRem : 0),
         monto_brl: isMixto ? payRemForm.monto_brl : 0,
         monto_usd: isMixto ? payRemForm.monto_usd : 0,
         tasa_brl: payRemForm.tasa_brl,
         tasa_usd: payRemForm.tasa_usd,
-        monto_transferencia: isMixto ? payRemForm.monto_transferencia : (payRemForm.forma_pago === "transferencia" ? monto : 0),
+        monto_transferencia: isMixto ? payRemForm.monto_transferencia : (payRemForm.forma_pago === "transferencia" ? netoRem : 0),
         fecha_transferencia: payRemForm.fecha_transferencia || payRemForm.fecha_pago,
         referencia_transferencia: payRemForm.referencia_transferencia || payRemForm.referencia,
-        monto_deposito: isMixto ? payRemForm.monto_deposito : (payRemForm.forma_pago === "deposito_bancario" ? monto : 0),
+        monto_deposito: isMixto ? payRemForm.monto_deposito : (payRemForm.forma_pago === "deposito_bancario" ? netoRem : 0),
         referencia_deposito: payRemForm.referencia_deposito || payRemForm.referencia,
-        monto_cheque: isMixto ? (payRemChequesList.length > 0 ? payRemChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : payRemForm.monto_cheque) : (payRemForm.forma_pago === "cheque" ? monto : 0),
+        monto_cheque: isMixto ? (payRemChequesList.length > 0 ? payRemChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : payRemForm.monto_cheque) : (payRemForm.forma_pago === "cheque" ? netoRem : 0),
         cheques: isMixto && payRemChequesList.length > 0 ? payRemChequesList.map(c => ({
           numero: c.numero,
           banco: c.banco,
@@ -1982,9 +1983,11 @@ export default function AccountsReceivablePage() {
     try {
       const selectedDocIds = Object.keys(allocations).filter(id => (parseFloat(allocations[id]) || 0) > 0)
       const isEfectivo = payFormaPago === "efectivo" || payFormaPago === "mixto"
+      const montoBrutoBase = montoFisicoEntregadoGs > 0 ? montoFisicoEntregadoGs : montoTotalPago
+      const montoNetoSimple = aplicaRetencion ? Math.max(0, montoBrutoBase - montoRetencionFinal) : montoBrutoBase
       const res = await api.accountsReceivable.applyGlobalPayment({
         customer_id: showPaymentModal,
-        monto_total: montoFisicoEntregadoGs > 0 ? montoFisicoEntregadoGs : montoTotalPago,
+        monto_total: montoBrutoBase,
         forma_pago: payFormaPago,
         referencia: payReferencia || undefined,
         fecha: payFecha,
@@ -1992,21 +1995,21 @@ export default function AccountsReceivablePage() {
         accounts_receivable_ids: selectedDocIds.length > 0 ? selectedDocIds : undefined,
         bank_account_id: (payFormaPago === "transferencia" || payFormaPago === "deposito_bancario" || payFormaPago === "pix" || payFormaPago === "qr" || payFormaPago === "mixto") ? (payBankAccountId || undefined) : undefined,
         destino_fondos: isEfectivo ? payDestinoFondos : undefined,
-        monto_pyg: isEfectivo ? (payMontoPYG || (payFormaPago === "efectivo" && payMontoBRL === 0 && payMontoUSD === 0 ? montoTotalPago : 0)) : 0,
+        monto_pyg: isEfectivo ? (payFormaPago === "efectivo" && payMontoBRL === 0 && payMontoUSD === 0 ? montoNetoSimple : (payMontoPYG || 0)) : 0,
         monto_brl: isEfectivo ? (payMontoBRL || 0) : 0,
         monto_usd: isEfectivo ? (payMontoUSD || 0) : 0,
-        monto_transferencia: payFormaPago === "mixto" ? payMontoTransferencia : (payFormaPago === "transferencia" ? montoTotalPago : 0),
+        monto_transferencia: payFormaPago === "mixto" ? payMontoTransferencia : (payFormaPago === "transferencia" ? montoNetoSimple : 0),
         fecha_transferencia: (payFormaPago === "transferencia" || payFormaPago === "deposito_bancario" || payFormaPago === "pix" || payFormaPago === "qr" || payFormaPago === "mixto") ? (payFechaTransferencia || payFecha) : undefined,
         referencia_transferencia: payReferenciaTransferencia || undefined,
-        monto_deposito: payFormaPago === "mixto" ? payMontoDeposito : (payFormaPago === "deposito_bancario" ? montoTotalPago : 0),
+        monto_deposito: payFormaPago === "mixto" ? payMontoDeposito : (payFormaPago === "deposito_bancario" ? montoNetoSimple : 0),
         referencia_deposito: payReferenciaDeposito || undefined,
-        monto_tarjeta_debito: payFormaPago === "mixto" ? payMontoTarjetaDebito : (payFormaPago === "tarjeta_debito" ? montoTotalPago : 0),
+        monto_tarjeta_debito: payFormaPago === "mixto" ? payMontoTarjetaDebito : (payFormaPago === "tarjeta_debito" ? montoNetoSimple : 0),
         voucher_tarjeta_debito: payVoucherTarjetaDebito || undefined,
-        monto_tarjeta_credito: payFormaPago === "mixto" ? payMontoTarjetaCredito : (payFormaPago === "tarjeta_credito" ? montoTotalPago : 0),
+        monto_tarjeta_credito: payFormaPago === "mixto" ? payMontoTarjetaCredito : (payFormaPago === "tarjeta_credito" ? montoNetoSimple : 0),
         voucher_tarjeta_credito: payVoucherTarjetaCredito || undefined,
-        monto_qr: payFormaPago === "mixto" ? payMontoQR : (payFormaPago === "qr" ? montoTotalPago : 0),
+        monto_qr: payFormaPago === "mixto" ? payMontoQR : (payFormaPago === "qr" ? montoNetoSimple : 0),
         referencia_qr: payReferenciaQR || undefined,
-        monto_pix: payFormaPago === "mixto" ? payMontoPIX : (payFormaPago === "pix" ? montoTotalPago : 0),
+        monto_pix: payFormaPago === "mixto" ? payMontoPIX : (payFormaPago === "pix" ? montoNetoSimple : 0),
         referencia_pix: payReferenciaPIX || undefined,
         monto_cheque: payFormaPago === "mixto" ? (payChequesList.length > 0 ? payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : payMontoCheque) : (payFormaPago === "cheque" ? montoTotalPago : 0),
         cheques: (payFormaPago === "mixto" && payChequesList.length > 0) ? payChequesList.map(c => ({
