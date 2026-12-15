@@ -1673,6 +1673,10 @@ async def sync_payroll_dossier_from_sueldok(
         lote_cheque = ChequeeBatch(employees=lote_cheque_entries, total=lote_cheque_total)
 
     # 4. Clasificar deducciones reales (Extra Club, Uniformes, Malou, Credi Pora, Anticipos)
+    def _is_internal_discount(txt: str) -> bool:
+        t = (txt or "").upper()
+        return any(w in t for w in ("MULTA", "FALTANTE", "ANTICIPO", "ADELANTO", "SANCION", "SANCIÓN"))
+
     extra_club: list[ExtraClubTicket] = []
     uniformes: list[ExtraClubTicket] = []
     terceros_dict: dict[str, list[dict]] = {}
@@ -1741,7 +1745,7 @@ async def sync_payroll_dossier_from_sueldok(
                         ticket_ref=lid,
                         amount=monto
                     ))
-                elif ("MALOU" in mot or "CAFETERIA" in mot or "CAFFE" in mot) and not is_settled:
+                elif not _is_internal_discount(mot) and ("MALOU" in mot or "CAFETERIA" in mot or "CAFFE" in mot) and not is_settled:
                     t_name = "CAFETERIA MALOU"
                     if t_name not in terceros_dict:
                         terceros_dict[t_name] = []
@@ -1752,7 +1756,7 @@ async def sync_payroll_dossier_from_sueldok(
                         "amount": monto,
                         "invoice_reference": desc
                     })
-                elif ("CREDI" in mot or "PORA" in mot) and not is_settled:
+                elif not _is_internal_discount(mot) and ("CREDI" in mot or "PORA" in mot) and not is_settled:
                     t_name = "CREDI PORA"
                     if t_name not in terceros_dict:
                         terceros_dict[t_name] = []
@@ -1818,7 +1822,7 @@ async def sync_payroll_dossier_from_sueldok(
             emp_ci = str(c.get("ci", "—"))
             fecha_str = c.get("fecha") or ""
 
-            if "MALOU" in mot or "CAFETERIA" in mot or "CAFFE" in mot:
+            if not _is_internal_discount(mot) and ("MALOU" in mot or "CAFETERIA" in mot or "CAFFE" in mot):
                 if fecha_str.startswith(f"{periodo}-01") or fecha_str.startswith(f"{periodo}-02"):
                     continue
                 t_name = "CAFETERIA MALOU"
@@ -1832,7 +1836,7 @@ async def sync_payroll_dossier_from_sueldok(
                     "invoice_reference": f"{desc} [Liquidación Pendiente]"
                 })
                 processed_loan_ids.add(cid_entry)
-            elif "CREDI" in mot or "PORA" in mot:
+            elif not _is_internal_discount(mot) and ("CREDI" in mot or "PORA" in mot):
                 if fecha_str.startswith(f"{periodo}-01") or fecha_str.startswith(f"{periodo}-02"):
                     continue
                 t_name = "CREDI PORA"
@@ -1906,7 +1910,7 @@ async def sync_payroll_dossier_from_sueldok(
                     "amount": monto,
                     "invoice_reference": r["descripcion"]
                 })
-            elif "CREDI" in full or "PORA" in full:
+            elif not _is_internal_discount(full) and ("CREDI" in full or "PORA" in full):
                 t_name = "CREDI PORA"
                 if t_name not in terceros_dict:
                     terceros_dict[t_name] = []
