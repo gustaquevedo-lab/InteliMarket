@@ -148,7 +148,7 @@ class PettyCashRendicion(Base):
     cash_movement_id = Column(UUID(as_uuid=True))
     bank_account_id = Column(UUID(as_uuid=True))
     bank_transaction_id = Column(UUID(as_uuid=True))
-    comprobante_pago_ref = Column(String(100))
+    comprobante_pago_ref = Column(Text)
 
     # Integración Contable
     asiento_contable_id = Column(UUID(as_uuid=True))
@@ -176,8 +176,8 @@ class Expense(Base):
     cost_center_id = Column(UUID(as_uuid=True), ForeignKey("cost_centers.id"))
     monto = Column(Numeric(15, 2), nullable=False)
     monto_brl = Column(Numeric(12, 2), nullable=True)
-    descripcion = Column(String(300), nullable=False)
-    proveedor = Column(String(100))
+    descripcion = Column(Text, nullable=False)
+    proveedor = Column(Text)
     comprobante_url = Column(String(500))  # receipt photo / pdf
     tipo_pago = Column(String(20))  # efectivo | tarjeta | transferencia
     fecha_gasto = Column(Date, nullable=False, server_default=func.current_date())
@@ -185,7 +185,7 @@ class Expense(Base):
     # Campos Fiscales Paraguayos (DNIT / SET)
     ruc = Column(String(20), index=True)
     timbrado = Column(String(20))
-    numero_factura = Column(String(50), index=True)
+    numero_factura = Column(Text, index=True)
     tipo_comprobante = Column(String(30), default="FACTURA_CONTADO")  # FACTURA_CONTADO | AUTOFACTURA | RECIBO | BOLETA
     gravado_10 = Column(Numeric(15, 0), default=0)
     gravado_5 = Column(Numeric(15, 0), default=0)
@@ -197,7 +197,7 @@ class Expense(Base):
     es_inversion = Column(Boolean, nullable=False, default=False)
     fixed_asset_id = Column(UUID(as_uuid=True), ForeignKey("fixed_assets.id"))
     vida_util_meses = Column(Integer)
-    categoria_activo = Column(String(100))
+    categoria_activo = Column(Text)
 
     # Clasificación Mercadería vs Gasto Operativo (Cuentas por Pagar)
     es_pago_proveedor = Column(Boolean, nullable=False, default=False)
@@ -207,7 +207,7 @@ class Expense(Base):
     # Clasificación Anticipo de Sueldo (Nómina / SueldOK)
     es_anticipo_sueldo = Column(Boolean, nullable=False, default=False, server_default="false", index=True)
     employee_id = Column(String(100), index=True)
-    employee_nombre = Column(String(150))
+    employee_nombre = Column(Text)
     employee_ci = Column(String(30))
     periodo_nomina = Column(String(7), index=True)  # ej. 2026-09
     cuotas_anticipo = Column(Integer, default=1, server_default="1")
@@ -276,7 +276,7 @@ class ExpenseDisbursement(Base):
     bank_account_id = Column(UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="SET NULL"))
     petty_cash_fund_id = Column(UUID(as_uuid=True), ForeignKey("petty_cash_funds.id", ondelete="SET NULL"))
     cheque_id = Column(UUID(as_uuid=True), ForeignKey("cheques.id", ondelete="SET NULL"))
-    numero_comprobante = Column(String(100))
+    numero_comprobante = Column(Text)
     fecha_efectiva = Column(Date, nullable=False, server_default=func.current_date())
     detalles = Column(JSONB)
     created_by = Column(UUID(as_uuid=True))

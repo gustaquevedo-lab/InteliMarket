@@ -1,13 +1,15 @@
-"""Verifica que forma_pago_resumen en Expense no trunque ni duplique medios en pagos parciales."""
+"""Verifica que los campos de texto libre en gastos/rendiciones sean TEXT y no trunquen."""
 
 import sqlalchemy as sa
-from api.src.petty_cash.models import Expense
+from api.src.petty_cash.models import Expense, ExpenseDisbursement, PettyCashRendicion
 from api.src.petty_cash.service import _merge_forma_pago_resumen
 
 
-def test_expense_forma_pago_resumen_is_text():
-    col = Expense.__table__.c.forma_pago_resumen
-    assert isinstance(col.type, sa.Text)
+def test_petty_cash_text_columns_are_unbounded_text():
+    for col_name in ("forma_pago_resumen", "descripcion", "proveedor", "numero_factura", "categoria_activo", "employee_nombre"):
+        assert isinstance(Expense.__table__.c[col_name].type, sa.Text), col_name
+    assert isinstance(ExpenseDisbursement.__table__.c.numero_comprobante.type, sa.Text)
+    assert isinstance(PettyCashRendicion.__table__.c.comprobante_pago_ref.type, sa.Text)
 
 
 def test_merge_forma_pago_resumen_deduplicates_preserving_order():
