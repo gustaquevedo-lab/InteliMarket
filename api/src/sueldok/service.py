@@ -1493,9 +1493,20 @@ async def enrich_dossier_with_payment_orders(db: AsyncSession, dossier) -> dict:
                         phase_obj.estado = "ejecutado"
                         auto_repaired = True
 
-    # Si hay fases ejecutadas o pagadas, el expediente no debe permanecer en 'borrador'
-    if any(p.get("estado") in ("ejecutado", "pagado") for p in data["phases"]):
-        if dossier.estado == "borrador":
+    # Transición automática de estado del expediente según el avance real de todas sus fases
+    def _is_phase_done(p: dict) -> bool:
+        est = p.get("estado")
+        if str(p.get("phase_type") or "").startswith("compensacion_"):
+            return est in ("ejecutado", "pagado")
+        return est == "pagado" or p.get("payment_order_estado") in ("pagado", "conciliado")
+
+    if data["phases"] and all(_is_phase_done(p) for p in data["phases"]):
+        if dossier.estado != "liquidado":
+            dossier.estado = "liquidado"
+            data["estado"] = "liquidado"
+            auto_repaired = True
+    elif any(p.get("estado") in ("ejecutado", "pagado") for p in data["phases"]):
+        if dossier.estado in ("borrador", "liquidado"):
             dossier.estado = "en_proceso"
             data["estado"] = "en_proceso"
             auto_repaired = True
