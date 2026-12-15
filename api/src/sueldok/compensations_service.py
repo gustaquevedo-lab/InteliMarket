@@ -83,40 +83,49 @@ async def process_payroll_compensations(
         p_type = p.phase_type
 
         if "extra_club" in p_type:
-            # Vincular formalmente con la remisión corporativa de vales existente y cancelarla
+            # Vincular formalmente con todas las remisiones corporativas pendientes del período y cancelarlas
             rem_query = (
                 select(CorporateRemission)
                 .where(
                     CorporateRemission.company_id == cid,
                     CorporateRemission.periodo_mes == dossier.periodo,
-                    CorporateRemission.empresa_vinculada_ruc == "80150377-9"
+                    CorporateRemission.empresa_vinculada_ruc == "80150377-9",
+                    CorporateRemission.estado.in_(["REMITIDO", "PARCIAL"]),
                 )
-                .order_by(CorporateRemission.created_at.desc())
+                .order_by(CorporateRemission.created_at.asc())
             )
             rem_res = await db.execute(rem_query)
-            rem = rem_res.scalars().first()
-            if rem:
-                meta["remision_corporativa_vinculada"] = rem.numero_remision
-                meta["remision_id"] = str(rem.id)
-
-                # 1. Cancelar formalmente la Remisión Corporativa (saldo 0, PAGADO)
-                rem.saldo_pendiente = Decimal("0")
-                rem.estado = "PAGADO"
-                rem.fecha_recepcion = datetime.now(timezone.utc).date()
-                rem.recibido_por = "COMPENSACION_NOMINA"
-                rem_notas_prev = rem.notas or ""
-                rem.notas = f"{rem_notas_prev}\n[Compensado en Nómina {dossier.periodo} - Dossier {dossier.id}]".strip()
-
-                # 2. Cancelar todos los documentos individuales en accounts_receivable
+            rems = rem_res.scalars().all()
+            if rems:
                 from sqlalchemy import text as sa_text
-                await db.execute(
-                    sa_text("""
-                        UPDATE accounts_receivable
-                        SET estado = 'pagado', saldo_pendiente = 0, ultimo_pago = NOW(), updated_at = NOW()
-                        WHERE corporate_remission_id = :rem_id AND estado != 'pagado'
-                    """),
-                    {"rem_id": str(rem.id)}
-                )
+                rem_nums = []
+                total_rem_monto = Decimal("0")
+                total_docs = 0
+                for rem in rems:
+                    rem_nums.append(rem.numero_remision)
+                    total_rem_monto += Decimal(str(rem.saldo_pendiente or rem.monto_total or 0))
+                    total_docs += int(rem.cantidad_documentos or 0)
+
+                    # 1. Cancelar formalmente la Remisión Corporativa (saldo 0, PAGADO)
+                    rem.saldo_pendiente = Decimal("0")
+                    rem.estado = "PAGADO"
+                    rem.fecha_recepcion = datetime.now(timezone.utc).date()
+                    rem.recibido_por = "COMPENSACION_NOMINA"
+                    rem_notas_prev = rem.notas or ""
+                    rem.notas = f"{rem_notas_prev}\n[Compensado en Nómina {dossier.periodo} - Dossier {dossier.id}]".strip()
+
+                    # 2. Cancelar todos los documentos individuales en accounts_receivable
+                    await db.execute(
+                        sa_text("""
+                            UPDATE accounts_receivable
+                            SET estado = 'pagado', saldo_pendiente = 0, ultimo_pago = NOW(), updated_at = NOW()
+                            WHERE corporate_remission_id = :rem_id AND estado != 'pagado'
+                        """),
+                        {"rem_id": str(rem.id)}
+                    )
+
+                meta["remision_corporativa_vinculada"] = ", ".join(rem_nums)
+                meta["remision_id"] = str(rems[0].id)
 
                 # 3. Buscar customer de la empresa o asignar uno por defecto
                 cust_query = select(Customer).where(
@@ -125,17 +134,17 @@ async def process_payroll_compensations(
                 )
                 cust_res = await db.execute(cust_query)
                 empresa_cust = cust_res.scalars().first()
-                target_cust_id = empresa_cust.id if empresa_cust else (rem.empresa_customer_id or rem.id)
+                target_cust_id = empresa_cust.id if empresa_cust else (rems[0].empresa_customer_id or rems[0].id)
 
                 # 4. Generar Recibo de Pago Oficial por compensación interna
                 r_num = f"REC-NOMINA-{clean_periodo}-EXTRA_CLUB"
                 rec_payment = ReceivablePayment(
                     company_id=cid,
                     customer_id=target_cust_id,
-                    monto_total=rem.monto_total,
+                    monto_total=total_rem_monto,
                     moneda="PYG",
                     forma_pago="RETENCION_NOMINA",
-                    referencia=f"Compensación Nómina {dossier.periodo} - Remisión {rem.numero_remision}",
+                    referencia=f"Compensación Nómina {dossier.periodo} - Remisiones {', '.join(rem_nums)}",
                     fecha=date.today(),
                     destino_fondos="compensacion_interna",
                     numero_recibo=r_num,
@@ -150,13 +159,13 @@ async def process_payroll_compensations(
                 meta["numero_recibo"] = r_num
                 meta["remision_estado"] = "PAGADO"
                 meta["remision_saldo_pendiente"] = 0
-                meta["documentos_cancelados"] = int(rem.cantidad_documentos or 0)
+                meta["documentos_cancelados"] = total_docs
 
                 receipts_generated.append({
                     "numero_recibo": r_num,
-                    "empresa_nombre": rem.empresa_vinculada_nombre,
-                    "monto": float(rem.monto_total),
-                    "remision": rem.numero_remision,
+                    "empresa_nombre": rems[0].empresa_vinculada_nombre,
+                    "monto": float(total_rem_monto),
+                    "remision": ", ".join(rem_nums),
                     "concepto": "EXTRA_CLUB"
                 })
 
