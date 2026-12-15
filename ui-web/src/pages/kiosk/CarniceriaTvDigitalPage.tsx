@@ -189,8 +189,8 @@ export default function CarniceriaTvDigitalPage() {
     headerTitle: isLight ? "text-slate-900" : "text-white",
     cardNormal: isLight ? "bg-white border-slate-200 shadow-lg shadow-slate-200/50" : "bg-slate-900/80 border-slate-800/90 shadow-xl shadow-slate-950/60",
     cardPromo: isLight
-      ? "bg-gradient-to-br from-red-50 via-white to-amber-50/80 border-2 border-red-500 shadow-xl ring-2 ring-red-400/40 animate-[pulse_3s_ease-in-out_infinite]"
-      : "bg-gradient-to-br from-red-950/70 via-slate-900/95 to-amber-950/60 border-amber-500/80 shadow-[0_0_35px_rgba(245,158,11,0.35)] ring-2 ring-amber-500/60 animate-[pulse_3s_ease-in-out_infinite]",
+      ? "bg-gradient-to-br from-red-50 via-white to-amber-50/80 border-2 border-red-500 shadow-xl ring-2 ring-red-400/40"
+      : "bg-gradient-to-br from-red-950/70 via-slate-900/95 to-amber-950/60 border-2 border-amber-500/90 shadow-[0_0_35px_rgba(245,158,11,0.35)] ring-2 ring-amber-500/60",
     priceNormal: isLight ? "text-slate-950" : "text-white",
     pricePromo: isLight ? "text-red-600 drop-shadow-sm" : "text-amber-400 drop-shadow-[0_4px_25px_rgba(251,191,36,0.5)]",
     cutName: (isPromo: boolean) => isLight ? (isPromo ? "text-red-950" : "text-slate-900") : (isPromo ? "text-amber-100" : "text-white"),
