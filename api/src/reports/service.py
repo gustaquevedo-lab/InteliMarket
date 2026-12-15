@@ -1464,7 +1464,7 @@ async def get_inventory_valuation(
             LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             LEFT JOIN post_movs pm ON pm.product_id = s.product_id AND pm.warehouse_id = s.warehouse_id
             WHERE {where_prod}
-            HAVING (s.cantidad - COALESCE(pm.delta_post, 0)) > 0
+              AND (s.cantidad - COALESCE(pm.delta_post, 0)) > 0
             ORDER BY valor_total DESC
         """
     else:
