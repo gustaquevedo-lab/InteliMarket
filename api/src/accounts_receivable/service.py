@@ -1947,7 +1947,7 @@ async def get_deuda_detallada_data(
     params = {"company_id": company_id, "today": today}
 
     if solo_con_saldo:
-        query += " AND ar.estado IN ('pendiente', 'REMITIDO_EMPRESA') AND ar.saldo_pendiente > 0"
+        query += " AND ar.estado = 'pendiente' AND ar.saldo_pendiente > 0"
     if customer_id:
         query += " AND ar.customer_id = :customer_id"
         params["customer_id"] = customer_id
