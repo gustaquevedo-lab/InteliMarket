@@ -3586,11 +3586,17 @@ async def import_bank_statement_file(db: AsyncSession, company_id: str, bank_acc
         # 0. Ya presente en el ERP
         if st == "ya_importado":
             matched_existing = res["target"]
+            changed = False
             if not matched_existing.conciliado:
                 matched_existing.conciliado = True
                 matched_existing.fecha_conciliacion = _now()
-                db.add(matched_existing)
                 auto_conciliadas += 1
+                changed = True
+            if matched_existing.fecha and t.get("fecha") and matched_existing.fecha > t["fecha"]:
+                matched_existing.fecha = t["fecha"]
+                changed = True
+            if changed:
+                db.add(matched_existing)
             continue
 
         # 1. Conciliables con contrapartida ERP
@@ -3599,11 +3605,17 @@ async def import_bank_statement_file(db: AsyncSession, company_id: str, bank_acc
             target = res["target"]
 
             if isinstance(target, BankTransaction):
+                changed = False
                 if not target.conciliado:
                     target.conciliado = True
                     target.fecha_conciliacion = _now()
-                    db.add(target)
                     auto_conciliadas += 1
+                    changed = True
+                if target.fecha and t.get("fecha") and target.fecha > t["fecha"]:
+                    target.fecha = t["fecha"]
+                    changed = True
+                if changed:
+                    db.add(target)
                 continue
 
             elif match_tipo == "ventas_pos" and isinstance(target, dict):
