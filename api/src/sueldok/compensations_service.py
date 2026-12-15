@@ -96,14 +96,26 @@ async def process_payroll_compensations(
             )
             rem_res = await db.execute(rem_query)
             rems = rem_res.scalars().all()
+            phase_monto = Decimal(str(p.monto or 0))
+            if not rems and phase_monto > 0:
+                raise ValueError(
+                    f"No se encontraron remisiones corporativas pendientes (REMITIDO/PARCIAL) para {dossier.periodo} "
+                    f"(fase por ₲ {int(phase_monto):,})."
+                )
             if rems:
                 from sqlalchemy import text as sa_text
+                total_rem_monto = sum((Decimal(str(r.saldo_pendiente or r.monto_total or 0)) for r in rems), Decimal("0"))
+                diff = abs(phase_monto - total_rem_monto)
+                if phase_monto > 0 and diff > max(Decimal("50000"), phase_monto * Decimal("0.05")):
+                    raise ValueError(
+                        f"Descalce entre el monto compensado en nómina (₲ {int(phase_monto):,}) y las remisiones "
+                        f"pendientes (₲ {int(total_rem_monto):,}). Diferencia: ₲ {int(diff):,}."
+                    )
+
                 rem_nums = []
-                total_rem_monto = Decimal("0")
                 total_docs = 0
                 for rem in rems:
                     rem_nums.append(rem.numero_remision)
-                    total_rem_monto += Decimal(str(rem.saldo_pendiente or rem.monto_total or 0))
                     total_docs += int(rem.cantidad_documentos or 0)
 
                     # 1. Cancelar formalmente la Remisión Corporativa (saldo 0, PAGADO)
@@ -126,6 +138,9 @@ async def process_payroll_compensations(
 
                 meta["remision_corporativa_vinculada"] = ", ".join(rem_nums)
                 meta["remision_id"] = str(rems[0].id)
+                meta["monto_fase"] = float(phase_monto)
+                meta["monto_remisiones"] = float(total_rem_monto)
+                meta["diferencia_conciliacion"] = float(diff)
 
                 # 3. Buscar customer de la empresa o asignar uno por defecto
                 cust_query = select(Customer).where(
