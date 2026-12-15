@@ -133,6 +133,48 @@ export default function CarniceriaTvDigitalPage() {
     return () => clearInterval(interval)
   }, [fetchTvCuts])
 
+  // Auto-recarga automática para pantallas TV/Kiosco cuando hay un nuevo deploy
+  const initialIndexHashRef = useRef<string | null>(null)
+  useEffect(() => {
+    const checkForUpdates = async () => {
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration()
+          reg?.update().catch(() => {})
+        }
+        const res = await fetch(`/index.html?t=${Date.now()}`, { cache: "no-store" })
+        if (!res.ok) return
+        const html = await res.text()
+        const match = html.match(/\/assets\/index-[a-zA-Z0-9_-]+\.js/)
+        const bundle = match ? match[0] : null
+        if (!bundle) return
+        if (!initialIndexHashRef.current) {
+          initialIndexHashRef.current = bundle
+        } else if (initialIndexHashRef.current !== bundle) {
+          window.location.reload()
+        }
+      } catch {
+        // Silencioso si hay micro-corte de red; reintenta en el próximo ciclo
+      }
+    }
+
+    const onSwControllerChange = () => {
+      window.location.reload()
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.addEventListener("controllerchange", onSwControllerChange)
+    }
+
+    checkForUpdates()
+    const updateTimer = setInterval(checkForUpdates, 60000)
+    return () => {
+      clearInterval(updateTimer)
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.removeEventListener("controllerchange", onSwControllerChange)
+      }
+    }
+  }, [])
+
   const visibleCortes = useMemo(() => tvData?.cuts?.filter((c) => c.visible_en_tv) || [], [tvData])
 
   const pages = useMemo(() => {
