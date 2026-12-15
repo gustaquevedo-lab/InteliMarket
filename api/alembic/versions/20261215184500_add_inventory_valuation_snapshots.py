@@ -44,7 +44,7 @@ def upgrade() -> None:
         op.execute(
             sa.text(
                 "INSERT INTO inventory_valuation_snapshots (company_id, fecha_corte, total_valor, origen, nota) "
-                "VALUES (:cid, :fc, :tot, 'legacy_oficial', 'Cierre oficial sistema legacy')"
+                "VALUES (CAST(:cid AS uuid), CAST(:fc AS date), :tot, 'legacy_oficial', 'Cierre oficial sistema legacy')"
             ).bindparams(cid=_COMPANY_ID, fc=fecha, tot=total)
         )
 
