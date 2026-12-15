@@ -1444,6 +1444,7 @@ async def get_inventory_valuation(
                 FROM inventory_movements im
                 WHERE im.company_id = :company_id
                   AND im.created_at >= (CAST(:fecha_corte AS DATE) + interval '1 day') AT TIME ZONE 'America/Asuncion'
+                  AND im.tipo NOT IN ('correccion_sistema', 'saldo_inicial')
                 GROUP BY im.product_id, im.warehouse_id
             )
             SELECT
@@ -1577,9 +1578,31 @@ async def get_inventory_valuation(
         })
     by_supplier.sort(key=lambda x: x["total_value"], reverse=True)
 
+    snapshot_oficial = None
+    total_value_reconstruido = total_value
+    if fecha_corte and not warehouse_id and not supplier_id:
+        snap_rows = list(
+            await _exec(
+                db,
+                """
+                SELECT total_valor, origen, nota
+                FROM inventory_valuation_snapshots
+                WHERE company_id = :company_id AND fecha_corte = :fecha_corte
+                LIMIT 1
+                """,
+                {"company_id": company_id, "fecha_corte": fecha_corte},
+            )
+        )
+        if snap_rows:
+            snap = snap_rows[0]
+            total_value = float(snap["total_valor"])
+            snapshot_oficial = {"origen": snap["origen"], "nota": snap["nota"]}
+
     return {
         "fecha_corte": str(fecha_corte) if fecha_corte else None,
         "total_value": total_value,
+        "total_value_reconstruido_sku": total_value_reconstruido,
+        "snapshot_oficial": snapshot_oficial,
         "total_products": len(unique_products),
         "total_units": total_units,
         "by_warehouse": by_warehouse,
