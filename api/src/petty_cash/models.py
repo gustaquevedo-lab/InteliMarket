@@ -236,7 +236,7 @@ class Expense(Base):
     fecha_pago = Column(Date)
     pagado_por = Column(UUID(as_uuid=True))
     pagado_at = Column(DateTime(timezone=True))
-    forma_pago_resumen = Column(String(100))
+    forma_pago_resumen = Column(Text)
 
     # Clasificación Contable Multinaturaleza (Cierre P&L / Balances)
     naturaleza_economica = Column(String(50), nullable=False, server_default="OPEX_GASTO_OPERATIVO", index=True)

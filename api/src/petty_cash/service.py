@@ -1248,6 +1248,13 @@ async def _rollback_expense_disbursements(
     return disbursements
 
 
+def _merge_forma_pago_resumen(prev: str | None, nuevos: list[str], keep_prev: bool) -> str:
+    """Combina medios de pago previos y nuevos sin duplicados ni pérdida de historial."""
+    partes_previas = [p.strip() for p in (prev or "").split(",") if p.strip()] if keep_prev else []
+    partes_nuevas = [p.strip() for p in nuevos if p.strip()] or ["DESEMBOLSO"]
+    return ", ".join(dict.fromkeys([*partes_previas, *partes_nuevas]))
+
+
 async def disburse_expense(
     db: AsyncSession,
     company_id: str,
@@ -1541,11 +1548,9 @@ async def disburse_expense(
     exp.fecha_pago = fecha_efectiva_pago
     exp.pagado_por = uuid.UUID(user_id) if user_id else None
     exp.pagado_at = datetime.now(timezone.utc)
-    nuevo_resumen = ", ".join(resumen_medios) if resumen_medios else "DESEMBOLSO"
-    if exp.forma_pago_resumen and exp.estado == "parcial":
-        exp.forma_pago_resumen = f"{exp.forma_pago_resumen}, {nuevo_resumen}"
-    else:
-        exp.forma_pago_resumen = nuevo_resumen
+    exp.forma_pago_resumen = _merge_forma_pago_resumen(
+        exp.forma_pago_resumen, resumen_medios, keep_prev=total_prev_disb > 0
+    )
 
     # Si ningún desembolso fue por fondo fijo (ej. se pagó por Bóveda o Banco),
     # desvincular el gasto del fondo fijo para que no aparezca indebidamente en su arqueo.
