@@ -1106,6 +1106,9 @@ async def rectify_receivable_payment(
     nueva_ref = (nueva_referencia or "").strip()
     nueva_fecha = nueva_fecha or payment.fecha
     monto_total = Decimal(str(payment.monto_total or 0))
+    monto_neto_tesoreria = Decimal(
+        str(payment.monto_efectivo_recibido if payment.monto_efectivo_recibido is not None else monto_total)
+    )
 
     c_res = await db.execute(text("SELECT razon_social, nombre_fantasia FROM customers WHERE id = :cid"), {"cid": str(payment.customer_id)})
     c_row = c_res.first()
@@ -1128,7 +1131,7 @@ async def rectify_receivable_payment(
             "recibo_pattern": f"%Recibo #{numero_recibo}%",
             "old_ba": antiguo_bank_account_id,
             "old_ref": payment.referencia,
-            "monto": float(monto_total),
+            "monto": float(monto_neto_tesoreria),
         },
     )
     existing_bt = q_bt.first()
@@ -1146,7 +1149,7 @@ async def rectify_receivable_payment(
         if antiguo_bank_account_id and antiguo_bank_account_id != nuevo_bank_account_id:
             await db.execute(
                 text("UPDATE bank_accounts SET saldo_actual = saldo_actual - :monto, updated_at = NOW() WHERE id = :id"),
-                {"monto": float(monto_total), "id": antiguo_bank_account_id},
+                {"monto": float(Decimal(str(existing_bt.monto)) if existing_bt else monto_neto_tesoreria), "id": antiguo_bank_account_id},
             )
             await db.execute(
                 text("UPDATE bank_accounts SET saldo_actual = saldo_actual + :monto, updated_at = NOW() WHERE id = :id"),
@@ -1185,7 +1188,7 @@ async def rectify_receivable_payment(
                     "cid": company_id,
                     "ba_id": nuevo_bank_account_id,
                     "fec": nueva_fecha,
-                    "monto": float(monto_total),
+                    "monto": float(monto_neto_tesoreria),
                     "moneda": payment.moneda or "PYG",
                     "desc": desc,
                     "ref": nueva_ref,
@@ -1195,7 +1198,7 @@ async def rectify_receivable_payment(
             if not antiguo_bank_account_id or antiguo_bank_account_id == nuevo_bank_account_id:
                 await db.execute(
                     text("UPDATE bank_accounts SET saldo_actual = saldo_actual + :monto, updated_at = NOW() WHERE id = :id"),
-                    {"monto": float(monto_total), "id": nuevo_bank_account_id},
+                    {"monto": float(monto_neto_tesoreria), "id": nuevo_bank_account_id},
                 )
 
     elif forma_pago_anterior == "efectivo" and es_bancario_nuevo:
@@ -1226,7 +1229,7 @@ async def rectify_receivable_payment(
                 "cid": company_id,
                 "ba_id": nuevo_bank_account_id,
                 "fec": nueva_fecha,
-                "monto": float(monto_total),
+                "monto": float(monto_neto_tesoreria),
                 "moneda": payment.moneda or "PYG",
                 "desc": desc,
                 "ref": nueva_ref,
@@ -1235,14 +1238,14 @@ async def rectify_receivable_payment(
         )
         await db.execute(
             text("UPDATE bank_accounts SET saldo_actual = saldo_actual + :monto, updated_at = NOW() WHERE id = :id"),
-            {"monto": float(monto_total), "id": nuevo_bank_account_id},
+            {"monto": float(monto_neto_tesoreria), "id": nuevo_bank_account_id},
         )
 
     elif es_bancario_anterior and nueva_forma_pago == "efectivo":
         if existing_bt:
             await db.execute(
                 text("UPDATE bank_accounts SET saldo_actual = saldo_actual - :monto, updated_at = NOW() WHERE id = :id"),
-                {"monto": float(monto_total), "id": str(existing_bt.bank_account_id)},
+                {"monto": float(Decimal(str(existing_bt.monto))), "id": str(existing_bt.bank_account_id)},
             )
             await db.execute(text("DELETE FROM bank_transactions WHERE id = :id"), {"id": existing_bt.id})
 
@@ -1255,7 +1258,7 @@ async def rectify_receivable_payment(
                 VALUES
                     (:id, :cid, 'cobranza_ar', :monto, 0, 0, 'en_boveda', :obs, :uid, NOW())
             """),
-            {"id": v_id, "cid": company_id, "monto": float(monto_total), "obs": obs_vault, "uid": user_id},
+            {"id": v_id, "cid": company_id, "monto": float(monto_neto_tesoreria), "obs": obs_vault, "uid": user_id},
         )
 
     nota_rectificacion = f" [Rectificado {date.today()} por {user_nombre or 'Usuario'}: {motivo} (de {forma_pago_anterior} a {nueva_forma_pago})]"
