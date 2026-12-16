@@ -2989,7 +2989,7 @@ def _match_single_statement_transaction(
             matched_trf = next((tx for tx in cands if tx.categoria == "transferencia_interna" and abs((tx.fecha - t_fecha).days) <= 7), None)
         matched_pos = None
         if not matched_boveda and not matched_trf:
-            matched_pos = next((tx for tx in cands if tx.categoria in ("ventas_pos", "cobranzas") and abs((tx.fecha - t_fecha).days) <= 7), None)
+            matched_pos = next((tx for tx in cands if tx.categoria in ("ventas_pos", "cobranzas", "transferencia_recibida", "deposito_efectivo", "otros") and abs((tx.fecha - t_fecha).days) <= 7), None)
 
         target_cred = matched_boveda or matched_trf or matched_pos
         if target_cred:
