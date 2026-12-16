@@ -1713,7 +1713,8 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
             <p className="text-2xl font-black font-mono tracking-tight text-blue-300">
               {formatPYG(totalEfectivoEnGaveta)}
             </p>
-            <p className="text-[11px] text-slate-400 font-mono">Fondo inicial: {formatPYG(totalApertura)}</p>
+            <p className="text-[11px] text-slate-400 font-mono">Solo turnos abiertos · Fondo aparte: {formatPYG(totalApertura)}</p>
+            <p className="text-[10px] text-slate-500">Baja al cerrar turno o hacer retiro (cash drop)</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
@@ -1724,7 +1725,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
             <p className="text-2xl font-black font-mono tracking-tight text-purple-300">
               {formatPYG(totalCobradoTurno)}
             </p>
-            <p className="text-[11px] text-slate-400">Multimoneda & Tarjetas</p>
+            <p className="text-[11px] text-slate-400">Multimoneda & Tarjetas · Turnos visibles</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
