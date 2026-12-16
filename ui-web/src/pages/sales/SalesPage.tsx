@@ -176,7 +176,7 @@ export default function SalesPage() {
   const filteredSales = useMemo(() => {
     return sales.filter((s: any) => {
       if (selectedPunto !== "todos") {
-        const num = String(s.numero || "")
+        const num = String(s.numero_factura || s.numero || "")
         if (!num.startsWith(selectedPunto)) return false
       }
 
@@ -609,8 +609,13 @@ export default function SalesPage() {
                             ) : (
                               <Receipt className="w-3.5 h-3.5 text-blue-500 shrink-0" />
                             )}
-                            <span>{s.numero || `Sin numero (ID ${s.id.slice(-8)})`}</span>
+                            <span>{s.numero_factura || s.numero || `Sin numero (ID ${s.id.slice(-8)})`}</span>
                           </div>
+                          {s.numero_factura && (
+                            <span className="text-[10px] text-slate-400 font-mono mt-0.5 font-normal">
+                              Venta Nemuha #{s.numero}{s.timbrado_numero ? ` · Timb. ${s.timbrado_numero}` : ""}
+                            </span>
+                          )}
                           {isNC && s.factura_modificada && (
                             <span className="text-[10px] text-slate-400 font-mono mt-0.5 font-normal">
                               Modifica: <strong className="text-slate-600 dark:text-slate-300 font-semibold">{s.factura_modificada}</strong>

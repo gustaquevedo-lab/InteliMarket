@@ -180,11 +180,18 @@ async def fiscal_rg90_ventas(
     fecha_hasta: date | None = Query(None),
     punto_emision: str | None = Query(None),
     exclude_affected_br: bool = Query(False),
+    exclude_out_of_range: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     return await service.get_fiscal_rg90_ventas(
-        db, user["company_id"], fecha_desde, fecha_hasta, punto_emision, exclude_affected_br=exclude_affected_br
+        db,
+        user["company_id"],
+        fecha_desde,
+        fecha_hasta,
+        punto_emision,
+        exclude_affected_br=exclude_affected_br,
+        exclude_out_of_range=exclude_out_of_range,
     )
 
 
@@ -538,11 +545,18 @@ async def export_rg90_ventas_xlsx(
     fecha_hasta: date | None = Query(None),
     punto_emision: str | None = Query(None),
     exclude_affected_br: bool = Query(False),
+    exclude_out_of_range: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     data = await service.get_fiscal_rg90_ventas(
-        db, user["company_id"], fecha_desde, fecha_hasta, punto_emision, exclude_affected_br=exclude_affected_br
+        db,
+        user["company_id"],
+        fecha_desde,
+        fecha_hasta,
+        punto_emision,
+        exclude_affected_br=exclude_affected_br,
+        exclude_out_of_range=exclude_out_of_range,
     )
     xlsx = export_service.export_fiscal_rg90_ventas_xlsx(data)
     desde_str = str(fecha_desde or "inicio")
@@ -558,11 +572,18 @@ async def export_rg90_ventas_zip(
     fecha_hasta: date | None = Query(None),
     punto_emision: str | None = Query(None),
     exclude_affected_br: bool = Query(False),
+    exclude_out_of_range: bool = Query(True),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     data = await service.get_fiscal_rg90_ventas(
-        db, user["company_id"], fecha_desde, fecha_hasta, punto_emision, exclude_affected_br=exclude_affected_br
+        db,
+        user["company_id"],
+        fecha_desde,
+        fecha_hasta,
+        punto_emision,
+        exclude_affected_br=exclude_affected_br,
+        exclude_out_of_range=exclude_out_of_range,
     )
     zip_bytes, zip_filename = export_service.export_fiscal_rg90_ventas_zip(data)
     return _zip_response(zip_bytes, zip_filename)

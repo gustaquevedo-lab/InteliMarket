@@ -2223,6 +2223,7 @@ async def list_sales(
 
         search_clauses = [
             Sale.numero.ilike(s_term),
+            Sale.numero_factura.ilike(s_term),
             Sale.numero_interno.ilike(s_term),
             Sale.cdc.ilike(s_term),
             Customer.razon_social.ilike(s_term),
@@ -2237,6 +2238,7 @@ async def list_sales(
             s_digits_term = f"%{s_digits}%"
             search_clauses.extend([
                 Sale.numero.ilike(s_digits_term),
+                Sale.numero_factura.ilike(s_digits_term),
                 Customer.ruc.ilike(s_digits_term),
                 Customer.ci.ilike(s_digits_term),
             ])

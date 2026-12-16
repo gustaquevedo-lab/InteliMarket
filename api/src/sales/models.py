@@ -22,6 +22,8 @@ class Sale(Base):
     identificacion_origen = Column(String(30), nullable=True)
     emission_point_id = Column(UUID(as_uuid=True))
     numero = Column(String(20), nullable=False, unique=True)
+    numero_factura = Column(String(25), nullable=True, index=True)
+    timbrado_numero = Column(String(20), nullable=True)
     # Correlativo interno propio (independiente del numero de factura fiscal
     # 001-XXX-NNNNNNN) -- se genera y guarda SIEMPRE, exista o no timbrado
     # configurado, para que haya un codigo de venta estable que no dependa

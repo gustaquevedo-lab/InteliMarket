@@ -877,6 +877,7 @@ async def get_fiscal_rg90_ventas(
     fecha_hasta: Optional[date] = None,
     punto_emision: Optional[str] = None,
     exclude_affected_br: bool = False,
+    exclude_out_of_range: bool = True,
 ) -> dict:
     """Libro de Ventas bajo la Resolución General Nº 90/2021 (DNIT / SET Paraguay).
 
@@ -904,8 +905,14 @@ async def get_fiscal_rg90_ventas(
     where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
 
     if punto_emision and punto_emision != "todos":
-        where += " AND v.numero LIKE :punto_emision"
+        where += " AND COALESCE(v.numero_factura, v.numero) LIKE :punto_emision"
         params["punto_emision"] = f"{punto_emision}%"
+
+    if exclude_out_of_range:
+        where += (
+            " AND (COALESCE(v.numero_factura, v.numero) !~ '^\\d{3}-\\d{3}-\\d{7}$'"
+            " OR split_part(COALESCE(v.numero_factura, v.numero), '-', 3)::bigint BETWEEN 1 AND 40000)"
+        )
 
     if exclude_affected_br:
         where += """ AND v.id NOT IN (
@@ -937,7 +944,8 @@ async def get_fiscal_rg90_ventas(
     query = f"""
         SELECT
             v.id,
-            v.numero as nro_comprobante,
+            COALESCE(v.numero_factura, v.numero) as nro_comprobante,
+            v.timbrado_numero as timbrado_comprobante,
             TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'DD/MM/YYYY') as fecha_emision_str,
             TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD HH24:MI:SS') as fecha_asuncion_full,
             v.tipo_comprobante,
@@ -1045,7 +1053,7 @@ async def get_fiscal_rg90_ventas(
             "fecha_emision": r["fecha_emision_str"],
             "fecha_asuncion": r["fecha_asuncion_full"],
             # 7: NÚMERO DE TIMBRADO (8 dígitos)
-            "timbrado": company_timbrado,
+            "timbrado": r.get("timbrado_comprobante") or company_timbrado,
             # 8: NÚMERO DEL COMPROBANTE (###-###-#######)
             "numero_comprobante": formatted_num,
             # 9: MONTO GRAVADO AL 10% (IVA INCLUIDO)

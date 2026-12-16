@@ -115,6 +115,7 @@ class SaleResponse(BaseModel):
     recibo_html: Optional[str] = None
     recibo_escpos_b64: Optional[str] = None
     numero: str
+    numero_factura: Optional[str] = None
     numero_interno: Optional[str] = None
     fecha: datetime
     tipo_comprobante: str
