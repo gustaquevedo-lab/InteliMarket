@@ -45,6 +45,10 @@ export default function InventoryPage() {
   const [valuationSupplier, setValuationSupplier] = useState<string>("all")
   const [valuationFechaCorte, setValuationFechaCorte] = useState<string>("")
   const [valuationSearch, setValuationSearch] = useState<string>("")
+  const [kpiDetailModal, setKpiDetailModal] = useState<"capital" | "skus" | "volumen" | null>(null)
+  const [selectedSupplierCard, setSelectedSupplierCard] = useState<any | null>(null)
+  const [showAllSuppliersValuation, setShowAllSuppliersValuation] = useState(false)
+  const [detailModalSearch, setDetailModalSearch] = useState("")
   const [downloadingValuationPdf, setDownloadingValuationPdf] = useState(false)
   const [downloadingValuationXlsx, setDownloadingValuationXlsx] = useState(false)
   const [suppliersList, setSuppliersList] = useState<any[]>([])
@@ -1073,55 +1077,90 @@ export default function InventoryPage() {
 
           {/* KPIS DE CAPITAL INMOVILIZADO */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Capital Total en Stock</span>
+            <button
+              type="button"
+              onClick={() => { setDetailModalSearch(""); setKpiDetailModal("capital") }}
+              className="text-left p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:border-emerald-400 dark:hover:border-emerald-500/60 hover:shadow-md transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Capital Total en Stock</span>
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 opacity-0 group-hover:opacity-100 transition">Ver detalle →</span>
+              </div>
               <p className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400 mt-1">
                 {formatPYG(valuationData?.total_value || 0)}
               </p>
               <p className="text-xs text-slate-400 mt-1">
                 {valuationFechaCorte ? `Valuado a corte ${valuationFechaCorte}` : "Valuado al costo actual"}
               </p>
-            </div>
+            </button>
 
-            <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Líneas / SKUs con Existencia</span>
+            <button
+              type="button"
+              onClick={() => { setDetailModalSearch(""); setKpiDetailModal("skus") }}
+              className="text-left p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:border-blue-400 dark:hover:border-blue-500/60 hover:shadow-md transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Líneas / SKUs con Existencia</span>
+                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 opacity-0 group-hover:opacity-100 transition">Ver detalle →</span>
+              </div>
               <p className="text-2xl font-black font-mono text-blue-600 dark:text-blue-400 mt-1">
                 {(valuationData?.total_products || 0).toLocaleString("es-PY")} artículos
               </p>
               <p className="text-xs text-slate-400 mt-1">Con saldo mayor a 0</p>
-            </div>
+            </button>
 
-            <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Volumen Físico Total</span>
+            <button
+              type="button"
+              onClick={() => { setDetailModalSearch(""); setKpiDetailModal("volumen") }}
+              className="text-left p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm hover:border-purple-400 dark:hover:border-purple-500/60 hover:shadow-md transition cursor-pointer group"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Volumen Físico Total</span>
+                <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400 opacity-0 group-hover:opacity-100 transition">Ver detalle →</span>
+              </div>
               <p className="text-2xl font-black font-mono text-purple-600 dark:text-purple-400 mt-1">
                 {(valuationData?.total_units || 0).toLocaleString("es-PY")} unidades
               </p>
               <p className="text-xs text-slate-400 mt-1">Unidades y kilogramos ponderados</p>
-            </div>
+            </button>
           </div>
 
           {/* CONCENTRACIÓN DE CAPITAL POR PROVEEDOR */}
           {valuationData?.by_supplier && valuationData.by_supplier.length > 0 && (
             <div className="card p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm space-y-3">
-              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2 gap-3">
                 <div>
                   <h4 className="text-sm font-black text-slate-900 dark:text-white">
                     Capital Inmovilizado por Proveedor
                   </h4>
                   <p className="text-xs text-slate-400">
-                    Distribución de capital inmovilizado según el proveedor asignado en el catálogo
+                    Distribución de capital inmovilizado según el proveedor asignado (hacé clic en una tarjeta para ver sus artículos)
                   </p>
                 </div>
+                {valuationData.by_supplier.length > 8 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllSuppliersValuation(v => !v)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition whitespace-nowrap"
+                  >
+                    {showAllSuppliersValuation ? "Ver Top 8" : `Ver todos (${valuationData.by_supplier.length})`}
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {valuationData.by_supplier.slice(0, 8).map((s: any, idx: number) => (
-                  <div key={idx} className="p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200/60 dark:border-slate-700/60 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 truncate max-w-[140px]" title={s.supplier_name}>
+                {(showAllSuppliersValuation ? valuationData.by_supplier : valuationData.by_supplier.slice(0, 8)).map((s: any, idx: number) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => { setDetailModalSearch(""); setSelectedSupplierCard(s) }}
+                    className="text-left p-3 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-200/60 dark:border-slate-700/60 hover:border-emerald-400 dark:hover:border-emerald-500/60 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20 hover:shadow-sm transition cursor-pointer space-y-1 group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 truncate max-w-[150px]" title={s.supplier_name}>
                         {s.supplier_name}
                       </span>
-                      <span className="text-[10px] font-mono font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded">
+                      <span className="text-[10px] font-mono font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded shrink-0">
                         {s.percentage}%
                       </span>
                     </div>
@@ -1132,7 +1171,7 @@ export default function InventoryPage() {
                       <span>{s.total_products} SKUs</span>
                       <span>{s.total_units.toLocaleString("es-PY")} un.</span>
                     </div>
-                  </div>
+                  </button>
                 ))}
               </div>
             </div>
@@ -1220,6 +1259,190 @@ export default function InventoryPage() {
           </div>
         </div>
       )}
+
+      {/* MODAL DETALLE KPI VALORIZACIÓN DE STOCK */}
+      {kpiDetailModal && valuationData && (() => {
+        const items: any[] = valuationData.items || []
+        const q = detailModalSearch.toLowerCase().trim()
+        const byWarehouse: Record<string, { value: number; skus: number; units: number }> = {}
+        items.forEach((it: any) => {
+          const wh = it.warehouse_name || "Sin Depósito"
+          if (!byWarehouse[wh]) byWarehouse[wh] = { value: 0, skus: 0, units: 0 }
+          byWarehouse[wh].value += Number(it.valor_total || 0)
+          byWarehouse[wh].skus += 1
+          byWarehouse[wh].units += Number(it.stock || 0)
+        })
+        const whRows = Object.entries(byWarehouse).sort((a, b) => b[1].value - a[1].value)
+        const sortedItems = [...items]
+          .filter((it: any) => !q || (it.producto || "").toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q) || (it.supplier_name || "").toLowerCase().includes(q))
+          .sort((a, b) => kpiDetailModal === "volumen"
+            ? Number(b.stock || 0) - Number(a.stock || 0)
+            : Number(b.valor_total || 0) - Number(a.valor_total || 0)
+          )
+        const titles = {
+          capital: "Desglose de Capital Total en Stock",
+          skus: "Detalle de Líneas / SKUs con Existencia",
+          volumen: "Desglose de Volumen Físico Total",
+        }
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setKpiDetailModal(null)}>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl" onClick={e => e.stopPropagation()}>
+              <div className="shrink-0 px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">{titles[kpiDetailModal]}</h3>
+                  <p className="text-xs text-slate-400">
+                    {valuationFechaCorte ? `Corte al ${valuationFechaCorte} · ` : ""}
+                    {formatPYG(valuationData.total_value || 0)} · {(valuationData.total_products || 0).toLocaleString("es-PY")} SKUs · {(valuationData.total_units || 0).toLocaleString("es-PY")} un.
+                  </p>
+                </div>
+                <button type="button" onClick={() => setKpiDetailModal(null)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {whRows.map(([wh, stats]) => (
+                    <div key={wh} className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60">
+                      <div className="text-[11px] font-bold text-slate-500 truncate">{wh}</div>
+                      <div className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400 mt-0.5">{formatPYG(stats.value)}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{stats.skus.toLocaleString("es-PY")} SKUs · {stats.units.toLocaleString("es-PY")} un.</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Buscar SKU, producto o proveedor dentro del detalle..."
+                    className="input-field pl-9 w-full text-xs"
+                    value={detailModalSearch}
+                    onChange={e => setDetailModalSearch(e.target.value)}
+                  />
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] font-bold">
+                      <tr>
+                        <th className="py-2.5 px-3">SKU</th>
+                        <th className="py-2.5 px-3">Producto</th>
+                        <th className="py-2.5 px-3">Proveedor</th>
+                        <th className="py-2.5 px-3">Depósito</th>
+                        <th className="py-2.5 px-3 text-right">Stock</th>
+                        <th className="py-2.5 px-3 text-right">Costo Unit.</th>
+                        <th className="py-2.5 px-3 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {sortedItems.slice(0, 100).map((it: any, idx: number) => (
+                        <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 px-3 font-mono font-bold text-slate-600 dark:text-slate-300">{it.sku}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{it.producto}</td>
+                          <td className="py-2 px-3 text-slate-500 text-[11px]">{it.supplier_name}</td>
+                          <td className="py-2 px-3 text-slate-500 text-[11px]">{it.warehouse_name}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold">{it.stock} {it.unidad_medida}</td>
+                          <td className="py-2 px-3 text-right font-mono">{formatPYG(it.costo_unitario)}</td>
+                          <td className="py-2 px-3 text-right font-mono font-black text-emerald-600 dark:text-emerald-400">{formatPYG(it.valor_total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {sortedItems.length > 100 && (
+                  <p className="text-[11px] text-slate-400 text-center">Mostrando los primeros 100 de {sortedItems.length} artículos (usá el buscador para filtrar).</p>
+                )}
+              </div>
+
+              <div className="shrink-0 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end">
+                <button type="button" onClick={() => setKpiDetailModal(null)} className="btn-outline text-xs py-1.5 px-4">Cerrar</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
+
+      {/* MODAL DETALLE POR PROVEEDOR (CAPITAL INMOVILIZADO) */}
+      {selectedSupplierCard && valuationData && (() => {
+        const supName = selectedSupplierCard.supplier_name
+        const q = detailModalSearch.toLowerCase().trim()
+        const supItems = (valuationData.items || [])
+          .filter((it: any) => (it.supplier_name || "") === supName)
+          .filter((it: any) => !q || (it.producto || "").toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q) || (it.warehouse_name || "").toLowerCase().includes(q))
+          .sort((a: any, b: any) => Number(b.valor_total || 0) - Number(a.valor_total || 0))
+        return (
+          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setSelectedSupplierCard(null)}>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl" onClick={e => e.stopPropagation()}>
+              <div className="shrink-0 px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-black text-slate-900 dark:text-white">{supName}</h3>
+                    <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950 dark:text-emerald-300 px-2 py-0.5 rounded-md">
+                      {selectedSupplierCard.percentage}% del stock
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Capital inmovilizado: <strong className="text-emerald-600 dark:text-emerald-400">{formatPYG(selectedSupplierCard.total_value)}</strong> · {selectedSupplierCard.total_products} SKUs · {Number(selectedSupplierCard.total_units || 0).toLocaleString("es-PY")} unidades
+                  </p>
+                </div>
+                <button type="button" onClick={() => setSelectedSupplierCard(null)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    placeholder="Buscar SKU, producto o depósito de este proveedor..."
+                    className="input-field pl-9 w-full text-xs"
+                    value={detailModalSearch}
+                    onChange={e => setDetailModalSearch(e.target.value)}
+                  />
+                </div>
+
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] font-bold">
+                      <tr>
+                        <th className="py-2.5 px-3">SKU</th>
+                        <th className="py-2.5 px-3">Descripción</th>
+                        <th className="py-2.5 px-3">Depósito</th>
+                        <th className="py-2.5 px-3 text-right">Stock</th>
+                        <th className="py-2.5 px-3 text-right">Costo Unit.</th>
+                        <th className="py-2.5 px-3 text-right">Total Valorizado</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {supItems.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-slate-400">No se encontraron artículos para este filtro.</td>
+                        </tr>
+                      ) : supItems.map((it: any, idx: number) => (
+                        <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                          <td className="py-2 px-3 font-mono font-bold text-slate-600 dark:text-slate-300">{it.sku}</td>
+                          <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{it.producto}</td>
+                          <td className="py-2 px-3 text-slate-500 text-[11px]">{it.warehouse_name}</td>
+                          <td className="py-2 px-3 text-right font-mono font-bold">{it.stock} {it.unidad_medida}</td>
+                          <td className="py-2 px-3 text-right font-mono">{formatPYG(it.costo_unitario)}</td>
+                          <td className="py-2 px-3 text-right font-mono font-black text-emerald-600 dark:text-emerald-400">{formatPYG(it.valor_total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="shrink-0 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+                <span className="text-xs text-slate-500">{supItems.length} artículos mostrados</span>
+                <button type="button" onClick={() => setSelectedSupplierCard(null)} className="btn-outline text-xs py-1.5 px-4">Cerrar</button>
+              </div>
+            </div>
+          </div>
+        )
+      })()}
 
       {/* ── CONTENIDO PESTAÑA 2: VENCIMIENTOS & LOTES ───────────────────────── */}
       {activeTab === "vencimientos" && (
