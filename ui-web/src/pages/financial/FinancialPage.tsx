@@ -465,10 +465,14 @@ export default function FinancialPage() {
         customCfData,
       ] = await Promise.allSettled([
         api.financial.apDashboard({ fecha_corte: corteParam }),
-        api.financial.invoices.list({
-          desde: fechaDesde || undefined,
-          hasta: fechaHasta || undefined,
-        }),
+        api.financial.invoices.list(
+          corteParam
+            ? { fecha_corte: corteParam }
+            : {
+                desde: fechaDesde || undefined,
+                hasta: fechaHasta || undefined,
+              }
+        ),
         api.financial.aging({ fecha_corte: corteParam }).catch(() => ({ por_supplier: [] })),
         api.financial.paymentRuns.list(),
         api.financial.cashFlow.list(),
@@ -859,9 +863,10 @@ export default function FinancialPage() {
   }, [dashboard, invoices])
 
   const facturasVencidas = useMemo(() => {
-    const today = getTodayAsuncion()
-    return invoices.filter(i => !!i.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(i.estado) && Number(i.saldo_pendiente ?? i.total ?? 0) > 0 && i.fecha_vencimiento && i.fecha_vencimiento < today)
-  }, [invoices])
+    const todayStr = getTodayAsuncion()
+    const refDate = fechaHasta && fechaHasta < todayStr ? fechaHasta : todayStr
+    return invoices.filter(i => !!i.estado && ["pendiente", "aprobada", "parcial", "retenida_discrepancia"].includes(i.estado) && Number(i.saldo_pendiente ?? i.total ?? 0) > 0 && i.fecha_vencimiento && i.fecha_vencimiento < refDate)
+  }, [invoices, fechaHasta])
 
   const montoVencidoAP = useMemo(() => {
     if (dashboard?.total_vencido != null) return Number(dashboard.total_vencido)
@@ -1287,27 +1292,23 @@ export default function FinancialPage() {
 
   // ── Agrupación de Proveedores para Cards de Cuentas por Pagar ──
   const suppliersCardList = useMemo(() => {
-    const today = getTodayAsuncion()
+    const todayStr = getTodayAsuncion()
+    const today = fechaHasta && fechaHasta < todayStr ? fechaHasta : todayStr
 
-    // 0. Pre-indexar cheques diferidos no compensados por supplier_id y por nombre beneficiario
+    // 0. Pre-indexar cheques diferidos en tránsito (respetando snapshot al corte) por supplier_id y por nombre beneficiario
     const chequesBySupplierId = new Map<string, any[]>()
     const chequesByNormalizedName = new Map<string, any[]>()
 
-    allCheques.forEach(c => {
-      const estado = String(c.estado || "pendiente").toLowerCase()
-      const isNoCompensado = estado === "pendiente" || estado === "entregado"
-      const isDiferido = Boolean(c.diferido || (c.fecha_pago && c.fecha_emision && String(c.fecha_pago).slice(0, 10) > String(c.fecha_emision).slice(0, 10)))
-      if (isNoCompensado && isDiferido) {
-        if (c.supplier_id) {
-          const sid = String(c.supplier_id)
-          if (!chequesBySupplierId.has(sid)) chequesBySupplierId.set(sid, [])
-          chequesBySupplierId.get(sid)!.push(c)
-        }
-        if (c.beneficiario) {
-          const norm = String(c.beneficiario).trim().toLowerCase()
-          if (!chequesByNormalizedName.has(norm)) chequesByNormalizedName.set(norm, [])
-          chequesByNormalizedName.get(norm)!.push(c)
-        }
+    chequesDiferidosTransito.forEach(c => {
+      if (c.supplier_id) {
+        const sid = String(c.supplier_id)
+        if (!chequesBySupplierId.has(sid)) chequesBySupplierId.set(sid, [])
+        chequesBySupplierId.get(sid)!.push(c)
+      }
+      if (c.beneficiario) {
+        const norm = String(c.beneficiario).trim().toLowerCase()
+        if (!chequesByNormalizedName.has(norm)) chequesByNormalizedName.set(norm, [])
+        chequesByNormalizedName.get(norm)!.push(c)
       }
     })
 
@@ -1618,7 +1619,7 @@ export default function FinancialPage() {
       }
       return 0
     })
-  }, [allSuppliers, invoices, creditNotes, supplierReturns, supermerReturns, supplierNcRequests, allCheques, apSupplierSearch, apSupplierFilter, apSupplierSort])
+  }, [allSuppliers, invoices, creditNotes, supplierReturns, supermerReturns, supplierNcRequests, chequesDiferidosTransito, fechaHasta, apSupplierSearch, apSupplierFilter, apSupplierSort])
 
   // Proveedor actualmente seleccionado para ver detalle y armar lote de pago / OP
   const currentSelectedSupplier = useMemo(() => {
@@ -2364,7 +2365,7 @@ export default function FinancialPage() {
           {fechaHasta && fechaHasta < getTodayAsuncion() ? (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
               <Clock className="w-3.5 h-3.5" />
-              Snapshot histórico al {formatDate(fechaHasta)}
+              Snapshot histórico al {formatDate(`${fechaHasta}T12:00:00`)}
             </span>
           ) : (
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">

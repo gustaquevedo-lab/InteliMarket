@@ -97,12 +97,13 @@ async def list_invoices(
     vencidas: bool | None = Query(None),
     desde: date | None = Query(None),
     hasta: date | None = Query(None),
+    fecha_corte: date | None = Query(None),
     limit: int | None = Query(None),
     offset: int = Query(0, ge=0),
     order_by: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_invoices(db, company_id, estado, supplier_id, vencidas, desde, hasta, limit, offset, order_by)
+    return await service.list_invoices(db, company_id, estado, supplier_id, vencidas, desde, hasta, limit, offset, order_by, fecha_corte=fecha_corte)
 
 
 @router.get("/invoices/paid", response_model=PaidInvoicesListResponse)

@@ -211,27 +211,39 @@ async def list_invoices(
     desde: date | None = None, hasta: date | None = None,
     limit: int | None = None, offset: int = 0,
     order_by: str | None = None,
+    fecha_corte: date | None = None,
 ) -> list[SupplierInvoice]:
     cid = company_id if isinstance(company_id, uuid.UUID) else uuid.UUID(str(company_id))
+    today = _today()
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+
     query = select(SupplierInvoice).where(SupplierInvoice.company_id == cid)
-    if estado:
-        if "," in estado:
-            estados = [e.strip() for e in estado.split(",") if e.strip()]
-            query = query.where(SupplierInvoice.estado.in_(estados))
-        else:
-            query = query.where(SupplierInvoice.estado == estado)
+    if is_snapshot:
+        query = query.where(
+            SupplierInvoice.fecha_emision <= fecha_corte,
+            SupplierInvoice.estado.notin_(("anulada", "anulado", "cancelada", "cancelado")),
+        )
+    else:
+        if estado:
+            if "," in estado:
+                estados = [e.strip() for e in estado.split(",") if e.strip()]
+                query = query.where(SupplierInvoice.estado.in_(estados))
+            else:
+                query = query.where(SupplierInvoice.estado == estado)
+        if vencidas:
+            query = query.where(
+                SupplierInvoice.fecha_vencimiento < today,
+                SupplierInvoice.estado.in_(["pendiente", "aprobada", "parcial"]),
+            )
+        if desde:
+            query = query.where(SupplierInvoice.fecha_emision >= desde)
+        if hasta:
+            query = query.where(SupplierInvoice.fecha_emision <= hasta)
+
     if supplier_id:
         sid = supplier_id if isinstance(supplier_id, uuid.UUID) else uuid.UUID(str(supplier_id))
         query = query.where(SupplierInvoice.supplier_id == sid)
-    if vencidas:
-        query = query.where(
-            SupplierInvoice.fecha_vencimiento < _today(),
-            SupplierInvoice.estado.in_(["pendiente", "aprobada", "parcial"]),
-        )
-    if desde:
-        query = query.where(SupplierInvoice.fecha_emision >= desde)
-    if hasta:
-        query = query.where(SupplierInvoice.fecha_emision <= hasta)
+
     if order_by in ("newest", "fecha_desc", "recientes", "created_desc"):
         query = query.order_by(
             SupplierInvoice.fecha_emision.desc().nullslast(),
@@ -243,11 +255,53 @@ async def list_invoices(
             SupplierInvoice.fecha_vencimiento.asc(),
             SupplierInvoice.fecha_emision.desc(),
         )
-    query = query.offset(offset)
-    if limit is not None:
-        query = query.limit(limit)
+    if not is_snapshot:
+        query = query.offset(offset)
+        if limit is not None:
+            query = query.limit(limit)
     result = await db.execute(query)
     invoices = list(result.scalars().all())
+
+    if is_snapshot and invoices:
+        post_pay_q = (
+            select(
+                SupplierInvoicePayment.invoice_id,
+                func.coalesce(func.sum(SupplierInvoicePayment.monto), 0).label("paid_after"),
+            )
+            .join(SupplierInvoice, SupplierInvoice.id == SupplierInvoicePayment.invoice_id)
+            .where(
+                SupplierInvoice.company_id == cid,
+                SupplierInvoicePayment.fecha_pago > fecha_corte,
+                SupplierInvoicePayment.estado.notin_(("anulado", "anulada", "cancelado", "cancelada")),
+            )
+            .group_by(SupplierInvoicePayment.invoice_id)
+        )
+        post_res = await db.execute(post_pay_q)
+        paid_after_map = {r.invoice_id: Decimal(str(r.paid_after or 0)) for r in post_res.all()}
+
+        snapped_invoices: list[SupplierInvoice] = []
+        for inv in invoices:
+            db.expunge(inv)
+            base_saldo = Decimal(str(inv.saldo_pendiente or 0))
+            after = paid_after_map.get(inv.id, Decimal("0"))
+            total_amt = Decimal(str(inv.total or 0))
+            snap_saldo = min(total_amt, base_saldo + after) if total_amt > 0 else (base_saldo + after)
+            inv.saldo_pendiente = snap_saldo
+            if snap_saldo <= 0:
+                inv.estado = "pagada"
+            elif total_amt > 0 and snap_saldo < total_amt:
+                inv.estado = "parcial"
+            elif inv.estado in ("pagada", "pagado"):
+                inv.estado = "pendiente"
+            if vencidas and not (snap_saldo > 0 and inv.fecha_vencimiento and inv.fecha_vencimiento < fecha_corte):
+                continue
+            snapped_invoices.append(inv)
+
+        if offset:
+            snapped_invoices = snapped_invoices[offset:]
+        if limit is not None:
+            snapped_invoices = snapped_invoices[:limit]
+        invoices = snapped_invoices
 
     # SupplierInvoiceResponse expone supplier_nombre pero SupplierInvoice no
     # tiene relationship() a Supplier -- sin esto el frontend cae al fallback

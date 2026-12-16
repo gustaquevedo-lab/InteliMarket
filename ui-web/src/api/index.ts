@@ -5357,7 +5357,7 @@ export const api = {
         downloadAuthenticated(`/v1/financial/closing/export/pdf`, { month, year, company_id: companyId }, `Informe_Ejecutivo_Mes_${month}_${year}.pdf`),
     },
     invoices: {
-      list: (params?: { estado?: string; supplier_id?: string; vencidas?: boolean; desde?: string; hasta?: string; limit?: number; offset?: number; order_by?: string }) => client.get<SupplierInvoice[]>("/v1/financial/invoices", { company_id: COMPANY_ID, ...params } as any),
+      list: (params?: { estado?: string; supplier_id?: string; vencidas?: boolean; desde?: string; hasta?: string; fecha_corte?: string; limit?: number; offset?: number; order_by?: string }) => client.get<SupplierInvoice[]>("/v1/financial/invoices", { company_id: COMPANY_ID, ...params } as any),
       get: (id: string) => client.get<SupplierInvoiceWithPayments>(`/v1/financial/invoices/${id}`),
       updateClassification: (id: string, payload: {
         tipo_comprobante?: string
