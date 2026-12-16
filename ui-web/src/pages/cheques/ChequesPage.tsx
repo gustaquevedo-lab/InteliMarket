@@ -279,6 +279,9 @@ export default function ChequesPage() {
       const matchesSearch = !search ||
         (c.numero || "").toLowerCase().includes(search.toLowerCase()) ||
         (c.beneficiario || "").toLowerCase().includes(search.toLowerCase()) ||
+        (c.librador_nombre || "").toLowerCase().includes(search.toLowerCase()) ||
+        (c.librador_documento || "").toLowerCase().includes(search.toLowerCase()) ||
+        (c.concepto || "").toLowerCase().includes(search.toLowerCase()) ||
         (c.banco_emisor || "").toLowerCase().includes(search.toLowerCase()) ||
         (supplierMap[c.supplier_id] || "").toLowerCase().includes(search.toLowerCase())
 
@@ -1045,8 +1048,20 @@ export default function ChequesPage() {
                         <p className="text-[10px] text-gray-400 font-semibold">{c.banco_emisor || "Banco Local"}</p>
                       </td>
                       <td className="p-3.5">
-                        <p className="font-bold text-gray-800 dark:text-gray-200">{c.beneficiario || c.supplier_nombre || supplierMap[c.supplier_id] || "Al Portador"}</p>
-                        {c.supplier_id && <p className="text-[10px] text-gray-400">Prov: {supplierMap[c.supplier_id] || "Registrado"}</p>}
+                        {!esEmitido && c.librador_nombre ? (
+                          <>
+                            <p className="font-bold text-gray-800 dark:text-gray-200">{c.librador_nombre}</p>
+                            <p className="text-[10px] text-gray-400">
+                              {c.librador_documento ? `CI/RUC: ${c.librador_documento}` : ""}
+                              {c.concepto ? ` · ${c.concepto}` : ""}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <p className="font-bold text-gray-800 dark:text-gray-200">{c.beneficiario || c.supplier_nombre || supplierMap[c.supplier_id] || "Al Portador"}</p>
+                            {c.supplier_id && <p className="text-[10px] text-gray-400">Prov: {supplierMap[c.supplier_id] || "Registrado"}</p>}
+                          </>
+                        )}
                       </td>
                       <td className="p-3.5">
                         <p className="font-mono text-gray-700 dark:text-gray-300 font-bold flex items-center gap-1.5 flex-wrap">

@@ -163,6 +163,10 @@ async def _enrich_with_supplier_names(db: AsyncSession, cheques: list[Cheque]) -
             "banco_emisor": c.banco_emisor, "bank_account_id": c.bank_account_id,
             "beneficiario": c.beneficiario, "supplier_id": c.supplier_id,
             "supplier_nombre": names.get(c.supplier_id) if c.supplier_id else None,
+            "customer_id": getattr(c, "customer_id", None),
+            "librador_nombre": getattr(c, "librador_nombre", None),
+            "librador_documento": getattr(c, "librador_documento", None),
+            "receivable_payment_id": getattr(c, "receivable_payment_id", None),
             "monto": float(c.monto), "moneda": c.moneda, "fecha_emision": c.fecha_emision,
             "fecha_entrega": c.fecha_entrega,
             "fecha_pago": c.fecha_pago, "diferido": c.diferido, "estado": c.estado,
@@ -454,6 +458,78 @@ async def update_estado(
     await _sync_cheque_bancario(db, cheque, estado_anterior, nuevo_estado, target_ba_id)
 
     await db.flush()
+
+    # Sincronización de Saldo a Favor Retenido de Clientes (CxC) cuando el cheque es recibido
+    rec_pay_id = getattr(cheque, "receivable_payment_id", None)
+    if rec_pay_id and (getattr(cheque, "tipo_cheque", None) == "recibido" or not cheque.supplier_id):
+        from sqlalchemy import text as sa_text
+        if nuevo_estado == "cobrado":
+            pend_res = await db.execute(
+                sa_text("""
+                    SELECT count(*) FROM cheques
+                    WHERE receivable_payment_id = :pid
+                      AND estado NOT IN ('cobrado', 'anulado')
+                """),
+                {"pid": rec_pay_id},
+            )
+            if (pend_res.scalar() or 0) == 0:
+                await db.execute(
+                    sa_text("""
+                        UPDATE customer_credit_balances
+                        SET estado = 'disponible',
+                            notas = COALESCE(notas, '') || ' | Liberado automáticamente al cobrarse todos los cheques del recibo.',
+                            updated_at = NOW()
+                        WHERE payment_id = :pid AND estado = 'retenido_por_cheque' AND monto_disponible > 0
+                    """),
+                    {"pid": rec_pay_id},
+                )
+        elif nuevo_estado == "rechazado" and estado_anterior != "rechazado":
+            bal_rows = (
+                await db.execute(
+                    sa_text("""
+                        SELECT id, monto_disponible
+                        FROM customer_credit_balances
+                        WHERE payment_id = :pid AND estado = 'retenido_por_cheque' AND monto_disponible > 0
+                    """),
+                    {"pid": rec_pay_id},
+                )
+            ).fetchall()
+            ch_monto = Decimal(str(cheque.monto or 0))
+            for brow in bal_rows:
+                if ch_monto <= Decimal("0"):
+                    break
+                b_disp = Decimal(str(brow.monto_disponible or 0))
+                absorber = min(ch_monto, b_disp)
+                nuevo_disp = b_disp - absorber
+                nuevo_est = "anulado_por_rechazo" if nuevo_disp <= Decimal("0") else "retenido_por_cheque"
+                await db.execute(
+                    sa_text("""
+                        UPDATE customer_credit_balances
+                        SET monto_disponible = :disp,
+                            estado = :est,
+                            notas = COALESCE(notas, '') || :nota,
+                            updated_at = NOW()
+                        WHERE id = :bid
+                    """),
+                    {
+                        "disp": float(nuevo_disp),
+                        "est": nuevo_est,
+                        "nota": f" | Descontado ₲ {int(absorber):,} por rechazo de cheque #{cheque.numero}.",
+                        "bid": str(brow.id),
+                    },
+                )
+                ch_monto -= absorber
+        elif estado_anterior == "cobrado" and nuevo_estado != "cobrado":
+            await db.execute(
+                sa_text("""
+                    UPDATE customer_credit_balances
+                    SET estado = 'retenido_por_cheque',
+                        notas = COALESCE(notas, '') || :nota,
+                        updated_at = NOW()
+                    WHERE payment_id = :pid AND estado = 'disponible' AND monto_disponible = monto_original
+                """),
+                {"pid": rec_pay_id, "nota": f" | Retenido nuevamente por reversión de cheque #{cheque.numero} a {nuevo_estado}."},
+            )
 
     hist_notas = notas or ""
     if motivo_rechazo:

@@ -304,6 +304,13 @@ export default function AccountsReceivablePage() {
   const [payChequeRuc, setPayChequeRuc] = useState("")
   const [payChequeFechaEmision, setPayChequeFechaEmision] = useState(() => getTodayAsuncion())
   const [payChequeFechaCobro, setPayChequeFechaCobro] = useState(() => getTodayAsuncion())
+  const [customerCreditBalance, setCustomerCreditBalance] = useState<{ disponible: number; retenido_por_cheque: number; items: any[] }>({
+    disponible: 0,
+    retenido_por_cheque: 0,
+    items: [],
+  })
+  const [usarSaldoFavor, setUsarSaldoFavor] = useState(false)
+  const [usarSaldoFavorMonto, setUsarSaldoFavorMonto] = useState<number>(0)
 
   // ⚖️ Retenciones DNIT / SET (Ley 6380/19)
   const [aplicaRetencion, setAplicaRetencion] = useState(false)
@@ -1521,6 +1528,14 @@ export default function AccountsReceivablePage() {
     setRetencionNumeroComprobante("")
     setRetencionFecha(getTodayAsuncion())
     setRetencionPorcentaje(30)
+    setPayChequesList([])
+    setPayMontoCheque(0)
+    setUsarSaldoFavor(false)
+    setUsarSaldoFavorMonto(0)
+    setCustomerCreditBalance({ disponible: 0, retenido_por_cheque: 0, items: [] })
+    api.accountsReceivable.customerCreditBalance(customerId)
+      .then(res => setCustomerCreditBalance(res || { disponible: 0, retenido_por_cheque: 0, items: [] }))
+      .catch(() => setCustomerCreditBalance({ disponible: 0, retenido_por_cheque: 0, items: [] }))
 
     if (custInfo) {
       const reg = custInfo.regimen_retencion || (custInfo.porcentaje_retencion_iva === 100 ? "maquila" : (custInfo.porcentaje_retencion_iva === 70 ? "agro_exportador" : "general"))
@@ -1924,6 +1939,13 @@ export default function AccountsReceivablePage() {
     if (payFormaPago === "mixto") {
       return totalMixtoClienteCargado > 0 ? totalMixtoClienteCargado : montoTotalPago
     }
+    if (payFormaPago === "cheque") {
+      if (payChequesList.length > 0) {
+        const sumChq = payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0)
+        return sumChq > 0 ? sumChq : montoTotalPago
+      }
+      return payMontoCheque > 0 ? payMontoCheque : montoTotalPago
+    }
     if (payFormaPago !== "efectivo") {
       return montoTotalPago
     }
@@ -1932,7 +1954,7 @@ export default function AccountsReceivablePage() {
       return montoTotalPago
     }
     return totalCalc
-  }, [payFormaPago, totalMixtoClienteCargado, payMontoPYG, payMontoBRL, payMontoUSD, payTasaBRL, payTasaUSD, montoTotalPago])
+  }, [payFormaPago, totalMixtoClienteCargado, payChequesList, payMontoCheque, payMontoPYG, payMontoBRL, payMontoUSD, payTasaBRL, payTasaUSD, montoTotalPago])
 
   // Desbalanceo automático: si entregado < facturas -> descuento, si entregado > facturas -> gastos admin
   const diferenciaCompensacion = montoFisicoEntregadoGs - montoTotalPago
@@ -2057,8 +2079,12 @@ export default function AccountsReceivablePage() {
         referencia_qr: payReferenciaQR || undefined,
         monto_pix: payFormaPago === "mixto" ? payMontoPIX : (payFormaPago === "pix" ? montoNetoSimple : 0),
         referencia_pix: payReferenciaPIX || undefined,
-        monto_cheque: payFormaPago === "mixto" ? (payChequesList.length > 0 ? payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : payMontoCheque) : (payFormaPago === "cheque" ? montoTotalPago : 0),
-        cheques: (payFormaPago === "mixto" && payChequesList.length > 0) ? payChequesList.map(c => ({
+        monto_cheque: payFormaPago === "mixto"
+          ? (payChequesList.length > 0 ? payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : payMontoCheque)
+          : (payFormaPago === "cheque"
+            ? (payChequesList.length > 0 ? payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0) : montoBrutoBase)
+            : 0),
+        cheques: ((payFormaPago === "mixto" || payFormaPago === "cheque") && payChequesList.length > 0) ? payChequesList.map(c => ({
           numero: c.numero,
           banco: c.banco,
           librador: c.librador,
@@ -2068,6 +2094,8 @@ export default function AccountsReceivablePage() {
           fecha_cobro: c.fecha_cobro,
           diferido: c.es_diferido,
         })) : undefined,
+        retener_excedente_cheque: true,
+        usar_saldo_favor_monto: usarSaldoFavor ? usarSaldoFavorMonto : 0,
         tasa_brl: payTasaBRL,
         tasa_usd: payTasaUSD,
         monto_facturas_canceladas: montoTotalPago,
@@ -2093,9 +2121,11 @@ export default function AccountsReceivablePage() {
 
       const msgExito = payFormaPago === "compensacion_interna"
         ? `Compensación de Consumo Interno de ${formatPYG(montoTotalPago)} registrada. Se imputó al módulo de Gastos y se saldaron ${selectedDocIds.length} facturas.`
-        : (aplicaRetencion && montoRetencionFinal > 0
-          ? `Cobro de ${formatPYG(montoTotalPago)} registrado con éxito (Retención Tesakã: ${formatPYG(montoRetencionFinal)} · Neto percibido: ${formatPYG(montoEfectivoRecibido)})`
-          : `${formatPYG(montoTotalPago)} imputado en cascada FIFO`)
+        : (res?.saldo_a_favor_generado && res.saldo_a_favor_generado > 0
+          ? `Cobro registrado (#${res.numero_recibo}). Excedente de ${formatPYG(res.saldo_a_favor_generado)} guardado como Saldo a Favor RETENIDO hasta efectivizar los cheques.`
+          : (aplicaRetencion && montoRetencionFinal > 0
+            ? `Cobro de ${formatPYG(montoTotalPago)} registrado con éxito (Retención Tesakã: ${formatPYG(montoRetencionFinal)} · Neto percibido: ${formatPYG(montoEfectivoRecibido)})`
+            : `${formatPYG(montoTotalPago)} imputado en cascada FIFO`))
 
       toast.success("Pago registrado con éxito", msgExito)
       setShowPaymentModal(null)
@@ -4941,11 +4971,83 @@ export default function AccountsReceivablePage() {
                 </div>
               )}
 
+              {/* 💰 SALDO A FAVOR DEL CLIENTE (DISPONIBLE VS RETENIDO POR CHEQUES) */}
+              {(customerCreditBalance.disponible > 0 || customerCreditBalance.retenido_por_cheque > 0) && (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3 flex-wrap">
+                      {customerCreditBalance.disponible > 0 && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-bold">
+                          Saldo a Favor Disponible: <strong className="font-mono">{formatPYG(customerCreditBalance.disponible)}</strong>
+                        </span>
+                      )}
+                      {customerCreditBalance.retenido_por_cheque > 0 && (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 font-bold">
+                          Retenido por Cheques sin Cobrar: <strong className="font-mono">{formatPYG(customerCreditBalance.retenido_por_cheque)}</strong>
+                        </span>
+                      )}
+                    </div>
+                    {customerCreditBalance.disponible > 0 && (
+                      <label className="inline-flex items-center gap-2 cursor-pointer font-bold text-emerald-700 dark:text-emerald-300">
+                        <input
+                          type="checkbox"
+                          checked={usarSaldoFavor}
+                          onChange={e => {
+                            const checked = e.target.checked
+                            setUsarSaldoFavor(checked)
+                            setUsarSaldoFavorMonto(
+                              checked
+                                ? Math.min(customerCreditBalance.disponible, montoTotalPago > 0 ? montoTotalPago : customerCreditBalance.disponible)
+                                : 0
+                            )
+                          }}
+                          className="rounded text-emerald-600"
+                        />
+                        <span>Aplicar saldo disponible a este cobro</span>
+                      </label>
+                    )}
+                  </div>
+                  {usarSaldoFavor && customerCreditBalance.disponible > 0 && (
+                    <div className="flex items-center gap-3 pt-1">
+                      <span className="text-[11px] text-slate-500">Monto de saldo a favor a descontar (máx {formatPYG(customerCreditBalance.disponible)}):</span>
+                      <div className="w-44">
+                        <CurrencyInput
+                          currency="PYG"
+                          value={usarSaldoFavorMonto}
+                          onChangeValue={val => setUsarSaldoFavorMonto(Math.min(customerCreditBalance.disponible, Math.max(0, val)))}
+                          className="input-field text-xs font-mono font-bold py-1"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Parámetros Básicos del Cobro */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="label-field">Forma de Pago</label>
-                  <select className="input-field text-xs" value={payFormaPago} onChange={e => setPayFormaPago(e.target.value)}>
+                  <select
+                    className="input-field text-xs"
+                    value={payFormaPago}
+                    onChange={e => {
+                      const val = e.target.value
+                      setPayFormaPago(val)
+                      if (val === "cheque" && payChequesList.length === 0) {
+                        setPayChequesList([{
+                          id: Math.random().toString(36).substring(2, 9),
+                          numero: payChequeNumero || "",
+                          banco: payChequeBanco || "BANCO CONTINENTAL",
+                          librador: payChequeLibrador || paymentCustomerInfo?.razon_social || "",
+                          ruc: payChequeRuc || paymentCustomerInfo?.ruc || "",
+                          monto: montoTotalPago > 0 ? montoTotalPago : 0,
+                          fecha_emision: getTodayAsuncion(),
+                          fecha_cobro: getTodayAsuncion(),
+                          es_diferido: false,
+                        }])
+                      }
+                    }}
+                  >
                     <option value="efectivo">Efectivo (Gs. / R$ / US$)</option>
                     <option value="mixto">Pago Mixto / Combinado (Multimoneda + Cheque + Banco)</option>
                     <option value="deposito_bancario">Depósito Bancario (Boleta / Cta. Cte.)</option>
@@ -5627,9 +5729,27 @@ export default function AccountsReceivablePage() {
                       ))}
 
                       <div className="flex items-center justify-between text-xs pt-1 font-bold text-purple-900 dark:text-purple-300">
-                        <span>Total ({payChequesList.length} cheques en cartera):</span>
+                        <span>Total ({payChequesList.length} {payChequesList.length === 1 ? "cheque" : "cheques"} en cartera):</span>
                         <span className="font-mono text-sm">{formatPYG(payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0))}</span>
                       </div>
+
+                      {(() => {
+                        const totalChqs = payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0)
+                        const exc = totalChqs - montoTotalPago
+                        if (payFormaPago === "cheque" && exc > 0 && montoTotalPago > 0) {
+                          return (
+                            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2">
+                              <span>
+                                <strong>Excedente a favor del cliente: {formatPYG(exc)}</strong> — Quedará <strong>RETENIDO</strong> hasta que se cobren en banco todos los cheques del recibo.
+                              </span>
+                              <span className="px-2 py-0.5 rounded-full bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200 font-black uppercase text-[9px] shrink-0">
+                                Retenido por cheque
+                              </span>
+                            </div>
+                          )
+                        }
+                        return null
+                      })()}
                     </div>
                   ) : (
                     /* Formulario de Cheque Único */

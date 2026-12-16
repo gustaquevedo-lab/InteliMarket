@@ -141,3 +141,23 @@ class ReceivablePaymentAllocation(Base):
     monto = Column(Numeric(15, 0), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
+
+class CustomerCreditBalance(Base):
+    """Saldo a favor de clientes originado por excedentes en cobros (ej. múltiples cheques).
+    Cuando proviene de cheques no compensados, permanece en estado 'retenido_por_cheque'
+    hasta que todos los cheques del recibo sean efectivamente cobrados en banco."""
+    __tablename__ = "customer_credit_balances"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), ForeignKey("companies.id"), nullable=False, index=True)
+    customer_id = Column(UUID(as_uuid=True), ForeignKey("customers.id"), nullable=False, index=True)
+    payment_id = Column(UUID(as_uuid=True), ForeignKey("receivable_payments.id", ondelete="CASCADE"), nullable=True, index=True)
+    numero_recibo = Column(String(60))
+    monto_original = Column(Numeric(15, 0), nullable=False)
+    monto_disponible = Column(Numeric(15, 0), nullable=False)
+    estado = Column(String(40), nullable=False, default="retenido_por_cheque")
+    notas = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+

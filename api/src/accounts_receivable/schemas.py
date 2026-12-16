@@ -152,6 +152,8 @@ class ReceivableGlobalPaymentCreate(BaseModel):
     monto_facturas_canceladas: Optional[Decimal] = None
     diferencia_monto: Optional[Decimal] = Decimal("0")
     tipo_diferencia: Optional[str] = "exacto"
+    retener_excedente_cheque: Optional[bool] = True
+    usar_saldo_favor_monto: Optional[Decimal] = Decimal("0")
     category_id: Optional[UUID] = None
     cost_center_id: Optional[UUID] = None
     # Si viene None o vacío, se aplica en cascada FIFO a todas las facturas pendientes

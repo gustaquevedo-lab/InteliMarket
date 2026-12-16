@@ -825,3 +825,14 @@ async def update_credit_policy_endpoint(
     return await service.update_credit_blocking_policy(db, company_id, data)
 
 
+@router.get("/accounts-receivable/customers/{customer_id}/credit-balance")
+async def get_customer_credit_balance(
+    customer_id: str,
+    company_id: str = Query("00000000-0000-0000-0000-000000000010"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Devuelve el saldo a favor del cliente (disponible vs. retenido por cheques pendientes de cobro)."""
+    return await service.get_customer_credit_balance(db, company_id, customer_id)
+
+

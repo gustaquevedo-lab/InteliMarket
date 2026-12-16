@@ -4519,12 +4519,16 @@ export const api = {
       monto_facturas_canceladas?: number;
       diferencia_monto?: number;
       tipo_diferencia?: string;
+      retener_excedente_cheque?: boolean;
+      usar_saldo_favor_monto?: number;
       category_id?: string;
       cost_center_id?: string;
       requisicion_id?: string;
       production_area?: string;
     }) =>
-      client.post<{ id: string; payment_id: string; numero_recibo: string; monto_total: number; documentos_afectados: number; allocations: any[]; treasury?: any }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/apply-global`, data),
+      client.post<{ id: string; payment_id: string; numero_recibo: string; monto_total: number; documentos_afectados: number; allocations: any[]; treasury?: any; saldo_a_favor_generado?: number; saldo_a_favor_estado?: string | null }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/apply-global`, data),
+    customerCreditBalance: (customerId: string) =>
+      client.get<{ customer_id: string; disponible: number; retenido_por_cheque: number; items: any[] }>(`/v1/accounts-receivable/customers/${customerId}/credit-balance`, { company_id: COMPANY_ID }),
     compensateInternalConsumption: (data: { customer_id: string; accounts_receivable_ids: string[]; category_id: string; cost_center_id?: string; fecha?: string; observaciones?: string }) =>
       client.post<{ success: boolean; payment_id: string; numero_recibo: string; monto_total: number; facturas_canceladas: number; gastos_registrados: number }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/compensate-internal-consumption`, data),
     verifyReceipt: (paymentId: string) => client.get<any>(`/v1/accounts-receivable/receipts/${paymentId}/verify`),

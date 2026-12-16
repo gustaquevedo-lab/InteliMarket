@@ -1718,15 +1718,31 @@ async def apply_global_payment(
         tipo_diferencia = "exacto"
         diferencia_monto = Decimal("0")
     else:
+        usar_saldo_favor = Decimal(str(getattr(data, "usar_saldo_favor_monto", 0) or 0)).quantize(Decimal("1"))
         if total_componentes > 0:
             monto_entregado_gs = total_componentes
         else:
             monto_entregado_gs = Decimal(str(data.monto_total)).quantize(Decimal("1"))
 
-        dif = monto_entregado_gs - monto_facturas
+        monto_total_con_saldo_favor = monto_entregado_gs + usar_saldo_favor
+        tiene_cheques_pago = bool(
+            (cheques_in and len(cheques_in) > 0)
+            or monto_cheque > 0
+            or (getattr(data, "forma_pago", None) == "cheque")
+        )
+        retener_excedente = bool(getattr(data, "retener_excedente_cheque", True))
+
+        dif = monto_total_con_saldo_favor - monto_facturas
+        saldo_a_favor_generado = Decimal("0")
+        saldo_a_favor_estado = None
         if dif < Decimal("0"):
             tipo_diferencia = "descuento"
             diferencia_monto = abs(dif)
+        elif dif > Decimal("0") and tiene_cheques_pago and retener_excedente:
+            tipo_diferencia = "saldo_a_favor_retenido"
+            diferencia_monto = Decimal("0")
+            saldo_a_favor_generado = dif
+            saldo_a_favor_estado = "retenido_por_cheque"
         elif dif > Decimal("0"):
             tipo_diferencia = "gastos_administrativos"
             diferencia_monto = dif
@@ -2068,6 +2084,60 @@ async def apply_global_payment(
         forma_pago=data.forma_pago or "efectivo",
     )
 
+    # Consumir saldo a favor disponible si se aplicó al cobro
+    if not is_compensacion and usar_saldo_favor > Decimal("0"):
+        disp_rows = (
+            await db.execute(
+                text("""
+                    SELECT id, monto_disponible
+                    FROM customer_credit_balances
+                    WHERE company_id = :cid AND customer_id = :cust_id
+                      AND estado = 'disponible' AND monto_disponible > 0
+                    ORDER BY created_at ASC
+                """),
+                {"cid": company_id, "cust_id": str(data.customer_id)},
+            )
+        ).fetchall()
+        rest_sf = usar_saldo_favor
+        for drow in disp_rows:
+            if rest_sf <= Decimal("0"):
+                break
+            d_disp = Decimal(str(drow.monto_disponible or 0))
+            consumo = min(rest_sf, d_disp)
+            nuevo_disp = d_disp - consumo
+            nuevo_est = "aplicado" if nuevo_disp <= Decimal("0") else "disponible"
+            await db.execute(
+                text("""
+                    UPDATE customer_credit_balances
+                    SET monto_disponible = :disp, estado = :est, updated_at = NOW()
+                    WHERE id = :bid
+                """),
+                {"disp": float(nuevo_disp), "est": nuevo_est, "bid": str(drow.id)},
+            )
+            rest_sf -= consumo
+
+    # Registrar excedente como Saldo a Favor RETENIDO hasta cobro efectivo de los cheques
+    if not is_compensacion and saldo_a_favor_generado > Decimal("0"):
+        await db.execute(
+            text("""
+                INSERT INTO customer_credit_balances
+                    (id, company_id, customer_id, payment_id, numero_recibo,
+                     monto_original, monto_disponible, estado, notas, created_at, updated_at)
+                VALUES
+                    (gen_random_uuid(), :cid, :cust_id, :pid, :num_rec,
+                     :monto, :monto, :estado, :notas, NOW(), NOW())
+            """),
+            {
+                "cid": company_id,
+                "cust_id": str(data.customer_id),
+                "pid": payment_id,
+                "num_rec": numero_recibo,
+                "monto": float(saldo_a_favor_generado),
+                "estado": saldo_a_favor_estado or "retenido_por_cheque",
+                "notas": f"Excedente de cobro en cheques (Recibo #{numero_recibo}). Retenido hasta efectivización bancaria de todos los cheques del lote.",
+            },
+        )
+
     await db.flush()
     return {
         "payment_id": str(payment_id),
@@ -2077,6 +2147,8 @@ async def apply_global_payment(
         "monto_facturas_canceladas": float(monto_facturas),
         "diferencia_monto": float(diferencia_monto),
         "tipo_diferencia": tipo_diferencia,
+        "saldo_a_favor_generado": float(saldo_a_favor_generado) if not is_compensacion else 0.0,
+        "saldo_a_favor_estado": saldo_a_favor_estado if not is_compensacion else None,
         "aplica_retencion": aplica_retencion,
         "monto_retencion": float(monto_retencion),
         "monto_efectivo_recibido": float(monto_efectivo_recibido),
@@ -4206,6 +4278,48 @@ async def update_credit_blocking_policy(db: AsyncSession, company_id: str, data:
     )
     await db.commit()
     return payload
+
+
+async def get_customer_credit_balance(db: AsyncSession, company_id: str, customer_id: str) -> dict:
+    """Devuelve el saldo a favor del cliente separado en disponible y retenido por cheques."""
+    rows = (
+        await db.execute(
+            text("""
+                SELECT id, payment_id, numero_recibo, monto_original, monto_disponible, estado, notas, created_at
+                FROM customer_credit_balances
+                WHERE company_id = :cid AND customer_id = :cust_id
+                ORDER BY created_at DESC
+            """),
+            {"cid": company_id, "cust_id": customer_id},
+        )
+    ).mappings().all()
+
+    disponible = Decimal("0")
+    retenido = Decimal("0")
+    items = []
+    for r in rows:
+        disp = Decimal(str(r["monto_disponible"] or 0))
+        if r["estado"] == "disponible" and disp > 0:
+            disponible += disp
+        elif r["estado"] == "retenido_por_cheque" and disp > 0:
+            retenido += disp
+        items.append({
+            "id": str(r["id"]),
+            "payment_id": str(r["payment_id"]) if r["payment_id"] else None,
+            "numero_recibo": r["numero_recibo"],
+            "monto_original": float(r["monto_original"] or 0),
+            "monto_disponible": float(disp),
+            "estado": r["estado"],
+            "notas": r["notas"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+        })
+
+    return {
+        "customer_id": customer_id,
+        "disponible": float(disponible),
+        "retenido_por_cheque": float(retenido),
+        "items": items,
+    }
 
 
 
