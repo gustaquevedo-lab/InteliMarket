@@ -3858,7 +3858,7 @@ async def fetch_sueldok_pending_disbursements() -> list[dict]:
     if _SUELDOK_DISBURSEMENTS_CACHE.get("data") and (now - _SUELDOK_DISBURSEMENTS_CACHE.get("timestamp", 0)) < 15:
         return _SUELDOK_DISBURSEMENTS_CACHE["data"]
 
-    url = f"{SUELDOK_BASE_URL.rstrip('/')}/http/api/financial/pending-disbursements?apiKey={SUELDOK_API_KEY}&limit=100"
+    url = f"{SUELDOK_BASE_URL.rstrip('/')}/http/api/financial/pending-disbursements?apiKey={SUELDOK_API_KEY}&limit=500"
     try:
         import httpx
         async with httpx.AsyncClient(timeout=10.0) as client:
