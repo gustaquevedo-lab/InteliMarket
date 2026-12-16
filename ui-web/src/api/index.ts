@@ -3030,7 +3030,7 @@ export const api = {
     },
   },
   vault: {
-    dashboard: () => client.get<VaultDashboard>("/v1/vault/dashboard"),
+    dashboard: (params?: { fecha_corte?: string }) => client.get<VaultDashboard>("/v1/vault/dashboard", params as any),
     entries: (params?: { estado?: string }) => client.get<VaultEntry[]>("/v1/vault/entries", params as any),
     kardex: (params?: { moneda?: string; fecha_desde?: string; fecha_hasta?: string }) =>
       client.get<{
@@ -4438,25 +4438,26 @@ export const api = {
       client.post<{ reply: string }>("/v1/general-agent/chat", { company_id: COMPANY_ID, message, history }),
   },
   accountsReceivable: {
-    list: (params?: { estado?: string; customer_id?: string; search?: string; limit?: number; offset?: number }) => client.get<AccountsReceivable[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable`, params),
+    list: (params?: { estado?: string; customer_id?: string; search?: string; limit?: number; offset?: number; fecha_desde?: string; fecha_hasta?: string }) => client.get<AccountsReceivable[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable`, params),
     count: (params?: { estado?: string }) => client.get<{ total: number }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/count`, params),
     get: (id: string) => client.get<AccountsReceivable>(`/v1/accounts-receivable/${id}`),
     create: (data: Partial<AccountsReceivable>) => client.post<AccountsReceivable>("/v1/accounts-receivable", data),
     update: (id: string, data: Partial<AccountsReceivable>) => client.patch<AccountsReceivable>(`/v1/accounts-receivable/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/accounts-receivable/${id}`),
-    aging: () => client.get<any>(`/v1/companies/${COMPANY_ID}/accounts-receivable/aging`),
-    summary: () => client.get<any>(`/v1/companies/${COMPANY_ID}/accounts-receivable/summary`),
+    aging: (params?: { fecha_corte?: string }) => client.get<any>(`/v1/companies/${COMPANY_ID}/accounts-receivable/aging`, params),
+    summary: (params?: { fecha_corte?: string }) => client.get<any>(`/v1/companies/${COMPANY_ID}/accounts-receivable/summary`, params),
     downloadStatementPdf: (customerId: string) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/customers/${customerId}/statement.pdf`, undefined, `estado_cuenta_cliente_${customerId.slice(0, 8)}.pdf`),
     searchEmpresasVinculadas: (search: string) => client.get<string[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable/empresas-vinculadas`, { search }),
     downloadAgingExcel: (params?: { fecha_desde?: string; fecha_hasta?: string; customer_id?: string; empresa_vinculada?: string }) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/export/aging.xlsx`, params, "aging_cuentas_por_cobrar.xlsx"),
     downloadAgingPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; customer_id?: string; empresa_vinculada?: string }) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/export/aging.pdf`, params, "aging_cuentas_por_cobrar.pdf"),
-    downloadDeudaDetalladaPdf: (params?: { customer_id?: string; empresa_vinculada?: string; solo_con_saldo?: boolean }) =>
+    downloadDeudaDetalladaPdf: (params?: { customer_id?: string; empresa_vinculada?: string; solo_con_saldo?: boolean; fecha_corte?: string }) =>
       downloadAuthenticated(
         `/v1/companies/${COMPANY_ID}/accounts-receivable/export/deuda-detallada.pdf`,
         params ? {
           customer_id: params.customer_id,
           empresa_vinculada: params.empresa_vinculada,
           solo_con_saldo: params.solo_con_saldo !== undefined ? String(params.solo_con_saldo) : undefined,
+          fecha_corte: params.fecha_corte,
         } : undefined,
         "deuda_detallada_cuentas_por_cobrar.pdf"
       ),
@@ -5444,8 +5445,8 @@ export const api = {
       settleAndPay: (data: any) =>
         client.post<any>(`/v1/financial/receptions/settle-and-pay?company_id=${COMPANY_ID}`, data),
     },
-    aging: () => client.get<any[]>("/v1/financial/aging", { company_id: COMPANY_ID } as any),
-    apDashboard: () => client.get<APDashboard>("/v1/financial/dashboard", { company_id: COMPANY_ID } as any),
+    aging: (params?: { fecha_corte?: string }) => client.get<any[]>("/v1/financial/aging", { company_id: COMPANY_ID, ...params } as any),
+    apDashboard: (params?: { fecha_corte?: string }) => client.get<APDashboard>("/v1/financial/dashboard", { company_id: COMPANY_ID, ...params } as any),
     paymentQueue: () => client.get<any>("/v1/financial/ap/payment-queue", { company_id: COMPANY_ID } as any),
     apApprovals: {
       list: (estado: string = "pendiente") => client.get<any[]>("/v1/financial/ap/approvals", { company_id: COMPANY_ID, estado } as any),
@@ -5491,7 +5492,7 @@ export const api = {
     payrollByConcepto: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ concepto: string; es_credito: boolean; cantidad: number; monto: number; porcentaje: number | null }[]>("/v1/financial/payroll/by-concepto", { company_id: COMPANY_ID, ...params } as any),
     payrollMovements: (params?: { empleado_nombre?: string }) => client.get<{ id: string; empleado_nombre: string; concepto: string; es_credito: boolean; monto: number; fecha: string; cerrado: boolean; observaciones: string }[]>("/v1/financial/payroll-movements", { company_id: COMPANY_ID, ...params } as any),
     banks: {
-      list: () => client.get<BankAccount[]>("/v1/financial/banks", { company_id: COMPANY_ID } as any),
+      list: (params?: { fecha_corte?: string }) => client.get<BankAccount[]>("/v1/financial/banks", { company_id: COMPANY_ID, ...params } as any),
       create: (data: any) => client.post<BankAccount>("/v1/financial/banks", { company_id: COMPANY_ID, ...data }),
       update: (id: string, data: any) => client.put<BankAccount>(`/v1/financial/banks/${id}`, data),
       delete: (id: string) => client.delete(`/v1/financial/banks/${id}`),

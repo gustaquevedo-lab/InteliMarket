@@ -2731,30 +2731,69 @@ async def confirm_handoff(
 
 # ── Bóveda central ────────────────────────────────────────────────────
 
-async def get_vault_dashboard(db: AsyncSession, company_id: str) -> dict:
+async def get_vault_dashboard(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> dict:
     cid = uuid.UUID(company_id)
-    en_boveda = await db.execute(
-        select(
-            func.coalesce(func.sum(VaultEntry.monto_pyg), 0),
-            func.coalesce(func.sum(VaultEntry.monto_usd), 0),
-            func.coalesce(func.sum(VaultEntry.monto_brl), 0),
-            func.count(),
-        ).where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
-    )
-    pyg, usd, brl, cantidad = en_boveda.first()
+    today = date.today()
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
 
-    # Custodia y Tránsito
-    en_custodia = await db.execute(
-        select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
-        .where(VaultEntry.company_id == cid, VaultEntry.estado == "custodia_supervisor")
-    )
-    saldo_custodia = en_custodia.scalar() or 0
+    if is_snapshot:
+        from zoneinfo import ZoneInfo
+        cutoff_dt = datetime(
+            fecha_corte.year, fecha_corte.month, fecha_corte.day, 23, 59, 59,
+            tzinfo=ZoneInfo("America/Asuncion"),
+        ).astimezone(timezone.utc)
 
-    en_transito = await db.execute(
-        select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
-        .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_transito")
-    )
-    saldo_transito = en_transito.scalar() or 0
+        en_boveda = await db.execute(
+            select(
+                func.coalesce(func.sum(VaultEntry.monto_pyg), 0),
+                func.coalesce(func.sum(VaultEntry.monto_usd), 0),
+                func.coalesce(func.sum(VaultEntry.monto_brl), 0),
+                func.count(),
+            ).where(
+                VaultEntry.company_id == cid,
+                VaultEntry.created_at <= cutoff_dt,
+                or_(
+                    VaultEntry.estado == "en_boveda",
+                    and_(VaultEntry.estado == "depositado", VaultEntry.fecha_deposito > cutoff_dt),
+                ),
+            )
+        )
+        pyg, usd, brl, cantidad = en_boveda.first()
+
+        en_custodia = await db.execute(
+            select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
+            .where(VaultEntry.company_id == cid, VaultEntry.estado == "custodia_supervisor", VaultEntry.created_at <= cutoff_dt)
+        )
+        saldo_custodia = en_custodia.scalar() or 0
+
+        en_transito = await db.execute(
+            select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
+            .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_transito", VaultEntry.created_at <= cutoff_dt)
+        )
+        saldo_transito = en_transito.scalar() or 0
+    else:
+        en_boveda = await db.execute(
+            select(
+                func.coalesce(func.sum(VaultEntry.monto_pyg), 0),
+                func.coalesce(func.sum(VaultEntry.monto_usd), 0),
+                func.coalesce(func.sum(VaultEntry.monto_brl), 0),
+                func.count(),
+            ).where(VaultEntry.company_id == cid, VaultEntry.estado == "en_boveda")
+        )
+        pyg, usd, brl, cantidad = en_boveda.first()
+
+        # Custodia y Tránsito
+        en_custodia = await db.execute(
+            select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
+            .where(VaultEntry.company_id == cid, VaultEntry.estado == "custodia_supervisor")
+        )
+        saldo_custodia = en_custodia.scalar() or 0
+
+        en_transito = await db.execute(
+            select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0))
+            .where(VaultEntry.company_id == cid, VaultEntry.estado == "en_transito")
+        )
+        saldo_transito = en_transito.scalar() or 0
 
     pendientes = await list_pending_handoffs(db, company_id, estado="pendiente")
     retiros_pendientes = await list_cash_drop_requests(db, company_id, estado="pendiente")

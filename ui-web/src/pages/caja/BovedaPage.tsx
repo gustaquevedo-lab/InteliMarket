@@ -13,7 +13,7 @@ import {
   type VaultPettyFundData, type VaultPettyFundAuditItem, type TenantUser
 } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG, formatDate, formatDateTime, getTodayAsuncion, formatBRL, formatUSD, formatCurrency } from "../../utils/format"
+import { formatPYG, formatDate, formatDateTime, getTodayAsuncion, getAsuncionDateStr, formatBRL, formatUSD, formatCurrency } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 
 const downloadPdf = (endpoint: string, filename: string) => downloadAuthenticated(endpoint, undefined, filename)
@@ -73,6 +73,8 @@ export default function BovedaPage() {
   const [approvalActionId, setApprovalActionId] = useState<string | null>(null)
   const [exportingPdf, setExportingPdf] = useState(false)
   const [searchMovements, setSearchMovements] = useState("")
+  const [fechaDesde, setFechaDesde] = useState<string>("")
+  const [fechaHasta, setFechaHasta] = useState<string>(() => getTodayAsuncion())
 
   // Fondo Permanente de Sencillo & Asignaciones de Cajeras
   const [pettyFund, setPettyFund] = useState<VaultPettyFundData | null>(null)
@@ -203,14 +205,15 @@ export default function BovedaPage() {
 
   const load = async () => {
     try {
+      const corteParam = fechaHasta && fechaHasta < getTodayAsuncion() ? fechaHasta : undefined
       const [bankList, deps, recs, ap, ar, movs, vaultData, entriesData, approvals, remList, pFund, pAudits, cFunds, uList] = await Promise.all([
-        api.financial.banks.list(),
+        api.financial.banks.list({ fecha_corte: corteParam }),
         api.financial.banks.allTransactions({ categoria: "deposito_caja", limit: 100 }),
         api.financeAgent.recommendations("pending").catch(() => []),
-        api.financial.aging(),
-        api.accountsReceivable.aging(),
+        api.financial.aging({ fecha_corte: corteParam }),
+        api.accountsReceivable.aging({ fecha_corte: corteParam }),
         api.caja.registerMovements(),
-        api.vault.dashboard(),
+        api.vault.dashboard({ fecha_corte: corteParam }),
         api.vault.entries({ estado: "en_boveda" }),
         api.vault.depositApprovals.list("pendiente"),
         api.caja.treasuryRemittances.list(),
@@ -325,7 +328,10 @@ export default function BovedaPage() {
 
   useEffect(() => {
     load()
-  }, [])
+    if (activeTab === "movimientos") {
+      loadKardex(kardexMoneda, fechaDesde || kardexDesde, fechaHasta || kardexHasta)
+    }
+  }, [fechaDesde, fechaHasta])
 
   const toggleEntry = (id: string) => {
     setSelectedEntries(prev => (prev.includes(id) ? prev.filter(i => i !== id) : [...prev, id]))
@@ -1023,6 +1029,71 @@ export default function BovedaPage() {
           </div>
         </div>
       )}
+
+      {/* 📅 BARRA DE RANGO DE FECHAS Y SNAPSHOT */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+            <Calendar className="w-4 h-4 text-indigo-500" />
+            <span>Período & Snapshot:</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Desde</label>
+            <input
+              type="date"
+              value={fechaDesde}
+              onChange={e => setFechaDesde(e.target.value)}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Hasta (Corte)</label>
+            <input
+              type="date"
+              value={fechaHasta}
+              max={getTodayAsuncion()}
+              onChange={e => setFechaHasta(e.target.value || getTodayAsuncion())}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                setFechaDesde("")
+                setFechaHasta(getTodayAsuncion())
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Actual (Hoy)
+            </button>
+            <button
+              onClick={() => {
+                const now = new Date()
+                const lastDayPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0)
+                const firstDayPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+                setFechaDesde(getAsuncionDateStr(firstDayPrevMonth))
+                setFechaHasta(getAsuncionDateStr(lastDayPrevMonth))
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Cierre Mes Ant.
+            </button>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold">
+          {fechaHasta && fechaHasta < getTodayAsuncion() ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              <Clock className="w-3.5 h-3.5" />
+              Snapshot histórico al {formatDate(fechaHasta)}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              <CheckCircle className="w-3.5 h-3.5" />
+              En vivo (al día de hoy)
+            </span>
+          )}
+        </div>
+      </div>
 
       {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">

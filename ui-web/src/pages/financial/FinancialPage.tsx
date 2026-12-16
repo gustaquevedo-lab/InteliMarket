@@ -2,7 +2,7 @@ import { Fragment, useState, useEffect, useMemo } from "react"
 import Supplier360Modal from "../purchases/Supplier360Modal"
 import CustomCashFlowView from "./CustomCashFlowView"
 import { api, type SupplierInvoice, type Budget, type PaymentRun, type CashFlowProjection, type CashFlowDashboard, type FinancialDashboard, type BankAccount } from "../../api"
-import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
+import { formatPYG, formatDate, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import CurrencyInput from "../../components/CurrencyInput"
@@ -435,12 +435,15 @@ export default function FinancialPage() {
   const [ncFilterMotivo, setNcFilterMotivo] = useState("todos")
   const [ncFilterImpacto, setNcFilterImpacto] = useState("todos")
   const [ncFilterSaldo, setNcFilterSaldo] = useState<"pendientes" | "todas" | "agotadas">("pendientes")
+  const [fechaDesde, setFechaDesde] = useState<string>("")
+  const [fechaHasta, setFechaHasta] = useState<string>(() => getTodayAsuncion())
 
   const toast = useToast()
 
   const fetchAll = async () => {
     setLoading(true)
     try {
+      const corteParam = fechaHasta && fechaHasta < getTodayAsuncion() ? fechaHasta : undefined
       const [
         dashData,
         invData,
@@ -461,9 +464,12 @@ export default function FinancialPage() {
         cfDashData,
         customCfData,
       ] = await Promise.allSettled([
-        api.financial.apDashboard(),
-        api.financial.invoices.list(),
-        api.financial.aging().catch(() => ({ por_supplier: [] })),
+        api.financial.apDashboard({ fecha_corte: corteParam }),
+        api.financial.invoices.list({
+          desde: fechaDesde || undefined,
+          hasta: fechaHasta || undefined,
+        }),
+        api.financial.aging({ fecha_corte: corteParam }).catch(() => ({ por_supplier: [] })),
         api.financial.paymentRuns.list(),
         api.financial.cashFlow.list(),
         api.financial.budgets.list(),
@@ -783,7 +789,7 @@ export default function FinancialPage() {
 
   useEffect(() => {
     fetchAll()
-  }, [])
+  }, [fechaDesde, fechaHasta])
 
   const handleExportPnl = async () => {
     setExportingPnl(true)
@@ -900,13 +906,20 @@ export default function FinancialPage() {
   }, [invoices])
 
   const chequesDiferidosTransito = useMemo(() => {
+    const todayStr = getTodayAsuncion()
+    const isSnap = Boolean(fechaHasta && fechaHasta < todayStr)
     return allCheques
       .filter(c => {
         const estado = String(c.estado || "pendiente").toLowerCase()
-        const isNoCompensado = estado === "pendiente" || estado === "entregado"
+        const fEmision = String(c.fecha_emision || "").slice(0, 10)
+        const fPago = String(c.fecha_pago || "").slice(0, 10)
+        if (isSnap && fEmision && fEmision > fechaHasta) return false
+        const isNoCompensado = isSnap
+          ? (estado === "pendiente" || estado === "entregado" || (estado === "cobrado" && fPago > fechaHasta))
+          : (estado === "pendiente" || estado === "entregado")
         const isDiferido = Boolean(
           c.diferido ||
-          (c.fecha_pago && c.fecha_emision && String(c.fecha_pago).slice(0, 10) > String(c.fecha_emision).slice(0, 10))
+          (c.fecha_pago && c.fecha_emision && fPago > fEmision)
         )
         return isNoCompensado && isDiferido && Number(c.monto || 0) > 0
       })
@@ -915,7 +928,7 @@ export default function FinancialPage() {
         const db = b.fecha_pago ? new Date(b.fecha_pago).getTime() : Number.MAX_SAFE_INTEGER
         return da - db
       })
-  }, [allCheques])
+  }, [allCheques, fechaHasta])
 
   const totalChequesDiferidosTransito = useMemo(() => {
     return chequesDiferidosTransito.reduce((sum, c) => sum + Number(c.monto || 0), 0)
@@ -2294,6 +2307,71 @@ export default function FinancialPage() {
             </p>
             <p className="text-[11px] text-slate-400">Compromisos al día</p>
           </div>
+        </div>
+      </div>
+
+      {/* 📅 BARRA DE RANGO DE FECHAS Y SNAPSHOT */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+            <Calendar className="w-4 h-4 text-indigo-500" />
+            <span>Período & Snapshot:</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Desde</label>
+            <input
+              type="date"
+              value={fechaDesde}
+              onChange={e => setFechaDesde(e.target.value)}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Hasta (Corte)</label>
+            <input
+              type="date"
+              value={fechaHasta}
+              max={getTodayAsuncion()}
+              onChange={e => setFechaHasta(e.target.value || getTodayAsuncion())}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                setFechaDesde("")
+                setFechaHasta(getTodayAsuncion())
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Actual (Hoy)
+            </button>
+            <button
+              onClick={() => {
+                const now = new Date()
+                const lastDayPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0)
+                const firstDayPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+                setFechaDesde(getAsuncionDateStr(firstDayPrevMonth))
+                setFechaHasta(getAsuncionDateStr(lastDayPrevMonth))
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Cierre Mes Ant.
+            </button>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold">
+          {fechaHasta && fechaHasta < getTodayAsuncion() ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              <Clock className="w-3.5 h-3.5" />
+              Snapshot histórico al {formatDate(fechaHasta)}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              En vivo (al día de hoy)
+            </span>
+          )}
         </div>
       </div>
 

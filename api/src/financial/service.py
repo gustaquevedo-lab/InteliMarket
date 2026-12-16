@@ -2044,16 +2044,86 @@ async def reject_ap_payment(db: AsyncSession, request_id: str, user_id: str, ten
     return {"success": True, "request": request}
 
 
-async def get_ap_aging(db: AsyncSession, company_id: str) -> dict:
+async def _load_ap_snapshot_invoices(db: AsyncSession, cid: uuid.UUID, ref_date: date, is_snapshot: bool) -> list[dict]:
+    """Devuelve facturas pendientes con su saldo_pendiente real a `ref_date`.
+    Si `is_snapshot` es True, reconstruye el saldo histórico sumando los pagos
+    aplicados después de `ref_date` a las facturas emitidas <= `ref_date`."""
+    if not is_snapshot:
+        q = select(
+            SupplierInvoice.id,
+            SupplierInvoice.supplier_id,
+            SupplierInvoice.total,
+            SupplierInvoice.saldo_pendiente,
+            SupplierInvoice.fecha_vencimiento,
+            SupplierInvoice.estado,
+        ).where(
+            SupplierInvoice.company_id == cid,
+            SupplierInvoice.estado.in_(("pendiente", "aprobada", "parcial")),
+            SupplierInvoice.saldo_pendiente > 0,
+        )
+        res = await db.execute(q)
+        return [
+            {
+                "id": r.id,
+                "supplier_id": r.supplier_id,
+                "saldo_pendiente": r.saldo_pendiente or Decimal("0"),
+                "fecha_vencimiento": r.fecha_vencimiento,
+            }
+            for r in res.all()
+        ]
+
+    post_pay_q = (
+        select(
+            SupplierInvoicePayment.invoice_id,
+            func.coalesce(func.sum(SupplierInvoicePayment.monto), 0).label("paid_after"),
+        )
+        .join(SupplierInvoice, SupplierInvoice.id == SupplierInvoicePayment.invoice_id)
+        .where(
+            SupplierInvoice.company_id == cid,
+            SupplierInvoicePayment.fecha_pago > ref_date,
+            SupplierInvoicePayment.estado.notin_(("anulado", "anulada", "cancelado", "cancelada")),
+        )
+        .group_by(SupplierInvoicePayment.invoice_id)
+    )
+    post_res = await db.execute(post_pay_q)
+    paid_after_map = {r.invoice_id: Decimal(str(r.paid_after or 0)) for r in post_res.all()}
+
+    inv_q = select(
+        SupplierInvoice.id,
+        SupplierInvoice.supplier_id,
+        SupplierInvoice.total,
+        SupplierInvoice.saldo_pendiente,
+        SupplierInvoice.fecha_vencimiento,
+        SupplierInvoice.estado,
+    ).where(
+        SupplierInvoice.company_id == cid,
+        SupplierInvoice.fecha_emision <= ref_date,
+        SupplierInvoice.estado.notin_(("anulada", "anulado", "cancelada", "cancelado")),
+    )
+    inv_res = await db.execute(inv_q)
+    out = []
+    for r in inv_res.all():
+        base_saldo = Decimal(str(r.saldo_pendiente or 0))
+        after = paid_after_map.get(r.id, Decimal("0"))
+        total_amt = Decimal(str(r.total or 0))
+        snap_saldo = min(total_amt, base_saldo + after) if total_amt > 0 else (base_saldo + after)
+        if snap_saldo > 0:
+            out.append({
+                "id": r.id,
+                "supplier_id": r.supplier_id,
+                "saldo_pendiente": snap_saldo,
+                "fecha_vencimiento": r.fecha_vencimiento,
+            })
+    return out
+
+
+async def get_ap_aging(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> dict:
     cid = uuid.UUID(company_id)
     today = _today()
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+    ref_date = fecha_corte if is_snapshot else today
 
-    query = select(SupplierInvoice).where(
-        SupplierInvoice.company_id == cid,
-        SupplierInvoice.estado.in_(["pendiente", "aprobada", "parcial"]),
-    )
-    result = await db.execute(query)
-    invoices = list(result.scalars().all())
+    invoices = await _load_ap_snapshot_invoices(db, cid, ref_date, is_snapshot)
 
     aging = {"30": Decimal("0"), "60": Decimal("0"), "90": Decimal("0"), "90_plus": Decimal("0")}
     by_supplier: dict[str, dict] = {}
@@ -2061,9 +2131,10 @@ async def get_ap_aging(db: AsyncSession, company_id: str) -> dict:
     total_por_vencer = Decimal("0")
 
     for inv in invoices:
-        saldo = inv.saldo_pendiente or Decimal("0")
-        if inv.fecha_vencimiento < today:
-            diff = (today - inv.fecha_vencimiento).days
+        saldo = inv["saldo_pendiente"]
+        fv = inv["fecha_vencimiento"]
+        if fv and fv < ref_date:
+            diff = (ref_date - fv).days
             total_vencido += saldo
             if diff <= 30:
                 aging["30"] += saldo
@@ -2076,11 +2147,11 @@ async def get_ap_aging(db: AsyncSession, company_id: str) -> dict:
         else:
             total_por_vencer += saldo
 
-        sid = str(inv.supplier_id)
+        sid = str(inv["supplier_id"])
         if sid not in by_supplier:
             by_supplier[sid] = {"total_pendiente": Decimal("0"), "vencido": Decimal("0"), "por_vencer": Decimal("0")}
         by_supplier[sid]["total_pendiente"] += saldo
-        if inv.fecha_vencimiento < today:
+        if fv and fv < ref_date:
             by_supplier[sid]["vencido"] += saldo
         else:
             by_supplier[sid]["por_vencer"] += saldo
@@ -2101,13 +2172,13 @@ async def get_ap_aging(db: AsyncSession, company_id: str) -> dict:
 
     return {
         "aging_buckets": [
-            {"rango": "1-30 días", "monto": aging["30"], "facturas": sum(1 for i in invoices if i.fecha_vencimiento < today and (today - i.fecha_vencimiento).days <= 30)},
-            {"rango": "31-60 días", "monto": aging["60"], "facturas": sum(1 for i in invoices if i.fecha_vencimiento < today and 31 <= (today - i.fecha_vencimiento).days <= 60)},
-            {"rango": "61-90 días", "monto": aging["90"], "facturas": sum(1 for i in invoices if i.fecha_vencimiento < today and 61 <= (today - i.fecha_vencimiento).days <= 90)},
-            {"rango": "+90 días", "monto": aging["90_plus"], "facturas": sum(1 for i in invoices if i.fecha_vencimiento < today and (today - i.fecha_vencimiento).days > 90)},
+            {"rango": "1-30 días", "monto": aging["30"], "facturas": sum(1 for i in invoices if i["fecha_vencimiento"] and i["fecha_vencimiento"] < ref_date and (ref_date - i["fecha_vencimiento"]).days <= 30)},
+            {"rango": "31-60 días", "monto": aging["60"], "facturas": sum(1 for i in invoices if i["fecha_vencimiento"] and i["fecha_vencimiento"] < ref_date and 31 <= (ref_date - i["fecha_vencimiento"]).days <= 60)},
+            {"rango": "61-90 días", "monto": aging["90"], "facturas": sum(1 for i in invoices if i["fecha_vencimiento"] and i["fecha_vencimiento"] < ref_date and 61 <= (ref_date - i["fecha_vencimiento"]).days <= 90)},
+            {"rango": "+90 días", "monto": aging["90_plus"], "facturas": sum(1 for i in invoices if i["fecha_vencimiento"] and i["fecha_vencimiento"] < ref_date and (ref_date - i["fecha_vencimiento"]).days > 90)},
         ],
         "por_supplier": suppliers,
-        "total_pendiente": sum(i.saldo_pendiente or Decimal("0") for i in invoices),
+        "total_pendiente": sum((i["saldo_pendiente"] for i in invoices), Decimal("0")),
         "total_vencido": total_vencido,
         "total_por_vencer": total_por_vencer,
     }
@@ -2185,40 +2256,30 @@ async def get_top_suppliers_report(db: AsyncSession, company_id: str, fecha_desd
     }
 
 
-async def get_ap_dashboard(db: AsyncSession, company_id: str) -> dict:
+async def get_ap_dashboard(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> dict:
     cid = uuid.UUID(company_id)
     today = _today()
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+    ref_date = fecha_corte if is_snapshot else today
 
-    query = select(
-        SupplierInvoice.id,
-        SupplierInvoice.supplier_id,
-        SupplierInvoice.saldo_pendiente,
-        SupplierInvoice.fecha_vencimiento,
-        SupplierInvoice.estado
-    ).where(
-        SupplierInvoice.company_id == cid,
-        SupplierInvoice.estado.in_(("pendiente", "aprobada", "parcial")),
-        SupplierInvoice.saldo_pendiente > 0
-    )
-    result = await db.execute(query)
-    pendientes = list(result.all())
+    pendientes = await _load_ap_snapshot_invoices(db, cid, ref_date, is_snapshot)
 
-    vencidas = [i for i in pendientes if i.fecha_vencimiento and i.fecha_vencimiento < today]
-    por_vencer = [i for i in pendientes if not i.fecha_vencimiento or i.fecha_vencimiento >= today]
+    vencidas = [i for i in pendientes if i["fecha_vencimiento"] and i["fecha_vencimiento"] < ref_date]
+    por_vencer = [i for i in pendientes if not i["fecha_vencimiento"] or i["fecha_vencimiento"] >= ref_date]
 
-    total_pendiente = sum(i.saldo_pendiente or Decimal("0") for i in pendientes)
-    total_vencido = sum(i.saldo_pendiente or Decimal("0") for i in vencidas)
-    total_por_vencer = sum(i.saldo_pendiente or Decimal("0") for i in por_vencer)
+    total_pendiente = sum((i["saldo_pendiente"] for i in pendientes), Decimal("0"))
+    total_vencido = sum((i["saldo_pendiente"] for i in vencidas), Decimal("0"))
+    total_por_vencer = sum((i["saldo_pendiente"] for i in por_vencer), Decimal("0"))
 
-    supplier_ids = set(str(i.supplier_id) for i in pendientes if i.supplier_id)
+    supplier_ids = set(str(i["supplier_id"]) for i in pendientes if i["supplier_id"])
 
     aging_30 = Decimal("0")
     aging_60 = Decimal("0")
     aging_90 = Decimal("0")
     aging_90_plus = Decimal("0")
     for i in vencidas:
-        diff = (today - i.fecha_vencimiento).days
-        s = i.saldo_pendiente or Decimal("0")
+        diff = (ref_date - i["fecha_vencimiento"]).days
+        s = i["saldo_pendiente"]
         if diff <= 30:
             aging_30 += s
         elif diff <= 60:
@@ -2239,6 +2300,7 @@ async def get_ap_dashboard(db: AsyncSession, company_id: str) -> dict:
         "aging_60": aging_60,
         "aging_90": aging_90,
         "aging_90_plus": aging_90_plus,
+        "fecha_corte": ref_date.isoformat(),
     }
 
 
@@ -2414,14 +2476,36 @@ async def create_bank_account(db: AsyncSession, data: BankAccountCreate) -> Bank
     return account
 
 
-async def list_bank_accounts(db: AsyncSession, company_id: str) -> list[BankAccount]:
+async def list_bank_accounts(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> list[BankAccount]:
+    cid = uuid.UUID(company_id)
     result = await db.execute(
         select(BankAccount).where(
-            BankAccount.company_id == uuid.UUID(company_id),
+            BankAccount.company_id == cid,
             BankAccount.moneda != "BRL",
         ).order_by(BankAccount.banco)
     )
-    return list(result.scalars().all())
+    accounts = list(result.scalars().all())
+    today = _today()
+    if fecha_corte and fecha_corte < today and accounts:
+        tx_res = await db.execute(
+            select(
+                BankTransaction.bank_account_id,
+                func.coalesce(
+                    func.sum(case((BankTransaction.tipo == "credito", BankTransaction.monto), else_=-BankTransaction.monto)),
+                    Decimal("0"),
+                ).label("net_after"),
+            )
+            .where(
+                BankTransaction.company_id == cid,
+                BankTransaction.fecha > fecha_corte,
+            )
+            .group_by(BankTransaction.bank_account_id)
+        )
+        net_after_map = {r.bank_account_id: Decimal(str(r.net_after or 0)) for r in tx_res.all()}
+        for acc in accounts:
+            db.expunge(acc)
+            acc.saldo_actual = Decimal(str(acc.saldo_actual or 0)) - net_after_map.get(acc.id, Decimal("0"))
+    return accounts
 
 
 async def get_bank_account(db: AsyncSession, account_id: str) -> BankAccount | None:

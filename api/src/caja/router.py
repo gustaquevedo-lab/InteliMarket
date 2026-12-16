@@ -617,8 +617,8 @@ async def cajero_performance(db: AsyncSession = Depends(get_db), user=Depends(re
 # ── Bóveda central ────────────────────────────────────────────────────
 
 @router.get("/vault/dashboard")
-async def vault_dashboard(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    return await service.get_vault_dashboard(db, user["company_id"])
+async def vault_dashboard(fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.get_vault_dashboard(db, user["company_id"], fecha_corte=fecha_corte)
 
 
 @router.get("/vault/entries")

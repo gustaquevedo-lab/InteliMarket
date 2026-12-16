@@ -40,36 +40,83 @@ async def search_empresas_vinculadas(db: AsyncSession, company_id: str, search: 
     return [row.nombre for row in result.all() if row.nombre]
 
 
-async def get_aging_report(db: AsyncSession, company_id: str) -> dict:
+async def get_aging_report(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> dict:
     today = date.today()
-    query = text("""
-        SELECT
-            ar.id,
-            ar.customer_id,
-            COALESCE(c.razon_social, c.nombre_fantasia, c.ruc, 'Cliente') as customer_name,
-            c.ruc as customer_ruc,
-            c.telefono as customer_telefono,
-            c.empresa_vinculada_nombre,
-            ar.sale_id,
-            ar.numero_documento,
-            ar.fecha_emision,
-            ar.fecha_vencimiento,
-            ar.moneda,
-            ar.monto_original,
-            ar.saldo_pendiente,
-            ar.tipo,
-            ar.estado,
-            CASE
-                WHEN ar.fecha_vencimiento IS NULL THEN 0
-                ELSE (DATE(:today) - ar.fecha_vencimiento)::int
-            END as dias_mora
-        FROM accounts_receivable ar
-        LEFT JOIN customers c ON c.id = ar.customer_id
-        WHERE ar.company_id = :company_id
-        AND ar.estado = 'pendiente'
-        ORDER BY ar.fecha_vencimiento ASC NULLS LAST
-    """)
-    result = await db.execute(query, {"company_id": company_id, "today": today})
+    ref_date = fecha_corte if (fecha_corte and fecha_corte < today) else today
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+
+    if is_snapshot:
+        query = text("""
+            WITH post_pay AS (
+                SELECT rpa.accounts_receivable_id, COALESCE(SUM(rpa.monto), 0) AS paid_after
+                FROM receivable_payment_allocations rpa
+                JOIN receivable_payments rp ON rp.id = rpa.receivable_payment_id
+                WHERE rp.company_id = :company_id
+                  AND rp.fecha > :ref_date
+                GROUP BY rpa.accounts_receivable_id
+            ),
+            snap AS (
+                SELECT
+                    ar.id,
+                    ar.customer_id,
+                    COALESCE(c.razon_social, c.nombre_fantasia, c.ruc, 'Cliente') as customer_name,
+                    c.ruc as customer_ruc,
+                    c.telefono as customer_telefono,
+                    c.empresa_vinculada_nombre,
+                    ar.sale_id,
+                    ar.numero_documento,
+                    ar.fecha_emision,
+                    ar.fecha_vencimiento,
+                    ar.moneda,
+                    ar.monto_original,
+                    LEAST(ar.monto_original, ar.saldo_pendiente + COALESCE(pp.paid_after, 0)) as saldo_pendiente,
+                    ar.tipo,
+                    ar.estado,
+                    CASE
+                        WHEN ar.fecha_vencimiento IS NULL THEN 0
+                        ELSE (DATE(:ref_date) - ar.fecha_vencimiento)::int
+                    END as dias_mora
+                FROM accounts_receivable ar
+                LEFT JOIN customers c ON c.id = ar.customer_id
+                LEFT JOIN post_pay pp ON pp.accounts_receivable_id = ar.id
+                WHERE ar.company_id = :company_id
+                  AND ar.fecha_emision <= :ref_date
+                  AND COALESCE(ar.estado, 'pendiente') <> 'anulado'
+            )
+            SELECT * FROM snap
+            WHERE saldo_pendiente > 0
+            ORDER BY fecha_vencimiento ASC NULLS LAST
+        """)
+    else:
+        query = text("""
+            SELECT
+                ar.id,
+                ar.customer_id,
+                COALESCE(c.razon_social, c.nombre_fantasia, c.ruc, 'Cliente') as customer_name,
+                c.ruc as customer_ruc,
+                c.telefono as customer_telefono,
+                c.empresa_vinculada_nombre,
+                ar.sale_id,
+                ar.numero_documento,
+                ar.fecha_emision,
+                ar.fecha_vencimiento,
+                ar.moneda,
+                ar.monto_original,
+                ar.saldo_pendiente,
+                ar.tipo,
+                ar.estado,
+                CASE
+                    WHEN ar.fecha_vencimiento IS NULL THEN 0
+                    ELSE (DATE(:ref_date) - ar.fecha_vencimiento)::int
+                END as dias_mora
+            FROM accounts_receivable ar
+            LEFT JOIN customers c ON c.id = ar.customer_id
+            WHERE ar.company_id = :company_id
+              AND ar.estado IN ('pendiente', 'REMITIDO_EMPRESA')
+              AND ar.saldo_pendiente > 0
+            ORDER BY ar.fecha_vencimiento ASC NULLS LAST
+        """)
+    result = await db.execute(query, {"company_id": company_id, "ref_date": ref_date})
     rows = result.fetchall()
 
     total_pendiente = Decimal("0")
@@ -138,7 +185,7 @@ async def get_aging_report(db: AsyncSession, company_id: str) -> dict:
         "cantidad_documentos": cantidad_total,
         "buckets": buckets,
         "por_clientes": sorted(customer_aging.values(), key=lambda x: (x.get("customer_name") or "").upper().strip()),
-        "fecha": today,
+        "fecha": ref_date,
     }
 
 
@@ -146,8 +193,10 @@ async def get_accounts_receivable(
     db: AsyncSession, company_id: str, customer_id: str | None = None,
     estado: str | None = None, search: str | None = None,
     limit: int | None = None, offset: int = 0,
+    fecha_desde: date | None = None, fecha_hasta: date | None = None,
 ) -> list[dict]:
     today = date.today()
+    ref_date = fecha_hasta if (fecha_hasta and fecha_hasta < today) else today
     query = text("""
         SELECT
             ar.id, ar.company_id, ar.customer_id, ar.sale_id, ar.numero_documento,
@@ -167,13 +216,19 @@ async def get_accounts_receivable(
         LEFT JOIN customers c ON c.id = ar.customer_id
         WHERE ar.company_id = :company_id
     """)
-    params = {"company_id": company_id, "today": today, "offset": offset}
+    params = {"company_id": company_id, "today": ref_date, "offset": offset}
     if customer_id:
         query = text(query.text + " AND ar.customer_id = :customer_id")
         params["customer_id"] = customer_id
     if estado:
         query = text(query.text + " AND ar.estado = :estado")
         params["estado"] = estado
+    if fecha_desde:
+        query = text(query.text + " AND ar.fecha_emision >= :fecha_desde")
+        params["fecha_desde"] = fecha_desde
+    if fecha_hasta:
+        query = text(query.text + " AND ar.fecha_emision <= :fecha_hasta")
+        params["fecha_hasta"] = fecha_hasta
     if search:
         s = f"%{search.strip()}%"
         query = text(query.text + " AND (ar.numero_documento ILIKE :search OR c.razon_social ILIKE :search OR c.nombre_fantasia ILIKE :search OR c.ruc ILIKE :search OR c.empresa_vinculada_nombre ILIKE :search)")
@@ -361,24 +416,63 @@ async def get_dso(db: AsyncSession, company_id: str, dias: int = 90) -> float | 
     return float((saldo_pendiente / ventas_credito) * dias)
 
 
-async def get_receivable_summary(db: AsyncSession, company_id: str) -> dict:
+async def get_receivable_summary(db: AsyncSession, company_id: str, fecha_corte: date | None = None) -> dict:
     today = date.today()
-    query = text("""
-        SELECT
-            COUNT(*) as total,
-            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as total_pendiente,
-            COALESCE(SUM(CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END), 0) as pagados,
-            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes_directos,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_pendiente_directo,
-            COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as remitidos_empresa,
-            COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_remitido_empresa,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN 1 ELSE 0 END), 0) as vencidos,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN saldo_pendiente ELSE 0 END), 0) as monto_vencido
-        FROM accounts_receivable
-        WHERE company_id = :company_id
-    """)
-    result = await db.execute(query, {"company_id": company_id, "today": today})
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+    ref_date = fecha_corte if is_snapshot else today
+
+    if is_snapshot:
+        query = text("""
+            WITH post_pay AS (
+                SELECT rpa.accounts_receivable_id, COALESCE(SUM(rpa.monto), 0) AS paid_after
+                FROM receivable_payment_allocations rpa
+                JOIN receivable_payments rp ON rp.id = rpa.receivable_payment_id
+                WHERE rp.company_id = :company_id
+                  AND rp.fecha > :ref_date
+                GROUP BY rpa.accounts_receivable_id
+            ),
+            snap AS (
+                SELECT
+                    ar.id,
+                    ar.estado,
+                    ar.fecha_vencimiento,
+                    LEAST(ar.monto_original, ar.saldo_pendiente + COALESCE(pp.paid_after, 0)) AS saldo_snap
+                FROM accounts_receivable ar
+                LEFT JOIN post_pay pp ON pp.accounts_receivable_id = ar.id
+                WHERE ar.company_id = :company_id
+                  AND ar.fecha_emision <= :ref_date
+                  AND COALESCE(ar.estado, 'pendiente') <> 'anulado'
+            )
+            SELECT
+                COUNT(*) as total,
+                COALESCE(SUM(CASE WHEN saldo_snap > 0 THEN saldo_snap ELSE 0 END), 0) as total_pendiente,
+                COALESCE(SUM(CASE WHEN saldo_snap <= 0 THEN 1 ELSE 0 END), 0) as pagados,
+                COALESCE(SUM(CASE WHEN saldo_snap > 0 THEN 1 ELSE 0 END), 0) as pendientes,
+                COALESCE(SUM(CASE WHEN estado <> 'REMITIDO_EMPRESA' AND saldo_snap > 0 THEN 1 ELSE 0 END), 0) as pendientes_directos,
+                COALESCE(SUM(CASE WHEN estado <> 'REMITIDO_EMPRESA' AND saldo_snap > 0 THEN saldo_snap ELSE 0 END), 0) as monto_pendiente_directo,
+                COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_snap > 0 THEN 1 ELSE 0 END), 0) as remitidos_empresa,
+                COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_snap > 0 THEN saldo_snap ELSE 0 END), 0) as monto_remitido_empresa,
+                COALESCE(SUM(CASE WHEN saldo_snap > 0 AND fecha_vencimiento < :ref_date THEN 1 ELSE 0 END), 0) as vencidos,
+                COALESCE(SUM(CASE WHEN saldo_snap > 0 AND fecha_vencimiento < :ref_date THEN saldo_snap ELSE 0 END), 0) as monto_vencido
+            FROM snap
+        """)
+    else:
+        query = text("""
+            SELECT
+                COUNT(*) as total,
+                COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as total_pendiente,
+                COALESCE(SUM(CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END), 0) as pagados,
+                COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'REMITIDO_EMPRESA') AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes,
+                COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as pendientes_directos,
+                COALESCE(SUM(CASE WHEN estado = 'pendiente' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_pendiente_directo,
+                COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN 1 ELSE 0 END), 0) as remitidos_empresa,
+                COALESCE(SUM(CASE WHEN estado = 'REMITIDO_EMPRESA' AND saldo_pendiente > 0 THEN saldo_pendiente ELSE 0 END), 0) as monto_remitido_empresa,
+                COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :ref_date THEN 1 ELSE 0 END), 0) as vencidos,
+                COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :ref_date THEN saldo_pendiente ELSE 0 END), 0) as monto_vencido
+            FROM accounts_receivable
+            WHERE company_id = :company_id
+        """)
+    result = await db.execute(query, {"company_id": company_id, "ref_date": ref_date})
     row = result.fetchone()
     summary = dict(row._mapping) if row else {
         "total": 0, "total_pendiente": 0, "pagados": 0,
@@ -2045,42 +2139,91 @@ async def get_deuda_detallada_data(
     customer_id: str | None = None,
     empresa_vinculada: str | None = None,
     solo_con_saldo: bool = True,
+    fecha_corte: date | None = None,
 ) -> dict:
     """Trae la información estructurada y agrupada por cliente de las facturas y
     deudas pendientes para el reporte detallado en PDF, con soporte para filtrado
-    por cliente específico y empresa vinculada."""
+    por cliente específico, empresa vinculada y snapshot a fecha de corte."""
     today = date.today()
-    query = """
-        SELECT
-            ar.id, ar.customer_id, ar.sale_id, ar.numero_documento,
-            ar.fecha_emision, ar.fecha_vencimiento, ar.moneda,
-            ar.monto_original, ar.saldo_pendiente, ar.tipo, ar.estado, ar.notas_cobranza,
-            COALESCE(c.razon_social, c.nombre_fantasia, 'Cliente') as customer_name,
-            c.nombre_fantasia, c.ruc as customer_ruc,
-            c.telefono as customer_telefono, c.empresa_vinculada_nombre, c.empresa_vinculada_ruc,
-            COALESCE(ca.limite_credito, c.limite_credito, 0) as limite_credito,
-            CASE
-                WHEN ar.estado <> 'pendiente' THEN 0
-                WHEN ar.fecha_vencimiento IS NULL THEN 0
-                ELSE (DATE(:today) - ar.fecha_vencimiento)::int
-            END as dias_mora
-        FROM accounts_receivable ar
-        LEFT JOIN customers c ON c.id = ar.customer_id
-        LEFT JOIN credit_accounts ca ON ca.customer_id = ar.customer_id AND ca.company_id = ar.company_id
-        WHERE ar.company_id = :company_id
-    """
-    params = {"company_id": company_id, "today": today}
+    is_snapshot = bool(fecha_corte and fecha_corte < today)
+    ref_date = fecha_corte if is_snapshot else today
 
-    if solo_con_saldo:
-        query += " AND ar.estado = 'pendiente' AND ar.saldo_pendiente > 0"
-    if customer_id:
-        query += " AND ar.customer_id = :customer_id"
-        params["customer_id"] = customer_id
-    if empresa_vinculada:
-        query += " AND c.empresa_vinculada_nombre ILIKE :empresa_vinculada"
-        params["empresa_vinculada"] = f"%{empresa_vinculada.strip()}%"
+    if is_snapshot:
+        query = """
+            WITH post_pay AS (
+                SELECT rpa.accounts_receivable_id, COALESCE(SUM(rpa.monto), 0) AS paid_after
+                FROM receivable_payment_allocations rpa
+                JOIN receivable_payments rp ON rp.id = rpa.receivable_payment_id
+                WHERE rp.company_id = :company_id
+                  AND rp.fecha > :ref_date
+                GROUP BY rpa.accounts_receivable_id
+            ),
+            snap AS (
+                SELECT
+                    ar.id, ar.customer_id, ar.sale_id, ar.numero_documento,
+                    ar.fecha_emision, ar.fecha_vencimiento, ar.moneda,
+                    ar.monto_original,
+                    LEAST(ar.monto_original, ar.saldo_pendiente + COALESCE(pp.paid_after, 0)) AS saldo_pendiente,
+                    ar.tipo, ar.estado, ar.notas_cobranza,
+                    COALESCE(c.razon_social, c.nombre_fantasia, 'Cliente') as customer_name,
+                    c.nombre_fantasia, c.ruc as customer_ruc,
+                    c.telefono as customer_telefono, c.empresa_vinculada_nombre, c.empresa_vinculada_ruc,
+                    COALESCE(ca.limite_credito, c.limite_credito, 0) as limite_credito,
+                    CASE
+                        WHEN ar.fecha_vencimiento IS NULL THEN 0
+                        ELSE (DATE(:ref_date) - ar.fecha_vencimiento)::int
+                    END as dias_mora
+                FROM accounts_receivable ar
+                LEFT JOIN customers c ON c.id = ar.customer_id
+                LEFT JOIN credit_accounts ca ON ca.customer_id = ar.customer_id AND ca.company_id = ar.company_id
+                LEFT JOIN post_pay pp ON pp.accounts_receivable_id = ar.id
+                WHERE ar.company_id = :company_id
+                  AND ar.fecha_emision <= :ref_date
+                  AND COALESCE(ar.estado, 'pendiente') <> 'anulado'
+        """
+        params: dict = {"company_id": company_id, "ref_date": ref_date}
+        if customer_id:
+            query += " AND ar.customer_id = :customer_id"
+            params["customer_id"] = customer_id
+        if empresa_vinculada:
+            query += " AND c.empresa_vinculada_nombre ILIKE :empresa_vinculada"
+            params["empresa_vinculada"] = f"%{empresa_vinculada.strip()}%"
+        query += ") SELECT * FROM snap WHERE 1=1"
+        if solo_con_saldo:
+            query += " AND saldo_pendiente > 0"
+        query += " ORDER BY customer_name ASC, fecha_vencimiento ASC NULLS LAST, fecha_emision ASC"
+    else:
+        query = """
+            SELECT
+                ar.id, ar.customer_id, ar.sale_id, ar.numero_documento,
+                ar.fecha_emision, ar.fecha_vencimiento, ar.moneda,
+                ar.monto_original, ar.saldo_pendiente, ar.tipo, ar.estado, ar.notas_cobranza,
+                COALESCE(c.razon_social, c.nombre_fantasia, 'Cliente') as customer_name,
+                c.nombre_fantasia, c.ruc as customer_ruc,
+                c.telefono as customer_telefono, c.empresa_vinculada_nombre, c.empresa_vinculada_ruc,
+                COALESCE(ca.limite_credito, c.limite_credito, 0) as limite_credito,
+                CASE
+                    WHEN ar.estado NOT IN ('pendiente', 'REMITIDO_EMPRESA') THEN 0
+                    WHEN ar.fecha_vencimiento IS NULL THEN 0
+                    ELSE (DATE(:ref_date) - ar.fecha_vencimiento)::int
+                END as dias_mora
+            FROM accounts_receivable ar
+            LEFT JOIN customers c ON c.id = ar.customer_id
+            LEFT JOIN credit_accounts ca ON ca.customer_id = ar.customer_id AND ca.company_id = ar.company_id
+            WHERE ar.company_id = :company_id
+        """
+        params = {"company_id": company_id, "ref_date": ref_date}
 
-    query += " ORDER BY COALESCE(c.razon_social, 'Cliente') ASC, ar.fecha_vencimiento ASC NULLS LAST, ar.fecha_emision ASC"
+        if solo_con_saldo:
+            query += " AND ar.estado IN ('pendiente', 'REMITIDO_EMPRESA') AND ar.saldo_pendiente > 0"
+        if customer_id:
+            query += " AND ar.customer_id = :customer_id"
+            params["customer_id"] = customer_id
+        if empresa_vinculada:
+            query += " AND c.empresa_vinculada_nombre ILIKE :empresa_vinculada"
+            params["empresa_vinculada"] = f"%{empresa_vinculada.strip()}%"
+
+        query += " ORDER BY COALESCE(c.razon_social, 'Cliente') ASC, ar.fecha_vencimiento ASC NULLS LAST, ar.fecha_emision ASC"
 
     result = await db.execute(text(query), params)
     rows = result.fetchall()
@@ -2259,7 +2402,7 @@ async def get_deuda_detallada_data(
             "dias_91_plus": b_91_plus,
         },
         "clientes": clientes_list,
-        "fecha_corte": today,
+        "fecha_corte": ref_date,
     }
 
 

@@ -9,7 +9,7 @@ import {
 import { api } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG, formatDate, formatCurrency, getTodayAsuncion } from "../../utils/format"
+import { formatPYG, formatDate, formatCurrency, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
 import ImprimirChequeContinentalModal from "./ImprimirChequeContinentalModal"
@@ -48,6 +48,9 @@ export default function ChequesPage() {
   const [filterBanco, setFilterBanco] = useState("all")
   const [filterEstado, setFilterEstado] = useState("all")
   const [filterTipo, setFilterTipo] = useState<string>("all")
+  const [fechaDesde, setFechaDesde] = useState<string>("")
+  const [fechaHasta, setFechaHasta] = useState<string>(() => getTodayAsuncion())
+  const [fechaCampo, setFechaCampo] = useState<"emision" | "pago">("emision")
 
   // Modal Nuevo Cheque
   const [showModal, setShowModal] = useState(false)
@@ -166,23 +169,43 @@ export default function ChequesPage() {
     return map
   }, [suppliers])
 
+  // Snapshot de cheques a la fecha de corte (fechaHasta)
+  const snapshotCheques = useMemo(() => {
+    const todayStr = getTodayAsuncion()
+    const isSnap = Boolean(fechaHasta && fechaHasta < todayStr)
+    if (!isSnap) return cheques
+    return cheques
+      .filter(c => {
+        const fEmision = String(c.fecha_emision || c.created_at || "").slice(0, 10)
+        return !fEmision || fEmision <= fechaHasta
+      })
+      .map(c => {
+        const estado = String(c.estado || "").toLowerCase()
+        const fComp = String(c.fecha_cobro_real || c.fecha_pago || "").slice(0, 10)
+        if ((estado === "cobrado" || estado === "depositado") && fComp && fComp > fechaHasta) {
+          return { ...c, estado: "en_cartera" }
+        }
+        return c
+      })
+  }, [cheques, fechaHasta])
+
   // KPIs
   const analytics = useMemo(() => {
-    const enCartera = cheques.filter(c => c.estado === "en_cartera" || c.estado === "pendiente" || c.estado === "entregado")
-    const depositados = cheques.filter(c => c.estado === "depositado")
-    const cobrados = cheques.filter(c => c.estado === "cobrado")
-    const rechazados = cheques.filter(c => c.estado === "rechazado")
-    const emitidos = cheques.filter(c => c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id)
+    const enCartera = snapshotCheques.filter(c => c.estado === "en_cartera" || c.estado === "pendiente" || c.estado === "entregado")
+    const depositados = snapshotCheques.filter(c => c.estado === "depositado")
+    const cobrados = snapshotCheques.filter(c => c.estado === "cobrado")
+    const rechazados = snapshotCheques.filter(c => c.estado === "rechazado")
+    const emitidos = snapshotCheques.filter(c => c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id)
 
     const montoCartera = enCartera.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoCobrado = cobrados.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoRechazado = rechazados.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoEmitidos = emitidos.reduce((s, c) => s + Number(c.monto || 0), 0)
 
-    const tasaRechazo = cheques.length > 0 ? ((rechazados.length / cheques.length) * 100).toFixed(1) : "0.0"
+    const tasaRechazo = snapshotCheques.length > 0 ? ((rechazados.length / snapshotCheques.length) * 100).toFixed(1) : "0.0"
 
     return {
-      totalCheques: cheques.length,
+      totalCheques: snapshotCheques.length,
       enCarteraCount: enCartera.length,
       montoCartera,
       depositadosCount: depositados.length,
@@ -194,11 +217,11 @@ export default function ChequesPage() {
       montoEmitidos,
       tasaRechazo
     }
-  }, [cheques])
+  }, [snapshotCheques])
 
   // 📅 Cronograma de Compensación de Cheques Diferidos Emitidos
   const cronogramaDiferidos = useMemo(() => {
-    const todayStr = getTodayAsuncion()
+    const todayStr = fechaHasta || getTodayAsuncion()
     const today = new Date(todayStr + "T00:00:00")
 
     const buckets = {
@@ -210,7 +233,7 @@ export default function ChequesPage() {
       mas30: { label: "Más de 30 días", count: 0, monto: 0, color: "text-emerald-400 bg-emerald-950/40 border-emerald-800/60" },
     }
 
-    cheques.forEach(c => {
+    snapshotCheques.forEach(c => {
       const esEmitidoActivo = (c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id) &&
         (c.estado === "entregado" || c.estado === "pendiente")
       if (!esEmitidoActivo) return
@@ -246,10 +269,13 @@ export default function ChequesPage() {
     })
 
     return buckets
-  }, [cheques])
+  }, [snapshotCheques, fechaHasta])
 
   const filteredCheques = useMemo(() => {
-    return cheques.filter(c => {
+    return snapshotCheques.filter(c => {
+      const fRef = String((fechaCampo === "pago" ? c.fecha_pago : c.fecha_emision) || c.created_at || "").slice(0, 10)
+      if (fechaDesde && fRef && fRef < fechaDesde) return false
+      if (fechaHasta && fRef && fRef > fechaHasta) return false
       const matchesSearch = !search ||
         (c.numero || "").toLowerCase().includes(search.toLowerCase()) ||
         (c.beneficiario || "").toLowerCase().includes(search.toLowerCase()) ||
@@ -721,6 +747,79 @@ export default function ChequesPage() {
             </p>
             <p className="text-[11px] text-slate-400">Tolerancia &lt; 2%</p>
           </div>
+        </div>
+      </div>
+
+      {/* 📅 BARRA DE RANGO DE FECHAS Y SNAPSHOT */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300">
+            <Calendar className="w-4 h-4 text-indigo-500" />
+            <span>Período & Snapshot:</span>
+          </div>
+          <select
+            value={fechaCampo}
+            onChange={e => setFechaCampo(e.target.value as any)}
+            className="input-field py-1 px-2 text-xs w-36"
+          >
+            <option value="emision">Por Emisión</option>
+            <option value="pago">Por Vencimiento</option>
+          </select>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Desde</label>
+            <input
+              type="date"
+              value={fechaDesde}
+              onChange={e => setFechaDesde(e.target.value)}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <label className="text-[11px] text-slate-500 font-semibold">Hasta (Corte)</label>
+            <input
+              type="date"
+              value={fechaHasta}
+              max={getTodayAsuncion()}
+              onChange={e => setFechaHasta(e.target.value || getTodayAsuncion())}
+              className="input-field py-1 px-2 text-xs w-36"
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => {
+                setFechaDesde("")
+                setFechaHasta(getTodayAsuncion())
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Actual (Hoy)
+            </button>
+            <button
+              onClick={() => {
+                const now = new Date()
+                const lastDayPrevMonth = new Date(now.getFullYear(), now.getMonth(), 0)
+                const firstDayPrevMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+                setFechaDesde(getAsuncionDateStr(firstDayPrevMonth))
+                setFechaHasta(getAsuncionDateStr(lastDayPrevMonth))
+              }}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition"
+            >
+              Cierre Mes Ant.
+            </button>
+          </div>
+        </div>
+        <div className="text-[11px] font-semibold">
+          {fechaHasta && fechaHasta < getTodayAsuncion() ? (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
+              <Clock className="w-3.5 h-3.5" />
+              Snapshot histórico al {formatDate(fechaHasta)}
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              En vivo (al día de hoy)
+            </span>
+          )}
         </div>
       </div>
 

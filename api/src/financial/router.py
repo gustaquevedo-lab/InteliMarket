@@ -288,13 +288,13 @@ async def batch_void_supplier_invoices(
 
 
 @router.get("/aging", response_model=dict)
-async def get_aging(company_id: str = Query(), db: AsyncSession = Depends(get_db)):
-    return await service.get_ap_aging(db, company_id)
+async def get_aging(company_id: str = Query(), fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db)):
+    return await service.get_ap_aging(db, company_id, fecha_corte=fecha_corte)
 
 
 @router.get("/dashboard", response_model=dict)
-async def get_ap_dashboard(company_id: str = Query(), db: AsyncSession = Depends(get_db)):
-    return await service.get_ap_dashboard(db, company_id)
+async def get_ap_dashboard(company_id: str = Query(), fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db)):
+    return await service.get_ap_dashboard(db, company_id, fecha_corte=fecha_corte)
 
 
 @router.get("/ap/payment-queue", response_model=dict)
@@ -358,9 +358,9 @@ async def create_bank_account(body: BankAccountCreate, db: AsyncSession = Depend
 
 
 @router.get("/banks", response_model=list[BankAccountResponse])
-async def list_bank_accounts(company_id: str | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+async def list_bank_accounts(company_id: str | None = Query(None), fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     cid = _resolve_company_id(company_id, user)
-    return await service.list_bank_accounts(db, cid)
+    return await service.list_bank_accounts(db, cid, fecha_corte=fecha_corte)
 
 
 @router.get("/banks/dashboard", response_model=dict)

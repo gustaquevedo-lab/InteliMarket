@@ -43,9 +43,11 @@ async def list_receivables(
     search: str | None = Query(None),
     limit: int | None = Query(None),
     offset: int = Query(0, ge=0),
+    fecha_desde: date | None = Query(None),
+    fecha_hasta: date | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.get_accounts_receivable(db, company_id, customer_id, estado, search, limit, offset)
+    return await service.get_accounts_receivable(db, company_id, customer_id, estado, search, limit, offset, fecha_desde, fecha_hasta)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/count")
@@ -59,8 +61,8 @@ async def count_receivables(
 
 
 @router.get("/companies/{company_id}/accounts-receivable/aging")
-async def aging_report(company_id: str, db: AsyncSession = Depends(get_db)):
-    return await service.get_aging_report(db, company_id)
+async def aging_report(company_id: str, fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db)):
+    return await service.get_aging_report(db, company_id, fecha_corte=fecha_corte)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/empresas-vinculadas")
@@ -132,8 +134,8 @@ async def export_cobranzas_pdf(
 
 
 @router.get("/companies/{company_id}/accounts-receivable/summary")
-async def receivable_summary(company_id: str, db: AsyncSession = Depends(get_db)):
-    return await service.get_receivable_summary(db, company_id)
+async def receivable_summary(company_id: str, fecha_corte: date | None = Query(None), db: AsyncSession = Depends(get_db)):
+    return await service.get_receivable_summary(db, company_id, fecha_corte=fecha_corte)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/customers/{customer_id}/pending")
@@ -255,6 +257,7 @@ async def export_deuda_detallada_pdf(
     customer_id: str | None = Query(None),
     empresa_vinculada: str | None = Query(None),
     solo_con_saldo: bool = Query(True),
+    fecha_corte: date | None = Query(None),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
@@ -262,7 +265,7 @@ async def export_deuda_detallada_pdf(
     institucional (idéntica a Arqueo de Caja), con logo de Extra Supermercado,
     KPI cards, desglose por cliente y detalle completo de facturas."""
     data = await service.get_deuda_detallada_data(
-        db, company_id, customer_id=customer_id, empresa_vinculada=empresa_vinculada, solo_con_saldo=solo_con_saldo
+        db, company_id, customer_id=customer_id, empresa_vinculada=empresa_vinculada, solo_con_saldo=solo_con_saldo, fecha_corte=fecha_corte
     )
     company = await _get_company_info(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
