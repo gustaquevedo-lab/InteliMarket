@@ -1453,6 +1453,88 @@ async def list_payments_period(db: AsyncSession, company_id: str, fecha_desde: d
     return rows
 
 
+async def list_company_payments(
+    db: AsyncSession,
+    company_id: str,
+    search: str | None = None,
+    tipo_cliente: str | None = None,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+    limit: int = 150,
+) -> list[dict]:
+    """Lista los recibos de cobro emitidos (pagos registrados en CxC), con filtro por cliente/recibo
+    y tipo de cliente (individual sin convenio vs con convenio) para consulta y reimpresión."""
+    query = """
+        SELECT rp.id, rp.numero_recibo, rp.fecha, rp.monto_total, rp.moneda,
+               rp.forma_pago, rp.referencia, rp.observaciones, rp.destino_fondos,
+               rp.bank_account_id, rp.fecha_transferencia, rp.referencia_transferencia,
+               rp.created_at,
+               rp.customer_id,
+               COALESCE(c.razon_social, c.nombre_fantasia, 'Cliente') as customer_name,
+               c.ruc as customer_ruc,
+               NULLIF(trim(c.empresa_vinculada_nombre), '') as empresa_vinculada_nombre,
+               COALESCE(
+                   json_agg(
+                       json_build_object('numero_documento', ar.numero_documento, 'monto', rpa.monto)
+                   ) FILTER (WHERE rpa.id IS NOT NULL),
+                   '[]'
+               ) as allocations
+        FROM receivable_payments rp
+        LEFT JOIN customers c ON c.id = rp.customer_id
+        LEFT JOIN receivable_payments ch ON ch.parent_payment_id = rp.id
+        LEFT JOIN receivable_payment_allocations rpa ON rpa.receivable_payment_id = COALESCE(ch.id, rp.id)
+        LEFT JOIN accounts_receivable ar ON ar.id = rpa.accounts_receivable_id
+        WHERE rp.company_id = :company_id
+          AND rp.parent_payment_id IS NULL
+    """
+    params: dict = {"company_id": company_id, "limit": max(1, min(int(limit or 150), 500))}
+
+    if tipo_cliente == "individual":
+        query += " AND (c.empresa_vinculada_nombre IS NULL OR trim(c.empresa_vinculada_nombre) = '')"
+    elif tipo_cliente == "convenio":
+        query += " AND c.empresa_vinculada_nombre IS NOT NULL AND trim(c.empresa_vinculada_nombre) <> ''"
+
+    if fecha_desde:
+        query += " AND rp.fecha >= :fecha_desde"
+        params["fecha_desde"] = fecha_desde
+    if fecha_hasta:
+        query += " AND rp.fecha <= :fecha_hasta"
+        params["fecha_hasta"] = fecha_hasta
+    if search and search.strip():
+        query += (
+            " AND (rp.numero_recibo ILIKE :search OR rp.referencia ILIKE :search"
+            " OR c.razon_social ILIKE :search OR c.nombre_fantasia ILIKE :search OR c.ruc ILIKE :search)"
+        )
+        params["search"] = f"%{search.strip()}%"
+
+    query += """
+        GROUP BY rp.id, c.id, c.razon_social, c.nombre_fantasia, c.ruc, c.empresa_vinculada_nombre
+        ORDER BY rp.fecha DESC, rp.created_at DESC
+        LIMIT :limit
+    """
+
+    result = await db.execute(text(query), params)
+    rows = []
+    for row in result.fetchall():
+        d = dict(row._mapping)
+        if isinstance(d.get("allocations"), str):
+            import json as _json
+            d["allocations"] = _json.loads(d["allocations"])
+        d["id"] = str(d["id"])
+        d["customer_id"] = str(d["customer_id"]) if d.get("customer_id") else None
+        d["bank_account_id"] = str(d["bank_account_id"]) if d.get("bank_account_id") else None
+        d["monto_total"] = float(d["monto_total"] or 0)
+        d["fecha"] = d["fecha"].isoformat() if hasattr(d["fecha"], "isoformat") else d["fecha"]
+        d["fecha_transferencia"] = (
+            d["fecha_transferencia"].isoformat()
+            if hasattr(d.get("fecha_transferencia"), "isoformat")
+            else d.get("fecha_transferencia")
+        )
+        d["created_at"] = d["created_at"].isoformat() if hasattr(d.get("created_at"), "isoformat") else d.get("created_at")
+        rows.append(d)
+    return rows
+
+
 # ── Cobranza Global en Cascada (FIFO) ──────────────────────────────────
 
 async def apply_global_payment(

@@ -141,6 +141,27 @@ async def customer_pending_documents(company_id: str, customer_id: str, db: Asyn
     return await service.list_customer_pending_documents(db, company_id, customer_id)
 
 
+@router.get("/companies/{company_id}/accounts-receivable/payments")
+async def list_company_payments(
+    company_id: str,
+    search: str | None = None,
+    tipo_cliente: str | None = None,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+    limit: int = 150,
+    db: AsyncSession = Depends(get_db),
+):
+    return await service.list_company_payments(
+        db,
+        company_id,
+        search=search,
+        tipo_cliente=tipo_cliente,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        limit=limit,
+    )
+
+
 @router.get("/companies/{company_id}/accounts-receivable/customers/{customer_id}/payments")
 async def customer_payment_history(company_id: str, customer_id: str, db: AsyncSession = Depends(get_db)):
     return await service.list_payments_for_customer(db, company_id, customer_id)

@@ -4464,6 +4464,8 @@ export const api = {
     downloadCobranzasExcel: (params?: { fecha_desde?: string; fecha_hasta?: string }) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/export/cobranzas.xlsx`, params, "cobranzas.xlsx"),
     downloadCobranzasPdf: (params?: { fecha_desde?: string; fecha_hasta?: string }) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/export/cobranzas.pdf`, params, "cobranzas.pdf"),
     downloadReceiptA6Pdf: (paymentId: string) => downloadAuthenticated(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/${paymentId}/receipt.pdf`, undefined, `recibo_${paymentId.slice(0, 8)}.pdf`),
+    listPayments: (params?: { search?: string; tipo_cliente?: string; fecha_desde?: string; fecha_hasta?: string; limit?: number }) =>
+      client.get<any[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments`, params),
     rectifyPayment: (paymentId: string, data: { forma_pago: string; bank_account_id?: string; referencia?: string; fecha_transferencia?: string; motivo: string }) =>
       client.patch<{ status: string; message: string; payment_id: string }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/${paymentId}/rectify`, data),
     pendingForCustomer: (customerId: string) => client.get<{ id: string; numero_documento: string; fecha_emision: string; fecha_vencimiento: string | null; moneda: string; monto_original: number; saldo_pendiente: number; dias_mora: number }[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable/customers/${customerId}/pending`),

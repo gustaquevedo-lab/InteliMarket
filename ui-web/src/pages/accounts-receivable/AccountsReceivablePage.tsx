@@ -137,6 +137,13 @@ export default function AccountsReceivablePage() {
   const [refreshing, setRefreshing] = useState(false)
   const [search, setSearch] = useState("")
   const [filterStatus, setFilterStatus] = useState<string>("todos")
+  const [filterTipoCliente, setFilterTipoCliente] = useState<"todos" | "individual" | "convenio">("todos")
+  const [agingSearch, setAgingSearch] = useState("")
+  const [agingTipoCliente, setAgingTipoCliente] = useState<"todos" | "individual" | "convenio">("todos")
+  const [receiptsList, setReceiptsList] = useState<any[]>([])
+  const [receiptsLoading, setReceiptsLoading] = useState(false)
+  const [receiptsSearch, setReceiptsSearch] = useState("")
+  const [receiptsTipoCliente, setReceiptsTipoCliente] = useState<"todos" | "individual" | "convenio">("todos")
   const [expandedCustomer, setExpandedCustomer] = useState<string | null>(null)
   const [selectedDoc, setSelectedDoc] = useState<AccountsReceivable | null>(null)
   const [invoiceSale, setInvoiceSale] = useState<Sale | null>(null)
@@ -208,6 +215,9 @@ export default function AccountsReceivablePage() {
         api.accountsReceivable.documentPayments(selectedDoc.id).then(setDocPayments).catch(() => {})
       }
       fetchData()
+      if (tab === "recibos" || receiptsList.length > 0) {
+        fetchReceipts()
+      }
     } catch (err: any) {
       toast.error("Error al rectificar", err?.message || "No se pudo rectificar el pago")
     } finally {
@@ -1388,6 +1398,30 @@ export default function AccountsReceivablePage() {
     if (tab === "scoring" && scores.length === 0) fetchScoring()
   }, [tab])
 
+  const fetchReceipts = async (searchOverride?: string, tipoOverride?: "todos" | "individual" | "convenio") => {
+    setReceiptsLoading(true)
+    try {
+      const q = searchOverride !== undefined ? searchOverride : receiptsSearch
+      const tipo = tipoOverride !== undefined ? tipoOverride : receiptsTipoCliente
+      const data = await api.accountsReceivable.listPayments({
+        search: q.trim() || undefined,
+        tipo_cliente: tipo === "todos" ? undefined : tipo,
+        limit: 200,
+      })
+      setReceiptsList(Array.isArray(data) ? data : [])
+    } catch (err: any) {
+      toast.error("Error", err?.message || "No se pudieron cargar los recibos emitidos")
+    } finally {
+      setReceiptsLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab === "recibos") {
+      fetchReceipts()
+    }
+  }, [tab, receiptsTipoCliente])
+
   const fetchCreditPolicy = async () => {
     try {
       const policy = await api.accountsReceivable.getCreditBlockingPolicy()
@@ -2128,6 +2162,9 @@ export default function AccountsReceivablePage() {
   const handleDownloadCobranzasPdf = () => api.accountsReceivable.downloadCobranzasPdf(reportParams).catch((e: any) => toast.error("Error", e.message))
 
   const filteredDocs = docs.filter(d => {
+    const hasConvenio = Boolean(d.empresa_vinculada_nombre || (d as any).customer?.empresa_vinculada_nombre)
+    if (filterTipoCliente === "individual" && hasConvenio) return false
+    if (filterTipoCliente === "convenio" && !hasConvenio) return false
     if (!search) return true
     const q = search.toLowerCase().trim()
     const qClean = q.replace(/\D/g, "")
@@ -2348,6 +2385,7 @@ export default function AccountsReceivablePage() {
         {[
           { key: "documentos", label: "Documentos por Cobrar", icon: ReceiptText, count: docsTotal },
           { key: "aging", label: "Matriz de Aging (Antigüedad)", icon: BarChart2, count: aging?.por_clientes?.length },
+          { key: "recibos", label: "Recibos Emitidos", icon: Printer, count: receiptsList.length || undefined },
           { key: "scoring", label: "Scoring Crediticio & Riesgo", icon: ShieldCheck, count: scores.length },
           { key: "empresas_vinculadas", label: "Convenios & Nóminas", icon: Building2, count: agreements?.length },
           { key: "consumo_interno", label: "Consumo Interno (Grupo Santa Teresa)", icon: Building, count: santaTeresaPendingCount },
@@ -2395,6 +2433,15 @@ export default function AccountsReceivablePage() {
                       <option value="todos">Todos los estados</option>
                       <option value="pendiente">Solo Pendientes</option>
                       <option value="pagado">Solo Pagados</option>
+                    </select>
+                  </div>
+
+                  <div className="w-56">
+                    <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1">Tipo de Cliente</label>
+                    <select className="input-field w-full text-xs" value={filterTipoCliente} onChange={e => setFilterTipoCliente(e.target.value as any)}>
+                      <option value="todos">Todos los clientes</option>
+                      <option value="individual">Sin Convenio (Individuales)</option>
+                      <option value="convenio">Con Convenio / Empresa</option>
                     </select>
                   </div>
 
@@ -2593,12 +2640,54 @@ export default function AccountsReceivablePage() {
 
               {/* Tabla de Clientes con Deuda */}
               <div className="card p-0 overflow-hidden">
-                <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/50 dark:bg-slate-800/50">
-                  <h3 className="font-bold text-sm text-gray-900 dark:text-white">
-                    Desglose de Deuda por Cliente ({aging?.por_clientes?.length || 0})
-                  </h3>
-                  <div className="flex items-center gap-2">
+                <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-gray-50/50 dark:bg-slate-800/50">
+                  <div>
+                    <h3 className="font-bold text-sm text-gray-900 dark:text-white">
+                      Desglose de Deuda por Cliente ({(aging?.por_clientes || []).filter(c => {
+                        const hasConvenio = Boolean(c.empresa_vinculada_nombre)
+                        if (agingTipoCliente === "individual" && hasConvenio) return false
+                        if (agingTipoCliente === "convenio" && !hasConvenio) return false
+                        if (!agingSearch.trim()) return true
+                        const q = agingSearch.toLowerCase().trim()
+                        return (
+                          (c.customer_name || "").toLowerCase().includes(q) ||
+                          (c.customer_ruc || "").toLowerCase().includes(q) ||
+                          (c.customer_telefono || "").toLowerCase().includes(q)
+                        )
+                      }).length} de {aging?.por_clientes?.length || 0})
+                    </h3>
                     <span className="text-xs text-gray-400">Hacé clic en un cliente para ver sus documentos y registrar gestiones</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-xl bg-gray-100 dark:bg-slate-900 p-1 border border-gray-200 dark:border-slate-700 text-xs">
+                      {[
+                        { key: "todos", label: "Todos" },
+                        { key: "individual", label: "Sin Convenio" },
+                        { key: "convenio", label: "Con Convenio" },
+                      ].map(opt => (
+                        <button
+                          key={opt.key}
+                          onClick={() => setAgingTipoCliente(opt.key as any)}
+                          className={`px-2.5 py-1 rounded-lg font-semibold transition-all ${
+                            agingTipoCliente === opt.key
+                              ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 shadow-sm"
+                              : "text-gray-500 hover:text-gray-800 dark:hover:text-gray-200"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="relative min-w-[220px]">
+                      <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-2.5" />
+                      <input
+                        type="text"
+                        placeholder="Buscar cliente, RUC o tel..."
+                        className="input-field pl-8 py-1.5 text-xs w-full"
+                        value={agingSearch}
+                        onChange={e => setAgingSearch(e.target.value)}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -2618,6 +2707,18 @@ export default function AccountsReceivablePage() {
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-sm">
                       {[...(aging?.por_clientes || [])]
+                        .filter(c => {
+                          const hasConvenio = Boolean(c.empresa_vinculada_nombre)
+                          if (agingTipoCliente === "individual" && hasConvenio) return false
+                          if (agingTipoCliente === "convenio" && !hasConvenio) return false
+                          if (!agingSearch.trim()) return true
+                          const q = agingSearch.toLowerCase().trim()
+                          return (
+                            (c.customer_name || "").toLowerCase().includes(q) ||
+                            (c.customer_ruc || "").toLowerCase().includes(q) ||
+                            (c.customer_telefono || "").toLowerCase().includes(q)
+                          )
+                        })
                         .sort((a, b) => (a.customer_name || "").localeCompare(b.customer_name || ""))
                         .map(c => {
                         const isExpanded = expandedCustomer === c.customer_id
@@ -2805,6 +2906,164 @@ export default function AccountsReceivablePage() {
                           </>
                         )
                       })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB: RECIBOS EMITIDOS */}
+          {tab === "recibos" && (
+            <div className="space-y-4">
+              <div className="card p-4 flex flex-wrap items-end gap-3">
+                <div className="w-56">
+                  <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1">Tipo de Cliente</label>
+                  <select
+                    className="input-field w-full text-xs"
+                    value={receiptsTipoCliente}
+                    onChange={e => setReceiptsTipoCliente(e.target.value as any)}
+                  >
+                    <option value="todos">Todos los clientes</option>
+                    <option value="individual">Sin Convenio (Individuales)</option>
+                    <option value="convenio">Con Convenio / Empresa</option>
+                  </select>
+                </div>
+
+                <div className="flex-1 min-w-[240px]">
+                  <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1">Buscar Recibo o Cliente</label>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
+                    <input
+                      type="text"
+                      placeholder="N° recibo (REC-...), cliente, RUC o referencia..."
+                      className="input-field pl-9 w-full text-xs"
+                      value={receiptsSearch}
+                      onChange={e => setReceiptsSearch(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter") fetchReceipts() }}
+                    />
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => fetchReceipts()}
+                  disabled={receiptsLoading}
+                  className="btn-primary py-2 px-4 text-xs flex items-center gap-1.5"
+                >
+                  {receiptsLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                  Buscar
+                </button>
+              </div>
+
+              <div className="card p-0 overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead>
+                      <tr className="bg-gray-50 dark:bg-slate-800/80 text-[11px] font-bold text-gray-500 uppercase tracking-wider border-b border-gray-100 dark:border-gray-700">
+                        <th className="p-3.5">N° Recibo</th>
+                        <th className="p-3.5">Fecha</th>
+                        <th className="p-3.5">Cliente</th>
+                        <th className="p-3.5">Medio / Destino</th>
+                        <th className="p-3.5">Facturas Imputadas</th>
+                        <th className="p-3.5 text-right">Monto</th>
+                        <th className="p-3.5 text-right">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-sm">
+                      {receiptsLoading ? (
+                        <tr>
+                          <td colSpan={7} className="p-10 text-center">
+                            <Loader2 className="w-6 h-6 animate-spin text-primary mx-auto" />
+                          </td>
+                        </tr>
+                      ) : receiptsList.length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="p-10 text-center text-xs text-gray-400">
+                            No se encontraron recibos emitidos con los filtros seleccionados.
+                          </td>
+                        </tr>
+                      ) : (
+                        receiptsList.map(p => (
+                          <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors">
+                            <td className="p-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
+                              {p.numero_recibo || p.id?.slice(0, 8)}
+                            </td>
+                            <td className="p-3.5 text-xs font-mono text-gray-500 whitespace-nowrap">
+                              {p.fecha || "—"}
+                            </td>
+                            <td className="p-3.5">
+                              <div className="font-semibold text-gray-900 dark:text-white">{p.customer_name || "Cliente"}</div>
+                              {p.customer_ruc && (
+                                <div className="text-[11px] font-mono text-gray-400">RUC/CI: {p.customer_ruc}</div>
+                              )}
+                              {p.empresa_vinculada_nombre ? (
+                                <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                                  <Building2 className="w-3 h-3" /> {p.empresa_vinculada_nombre}
+                                </span>
+                              ) : (
+                                <span className="mt-1 inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                  Individual
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-xs">
+                              <div className="font-semibold capitalize text-gray-800 dark:text-gray-200">
+                                {(p.forma_pago || "pago").replace(/_/g, " ")}
+                              </div>
+                              <div className="text-[11px] text-gray-400">
+                                {p.destino_fondos ? `Destino: ${p.destino_fondos}` : ""}
+                                {p.referencia ? `${p.destino_fondos ? " · " : ""}Ref: ${p.referencia}` : ""}
+                              </div>
+                            </td>
+                            <td className="p-3.5 text-xs">
+                              {Array.isArray(p.allocations) && p.allocations.length > 0 ? (
+                                <div className="flex flex-wrap gap-1 max-w-xs">
+                                  {p.allocations.slice(0, 3).map((a: any, i: number) => (
+                                    <span key={i} className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 font-mono text-[10px]">
+                                      {a.numero_documento || "Doc"}
+                                    </span>
+                                  ))}
+                                  {p.allocations.length > 3 && (
+                                    <span className="px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 dark:bg-slate-800 dark:text-gray-300 text-[10px]">
+                                      +{p.allocations.length - 3} más
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-gray-400">—</span>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-right font-mono font-extrabold text-gray-900 dark:text-white whitespace-nowrap">
+                              {formatPYG(p.monto_total || 0)}
+                            </td>
+                            <td className="p-3.5 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  onClick={() => api.accountsReceivable.downloadReceiptA6Pdf(p.id)}
+                                  className="btn-outline py-1 px-2.5 text-xs flex items-center gap-1"
+                                  title="Reimprimir Recibo A6 PDF con QR"
+                                >
+                                  <Printer className="w-3.5 h-3.5 text-indigo-600" /> Reimprimir
+                                </button>
+                                <button
+                                  onClick={() => window.open(`/verificar-recibo/${p.id}`, "_blank")}
+                                  className="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-slate-800 text-gray-500"
+                                  title="Ver comprobante QR online"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleOpenRectify(p)}
+                                  className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-blue-600"
+                                  title="Rectificar Medio de Pago o Cuenta Bancaria"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
                 </div>
