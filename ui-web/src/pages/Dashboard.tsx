@@ -692,9 +692,23 @@ export default function Dashboard() {
               <DollarSign className="w-4 h-4" />
             </div>
           </div>
-          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-gray-900 dark:text-white font-mono tracking-tight">
+          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-gray-900 dark:text-white">
             {formatPYG(totalVentasMonto)}
           </p>
+          <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+            <div className="flex items-center justify-between gap-2">
+              <span>Contado Efectivo</span>
+              <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_contado_efectivo || 0)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Otros Medios</span>
+              <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_otros_medios || 0)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span>Crédito (Extra Club)</span>
+              <span className="font-mono font-bold text-amber-600 dark:text-amber-400">{formatPYG(salesSummary?.ventas_credito || 0)}</span>
+            </div>
+          </div>
           {salesTrendData.length > 2 && (
             <div className="h-8 -mx-1 mt-1">
               <ResponsiveContainer width="100%" height="100%">

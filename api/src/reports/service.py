@@ -36,9 +36,30 @@ def _build_tz_filter(fecha_desde: Optional[date], fecha_hasta: Optional[date], p
     return clause
 
 
+def _reconcile_payment_breakdown(
+    neto: float, raw_efectivo: float, raw_otros: float, raw_credito: float
+) -> tuple[float, float, float]:
+    """Ajusta el desglose de medios de pago (efectivo / otros / crédito) al total neto sin devoluciones."""
+    if neto <= 0:
+        return 0.0, 0.0, 0.0
+    total_raw = raw_efectivo + raw_otros + raw_credito
+    if total_raw <= 0:
+        return neto, 0.0, 0.0
+    if raw_efectivo > 0 and (raw_otros + raw_credito) <= neto:
+        otros = round(raw_otros, 0)
+        credito = round(raw_credito, 0)
+        efectivo = max(0.0, round(neto - otros - credito, 0))
+        return efectivo, otros, credito
+    factor = neto / total_raw
+    otros = round(raw_otros * factor, 0)
+    credito = round(raw_credito * factor, 0)
+    efectivo = max(0.0, round(neto - otros - credito, 0))
+    return efectivo, otros, credito
+
+
 async def get_sales_summary(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> dict:
     params = {"company_id": company_id}
-    where = "v.estado <> 'cancelado' AND v.company_id = :company_id"
+    where = "v.estado NOT IN ('cancelado', 'devuelto') AND v.company_id = :company_id"
     where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
     if branch_id:
         where += " AND v.branch_id = :branch_id"
@@ -46,37 +67,100 @@ async def get_sales_summary(db: AsyncSession, company_id: str, fecha_desde: Opti
 
     query = f"""
         WITH filtered_sales AS MATERIALIZED (
-            SELECT v.id, v.total, v.iva_10, v.iva_5
+            SELECT v.id, v.total, v.iva_10, v.iva_5, v.condicion
             FROM sales v
             WHERE {where}
         ),
         items_agg AS MATERIALIZED (
-            SELECT 
+            SELECT
                 SUM(vi.cantidad) as total_items,
                 SUM(COALESCE(vi.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) * vi.cantidad) as costo_total
             FROM sale_items vi
             JOIN filtered_sales fs ON fs.id = vi.sale_id
             LEFT JOIN products p ON p.id = vi.product_id
+        ),
+        returns_agg AS MATERIALIZED (
+            SELECT
+                COALESCE(SUM(r.total), 0) as ret_monto
+            FROM returns r
+            JOIN filtered_sales fs ON fs.id = r.sale_id
+            WHERE r.estado = 'aprobado'
+        ),
+        return_items_agg AS MATERIALIZED (
+            SELECT
+                COALESCE(SUM(ri.cantidad), 0) as ret_items,
+                COALESCE(SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) * ri.cantidad), 0) as ret_costo
+            FROM return_items ri
+            JOIN returns r ON r.id = ri.return_id
+            JOIN filtered_sales fs ON fs.id = r.sale_id
+            LEFT JOIN sale_items si ON si.id = ri.sale_item_id
+            LEFT JOIN products p ON p.id = ri.product_id
+            WHERE r.estado = 'aprobado'
+        ),
+        payments_agg AS MATERIALIZED (
+            SELECT
+                COALESCE(SUM(CASE
+                    WHEN UPPER(COALESCE(sp.forma_pago, '')) LIKE '%EXTRA%CLUB%'
+                      OR UPPER(COALESCE(sp.forma_pago, '')) = 'CREDITO'
+                      OR fs.condicion = 'credito'
+                    THEN COALESCE(sp.monto_pyg, sp.monto) ELSE 0 END), 0) as raw_credito,
+                COALESCE(SUM(CASE
+                    WHEN NOT (UPPER(COALESCE(sp.forma_pago, '')) LIKE '%EXTRA%CLUB%'
+                              OR UPPER(COALESCE(sp.forma_pago, '')) = 'CREDITO'
+                              OR fs.condicion = 'credito')
+                     AND UPPER(COALESCE(sp.forma_pago, '')) = 'EFECTIVO'
+                    THEN COALESCE(sp.monto_pyg, sp.monto) ELSE 0 END), 0) as raw_efectivo,
+                COALESCE(SUM(CASE
+                    WHEN NOT (UPPER(COALESCE(sp.forma_pago, '')) LIKE '%EXTRA%CLUB%'
+                              OR UPPER(COALESCE(sp.forma_pago, '')) = 'CREDITO'
+                              OR fs.condicion = 'credito')
+                     AND UPPER(COALESCE(sp.forma_pago, '')) <> 'EFECTIVO'
+                    THEN COALESCE(sp.monto_pyg, sp.monto) ELSE 0 END), 0) as raw_otros
+            FROM sale_payments sp
+            JOIN filtered_sales fs ON fs.id = sp.sale_id
         )
         SELECT
             COUNT(fs.id) as total_ventas,
-            COALESCE(SUM(fs.total), 0) as monto_total,
+            COALESCE(SUM(fs.total), 0) as monto_bruto,
             COALESCE(SUM(fs.iva_10), 0) as monto_iva_10,
             COALESCE(SUM(fs.iva_5), 0) as monto_iva_5,
-            COALESCE(MAX(ia.total_items), 0) as total_items,
-            COALESCE(MAX(ia.costo_total), 0) as costo_total
+            COALESCE(MAX(ia.total_items), 0) as items_bruto,
+            COALESCE(MAX(ia.costo_total), 0) as costo_bruto,
+            COALESCE(MAX(ra.ret_monto), 0) as ret_monto,
+            COALESCE(MAX(ria.ret_items), 0) as ret_items,
+            COALESCE(MAX(ria.ret_costo), 0) as ret_costo,
+            COALESCE(MAX(pa.raw_efectivo), 0) as raw_efectivo,
+            COALESCE(MAX(pa.raw_otros), 0) as raw_otros,
+            COALESCE(MAX(pa.raw_credito), 0) as raw_credito
         FROM filtered_sales fs
         CROSS JOIN items_agg ia
+        CROSS JOIN returns_agg ra
+        CROSS JOIN return_items_agg ria
+        CROSS JOIN payments_agg pa
     """
     result = (await _exec(db, query, params)).first()
 
-    monto = float(result["monto_total"] or 0)
-    costo = float(result["costo_total"] or 0)
+    monto_bruto = float(result["monto_bruto"] or 0)
+    ret_monto = float(result["ret_monto"] or 0)
+    monto = max(0.0, monto_bruto - ret_monto)
+
+    costo_bruto = float(result["costo_bruto"] or 0)
+    ret_costo = float(result["ret_costo"] or 0)
+    costo = max(0.0, costo_bruto - ret_costo)
+
     iva10 = float(result["monto_iva_10"] or 0)
     iva5 = float(result["monto_iva_5"] or 0)
     margen_gs = max(0.0, monto - costo)
     margen_pct = round((margen_gs / monto * 100), 2) if monto > 0 else 0.0
     tot_ventas = int(result["total_ventas"] or 0)
+    tot_items = max(0, int(float(result["items_bruto"] or 0) - float(result["ret_items"] or 0)))
+
+    ventas_efectivo, ventas_otros, ventas_credito = _reconcile_payment_breakdown(
+        monto,
+        float(result["raw_efectivo"] or 0),
+        float(result["raw_otros"] or 0),
+        float(result["raw_credito"] or 0),
+    )
 
     return {
         "total_ventas": tot_ventas,
@@ -86,15 +170,18 @@ async def get_sales_summary(db: AsyncSession, company_id: str, fecha_desde: Opti
         "margen_bruto_pct": margen_pct,
         "monto_iva_10": iva10,
         "monto_iva_5": iva5,
-        "monto_exento": float(monto - iva10 - iva5),
+        "monto_exento": float(max(0.0, monto - iva10 - iva5)),
         "ticket_promedio": float(monto / max(tot_ventas, 1)),
-        "total_items": int(result["total_items"] or 0),
+        "total_items": tot_items,
+        "ventas_contado_efectivo": ventas_efectivo,
+        "ventas_otros_medios": ventas_otros,
+        "ventas_credito": ventas_credito,
     }
 
 
 async def get_sales_by_period(db: AsyncSession, company_id: str, agrupar_por: str = "dia", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> list:
     params = {"company_id": company_id}
-    where = "v.estado <> 'cancelado' AND v.company_id = :company_id"
+    where = "v.estado NOT IN ('cancelado', 'devuelto') AND v.company_id = :company_id"
     where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
     if branch_id:
         where += " AND v.branch_id = :branch_id"
@@ -1711,7 +1798,7 @@ async def get_chart_comparison(
                 COALESCE(SUM(sc.costo_venta), 0) as total_costo
             FROM sales v
             LEFT JOIN sale_cost sc ON sc.sale_id = v.id
-            WHERE v.company_id = :cid AND v.estado <> 'cancelado'
+            WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
               AND v.fecha >= :start_dt AND v.fecha < :end_dt
             GROUP BY 1 ORDER BY 1
         """)
@@ -1800,7 +1887,7 @@ async def get_chart_comparison(
                 COALESCE(SUM(sc.costo_venta), 0) as total_costo
             FROM sales v
             LEFT JOIN sale_cost sc ON sc.sale_id = v.id
-            WHERE v.company_id = :cid AND v.estado <> 'cancelado'
+            WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
               AND v.fecha >= :start_dt AND v.fecha < :end_dt
             GROUP BY 1 ORDER BY 1
         """)
