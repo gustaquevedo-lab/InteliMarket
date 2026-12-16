@@ -23,7 +23,7 @@ def fetch_nemuha_invoices() -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT ID_TIMBRADO, NR_TIMBRADO FROM con_timbrado")
+            cur.execute("SELECT ID_TIMBRADO, TIMBRADO FROM con_timbrado")
             timbrado_map: dict[int, str] = {}
             for tid, nr in cur.fetchall():
                 val = nr.decode("utf-8") if isinstance(nr, (bytes, bytearray)) else str(nr)
@@ -69,7 +69,7 @@ async def main() -> None:
             )
             """
         )
-        await conn.copy_records_to_temp_table("_tmp_nemuha_fac", records=nemuha_rows)
+        await conn.copy_records_to_table("_tmp_nemuha_fac", records=nemuha_rows)
 
         res = await conn.execute(
             """
