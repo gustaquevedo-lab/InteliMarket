@@ -2162,7 +2162,6 @@ async def get_hora_loca_analytics(
             COUNT(*) FILTER (WHERE id::text = ANY(:ex_prods)) AS excl_prod,
             COUNT(*) FILTER (
                 WHERE (precio_regular IS NOT NULL AND precio_regular > precio_venta)
-                   OR en_promocion = true
             ) AS excl_promo
         FROM products
         WHERE company_id = :cid AND activo = true
@@ -2433,7 +2432,7 @@ async def get_hora_loca_analytics(
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
         LEFT JOIN products p ON p.id = si.product_id
-        LEFT JOIN categories c ON c.id = p.categoria_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
         LEFT JOIN promotion_usages pu ON pu.sale_id = s.id AND pu.product_id = si.product_id AND pu.promotion_id = :pid
         WHERE s.company_id = :cid
           AND s.estado NOT IN ('anulada', 'cancelada')
