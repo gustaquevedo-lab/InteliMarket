@@ -83,3 +83,8 @@ async def get_catalogos(_=Depends(require_auth)):
 @router.get("/clientes")
 async def buscar_clientes(q: str = Query("", min_length=1), _=Depends(require_auth)):
     return await svc.buscar_clientes(q)
+
+
+@router.get("/productos")
+async def buscar_productos(q: str = Query("", min_length=1), _=Depends(require_auth)):
+    return await svc.buscar_productos(q)

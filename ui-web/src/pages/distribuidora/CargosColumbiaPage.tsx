@@ -177,6 +177,29 @@ export default function CargosColumbiaPage() {
   const [resumen, setResumen] = useState<ResumenContable | null>(null)
   const [emisionLoading, setEmisionLoading] = useState(false)
   const [emisionOut, setEmisionOut] = useState<SimularEmisionOut | null>(null)
+  const [prodQuery, setProdQuery] = useState("")
+  const [prodSugeridos, setProdSugeridos] = useState<
+    { id: number; codigo: string; nombre: string; impuesto: number; precio: number }[]
+  >([])
+  const [carritoPractica, setCarritoPractica] = useState<
+    { id_producto: string; codigo: string; nombre: string; impuesto: number; cantidad: number; precio_unitario: number }[]
+  >([])
+
+  const handleBuscarProductos = async (q: string) => {
+    setProdQuery(q)
+    if (q.trim().length < 2) {
+      setProdSugeridos([])
+      return
+    }
+    try {
+      const res = await client.get<
+        { id: number; codigo: string; nombre: string; impuesto: number; precio: number }[]
+      >(`${BASE}/productos?q=${encodeURIComponent(q)}`)
+      setProdSugeridos(res)
+    } catch {
+      setProdSugeridos([])
+    }
+  }
 
   const handleSimularEmision = async () => {
     setEmisionLoading(true)
@@ -186,6 +209,14 @@ export default function CargosColumbiaPage() {
         id_tipo_venta: Number(simIn.id_tipo_venta),
         id_deposito: Number(simIn.id_deposito || 1),
         monto_base: Number(simIn.monto_base || 1000000),
+        items:
+          carritoPractica.length > 0
+            ? carritoPractica.map((c) => ({
+                id_producto: c.id_producto,
+                cantidad: c.cantidad,
+                precio_unitario: c.precio_unitario,
+              }))
+            : null,
       })
       setEmisionOut(res)
       toast.success(`Factura sandbox #${res.numfac} generada (sin enviar a SIFEN)`)
@@ -882,8 +913,124 @@ export default function CargosColumbiaPage() {
               className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
             >
               {emisionLoading && <Loader2 className="h-4 w-4 animate-spin" />}
-              Disparar Venta Ejemplo en Sandbox
+              {carritoPractica.length > 0
+                ? `Disparar Factura (${carritoPractica.length} ítems)`
+                : "Disparar Venta Ejemplo en Sandbox"}
             </button>
+          </div>
+
+          {/* Constructor de factura con productos reales de Columbia */}
+          <div className="mb-4 rounded-lg border border-amber-200 bg-white p-4 shadow-sm">
+            <div className="mb-2 text-xs font-bold uppercase text-slate-600">
+              Practicar con productos reales de Columbia (opcional; si queda vacío usa monto base del simulador)
+            </div>
+            <div className="relative mb-3">
+              <input
+                placeholder="Buscar producto por nombre o código (ej. COCA, NIVEA, LECHE)..."
+                value={prodQuery}
+                onChange={(e) => handleBuscarProductos(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+              {prodSugeridos.length > 0 && (
+                <div className="absolute z-20 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                  {prodSugeridos.map((p) => (
+                    <button
+                      type="button"
+                      key={p.id}
+                      onClick={() => {
+                        setCarritoPractica((prev) => [
+                          ...prev,
+                          {
+                            id_producto: String(p.id),
+                            codigo: p.codigo,
+                            nombre: p.nombre,
+                            impuesto: p.impuesto,
+                            cantidad: 1,
+                            precio_unitario: Number(p.precio || 10000),
+                          },
+                        ])
+                        setProdQuery("")
+                        setProdSugeridos([])
+                      }}
+                      className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-amber-50"
+                    >
+                      <span>
+                        <strong>{p.codigo}</strong> — {p.nombre} <span className="text-slate-400">(IVA {p.impuesto}%)</span>
+                      </span>
+                      <span className="font-semibold text-emerald-700">{formatPYG(p.precio)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {carritoPractica.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b text-slate-500">
+                      <th className="py-1">Producto</th>
+                      <th className="py-1">IVA</th>
+                      <th className="py-1 w-24">Cant.</th>
+                      <th className="py-1 w-32">Precio Gs</th>
+                      <th className="py-1 text-right">Subtotal</th>
+                      <th className="py-1 text-right">Quitar</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y">
+                    {carritoPractica.map((c, idx) => (
+                      <tr key={idx}>
+                        <td className="py-1.5 font-medium">{c.codigo} — {c.nombre}</td>
+                        <td className="py-1.5">{c.impuesto}%</td>
+                        <td className="py-1.5">
+                          <input
+                            type="number"
+                            min="1"
+                            step="1"
+                            value={c.cantidad}
+                            onChange={(e) => {
+                              const val = Math.max(1, Number(e.target.value || 1))
+                              setCarritoPractica((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, cantidad: val } : item))
+                              )
+                            }}
+                            className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        </td>
+                        <td className="py-1.5">
+                          <input
+                            type="number"
+                            min="0"
+                            value={c.precio_unitario}
+                            onChange={(e) => {
+                              const val = Math.max(0, Number(e.target.value || 0))
+                              setCarritoPractica((prev) =>
+                                prev.map((item, i) => (i === idx ? { ...item, precio_unitario: val } : item))
+                              )
+                            }}
+                            className="w-28 rounded border border-slate-300 px-2 py-1 text-xs"
+                          />
+                        </td>
+                        <td className="py-1.5 text-right font-semibold">
+                          {formatPYG(c.cantidad * c.precio_unitario)}
+                        </td>
+                        <td className="py-1.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCarritoPractica((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-red-600 hover:underline"
+                          >
+                            Quitar
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
 
           {emisionOut && (

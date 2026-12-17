@@ -375,20 +375,83 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
         email_cli = str(cli.get("EMAIL") or "").strip()
 
         # 1. Crear pedido en pedidos_clientes + item_pedidos_clientes
+        raw_items = payload.get("items") or []
+        prepared_items = []
+        if raw_items:
+            for req_it in raw_items:
+                pid = str(req_it["id_producto"]).strip()
+                qty = float(req_it.get("cantidad") or 1)
+                cur.execute(
+                    """
+                    SELECT p.IDPRODUCTO, p.CODIGO, p.NOMBRE, COALESCE(p.IMPUESTO, 10) AS IMPUESTO,
+                           ROUND(COALESCE(pv.PRECIO1, 0), 0) AS precio1
+                      FROM productos p
+                      LEFT JOIN precios_ventas pv ON pv.CODIGO = p.CODIGO
+                     WHERE p.IDPRODUCTO = %s
+                     LIMIT 1
+                    """,
+                    (pid,),
+                )
+                prow = cur.fetchone()
+                if not prow:
+                    continue
+                unit_price = int(req_it["precio_unitario"]) if req_it.get("precio_unitario") is not None else int(prow["precio1"] or 0)
+                if unit_price <= 0:
+                    unit_price = 10000
+                sub = int(round(qty * unit_price))
+                tasa = int(prow["IMPUESTO"] or 10)
+                if tasa == 10:
+                    iva_it = round(sub / 11.0, 2)
+                    ex_it, g5_it, g10_it = 0.0, 0.0, round(sub - iva_it, 2)
+                elif tasa == 5:
+                    iva_it = round(sub / 21.0, 2)
+                    ex_it, g5_it, g10_it = 0.0, round(sub - iva_it, 2), 0.0
+                else:
+                    iva_it = 0.0
+                    ex_it, g5_it, g10_it = float(sub), 0.0, 0.0
+                prepared_items.append({
+                    "id_producto": str(prow["IDPRODUCTO"]),
+                    "cantidad": qty,
+                    "precio": unit_price,
+                    "subtotal": sub,
+                    "iva": iva_it,
+                    "exentas": ex_it,
+                    "grav5": g5_it,
+                    "grav10": g10_it,
+                    "tsiva": tasa,
+                })
+            monto_base = sum(x["subtotal"] for x in prepared_items)
+        else:
+            iva_base = round(monto_base / 11.0, 2)
+            prepared_items.append({
+                "id_producto": "31",
+                "cantidad": 1.0,
+                "precio": monto_base,
+                "subtotal": monto_base,
+                "iva": iva_base,
+                "exentas": 0.0,
+                "grav5": 0.0,
+                "grav10": round(monto_base - iva_base, 2),
+                "tsiva": 10,
+            })
+
         cur.execute(
             "INSERT INTO pedidos_clientes (IDCLIENTE, ID_DEPOSITO, DEPOSITO, TIPOVENTA, MONTO, FECHA, HORA, RESUMIDO) "
             "VALUES (%s, %s, %s, %s, %s, CURDATE(), NOW(), 0)",
             (id_cliente, id_deposito, id_deposito, id_tipo_venta, monto_base),
         )
         id_pedido = cur.lastrowid
-        iva_base = round(monto_base / 11.0, 2)
-        grav10_base = round(monto_base - iva_base, 2)
-        cur.execute(
-            "INSERT INTO item_pedidos_clientes "
-            "(ID_PEDIDO_CLIENTES, IDPRODUCTO, CANTIDAD, PRECVENTA, DESCUENTO, IMPUESTO, SUBTOTAL, DEPOSITO, EXENTAS, GRAV5, GRAV10, TSIVA, EXISTE, CONFIRMADO) "
-            "VALUES (%s, '31', 1, %s, 0, %s, %s, %s, 0, 0, %s, 10, 1, 1)",
-            (id_pedido, monto_base, iva_base, monto_base, id_deposito, grav10_base),
-        )
+        for pi in prepared_items:
+            cur.execute(
+                "INSERT INTO item_pedidos_clientes "
+                "(ID_PEDIDO_CLIENTES, IDPRODUCTO, CANTIDAD, PRECVENTA, DESCUENTO, IMPUESTO, SUBTOTAL, DEPOSITO, EXENTAS, GRAV5, GRAV10, TSIVA, EXISTE, CONFIRMADO) "
+                "VALUES (%s, %s, %s, %s, 0, %s, %s, %s, %s, %s, %s, %s, 1, 1)",
+                (
+                    id_pedido, pi["id_producto"], pi["cantidad"], pi["precio"],
+                    pi["iva"], pi["subtotal"], id_deposito,
+                    pi["exentas"], pi["grav5"], pi["grav10"], pi["tsiva"],
+                ),
+            )
         conn.commit()
 
         # 2. Ejecutar SP de cargo
@@ -566,3 +629,32 @@ async def get_catalogos() -> dict:
 
 async def buscar_clientes(q: str) -> list[dict]:
     return await asyncio.to_thread(_buscar_clientes_sync, q)
+
+
+def _buscar_productos_sync(q: str) -> list[dict]:
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        like = f"%{q.strip()}%"
+        cur.execute(
+            """
+            SELECT p.IDPRODUCTO AS id, p.CODIGO AS codigo, p.NOMBRE AS nombre,
+                   COALESCE(p.IMPUESTO, 10) AS impuesto,
+                   ROUND(COALESCE(pv.PRECIO1, 0), 0) AS precio
+              FROM productos p
+              LEFT JOIN precios_ventas pv ON pv.CODIGO = p.CODIGO
+             WHERE p.INACTIVO = 0 AND COALESCE(p.SERVICIO, 0) = 0
+               AND (p.NOMBRE LIKE %s OR p.CODIGO LIKE %s OR CAST(p.IDPRODUCTO AS CHAR) LIKE %s)
+             GROUP BY p.IDPRODUCTO
+             ORDER BY p.NOMBRE ASC
+             LIMIT 20
+            """,
+            (like, like, like),
+        )
+        return cur.fetchall()
+    finally:
+        conn.close()
+
+
+async def buscar_productos(q: str) -> list[dict]:
+    return await asyncio.to_thread(_buscar_productos_sync, q)

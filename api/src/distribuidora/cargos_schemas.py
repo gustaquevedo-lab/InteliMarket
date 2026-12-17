@@ -103,11 +103,18 @@ class ResumenContableOut(BaseModel):
     asiento_reclasificacion: list[AsientoLineaOut]
 
 
+class SimularEmisionItemIn(BaseModel):
+    id_producto: str
+    cantidad: float = Field(default=1, gt=0)
+    precio_unitario: int | None = Field(default=None, ge=0)
+
+
 class SimularEmisionIn(BaseModel):
     id_cliente: str = "1286"
     id_tipo_venta: int = 1
     id_deposito: int = 1
     monto_base: int = Field(default=1000000, gt=0)
+    items: list[SimularEmisionItemIn] | None = None
 
 
 class SimularEmisionOut(BaseModel):

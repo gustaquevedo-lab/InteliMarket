@@ -100,6 +100,25 @@ async def test_cargos_columbia_crud_y_simulador():
             assert r.status_code == 200
             assert len(r.json()) >= 1
 
+            r = await client.get("/api/v1/distribuidora/cargos-columbia/productos", params={"q": "COCA"})
+            assert r.status_code == 200
+            prods = r.json()
+            assert len(prods) >= 1
+
+            # Simular factura con productos reales
+            r = await client.post(
+                "/api/v1/distribuidora/cargos-columbia/simular-emision-sandbox",
+                json={
+                    "id_cliente": "999999",
+                    "id_tipo_venta": 1,
+                    "id_deposito": 1,
+                    "items": [{"id_producto": str(prods[0]["id"]), "cantidad": 2}],
+                },
+            )
+            assert r.status_code == 200
+            assert prods[0]["nombre"] in r.json()["txt_sicfe"]
+            assert "SERVICIOS LOGISTICOS Y ADMINISTRATIVOS" in r.json()["txt_sicfe"]
+
             # 8. Limpiar regla y apagar kill-switch
             r = await client.delete(f"/api/v1/distribuidora/cargos-columbia/reglas/{regla_id}")
             assert r.status_code == 200
