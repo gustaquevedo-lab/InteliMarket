@@ -232,6 +232,20 @@ async def inventory_valuation(
     return await service.get_inventory_valuation(db, user["company_id"], warehouse_id, supplier_id, fecha_corte)
 
 
+@router.get("/inventory/supplier-analysis")
+async def inventory_supplier_analysis(
+    supplier_id: str | None = Query(None),
+    warehouse_id: str | None = Query(None),
+    fecha_corte: date | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Análisis objetivo por proveedor: productos con 0 ventas en últimos 30 días y productos con stock negativo."""
+    return await service.get_inventory_supplier_analysis(
+        db, user["company_id"], supplier_id, warehouse_id, fecha_corte
+    )
+
+
 @router.get("/purchases-vs-sales")
 async def purchases_vs_sales(
     fecha_desde: date | None = Query(None),

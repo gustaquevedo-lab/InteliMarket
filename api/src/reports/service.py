@@ -3266,3 +3266,163 @@ async def ask_inventory_audit_gemini(
         config=types.GenerateContentConfig(system_instruction=full_system),
     )
     return resp.text or "No se recibió respuesta del modelo."
+
+
+async def get_inventory_supplier_analysis(
+    db: AsyncSession,
+    company_id: str,
+    supplier_id: Optional[str] = None,
+    warehouse_id: Optional[str] = None,
+    fecha_corte: Optional[date] = None,
+) -> dict:
+    """Análisis por proveedor en America/Asuncion:
+    1) Productos activos con 0 ventas en los últimos 30 días (hasta fecha_corte o hoy).
+    2) Productos con stock negativo (< 0) en depósitos."""
+    ref_date = fecha_corte or datetime.now(ZoneInfo("America/Asuncion")).date()
+    start_30d = ref_date - timedelta(days=30)
+
+    params: dict = {
+        "company_id": company_id,
+        "ref_date": ref_date,
+        "start_30d": start_30d,
+    }
+    if supplier_id and supplier_id != "none":
+        sup_filter = "p.supplier_id = :supplier_id"
+        params["supplier_id"] = supplier_id
+    else:
+        sup_filter = "p.supplier_id IS NULL"
+
+    wh_filter = ""
+    if warehouse_id and warehouse_id != "all":
+        wh_filter = " AND s.warehouse_id = :warehouse_id"
+        params["warehouse_id"] = warehouse_id
+
+    # 1. Productos con 0 ventas en los últimos 30 días
+    q_zero = f"""
+        WITH prod_stock AS (
+            SELECT
+                s.product_id,
+                COALESCE(SUM(s.cantidad), 0) AS stock_total,
+                MAX(COALESCE(s.costo_unitario, 0)) AS stock_costo
+            FROM stock s
+            JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = :company_id
+            WHERE 1=1 {wh_filter}
+            GROUP BY s.product_id
+        ),
+        sales_stats AS (
+            SELECT
+                si.product_id,
+                COALESCE(SUM(si.cantidad) FILTER (
+                    WHERE (v.fecha AT TIME ZONE 'America/Asuncion')::date >= :start_30d
+                      AND (v.fecha AT TIME ZONE 'America/Asuncion')::date <= :ref_date
+                ), 0) AS qty_30d,
+                MAX((v.fecha AT TIME ZONE 'America/Asuncion')::date) FILTER (
+                    WHERE (v.fecha AT TIME ZONE 'America/Asuncion')::date <= :ref_date
+                ) AS ultima_venta
+            FROM sale_items si
+            JOIN sales v ON v.id = si.sale_id
+            WHERE v.company_id = :company_id
+              AND v.estado NOT IN ('cancelado', 'cancelada', 'anulado', 'anulada')
+            GROUP BY si.product_id
+        )
+        SELECT
+            p.id AS product_id,
+            p.sku,
+            p.nombre AS producto,
+            COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
+            COALESCE(ps.stock_total, 0) AS stock_total,
+            COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
+            (GREATEST(0, COALESCE(ps.stock_total, 0)) * COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0)) AS valor_inmovilizado,
+            ss.ultima_venta
+        FROM products p
+        LEFT JOIN prod_stock ps ON ps.product_id = p.id
+        LEFT JOIN sales_stats ss ON ss.product_id = p.id
+        WHERE p.company_id = :company_id
+          AND COALESCE(p.activo, true) = true
+          AND {sup_filter}
+          AND COALESCE(ss.qty_30d, 0) <= 0
+        ORDER BY valor_inmovilizado DESC, stock_total DESC, p.nombre ASC
+    """
+    zero_rows = list(await _exec(db, q_zero, params))
+
+    zero_sales_30d = []
+    zero_with_stock_count = 0
+    zero_capital = 0.0
+    for r in zero_rows:
+        stk = float(r["stock_total"] or 0)
+        val = float(r["valor_inmovilizado"] or 0)
+        ult = r["ultima_venta"]
+        dias_sin = (ref_date - ult).days if ult else None
+        if stk > 0:
+            zero_with_stock_count += 1
+            zero_capital += val
+        zero_sales_30d.append({
+            "product_id": str(r["product_id"]),
+            "sku": r["sku"] or "",
+            "producto": r["producto"] or "",
+            "unidad_medida": r["unidad_medida"] or "UN",
+            "stock_total": stk,
+            "costo_unitario": float(r["costo_unitario"] or 0),
+            "valor_inmovilizado": val,
+            "ultima_venta": ult.isoformat() if ult else None,
+            "dias_sin_venta": dias_sin,
+        })
+
+    # 2. Productos con stock negativo (< 0)
+    q_neg = f"""
+        SELECT
+            p.id AS product_id,
+            p.sku,
+            p.nombre AS producto,
+            COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
+            w.id AS warehouse_id,
+            w.nombre AS warehouse_name,
+            s.cantidad AS stock,
+            COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
+            (ABS(s.cantidad) * COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0)) AS valor_deficit
+        FROM stock s
+        JOIN products p ON p.id = s.product_id
+        JOIN warehouses w ON w.id = s.warehouse_id
+        WHERE p.company_id = :company_id
+          AND w.company_id = :company_id
+          AND {sup_filter}
+          AND s.cantidad < 0
+          {wh_filter}
+        ORDER BY s.cantidad ASC, valor_deficit DESC
+    """
+    neg_rows = list(await _exec(db, q_neg, params))
+    negative_stock = []
+    neg_units = 0.0
+    neg_deficit = 0.0
+    for r in neg_rows:
+        stk = float(r["stock"] or 0)
+        deficit = float(r["valor_deficit"] or 0)
+        neg_units += abs(stk)
+        neg_deficit += deficit
+        negative_stock.append({
+            "product_id": str(r["product_id"]),
+            "sku": r["sku"] or "",
+            "producto": r["producto"] or "",
+            "unidad_medida": r["unidad_medida"] or "UN",
+            "warehouse_id": str(r["warehouse_id"]),
+            "warehouse_name": r["warehouse_name"] or "",
+            "stock": stk,
+            "costo_unitario": float(r["costo_unitario"] or 0),
+            "valor_deficit": deficit,
+        })
+
+    return {
+        "supplier_id": supplier_id,
+        "ref_date": ref_date.isoformat(),
+        "start_30d": start_30d.isoformat(),
+        "zero_sales_30d": zero_sales_30d,
+        "negative_stock": negative_stock,
+        "summary": {
+            "zero_sales_count": len(zero_sales_30d),
+            "zero_sales_with_stock_count": zero_with_stock_count,
+            "zero_sales_capital_inmovilizado": zero_capital,
+            "negative_stock_count": len(negative_stock),
+            "negative_stock_units": neg_units,
+            "negative_stock_valor_deficit": neg_deficit,
+        },
+    }

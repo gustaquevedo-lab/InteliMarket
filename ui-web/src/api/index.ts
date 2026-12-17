@@ -4126,6 +4126,42 @@ export const api = {
       downloadAuthenticated("/api/reports/export/inventory-valuation.xlsx", params, `stock_valorizado_${params?.fecha_corte || "actual"}.xlsx`),
     inventoryRotationFiltered: (params?: { supplier_id?: string }) =>
       client.get<any[]>("/api/reports/inventory/rotation", params),
+    inventorySupplierAnalysis: (params?: { supplier_id?: string; warehouse_id?: string; fecha_corte?: string }) =>
+      client.get<{
+        supplier_id: string | null;
+        ref_date: string;
+        start_30d: string;
+        zero_sales_30d: Array<{
+          product_id: string;
+          sku: string;
+          producto: string;
+          unidad_medida: string;
+          stock_total: number;
+          costo_unitario: number;
+          valor_inmovilizado: number;
+          ultima_venta: string | null;
+          dias_sin_venta: number | null;
+        }>;
+        negative_stock: Array<{
+          product_id: string;
+          sku: string;
+          producto: string;
+          unidad_medida: string;
+          warehouse_id: string;
+          warehouse_name: string;
+          stock: number;
+          costo_unitario: number;
+          valor_deficit: number;
+        }>;
+        summary: {
+          zero_sales_count: number;
+          zero_sales_with_stock_count: number;
+          zero_sales_capital_inmovilizado: number;
+          negative_stock_count: number;
+          negative_stock_units: number;
+          negative_stock_valor_deficit: number;
+        };
+      }>("/api/reports/inventory/supplier-analysis", params),
     exportSalesByPeriod: (params?: { fecha_desde?: string; fecha_hasta?: string; agrupar_por?: string }) => client.get<Blob>("/api/reports/export/sales-by-period", params),
     exportInventory: () => client.get<Blob>("/api/reports/export/inventory"),
     exportFifo: () => client.get<Blob>("/api/reports/export/fifo"),
