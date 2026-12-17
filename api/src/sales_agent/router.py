@@ -222,7 +222,13 @@ async def execute_task_action(
 ):
     """Ejecuta una acción 1-Click (alerta WhatsApp o remarcación directa)."""
     return await service.execute_action_task(
-        db, str(body.company_id), str(body.task_id), body.tipo_accion, body.telefono_whatsapp
+        db,
+        str(body.company_id),
+        str(body.task_id),
+        body.tipo_accion,
+        body.telefono_whatsapp,
+        product_id=body.product_id,
+        precio_sugerido=body.precio_sugerido,
     )
 
 

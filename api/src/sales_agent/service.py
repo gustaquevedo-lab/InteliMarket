@@ -437,8 +437,76 @@ async def get_executive_analysis(
         p_idx += 1
 
     # 4. Plan de Acción Diario desde Base de Datos o Generación Inicial
+    def _build_task_detail_payload(area: str, titulo: str, tipo_act: str, raw_payload: Any) -> dict:
+        base_payload = dict(raw_payload) if isinstance(raw_payload, dict) else {}
+        if base_payload.get("skus") and base_payload.get("pasos_concretos"):
+            return base_payload
+
+        tokens = [
+            w for w in f"{area} {titulo}".upper().replace("(", " ").replace(")", " ").split()
+            if len(w) >= 4 and w not in {"PARA", "CON", "DEL", "LAS", "LOS", "POR", "AJUSTE", "FINO", "CONTROL", "ESTRICTO"}
+        ]
+        matched_props = [
+            p for p in propuestas
+            if any(tok in p.nombre.upper() or tok in p.categoria.upper() for tok in tokens)
+        ]
+        if not matched_props:
+            matched_props = [p for p in propuestas if p.precio_sugerido != p.precio_actual]
+        top_skus = [
+            {
+                "product_id": p.product_id,
+                "nombre": p.nombre,
+                "categoria": p.categoria,
+                "precio_actual": float(p.precio_actual),
+                "costo_unitario": float(p.costo_unitario),
+                "precio_sugerido": float(p.precio_sugerido),
+                "margen_actual_pct": p.margen_actual_pct,
+                "margen_sugerido_pct": p.margen_sugerido_pct,
+                "impacto_mensual_gs": float(p.impacto_mensual_gs),
+                "motivo": p.motivo,
+            }
+            for p in matched_props[:3]
+        ]
+        matched_dept = next(
+            (d for d in depts if any(tok in d.departamento.upper() for tok in tokens)),
+            None,
+        )
+        pasos = list(base_payload.get("pasos_concretos") or [])
+        if not pasos:
+            for s in top_skus:
+                if s["precio_sugerido"] != s["precio_actual"]:
+                    pasos.append(
+                        f"{s['nombre']}: ajustar precio {int(s['precio_actual']):,d} → {int(s['precio_sugerido']):,d} "
+                        f"(margen {s['margen_actual_pct']}% → {s['margen_sugerido_pct']}%, impacto +{int(s['impacto_mensual_gs']):,d}/mes)"
+                    )
+                else:
+                    pasos.append(
+                        f"{s['nombre']}: mantener precio en {int(s['precio_actual']):,d} ({s['motivo']})"
+                    )
+            if matched_dept:
+                pasos.append(
+                    f"Departamento {matched_dept.departamento}: margen actual {matched_dept.margen_pct}% "
+                    f"sobre facturación de {int(matched_dept.facturacion_gs):,d}"
+                )
+
+        if top_skus and not base_payload.get("product_id"):
+            first_chg = next((s for s in top_skus if s["precio_sugerido"] != s["precio_actual"]), top_skus[0])
+            base_payload["product_id"] = first_chg["product_id"]
+            base_payload["precio_sugerido"] = first_chg["precio_sugerido"]
+
+        base_payload["skus"] = top_skus
+        if matched_dept:
+            base_payload["dept_resumen"] = {
+                "departamento": matched_dept.departamento,
+                "margen_pct": matched_dept.margen_pct,
+                "facturacion_gs": float(matched_dept.facturacion_gs),
+                "ganancia_bruta_gs": float(matched_dept.ganancia_bruta_gs),
+            }
+        base_payload["pasos_concretos"] = pasos
+        return base_payload
+
     tasks_query = await db.execute(text("""
-        SELECT id, titulo, descripcion, area, prioridad, estado, impacto_estimado, responsable_sugerido
+        SELECT id, titulo, descripcion, area, prioridad, estado, impacto_estimado, responsable_sugerido, tipo_accion, payload_accion
         FROM sales_action_tasks
         WHERE company_id = :cid
         ORDER BY CASE prioridad WHEN 'critica' THEN 1 WHEN 'alta' THEN 2 WHEN 'media' THEN 3 ELSE 4 END, created_at DESC
@@ -449,15 +517,19 @@ async def get_executive_analysis(
     plan_diario: list[DailyActionItem] = []
     if task_rows:
         for t in task_rows:
+            t_tipo = t["tipo_accion"] or "general"
+            enriched_payload = _build_task_detail_payload(t["area"], t["titulo"], t_tipo, t["payload_accion"])
             plan_diario.append(DailyActionItem(
                 id=str(t["id"]),
                 titulo=t["titulo"],
                 area=t["area"],
                 descripcion=t["descripcion"],
-                impacto_esperado=t["impacto_estimado"] or "+Gs. 5.0M / mes",
+                impacto_esperado=t["impacto_estimado"] or "+5.0M / mes",
                 responsable_sugerido=t["responsable_sugerido"] or "Encargado de Área",
                 prioridad=t["prioridad"],
-                estado=t["estado"]
+                estado=t["estado"],
+                tipo_accion=t_tipo,
+                payload_accion=enriched_payload,
             ))
     else:
         seed_tasks = [
@@ -468,10 +540,14 @@ async def get_executive_analysis(
         ]
         for st in seed_tasks:
             t_id = uuid.uuid4()
+            enriched_payload = _build_task_detail_payload(st[1], st[0], st[6], {})
             await db.execute(text("""
-                INSERT INTO sales_action_tasks (id, company_id, titulo, area, descripcion, impacto_estimado, responsable_sugerido, prioridad, estado, tipo_accion)
-                VALUES (:id, :cid, :tit, :area, :desc, :imp, :resp, :prio, 'pendiente', :tipo)
-            """), {"id": t_id, "cid": company_id, "tit": st[0], "area": st[1], "desc": st[2], "imp": st[3], "resp": st[4], "prio": st[5], "tipo": st[6]})
+                INSERT INTO sales_action_tasks (id, company_id, titulo, area, descripcion, impacto_estimado, responsable_sugerido, prioridad, estado, tipo_accion, payload_accion)
+                VALUES (:id, :cid, :tit, :area, :desc, :imp, :resp, :prio, 'pendiente', :tipo, CAST(:payload AS jsonb))
+            """), {
+                "id": t_id, "cid": company_id, "tit": st[0], "area": st[1], "desc": st[2],
+                "imp": st[3], "resp": st[4], "prio": st[5], "tipo": st[6], "payload": json.dumps(enriched_payload),
+            })
             plan_diario.append(DailyActionItem(
                 id=str(t_id),
                 titulo=st[0],
@@ -480,7 +556,9 @@ async def get_executive_analysis(
                 impacto_esperado=st[3],
                 responsable_sugerido=st[4],
                 prioridad=st[5],
-                estado="pendiente"
+                estado="pendiente",
+                tipo_accion=st[6],
+                payload_accion=enriched_payload,
             ))
         await db.commit()
 
@@ -1259,7 +1337,9 @@ async def execute_action_task(
     company_id: str,
     task_id: str,
     tipo_accion: str,
-    telefono_whatsapp: Optional[str] = None
+    telefono_whatsapp: Optional[str] = None,
+    product_id: Optional[str] = None,
+    precio_sugerido: Optional[float] = None,
 ) -> dict:
     """Ejecuta de forma directa 1-Click una acción operativa (alerta WhatsApp o aplicación de remarcación)."""
     task_query = await db.execute(text("""
@@ -1308,8 +1388,8 @@ async def execute_action_task(
             resultado_ejecucion = {"whatsapp_error": str(e)}
 
     elif tipo_accion == "remarcacion":
-        pid = payload.get("product_id")
-        p_sug = payload.get("precio_sugerido")
+        pid = product_id or payload.get("product_id")
+        p_sug = precio_sugerido if precio_sugerido is not None else payload.get("precio_sugerido")
         if pid and p_sug:
             res_apply = await apply_price_proposal(db, company_id, str(pid), float(p_sug), f"Ejecución 1-Click desde Tarea: {t_row['titulo']}")
             resultado_ejecucion = res_apply

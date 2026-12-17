@@ -80,6 +80,8 @@ class DailyActionItem(BaseModel):
     responsable_sugerido: str
     prioridad: str  # "alta", "critica", "media"
     estado: str = "pendiente"  # "pendiente", "en_curso", "completado"
+    tipo_accion: str = "general"
+    payload_accion: Optional[dict] = None
 
 
 class SalesRecommendationResponse(BaseModel):
@@ -349,4 +351,6 @@ class ExecuteActionTaskRequest(BaseModel):
     company_id: UUID
     tipo_accion: str
     telefono_whatsapp: Optional[str] = None
+    product_id: Optional[str] = None
+    precio_sugerido: Optional[float] = None
 
