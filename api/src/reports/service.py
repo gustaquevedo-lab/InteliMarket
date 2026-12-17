@@ -1580,7 +1580,7 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
-                COALESCE(p.categoria, '') as categoria,
+                COALESCE(pc.nombre, '') as categoria,
                 COALESCE(p.precio_venta, 0) as precio_venta,
                 COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
@@ -1593,6 +1593,7 @@ async def get_inventory_valuation(
             FROM stock s
             JOIN products p ON p.id = s.product_id
             JOIN warehouses w ON w.id = s.warehouse_id
+            LEFT JOIN product_categories pc ON pc.id = p.categoria_id
             LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             LEFT JOIN post_movs pm ON pm.product_id = s.product_id AND pm.warehouse_id = s.warehouse_id
             WHERE {where_prod}
@@ -1606,7 +1607,7 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
-                COALESCE(p.categoria, '') as categoria,
+                COALESCE(pc.nombre, '') as categoria,
                 COALESCE(p.precio_venta, 0) as precio_venta,
                 COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
@@ -1619,6 +1620,7 @@ async def get_inventory_valuation(
             FROM stock s
             JOIN products p ON p.id = s.product_id
             JOIN warehouses w ON w.id = s.warehouse_id
+            LEFT JOIN product_categories pc ON pc.id = p.categoria_id
             LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             WHERE {where_prod} AND s.cantidad > 0
             ORDER BY valor_total DESC
@@ -3397,7 +3399,7 @@ async def get_inventory_supplier_analysis(
             p.id AS product_id,
             p.sku,
             p.nombre AS producto,
-            COALESCE(p.categoria, '') AS categoria,
+            COALESCE(pc.nombre, '') AS categoria,
             COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
             COALESCE(p.precio_venta, 0) AS precio_venta,
             COALESCE(ps.stock_total, 0) AS stock_total,
@@ -3408,6 +3410,7 @@ async def get_inventory_supplier_analysis(
             COALESCE(ss.qty_90d, 0) AS qty_90d,
             lp.ultima_compra
         FROM products p
+        LEFT JOIN product_categories pc ON pc.id = p.categoria_id
         LEFT JOIN prod_stock ps ON ps.product_id = p.id
         LEFT JOIN sales_stats ss ON ss.product_id = p.id
         LEFT JOIN last_purchase lp ON lp.product_id = p.id
@@ -3498,7 +3501,7 @@ async def get_inventory_supplier_analysis(
             p.id AS product_id,
             p.sku,
             p.nombre AS producto,
-            COALESCE(p.categoria, '') AS categoria,
+            COALESCE(pc.nombre, '') AS categoria,
             COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
             COALESCE(p.precio_venta, 0) AS precio_venta,
             w.id AS warehouse_id,
@@ -3514,6 +3517,7 @@ async def get_inventory_supplier_analysis(
         FROM stock s
         JOIN products p ON p.id = s.product_id
         JOIN warehouses w ON w.id = s.warehouse_id
+        LEFT JOIN product_categories pc ON pc.id = p.categoria_id
         LEFT JOIN sales_30 s30 ON s30.product_id = p.id
         LEFT JOIN other_pos op ON op.product_id = p.id
         LEFT JOIN last_mov lm ON lm.product_id = s.product_id AND lm.warehouse_id = s.warehouse_id
