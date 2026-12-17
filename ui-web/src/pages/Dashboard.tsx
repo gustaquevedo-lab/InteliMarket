@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback } from "react"
+import { createPortal } from "react-dom"
 import { useNavigate } from "react-router-dom"
 import {
   TrendingUp, TrendingDown, DollarSign, ShoppingCart, Package, Users,
@@ -7,16 +8,17 @@ import {
   Truck, CheckCircle2, Building2, Flame, Layers, Box, Scale, Calendar,
   ArrowRight, Activity, Wallet, Cpu, Bell, CheckCircle, ArrowUpDown,
   Zap, FileText, Download, ExternalLink, HelpCircle, Heart,
-  X, Search, ArrowLeft, Loader2
+  X, Search, ArrowLeft, Loader2, Eye, Edit2, Check
 } from "lucide-react"
 import {
   ResponsiveContainer, AreaChart, Area, BarChart, Bar, ComposedChart, Line,
   PieChart, Pie, Cell, XAxis, YAxis, Tooltip, CartesianGrid, Legend
 } from "recharts"
-import { api, type Sale, type PurchaseOrder, type SupplierInvoice } from "../api"
+import { api, type Sale, type PurchaseOrder, type SupplierInvoice, type ProductSection, type Category, type Product360Response } from "../api"
 import { useAuth } from "../context/AuthContext"
 import { useToast } from "../context/ToastContext"
 import { formatPYG, formatDate, formatCurrency } from "../utils/format"
+import Product360Modal from "./products/Product360Modal"
 
 type TimeRange = "hoy" | "7d" | "30d" | "mes" | "custom"
 
@@ -96,6 +98,18 @@ export default function Dashboard() {
   const [sectionCategoriesData, setSectionCategoriesData] = useState<any>(null)
   const [selectedCategory, setSelectedCategory] = useState<{ categoria_id: string; categoria: string } | null>(null)
   const [categoryProductsData, setCategoryProductsData] = useState<any>(null)
+  const [mixSections, setMixSections] = useState<ProductSection[]>([])
+  const [mixCategories, setMixCategories] = useState<Category[]>([])
+  const [editingCatId, setEditingCatId] = useState<string | null>(null)
+  const [editingCatSectionId, setEditingCatSectionId] = useState<string>("")
+  const [savingCatSection, setSavingCatSection] = useState(false)
+  const [editingProdId, setEditingProdId] = useState<string | null>(null)
+  const [editProdSectionId, setEditProdSectionId] = useState<string>("")
+  const [editProdCategoryId, setEditProdCategoryId] = useState<string>("")
+  const [savingProdCat, setSavingProdCat] = useState(false)
+  const [selectedProduct360Id, setSelectedProduct360Id] = useState<string | null>(null)
+  const [product360Data, setProduct360Data] = useState<Product360Response | null>(null)
+  const [loading360, setLoading360] = useState(false)
 
   // Cache en memoria para transiciones instantáneas (0ms)
   const cacheRef = useMemo(() => new Map<string, { summary: any; byCat: any[]; byProd: any[]; period: any[]; comparison: any[] }>(), [])
@@ -336,14 +350,28 @@ export default function Dashboard() {
     return []
   }, [chartComparisonData, salesPeriodData])
 
+  const ensureMixCatalogs = useCallback(async () => {
+    if (mixSections.length > 0 && mixCategories.length > 0) return
+    try {
+      const [secs, cats] = await Promise.all([api.sections.list(), api.categories.list()])
+      setMixSections(secs || [])
+      setMixCategories(cats || [])
+    } catch {
+      // Silencioso; si falla, reintenta en próxima apertura
+    }
+  }, [mixSections.length, mixCategories.length])
+
   const openSectionDrilldown = useCallback(async (sectionId: string, sectionName: string) => {
     setSelectedSection({ section_id: sectionId, seccion: sectionName })
     setSelectedCategory(null)
     setCategoryProductsData(null)
+    setEditingCatId(null)
+    setEditingProdId(null)
     setMixModalLevel("categories")
     setMixSearch("")
     setMixModalOpen(true)
     setMixLoading(true)
+    ensureMixCatalogs()
     try {
       const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
       const res = await api.reports.salesBySectionCategories(sectionId, { fecha_desde, fecha_hasta })
@@ -354,13 +382,15 @@ export default function Dashboard() {
     } finally {
       setMixLoading(false)
     }
-  }, [timeRange, customFrom, customTo, toast])
+  }, [timeRange, customFrom, customTo, toast, ensureMixCatalogs])
 
   const openCategoryDrilldown = useCallback(async (categoryId: string, categoryName: string) => {
     setSelectedCategory({ categoria_id: categoryId, categoria: categoryName })
+    setEditingProdId(null)
     setMixModalLevel("products")
     setMixSearch("")
     setMixLoading(true)
+    ensureMixCatalogs()
     try {
       const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
       const res = await api.reports.salesByCategoryProducts(categoryId, { fecha_desde, fecha_hasta })
@@ -371,7 +401,74 @@ export default function Dashboard() {
     } finally {
       setMixLoading(false)
     }
-  }, [timeRange, customFrom, customTo, toast])
+  }, [timeRange, customFrom, customTo, toast, ensureMixCatalogs])
+
+  const openProduct360 = useCallback(async (productId: string) => {
+    setSelectedProduct360Id(productId)
+    setLoading360(true)
+    try {
+      const res = await api.products.get360(productId)
+      setProduct360Data(res)
+    } catch (e: any) {
+      toast.error("Error al cargar Ficha 360°", e?.message || "No se pudo obtener el detalle del producto")
+      setSelectedProduct360Id(null)
+      setProduct360Data(null)
+    } finally {
+      setLoading360(false)
+    }
+  }, [toast])
+
+  const handleSaveCategorySection = async (categoryId: string) => {
+    setSavingCatSection(true)
+    try {
+      await api.categories.update(categoryId, { section_id: editingCatSectionId || null } as any)
+      toast.success("Sección actualizada", "La categoría fue reasignada correctamente.")
+      setEditingCatId(null)
+      // Refrescar catálogos, drilldown y mix del dashboard
+      const [cats, secs] = await Promise.all([api.categories.list(), api.sections.list()])
+      setMixCategories(cats || [])
+      setMixSections(secs || [])
+      cacheRef.clear()
+      loadSalesData(timeRange, false, customFrom, customTo)
+      if (selectedSection) {
+        const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
+        const res = await api.reports.salesBySectionCategories(selectedSection.section_id, { fecha_desde, fecha_hasta })
+        setSectionCategoriesData(res)
+      }
+    } catch (e: any) {
+      toast.error("Error al mover categoría", e?.message || "No se pudo actualizar la sección")
+    } finally {
+      setSavingCatSection(false)
+    }
+  }
+
+  const handleSaveProductCategory = async (productId: string) => {
+    if (!editProdCategoryId) {
+      toast.warning("Seleccioná una categoría", "Elegí la categoría destino para el producto.")
+      return
+    }
+    setSavingProdCat(true)
+    try {
+      await api.products.update(productId, { categoria_id: editProdCategoryId })
+      toast.success("Producto reclasificado", "Se actualizaron la sección y categoría del producto.")
+      setEditingProdId(null)
+      cacheRef.clear()
+      loadSalesData(timeRange, false, customFrom, customTo)
+      const { fecha_desde, fecha_hasta } = computeDateRange(timeRange, customFrom, customTo)
+      if (selectedCategory) {
+        const resProd = await api.reports.salesByCategoryProducts(selectedCategory.categoria_id, { fecha_desde, fecha_hasta })
+        setCategoryProductsData(resProd)
+      }
+      if (selectedSection) {
+        const resSec = await api.reports.salesBySectionCategories(selectedSection.section_id, { fecha_desde, fecha_hasta })
+        setSectionCategoriesData(resSec)
+      }
+    } catch (e: any) {
+      toast.error("Error al reclasificar producto", e?.message || "No se pudo actualizar el producto")
+    } finally {
+      setSavingProdCat(false)
+    }
+  }
 
   const categoryMixData = useMemo(() => {
     if (!salesByCat || salesByCat.length === 0) return []
@@ -1381,9 +1478,9 @@ export default function Dashboard() {
         </div>
       </div>
       {/* MODAL DRILL-DOWN: SECCIÓN -> CATEGORÍAS/LÍNEAS -> PRODUCTOS */}
-      {mixModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
-          <div className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+      {mixModalOpen && createPortal(
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4" onClick={() => setMixModalOpen(false)}>
+          <div className="w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800" onClick={(e) => e.stopPropagation()}>
             {/* Cabecera fija */}
             <div className="shrink-0 flex items-center justify-between gap-3 px-6 py-4 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-3 min-w-0">
@@ -1459,38 +1556,99 @@ export default function Dashboard() {
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
                   {(sectionCategoriesData?.categorias || [])
                     .filter((c: any) => !mixSearch.trim() || String(c.categoria || "").toLowerCase().includes(mixSearch.trim().toLowerCase()))
-                    .map((c: any) => (
-                      <button
-                        key={c.categoria_id}
-                        type="button"
-                        onClick={() => openCategoryDrilldown(c.categoria_id, c.categoria)}
-                        className="w-full text-left px-4 py-3 hover:bg-indigo-50/50 dark:hover:bg-slate-800/60 transition flex items-center justify-between gap-4 cursor-pointer group"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-xs text-slate-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-300">
-                              {c.categoria}
-                            </span>
-                            <span className="text-[10px] font-mono text-slate-400">
-                              {Number(c.cantidad || 0).toLocaleString("es-PY")} un.
-                            </span>
+                    .map((c: any) => {
+                      const isEditingCat = editingCatId === c.categoria_id
+                      return (
+                        <div
+                          key={c.categoria_id}
+                          onClick={() => {
+                            if (!isEditingCat) openCategoryDrilldown(c.categoria_id, c.categoria)
+                          }}
+                          className="w-full text-left px-4 py-3 hover:bg-indigo-50/50 dark:hover:bg-slate-800/60 transition flex flex-col gap-2 cursor-pointer group"
+                        >
+                          <div className="flex items-center justify-between gap-4">
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-bold text-xs text-slate-900 dark:text-white truncate group-hover:text-indigo-600 dark:group-hover:text-indigo-300">
+                                  {c.categoria}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  {Number(c.cantidad || 0).toLocaleString("es-PY")} un.
+                                </span>
+                              </div>
+                              <div className="w-full max-w-md bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+                                <div
+                                  className="h-full bg-indigo-500 rounded-full"
+                                  style={{ width: `${Math.min(100, Math.max(2, Number(c.porcentaje || 0)))}%` }}
+                                />
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2.5 shrink-0">
+                              {c.categoria_id !== "sin-categoria" && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    if (isEditingCat) {
+                                      setEditingCatId(null)
+                                    } else {
+                                      const catObj = mixCategories.find(mc => mc.id === c.categoria_id)
+                                      setEditingCatId(c.categoria_id)
+                                      setEditingCatSectionId(catObj?.section_id || (selectedSection?.section_id !== "sin-seccion" ? selectedSection?.section_id || "" : ""))
+                                    }
+                                  }}
+                                  className="px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 dark:bg-slate-800 dark:hover:bg-indigo-950/60 dark:text-slate-300 transition flex items-center gap-1"
+                                  title="Cambiar sección de esta categoría"
+                                >
+                                  <Edit2 className="w-3 h-3" />
+                                  <span className="hidden sm:inline">Sección</span>
+                                </button>
+                              )}
+                              <span className="text-xs font-mono font-bold text-slate-500">{c.porcentaje}%</span>
+                              <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
+                                {formatPYG(Number(c.monto || 0))}
+                              </span>
+                              <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-500" />
+                            </div>
                           </div>
-                          <div className="w-full max-w-md bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mt-1.5">
+
+                          {isEditingCat && (
                             <div
-                              className="h-full bg-indigo-500 rounded-full"
-                              style={{ width: `${Math.min(100, Math.max(2, Number(c.porcentaje || 0)))}%` }}
-                            />
-                          </div>
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800"
+                            >
+                              <span className="text-[11px] font-bold text-slate-500">Mover categoría a sección:</span>
+                              <select
+                                value={editingCatSectionId}
+                                onChange={(e) => setEditingCatSectionId(e.target.value)}
+                                className="text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-slate-900 dark:text-white"
+                              >
+                                <option value="">Sin Sección</option>
+                                {mixSections.map(s => (
+                                  <option key={s.id} value={s.id}>{s.nombre}</option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={savingCatSection}
+                                onClick={() => handleSaveCategorySection(c.categoria_id)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {savingCatSection ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                                Guardar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingCatId(null)}
+                                className="px-2 py-1 rounded-lg text-[11px] font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                              >
+                                Cancelar
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className="text-xs font-mono font-bold text-slate-500">{c.porcentaje}%</span>
-                          <span className="text-xs font-mono font-extrabold text-slate-900 dark:text-white whitespace-nowrap">
-                            {formatPYG(Number(c.monto || 0))}
-                          </span>
-                          <ChevronRight className="w-4 h-4 text-slate-400 group-hover:text-indigo-500" />
-                        </div>
-                      </button>
-                    ))}
+                      )
+                    })}
                   {(sectionCategoriesData?.categorias || []).length === 0 && (
                     <div className="py-10 text-center text-xs text-slate-400">No hay categorías con ventas en este período.</div>
                   )}
@@ -1503,7 +1661,9 @@ export default function Dashboard() {
                         <th className="py-2.5 px-3">Producto / Código</th>
                         <th className="py-2.5 px-3 text-right">Cant.</th>
                         <th className="py-2.5 px-3 text-right">Monto</th>
+                        <th className="py-2.5 px-3 text-right">Stock Actual</th>
                         <th className="py-2.5 px-3 text-right">Part. %</th>
+                        <th className="py-2.5 px-3 text-right">Sección / Categoría</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
@@ -1517,25 +1677,121 @@ export default function Dashboard() {
                             String(p.sku || "").toLowerCase().includes(q)
                           )
                         })
-                        .map((p: any) => (
-                          <tr key={p.product_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="py-2.5 px-3 font-sans">
-                              <div className="font-bold text-slate-900 dark:text-white">{p.nombre}</div>
-                              {(p.codigo_barra || p.sku) && (
-                                <div className="text-[10px] font-mono text-slate-400">{p.codigo_barra || p.sku}</div>
-                              )}
-                            </td>
-                            <td className="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300">
-                              {Number(p.cantidad || 0).toLocaleString("es-PY")}
-                            </td>
-                            <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
-                              {formatPYG(Number(p.monto || 0))}
-                            </td>
-                            <td className="py-2.5 px-3 text-right text-indigo-600 dark:text-indigo-400 font-bold">
-                              {p.porcentaje}%
-                            </td>
-                          </tr>
-                        ))}
+                        .map((p: any) => {
+                          const isEditingProd = editingProdId === p.product_id
+                          const stk = Number(p.stock_actual ?? 0)
+                          const filteredCats = editProdSectionId
+                            ? mixCategories.filter(mc => (mc.section_id || "") === editProdSectionId)
+                            : mixCategories
+                          return (
+                            <tr
+                              key={p.product_id}
+                              onClick={() => {
+                                if (!isEditingProd) openProduct360(p.product_id)
+                              }}
+                              className="hover:bg-indigo-50/50 dark:hover:bg-indigo-950/20 cursor-pointer group transition-colors"
+                              title="Clic para abrir Ficha 360° del producto"
+                            >
+                              <td className="py-2.5 px-3 font-sans">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                                    {p.nombre}
+                                  </span>
+                                  <Eye className="w-3.5 h-3.5 text-indigo-500 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                                </div>
+                                {(p.codigo_barra || p.sku) && (
+                                  <div className="text-[10px] font-mono text-slate-400">{p.codigo_barra || p.sku}</div>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-right text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                                {Number(p.cantidad || 0).toLocaleString("es-PY")}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                {formatPYG(Number(p.monto || 0))}
+                              </td>
+                              <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  stk <= 0
+                                    ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300"
+                                    : stk <= 5
+                                      ? "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
+                                      : "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                }`}>
+                                  {stk.toLocaleString("es-PY")} {p.unidad_medida || "UN"}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right text-indigo-600 dark:text-indigo-400 font-bold whitespace-nowrap">
+                                {p.porcentaje}%
+                              </td>
+                              <td
+                                className="py-2.5 px-3 text-right font-sans"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                {isEditingProd ? (
+                                  <div className="flex flex-col items-end gap-1.5 min-w-[210px]">
+                                    <select
+                                      value={editProdSectionId}
+                                      onChange={(e) => {
+                                        const secId = e.target.value
+                                        setEditProdSectionId(secId)
+                                        const firstCat = mixCategories.find(mc => !secId || (mc.section_id || "") === secId)
+                                        setEditProdCategoryId(firstCat ? firstCat.id : "")
+                                      }}
+                                      className="w-full text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-slate-900 dark:text-white"
+                                    >
+                                      <option value="">Todas las secciones</option>
+                                      {mixSections.map(s => (
+                                        <option key={s.id} value={s.id}>{s.nombre}</option>
+                                      ))}
+                                    </select>
+                                    <select
+                                      value={editProdCategoryId}
+                                      onChange={(e) => setEditProdCategoryId(e.target.value)}
+                                      className="w-full text-[11px] rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-slate-900 dark:text-white"
+                                    >
+                                      <option value="">Seleccionar categoría...</option>
+                                      {filteredCats.map(cat => (
+                                        <option key={cat.id} value={cat.id}>{cat.nombre}</option>
+                                      ))}
+                                    </select>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={savingProdCat}
+                                        onClick={() => handleSaveProductCategory(p.product_id)}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1 disabled:opacity-50"
+                                      >
+                                        {savingProdCat ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+                                        Guardar
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingProdId(null)}
+                                        className="px-2 py-0.5 rounded-md text-[10px] font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                                      >
+                                        Cancelar
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingProdId(p.product_id)
+                                      setEditProdSectionId(p.section_id || "")
+                                      setEditProdCategoryId(p.categoria_id || "")
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 dark:bg-slate-800 dark:hover:bg-indigo-950/60 dark:text-slate-300 transition whitespace-nowrap"
+                                    title="Modificar sección y categoría de este producto"
+                                  >
+                                    <Edit2 className="w-3 h-3" />
+                                    <span>{p.section_nombre || "Sin Sección"} / {p.categoria_nombre || "Sin Cat."}</span>
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          )
+                        })}
                     </tbody>
                   </table>
                   {(categoryProductsData?.productos || []).length === 0 && (
@@ -1553,6 +1809,7 @@ export default function Dashboard() {
                   onClick={() => {
                     setMixModalLevel("categories")
                     setMixSearch("")
+                    setEditingProdId(null)
                   }}
                   className="px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center gap-1.5"
                 >
@@ -1560,6 +1817,11 @@ export default function Dashboard() {
                 </button>
               ) : (
                 <span className="text-[11px] text-slate-500">Clic en una categoría para ver sus productos</span>
+              )}
+              {mixModalLevel === "products" && (
+                <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold hidden sm:inline">
+                  Clic en un producto para abrir Ficha 360°
+                </span>
               )}
               <button
                 type="button"
@@ -1569,6 +1831,26 @@ export default function Dashboard() {
                 Cerrar
               </button>
             </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* Modal Ficha 360° del Producto */}
+      {selectedProduct360Id && product360Data && !loading360 && (
+        <Product360Modal
+          data={product360Data}
+          onClose={() => {
+            setSelectedProduct360Id(null)
+            setProduct360Data(null)
+          }}
+        />
+      )}
+      {selectedProduct360Id && loading360 && (
+        <div className="fixed inset-0 z-[9999] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl p-8 flex flex-col items-center gap-3 shadow-2xl">
+            <Loader2 className="w-8 h-8 text-indigo-500 animate-spin" />
+            <p className="text-sm font-bold text-slate-600 dark:text-slate-300">Cargando Ficha 360°...</p>
           </div>
         </div>
       )}

@@ -369,19 +369,35 @@ async def get_sales_by_category_products(
         cat_name = cat_res["nombre"] if cat_res else "Categoría"
 
     query = f"""
+        WITH prod_stock AS (
+            SELECT
+                s.product_id,
+                COALESCE(SUM(s.cantidad), 0) AS stock_actual
+            FROM stock s
+            JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = :company_id
+            GROUP BY s.product_id
+        )
         SELECT
             p.id::text as product_id,
             COALESCE(p.sku, '') as sku,
             COALESCE(p.codigo_barra, '') as codigo_barra,
             p.nombre,
+            COALESCE(p.unidad_medida, 'UN') as unidad_medida,
+            p.categoria_id::text as categoria_id,
+            COALESCE(c.nombre, 'Sin Categoría') as categoria_nombre,
+            c.section_id::text as section_id,
+            COALESCE(ps.nombre, 'Sin Sección') as section_nombre,
+            COALESCE(stk.stock_actual, 0) as stock_actual,
             COALESCE(SUM(vi.cantidad), 0) as cantidad,
             COALESCE(SUM(vi.total), 0) as monto
         FROM sales v
         JOIN sale_items vi ON vi.sale_id = v.id
         JOIN products p ON p.id = vi.product_id
         LEFT JOIN product_categories c ON c.id = p.categoria_id
+        LEFT JOIN product_sections ps ON ps.id = c.section_id
+        LEFT JOIN prod_stock stk ON stk.product_id = p.id
         WHERE {where}
-        GROUP BY p.id, p.sku, p.codigo_barra, p.nombre
+        GROUP BY p.id, p.sku, p.codigo_barra, p.nombre, p.unidad_medida, p.categoria_id, c.nombre, c.section_id, ps.nombre, stk.stock_actual
         ORDER BY monto DESC
     """
     results = (await _exec(db, query, params)).all()
@@ -397,6 +413,12 @@ async def get_sales_by_category_products(
                 "sku": r["sku"],
                 "codigo_barra": r["codigo_barra"],
                 "nombre": r["nombre"],
+                "unidad_medida": r["unidad_medida"] or "UN",
+                "categoria_id": r["categoria_id"],
+                "categoria_nombre": r["categoria_nombre"],
+                "section_id": r["section_id"],
+                "section_nombre": r["section_nombre"],
+                "stock_actual": float(r["stock_actual"] or 0),
                 "cantidad": float(r["cantidad"] or 0),
                 "monto": float(r["monto"] or 0),
                 "porcentaje": round((float(r["monto"] or 0) / denom) * 100, 1),

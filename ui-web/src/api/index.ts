@@ -3962,7 +3962,26 @@ export const api = {
     salesBySectionCategories: (sectionKey: string, params?: { fecha_desde?: string; fecha_hasta?: string }) =>
       client.get<{ section_id: string; seccion: string; monto_total: number; categorias: { categoria_id: string; categoria: string; cantidad: number; monto: number; porcentaje: number }[] }>(`/api/reports/sales/by-section/${encodeURIComponent(sectionKey)}/categories`, params),
     salesByCategoryProducts: (categoryKey: string, params?: { fecha_desde?: string; fecha_hasta?: string }) =>
-      client.get<{ categoria_id: string; categoria: string; monto_total: number; productos: { product_id: string; sku: string; codigo_barra: string; nombre: string; cantidad: number; monto: number; porcentaje: number }[] }>(`/api/reports/sales/by-category-detail/${encodeURIComponent(categoryKey)}/products`, params),
+      client.get<{
+        categoria_id: string
+        categoria: string
+        monto_total: number
+        productos: {
+          product_id: string
+          sku: string
+          codigo_barra: string
+          nombre: string
+          unidad_medida?: string
+          categoria_id?: string | null
+          categoria_nombre?: string
+          section_id?: string | null
+          section_nombre?: string
+          stock_actual?: number
+          cantidad: number
+          monto: number
+          porcentaje: number
+        }[]
+      }>(`/api/reports/sales/by-category-detail/${encodeURIComponent(categoryKey)}/products`, params),
     expensesByCategory: (params?: { fecha_desde?: string; fecha_hasta?: string }) => client.get<{ categoria: string; cantidad: number; monto: number; porcentaje: number }[]>("/api/reports/expenses/by-category", params),
     getDashboardAllKPIs: async (params?: { fecha_desde?: string; fecha_hasta?: string }) => {
       const [summary, byCat, byProd, period] = await Promise.allSettled([
