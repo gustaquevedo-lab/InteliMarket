@@ -150,6 +150,11 @@ export default function SalesAgentPage() {
   const [targetIdealPct, setTargetIdealPct] = useState<number>(24.0)
   const [whatsappPorSeccion, setWhatsappPorSeccion] = useState<Record<string, string>>({})
 
+  // Modal Gerencial de Detalle de Acción Estratégica
+  const [selectedActionTask, setSelectedActionTask] = useState<any | null>(null)
+  const [actionWhatsappPhone, setActionWhatsappPhone] = useState<string>("")
+  const [actionSubmitting, setActionSubmitting] = useState(false)
+
   // Estado de Pareto
   const [paretoData, setParetoData] = useState<any>(null)
   const [paretoLoading, setParetoLoading] = useState(false)
@@ -754,25 +759,57 @@ export default function SalesAgentPage() {
     }
   }
 
+  const openActionModal = (task: any) => {
+    const areaLower = String(task?.area || "").toLowerCase()
+    const matchedPhone = Object.entries(whatsappPorSeccion).find(([sec, phone]) => {
+      const s = sec.toLowerCase()
+      return phone && (s === areaLower || areaLower.includes(s) || s.includes(areaLower))
+    })?.[1] || ""
+    setActionWhatsappPhone(matchedPhone)
+    setSelectedActionTask(task)
+  }
+
   // Ejecutar Acción Operativa 1-Click
-  const handleExecuteTask = async (task: any, tipo: string) => {
+  const handleExecuteTask = async (task: any, tipo: string, phoneOverride?: string) => {
+    setActionSubmitting(true)
     try {
       const res = await api.salesAgent.executeTaskAction({
         company_id: companyId,
         task_id: task.id,
-        tipo_accion: tipo
+        tipo_accion: tipo,
+        telefono_whatsapp: phoneOverride?.trim() || undefined,
       })
       const sentTo = res?.resultado?.sent_to ? ` → ${res.resultado.sent_to}` : ""
       toast.success(`Acción ejecutada: ${task.titulo}${sentTo}`)
+      setSelectedActionTask(null)
       loadData()
     } catch (e: any) {
       const msg = e?.message || "Error al ejecutar acción"
       if (msg.toLowerCase().includes("whatsapp")) {
         toast.warning("Falta configurar WhatsApp", msg)
-        setSettingsModalOpen(true)
       } else {
         toast.error(msg)
       }
+    } finally {
+      setActionSubmitting(false)
+    }
+  }
+
+  const handleCompleteTask = async (task: any) => {
+    setActionSubmitting(true)
+    try {
+      await api.salesAgent.updateTaskStatus({
+        company_id: companyId,
+        task_id: task.id,
+        estado: "completado",
+      })
+      toast.success(`Acción marcada como ejecutada: ${task.titulo}`)
+      setSelectedActionTask(null)
+      loadData()
+    } catch (e: any) {
+      toast.error(e?.message || "Error al completar acción")
+    } finally {
+      setActionSubmitting(false)
     }
   }
 
@@ -2063,27 +2100,35 @@ export default function SalesAgentPage() {
         </div>
       )}
 
-      {/* ══════════════════════ PESTAÑA 6: PLAN DE ACCIÓN 1-CLICK ══════════════════════ */}
+      {/* ══════════════════════ PESTAÑA 6: PLAN DE ACCIÓN GERENCIAL ══════════════════════ */}
       {!loading && tab === "acciones" && (
         <div className="space-y-6">
           <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
-              Acciones Estratégicas del Día & Operaciones 1-Click
-            </h3>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                  Plan de Acciones Estratégicas & Impacto Esperado
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Abrí cada acción para ver el detalle operativo completo, capturar pantalla o transmitir al encargado.
+                </p>
+              </div>
+            </div>
             <div className="space-y-3">
               {analysis?.plan_accion_diario?.map((a: any) => {
                 const completed = a.estado === "completado"
                 return (
                   <div
                     key={a.id}
-                    className={`p-5 rounded-2xl border transition flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${
+                    onClick={() => openActionModal(a)}
+                    className={`p-5 rounded-2xl border transition cursor-pointer flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${
                       completed
                         ? "bg-slate-50 dark:bg-slate-800/30 border-slate-200 dark:border-slate-800 opacity-60"
-                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-indigo-300 dark:hover:border-indigo-700 hover:shadow-md"
                     }`}
                   >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
+                    <div className="space-y-1.5 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
                           a.prioridad === "critica" ? "bg-rose-100 text-rose-800" :
                           a.prioridad === "alta" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"
@@ -2092,7 +2137,13 @@ export default function SalesAgentPage() {
                         </span>
                         <span className="text-xs font-bold text-slate-500">{a.area}</span>
                         {a.responsable_sugerido && (
-                          <span className="text-[11px] text-indigo-600 font-medium">· {a.responsable_sugerido}</span>
+                          <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-medium">· {a.responsable_sugerido}</span>
+                        )}
+                        {a.impacto_esperado && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/60">
+                            <TrendingUp className="w-3 h-3" />
+                            Impacto: {a.impacto_esperado}
+                          </span>
                         )}
                       </div>
                       <h4 className={`text-sm font-bold ${completed ? "line-through text-slate-400" : "text-slate-900 dark:text-white"}`}>
@@ -2101,19 +2152,27 @@ export default function SalesAgentPage() {
                       <p className="text-xs text-slate-500 leading-relaxed">{a.descripcion}</p>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => openActionModal(a)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition shadow-sm"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Ver Detalle
+                      </button>
                       {!completed && (
                         <>
                           <button
-                            onClick={() => handleExecuteTask(a, "alerta_whatsapp")}
-                            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition shadow-sm"
+                            onClick={() => handleCompleteTask(a)}
+                            title="Marcar como ejecutada"
+                            className="p-1.5 rounded-xl text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition"
                           >
-                            <Phone className="w-3.5 h-3.5" />
-                            WhatsApp
+                            <Check className="w-4 h-4" />
                           </button>
                           <button
                             onClick={() => handleDiscardTask(a.id)}
-                            className="px-2.5 py-1.5 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 text-xs font-bold transition"
+                            title="Descartar acción"
+                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-500 hover:bg-rose-50 transition"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -2126,6 +2185,161 @@ export default function SalesAgentPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ══════════════════════ MODAL GERENCIAL DE ACCIÓN ESTRATÉGICA ══════════════════════ */}
+      {selectedActionTask && createPortal(
+        <div
+          className="fixed inset-0 z-[9999] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !actionSubmitting && setSelectedActionTask(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 flex items-start justify-between gap-4 px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                    selectedActionTask.prioridad === "critica" ? "bg-rose-100 text-rose-800" :
+                    selectedActionTask.prioridad === "alta" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-700"
+                  }`}>
+                    Prioridad {selectedActionTask.prioridad}
+                  </span>
+                  <span className="text-xs font-bold text-slate-500">{selectedActionTask.area}</span>
+                  {selectedActionTask.responsable_sugerido && (
+                    <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                      · Encargado: {selectedActionTask.responsable_sugerido}
+                    </span>
+                  )}
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900 dark:text-white">
+                  {selectedActionTask.titulo}
+                </h3>
+              </div>
+              <button
+                onClick={() => setSelectedActionTask(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-5 space-y-5 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="p-4 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
+                    Impacto Estimado
+                  </p>
+                  <p className="text-lg font-extrabold text-emerald-800 dark:text-emerald-200 mt-1">
+                    {selectedActionTask.impacto_esperado || "Mejora directa de margen"}
+                  </p>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                    Responsable & Área
+                  </p>
+                  <p className="text-sm font-bold text-slate-900 dark:text-white mt-1">
+                    {selectedActionTask.responsable_sugerido || "Encargado de Área"}
+                  </p>
+                  <p className="text-[11px] text-slate-500">{selectedActionTask.area}</p>
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200/70 dark:border-indigo-800/50 space-y-2">
+                <h4 className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800 dark:text-indigo-300">
+                  Qué ejecutar en detalle
+                </h4>
+                <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                  {selectedActionTask.descripcion}
+                </p>
+                <ul className="pt-2 space-y-1.5 text-xs text-slate-600 dark:text-slate-300 border-t border-indigo-200/50 dark:border-indigo-800/40">
+                  <li>• <strong>1. Verificar en piso / sistema:</strong> revisar precios, stock o exhibición en <strong>{selectedActionTask.area}</strong> antes de aplicar cambios.</li>
+                  <li>• <strong>2. Ejecutar y documentar:</strong> asignar la tarea a <strong>{selectedActionTask.responsable_sugerido || "Encargado de Área"}</strong> y confirmar en caja/góndola.</li>
+                  <li>• <strong>3. Medir retorno:</strong> monitorear el impacto esperado ({selectedActionTask.impacto_esperado || "margen objetivo"}) en el cierre semanal.</li>
+                </ul>
+              </div>
+
+              <div className="p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-2 print:hidden">
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  Transmitir por WhatsApp al Encargado (opcional)
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={actionWhatsappPhone}
+                    onChange={(e) => setActionWhatsappPhone(e.target.value)}
+                    placeholder="Ej: 595981123456 (o configurá por sección en Metas)"
+                    className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-xs"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  También podés copiar la ficha o imprimir/sacar captura de este modal para enviarla directo al encargado.
+                </p>
+              </div>
+            </div>
+
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-6 py-4 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 print:hidden">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txt = [
+                      `📋 *ACCIÓN ESTRATÉGICA — EXTRA SUPERMERCADO*`,
+                      `*Área:* ${selectedActionTask.area}`,
+                      `*Encargado:* ${selectedActionTask.responsable_sugerido || "Encargado de Área"}`,
+                      `*Prioridad:* ${String(selectedActionTask.prioridad || "").toUpperCase()}`,
+                      `*Impacto Estimado:* ${selectedActionTask.impacto_esperado || "-"}`,
+                      ``,
+                      `*Acción:* ${selectedActionTask.titulo}`,
+                      `${selectedActionTask.descripcion}`,
+                    ].join("\n")
+                    navigator.clipboard?.writeText(txt)
+                    toast.success("Ficha copiada al portapapeles")
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-bold transition"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Copiar Ficha
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 text-slate-700 dark:text-slate-200 text-xs font-bold transition"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Imprimir / PDF
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {selectedActionTask.estado !== "completado" && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={actionSubmitting || !actionWhatsappPhone.trim()}
+                      onClick={() => handleExecuteTask(selectedActionTask, "alerta_whatsapp", actionWhatsappPhone)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-bold transition shadow-sm"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      Enviar WhatsApp
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionSubmitting}
+                      onClick={() => handleCompleteTask(selectedActionTask)}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-bold transition shadow-sm"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Marcar Ejecutada
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* ══════════════════════ MODAL DE METAS Y WHATSAPP POR SECCIÓN ══════════════════════ */}
