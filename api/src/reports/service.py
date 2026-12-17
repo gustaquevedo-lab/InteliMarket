@@ -1580,6 +1580,9 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
+                COALESCE(p.categoria, '') as categoria,
+                COALESCE(p.precio_venta, 0) as precio_venta,
+                COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
                 COALESCE(sup.razon_social, sup.nombre_fantasia, 'Sin Proveedor Asignado') as supplier_name,
                 w.id as warehouse_id,
@@ -1603,6 +1606,9 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
+                COALESCE(p.categoria, '') as categoria,
+                COALESCE(p.precio_venta, 0) as precio_venta,
+                COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
                 COALESCE(sup.razon_social, sup.nombre_fantasia, 'Sin Proveedor Asignado') as supplier_name,
                 w.id as warehouse_id,
@@ -1631,6 +1637,10 @@ async def get_inventory_valuation(
     for r in rows:
         val = float(r["valor_total"] or 0)
         stk = float(r["stock"] or 0)
+        costo_u = float(r["costo_unitario"] or 0)
+        p_venta = float(r["precio_venta"] or 0)
+        val_venta = stk * p_venta
+        margen_pct = round(((p_venta - costo_u) / p_venta) * 100, 1) if p_venta > 0 else 0.0
         p_id = str(r["product_id"])
         w_id = str(r["warehouse_id"])
         w_name = str(r["warehouse_name"])
@@ -1646,11 +1656,16 @@ async def get_inventory_valuation(
             "sku": r["sku"] or "",
             "producto": r["producto"] or "",
             "unidad_medida": r["unidad_medida"] or "UN",
+            "categoria": r["categoria"] or "",
+            "stock_minimo": float(r["stock_minimo"] or 0),
             "supplier_id": str(r["supplier_id"]) if r["supplier_id"] else None,
             "supplier_name": s_name,
             "warehouse_id": w_id,
             "warehouse_name": w_name,
-            "costo_unitario": float(r["costo_unitario"] or 0),
+            "costo_unitario": costo_u,
+            "precio_venta": p_venta,
+            "margen_pct": margen_pct,
+            "valor_venta_potencial": val_venta,
             "stock": stk,
             "valor_total": val,
         })
@@ -3313,11 +3328,13 @@ async def get_inventory_supplier_analysis(
     2) Productos con stock negativo (< 0) en depósitos."""
     ref_date = fecha_corte or datetime.now(ZoneInfo("America/Asuncion")).date()
     start_30d = ref_date - timedelta(days=30)
+    start_90d = ref_date - timedelta(days=90)
 
     params: dict = {
         "company_id": company_id,
         "ref_date": ref_date,
         "start_30d": start_30d,
+        "start_90d": start_90d,
     }
     if supplier_id and supplier_id != "none":
         sup_filter = "p.supplier_id = :supplier_id"
@@ -3336,13 +3353,114 @@ async def get_inventory_supplier_analysis(
             SELECT
                 s.product_id,
                 COALESCE(SUM(s.cantidad), 0) AS stock_total,
-                MAX(COALESCE(s.costo_unitario, 0)) AS stock_costo
+                MAX(COALESCE(s.costo_unitario, 0)) AS stock_costo,
+                STRING_AGG(
+                    w.nombre || ': ' || ROUND(s.cantidad::numeric, 1)::text,
+                    ', ' ORDER BY s.cantidad DESC
+                ) FILTER (WHERE s.cantidad != 0) AS depositos_detalle
             FROM stock s
             JOIN warehouses w ON w.id = s.warehouse_id AND w.company_id = :company_id
             WHERE 1=1 {wh_filter}
             GROUP BY s.product_id
         ),
         sales_stats AS (
+            SELECT
+                si.product_id,
+                COALESCE(SUM(si.cantidad) FILTER (
+                    WHERE (v.fecha AT TIME ZONE 'America/Asuncion')::date >= :start_30d
+                      AND (v.fecha AT TIME ZONE 'America/Asuncion')::date <= :ref_date
+                ), 0) AS qty_30d,
+                COALESCE(SUM(si.cantidad) FILTER (
+                    WHERE (v.fecha AT TIME ZONE 'America/Asuncion')::date >= :start_90d
+                      AND (v.fecha AT TIME ZONE 'America/Asuncion')::date <= :ref_date
+                ), 0) AS qty_90d,
+                MAX((v.fecha AT TIME ZONE 'America/Asuncion')::date) FILTER (
+                    WHERE (v.fecha AT TIME ZONE 'America/Asuncion')::date <= :ref_date
+                ) AS ultima_venta
+            FROM sale_items si
+            JOIN sales v ON v.id = si.sale_id
+            WHERE v.company_id = :company_id
+              AND v.estado NOT IN ('cancelado', 'cancelada', 'anulado', 'anulada')
+            GROUP BY si.product_id
+        ),
+        last_purchase AS (
+            SELECT
+                pri.product_id,
+                MAX((pr.fecha AT TIME ZONE 'America/Asuncion')::date) AS ultima_compra
+            FROM purchase_receipt_items pri
+            JOIN purchase_receipts pr ON pr.id = pri.receipt_id
+            WHERE pr.company_id = :company_id
+              AND COALESCE(pr.estado, '') NOT IN ('anulado', 'anulada', 'cancelado', 'cancelada')
+            GROUP BY pri.product_id
+        )
+        SELECT
+            p.id AS product_id,
+            p.sku,
+            p.nombre AS producto,
+            COALESCE(p.categoria, '') AS categoria,
+            COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
+            COALESCE(p.precio_venta, 0) AS precio_venta,
+            COALESCE(ps.stock_total, 0) AS stock_total,
+            COALESCE(ps.depositos_detalle, '') AS depositos_detalle,
+            COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
+            (GREATEST(0, COALESCE(ps.stock_total, 0)) * COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0)) AS valor_inmovilizado,
+            ss.ultima_venta,
+            COALESCE(ss.qty_90d, 0) AS qty_90d,
+            lp.ultima_compra
+        FROM products p
+        LEFT JOIN prod_stock ps ON ps.product_id = p.id
+        LEFT JOIN sales_stats ss ON ss.product_id = p.id
+        LEFT JOIN last_purchase lp ON lp.product_id = p.id
+        WHERE p.company_id = :company_id
+          AND COALESCE(p.activo, true) = true
+          AND {sup_filter}
+          AND COALESCE(ss.qty_30d, 0) <= 0
+        ORDER BY valor_inmovilizado DESC, stock_total DESC, p.nombre ASC
+    """
+    zero_rows = list(await _exec(db, q_zero, params))
+
+    zero_sales_30d = []
+    zero_with_stock_count = 0
+    zero_capital = 0.0
+    zero_potential_venta = 0.0
+    for r in zero_rows:
+        stk = float(r["stock_total"] or 0)
+        val = float(r["valor_inmovilizado"] or 0)
+        costo_u = float(r["costo_unitario"] or 0)
+        p_venta = float(r["precio_venta"] or 0)
+        val_venta = max(0.0, stk) * p_venta
+        margen_pct = round(((p_venta - costo_u) / p_venta) * 100, 1) if p_venta > 0 else 0.0
+        ult = r["ultima_venta"]
+        ult_compra = r["ultima_compra"]
+        dias_sin = (ref_date - ult).days if ult else None
+        dias_compra = (ref_date - ult_compra).days if ult_compra else None
+        if stk > 0:
+            zero_with_stock_count += 1
+            zero_capital += val
+            zero_potential_venta += val_venta
+        zero_sales_30d.append({
+            "product_id": str(r["product_id"]),
+            "sku": r["sku"] or "",
+            "producto": r["producto"] or "",
+            "categoria": r["categoria"] or "",
+            "unidad_medida": r["unidad_medida"] or "UN",
+            "stock_total": stk,
+            "depositos_detalle": r["depositos_detalle"] or "",
+            "costo_unitario": costo_u,
+            "precio_venta": p_venta,
+            "margen_pct": margen_pct,
+            "valor_venta_potencial": val_venta,
+            "valor_inmovilizado": val,
+            "ultima_venta": ult.isoformat() if ult else None,
+            "dias_sin_venta": dias_sin,
+            "qty_90d": float(r["qty_90d"] or 0),
+            "ultima_compra": ult_compra.isoformat() if ult_compra else None,
+            "dias_desde_compra": dias_compra,
+        })
+
+    # 2. Productos con stock negativo (< 0)
+    q_neg = f"""
+        WITH sales_30 AS (
             SELECT
                 si.product_id,
                 COALESCE(SUM(si.cantidad) FILTER (
@@ -3357,65 +3475,48 @@ async def get_inventory_supplier_analysis(
             WHERE v.company_id = :company_id
               AND v.estado NOT IN ('cancelado', 'cancelada', 'anulado', 'anulada')
             GROUP BY si.product_id
+        ),
+        other_pos AS (
+            SELECT
+                s2.product_id,
+                COALESCE(SUM(s2.cantidad) FILTER (WHERE s2.cantidad > 0), 0) AS stock_positivo_otros
+            FROM stock s2
+            JOIN warehouses w2 ON w2.id = s2.warehouse_id AND w2.company_id = :company_id
+            GROUP BY s2.product_id
+        ),
+        last_mov AS (
+            SELECT DISTINCT ON (im.product_id, im.warehouse_id)
+                im.product_id,
+                im.warehouse_id,
+                (im.created_at AT TIME ZONE 'America/Asuncion')::date AS ultimo_mov_fecha,
+                im.tipo AS ultimo_mov_tipo
+            FROM inventory_movements im
+            WHERE im.company_id = :company_id
+            ORDER BY im.product_id, im.warehouse_id, im.created_at DESC
         )
         SELECT
             p.id AS product_id,
             p.sku,
             p.nombre AS producto,
+            COALESCE(p.categoria, '') AS categoria,
             COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
-            COALESCE(ps.stock_total, 0) AS stock_total,
-            COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
-            (GREATEST(0, COALESCE(ps.stock_total, 0)) * COALESCE(NULLIF(ps.stock_costo, 0), p.costo_promedio, p.ultimo_costo, 0)) AS valor_inmovilizado,
-            ss.ultima_venta
-        FROM products p
-        LEFT JOIN prod_stock ps ON ps.product_id = p.id
-        LEFT JOIN sales_stats ss ON ss.product_id = p.id
-        WHERE p.company_id = :company_id
-          AND COALESCE(p.activo, true) = true
-          AND {sup_filter}
-          AND COALESCE(ss.qty_30d, 0) <= 0
-        ORDER BY valor_inmovilizado DESC, stock_total DESC, p.nombre ASC
-    """
-    zero_rows = list(await _exec(db, q_zero, params))
-
-    zero_sales_30d = []
-    zero_with_stock_count = 0
-    zero_capital = 0.0
-    for r in zero_rows:
-        stk = float(r["stock_total"] or 0)
-        val = float(r["valor_inmovilizado"] or 0)
-        ult = r["ultima_venta"]
-        dias_sin = (ref_date - ult).days if ult else None
-        if stk > 0:
-            zero_with_stock_count += 1
-            zero_capital += val
-        zero_sales_30d.append({
-            "product_id": str(r["product_id"]),
-            "sku": r["sku"] or "",
-            "producto": r["producto"] or "",
-            "unidad_medida": r["unidad_medida"] or "UN",
-            "stock_total": stk,
-            "costo_unitario": float(r["costo_unitario"] or 0),
-            "valor_inmovilizado": val,
-            "ultima_venta": ult.isoformat() if ult else None,
-            "dias_sin_venta": dias_sin,
-        })
-
-    # 2. Productos con stock negativo (< 0)
-    q_neg = f"""
-        SELECT
-            p.id AS product_id,
-            p.sku,
-            p.nombre AS producto,
-            COALESCE(p.unidad_medida, 'UN') AS unidad_medida,
+            COALESCE(p.precio_venta, 0) AS precio_venta,
             w.id AS warehouse_id,
             w.nombre AS warehouse_name,
             s.cantidad AS stock,
             COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) AS costo_unitario,
-            (ABS(s.cantidad) * COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0)) AS valor_deficit
+            (ABS(s.cantidad) * COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0)) AS valor_deficit,
+            COALESCE(s30.qty_30d, 0) AS qty_30d,
+            s30.ultima_venta,
+            COALESCE(op.stock_positivo_otros, 0) AS stock_positivo_otros,
+            lm.ultimo_mov_fecha,
+            lm.ultimo_mov_tipo
         FROM stock s
         JOIN products p ON p.id = s.product_id
         JOIN warehouses w ON w.id = s.warehouse_id
+        LEFT JOIN sales_30 s30 ON s30.product_id = p.id
+        LEFT JOIN other_pos op ON op.product_id = p.id
+        LEFT JOIN last_mov lm ON lm.product_id = s.product_id AND lm.warehouse_id = s.warehouse_id
         WHERE p.company_id = :company_id
           AND w.company_id = :company_id
           AND {sup_filter}
@@ -3432,16 +3533,25 @@ async def get_inventory_supplier_analysis(
         deficit = float(r["valor_deficit"] or 0)
         neg_units += abs(stk)
         neg_deficit += deficit
+        ult_v = r["ultima_venta"]
+        ult_m = r["ultimo_mov_fecha"]
         negative_stock.append({
             "product_id": str(r["product_id"]),
             "sku": r["sku"] or "",
             "producto": r["producto"] or "",
+            "categoria": r["categoria"] or "",
             "unidad_medida": r["unidad_medida"] or "UN",
+            "precio_venta": float(r["precio_venta"] or 0),
             "warehouse_id": str(r["warehouse_id"]),
             "warehouse_name": r["warehouse_name"] or "",
             "stock": stk,
             "costo_unitario": float(r["costo_unitario"] or 0),
             "valor_deficit": deficit,
+            "qty_30d": float(r["qty_30d"] or 0),
+            "ultima_venta": ult_v.isoformat() if ult_v else None,
+            "stock_positivo_otros": float(r["stock_positivo_otros"] or 0),
+            "ultimo_mov_fecha": ult_m.isoformat() if ult_m else None,
+            "ultimo_mov_tipo": r["ultimo_mov_tipo"] or "",
         })
 
     return {
@@ -3454,6 +3564,7 @@ async def get_inventory_supplier_analysis(
             "zero_sales_count": len(zero_sales_30d),
             "zero_sales_with_stock_count": zero_with_stock_count,
             "zero_sales_capital_inmovilizado": zero_capital,
+            "zero_sales_valor_venta_potencial": zero_potential_venta,
             "negative_stock_count": len(negative_stock),
             "negative_stock_units": neg_units,
             "negative_stock_valor_deficit": neg_deficit,

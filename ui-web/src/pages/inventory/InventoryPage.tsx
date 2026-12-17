@@ -23,6 +23,7 @@ import TomaFisicaTab from "./TomaFisicaTab"
 import WarehouseModal, { type WarehouseFormData } from "./WarehouseModal"
 import KardexProductoDetalleModal, { type KardexProductoInfo } from "./KardexProductoDetalleModal"
 import KardexProductPickerModal from "./KardexProductPickerModal"
+import SupplierStockAnalysisModal from "./SupplierStockAnalysisModal"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
 
 export default function InventoryPage() {
@@ -47,10 +48,8 @@ export default function InventoryPage() {
   const [valuationSearch, setValuationSearch] = useState<string>("")
   const [kpiDetailModal, setKpiDetailModal] = useState<"capital" | "skus" | "volumen" | null>(null)
   const [selectedSupplierCard, setSelectedSupplierCard] = useState<any | null>(null)
-  const [supplierModalTab, setSupplierModalTab] = useState<"inmovilizado" | "sin_ventas_30d" | "stock_negativo">("inmovilizado")
   const [supplierAnalysis, setSupplierAnalysis] = useState<any | null>(null)
   const [loadingSupplierAnalysis, setLoadingSupplierAnalysis] = useState(false)
-  const [onlyZeroSalesWithStock, setOnlyZeroSalesWithStock] = useState(true)
   const [showAllSuppliersValuation, setShowAllSuppliersValuation] = useState(false)
   const [detailModalSearch, setDetailModalSearch] = useState("")
 
@@ -59,8 +58,6 @@ export default function InventoryPage() {
       setSupplierAnalysis(null)
       return
     }
-    setSupplierModalTab("inmovilizado")
-    setOnlyZeroSalesWithStock(true)
     setLoadingSupplierAnalysis(true)
     api.reports.inventorySupplierAnalysis({
       supplier_id: selectedSupplierCard.supplier_id || "none",
@@ -1386,296 +1383,15 @@ export default function InventoryPage() {
       })()}
 
       {/* MODAL DETALLE POR PROVEEDOR (ANÁLISIS INTEGRAL: INMOVILIZADO, 0 VENTAS 30D, STOCK NEGATIVO) */}
-      {selectedSupplierCard && valuationData && (() => {
-        const supName = selectedSupplierCard.supplier_name
-        const q = detailModalSearch.toLowerCase().trim()
-        const supItems = (valuationData.items || [])
-          .filter((it: any) => (it.supplier_name || "") === supName)
-          .filter((it: any) => !q || (it.producto || "").toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q) || (it.warehouse_name || "").toLowerCase().includes(q))
-          .sort((a: any, b: any) => Number(b.valor_total || 0) - Number(a.valor_total || 0))
-
-        const zeroSalesAll = (supplierAnalysis?.zero_sales_30d || []).filter((it: any) =>
-          (!onlyZeroSalesWithStock || Number(it.stock_total || 0) > 0) &&
-          (!q || (it.producto || "").toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q))
-        )
-        const negStockItems = (supplierAnalysis?.negative_stock || []).filter((it: any) =>
-          !q || (it.producto || "").toLowerCase().includes(q) || (it.sku || "").toLowerCase().includes(q) || (it.warehouse_name || "").toLowerCase().includes(q)
-        )
-
-        const activeCount =
-          supplierModalTab === "inmovilizado"
-            ? supItems.length
-            : supplierModalTab === "sin_ventas_30d"
-              ? zeroSalesAll.length
-              : negStockItems.length
-
-        return (
-          <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setSelectedSupplierCard(null)}>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl" onClick={e => e.stopPropagation()}>
-              {/* Cabecera fija */}
-              <div className="shrink-0 px-6 py-4 border-b border-slate-100 dark:border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <h3 className="text-base font-black text-slate-900 dark:text-white">{supName}</h3>
-                      <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 dark:bg-emerald-950 dark:text-emerald-300 px-2 py-0.5 rounded-md">
-                        {selectedSupplierCard.percentage}% del stock
-                      </span>
-                    </div>
-                    <p className="text-xs text-slate-400 mt-0.5">
-                      Capital inmovilizado: <strong className="text-emerald-600 dark:text-emerald-400">{formatPYG(selectedSupplierCard.total_value)}</strong> · {selectedSupplierCard.total_products} SKUs · {Number(selectedSupplierCard.total_units || 0).toLocaleString("es-PY")} unidades
-                    </p>
-                  </div>
-                  <button type="button" onClick={() => setSelectedSupplierCard(null)} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500">
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {/* Pestañas de análisis objetivo */}
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSupplierModalTab("inmovilizado")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
-                      supplierModalTab === "inmovilizado"
-                        ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
-                        : "bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400"
-                    }`}
-                  >
-                    <span>Stock Inmovilizado</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${supplierModalTab === "inmovilizado" ? "bg-white/20 text-white" : "bg-slate-200 dark:bg-slate-700"}`}>
-                      {supItems.length}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSupplierModalTab("sin_ventas_30d")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
-                      supplierModalTab === "sin_ventas_30d"
-                        ? "bg-amber-600 text-white border-amber-600 shadow-xs"
-                        : "bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-amber-400"
-                    }`}
-                  >
-                    <span>0 Ventas (Últimos 30 días)</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${supplierModalTab === "sin_ventas_30d" ? "bg-white/20 text-white" : "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"}`}>
-                      {loadingSupplierAnalysis ? "..." : (supplierAnalysis?.summary?.zero_sales_with_stock_count ?? 0)}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSupplierModalTab("stock_negativo")}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition flex items-center gap-1.5 ${
-                      supplierModalTab === "stock_negativo"
-                        ? "bg-rose-600 text-white border-rose-600 shadow-xs"
-                        : "bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-rose-400"
-                    }`}
-                  >
-                    <span>Stock Negativo</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${supplierModalTab === "stock_negativo" ? "bg-white/20 text-white" : "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"}`}>
-                      {loadingSupplierAnalysis ? "..." : (supplierAnalysis?.summary?.negative_stock_count ?? 0)}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Cuerpo scrolleable */}
-              <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-                  <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      placeholder="Buscar SKU, producto o depósito de este proveedor..."
-                      className="input-field pl-9 w-full text-xs"
-                      value={detailModalSearch}
-                      onChange={e => setDetailModalSearch(e.target.value)}
-                    />
-                  </div>
-                  {supplierModalTab === "sin_ventas_30d" && (
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 cursor-pointer shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={onlyZeroSalesWithStock}
-                        onChange={e => setOnlyZeroSalesWithStock(e.target.checked)}
-                        className="rounded text-amber-600"
-                      />
-                      <span>Solo con stock &gt; 0 ({supplierAnalysis?.summary?.zero_sales_with_stock_count ?? 0} / {supplierAnalysis?.summary?.zero_sales_count ?? 0})</span>
-                    </label>
-                  )}
-                </div>
-
-                {/* Resumen objetivo por pestaña */}
-                {supplierModalTab === "sin_ventas_30d" && supplierAnalysis && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
-                      <span className="text-[10px] font-bold uppercase text-amber-700 dark:text-amber-400 block">SKUs con Stock y 0 Ventas</span>
-                      <span className="text-lg font-black font-mono text-amber-800 dark:text-amber-300">
-                        {supplierAnalysis.summary?.zero_sales_with_stock_count ?? 0} artículos
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Capital Inmovilizado sin Rotación</span>
-                      <span className="text-lg font-black font-mono text-slate-900 dark:text-white">
-                        {formatPYG(supplierAnalysis.summary?.zero_sales_capital_inmovilizado ?? 0)}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Ventana Evaluada (Asunción)</span>
-                      <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 block mt-1">
-                        {supplierAnalysis.start_30d} → {supplierAnalysis.ref_date}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {supplierModalTab === "stock_negativo" && supplierAnalysis && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                    <div className="p-3 rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60">
-                      <span className="text-[10px] font-bold uppercase text-rose-700 dark:text-rose-400 block">Líneas en Negativo</span>
-                      <span className="text-lg font-black font-mono text-rose-700 dark:text-rose-300">
-                        {supplierAnalysis.summary?.negative_stock_count ?? 0} registros
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Unidades Faltantes</span>
-                      <span className="text-lg font-black font-mono text-slate-900 dark:text-white">
-                        -{Number(supplierAnalysis.summary?.negative_stock_units ?? 0).toLocaleString("es-PY")}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Déficit Valorizado al Costo</span>
-                      <span className="text-lg font-black font-mono text-rose-600 dark:text-rose-400">
-                        {formatPYG(supplierAnalysis.summary?.negative_stock_valor_deficit ?? 0)}
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {supplierModalTab === "inmovilizado" ? (
-                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] font-bold">
-                        <tr>
-                          <th className="py-2.5 px-3">SKU</th>
-                          <th className="py-2.5 px-3">Descripción</th>
-                          <th className="py-2.5 px-3">Depósito</th>
-                          <th className="py-2.5 px-3 text-right">Stock</th>
-                          <th className="py-2.5 px-3 text-right">Costo Unit.</th>
-                          <th className="py-2.5 px-3 text-right">Total Valorizado</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {supItems.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-8 text-center text-slate-400">No se encontraron artículos para este filtro.</td>
-                          </tr>
-                        ) : supItems.map((it: any, idx: number) => (
-                          <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="py-2 px-3 font-mono font-bold text-slate-600 dark:text-slate-300">{it.sku}</td>
-                            <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{it.producto}</td>
-                            <td className="py-2 px-3 text-slate-500 text-[11px]">{it.warehouse_name}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">{it.stock} {it.unidad_medida}</td>
-                            <td className="py-2 px-3 text-right font-mono">{formatPYG(it.costo_unitario)}</td>
-                            <td className="py-2 px-3 text-right font-mono font-black text-emerald-600 dark:text-emerald-400">{formatPYG(it.valor_total)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : loadingSupplierAnalysis ? (
-                  <div className="flex justify-center py-12">
-                    <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
-                  </div>
-                ) : supplierModalTab === "sin_ventas_30d" ? (
-                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] font-bold">
-                        <tr>
-                          <th className="py-2.5 px-3">SKU</th>
-                          <th className="py-2.5 px-3">Descripción</th>
-                          <th className="py-2.5 px-3 text-right">Stock Actual</th>
-                          <th className="py-2.5 px-3 text-right">Costo Unit.</th>
-                          <th className="py-2.5 px-3 text-right">Capital Parado</th>
-                          <th className="py-2.5 px-3 text-right">Última Venta</th>
-                          <th className="py-2.5 px-3 text-right">Días sin Venta</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {zeroSalesAll.length === 0 ? (
-                          <tr>
-                            <td colSpan={7} className="py-8 text-center text-slate-400">No hay productos con 0 ventas en los últimos 30 días bajo este filtro.</td>
-                          </tr>
-                        ) : zeroSalesAll.map((it: any) => (
-                          <tr key={it.product_id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                            <td className="py-2 px-3 font-mono font-bold text-slate-600 dark:text-slate-300">{it.sku}</td>
-                            <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{it.producto}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">{it.stock_total} {it.unidad_medida}</td>
-                            <td className="py-2 px-3 text-right font-mono">{formatPYG(it.costo_unitario)}</td>
-                            <td className="py-2 px-3 text-right font-mono font-black text-amber-600 dark:text-amber-400">{formatPYG(it.valor_inmovilizado)}</td>
-                            <td className="py-2 px-3 text-right font-mono text-slate-500">{it.ultima_venta || "Nunca"}</td>
-                            <td className="py-2 px-3 text-right font-mono font-bold">
-                              {it.dias_sin_venta !== null && it.dias_sin_venta !== undefined ? (
-                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[10px]">
-                                  {it.dias_sin_venta}d
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 dark:bg-slate-800 dark:text-slate-400 text-[10px]">
-                                  Sin ventas
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-xl">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase text-[10px] font-bold">
-                        <tr>
-                          <th className="py-2.5 px-3">SKU</th>
-                          <th className="py-2.5 px-3">Descripción</th>
-                          <th className="py-2.5 px-3">Depósito</th>
-                          <th className="py-2.5 px-3 text-right">Stock Actual</th>
-                          <th className="py-2.5 px-3 text-right">Costo Unit.</th>
-                          <th className="py-2.5 px-3 text-right">Déficit Valorizado</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                        {negStockItems.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} className="py-8 text-center text-emerald-600 dark:text-emerald-400 font-semibold">
-                              ¡Excelente! Este proveedor no tiene artículos en stock negativo.
-                            </td>
-                          </tr>
-                        ) : negStockItems.map((it: any, idx: number) => (
-                          <tr key={`${it.product_id}-${idx}`} className="hover:bg-rose-50/40 dark:hover:bg-rose-950/20">
-                            <td className="py-2 px-3 font-mono font-bold text-slate-600 dark:text-slate-300">{it.sku}</td>
-                            <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{it.producto}</td>
-                            <td className="py-2 px-3 text-slate-500 text-[11px]">{it.warehouse_name}</td>
-                            <td className="py-2 px-3 text-right font-mono font-black text-rose-600 dark:text-rose-400">{it.stock} {it.unidad_medida}</td>
-                            <td className="py-2 px-3 text-right font-mono">{formatPYG(it.costo_unitario)}</td>
-                            <td className="py-2 px-3 text-right font-mono font-black text-rose-600 dark:text-rose-400">{formatPYG(it.valor_deficit)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              {/* Pie fijo */}
-              <div className="shrink-0 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
-                <span className="text-xs text-slate-500">{activeCount} artículos mostrados</span>
-                <button type="button" onClick={() => setSelectedSupplierCard(null)} className="btn-outline text-xs py-1.5 px-4">Cerrar</button>
-              </div>
-            </div>
-          </div>
-        )
-      })()}
+      {selectedSupplierCard && valuationData && (
+        <SupplierStockAnalysisModal
+          supplierCard={selectedSupplierCard}
+          valuationData={valuationData}
+          supplierAnalysis={supplierAnalysis}
+          loadingSupplierAnalysis={loadingSupplierAnalysis}
+          onClose={() => setSelectedSupplierCard(null)}
+        />
+      )}
 
       {/* ── CONTENIDO PESTAÑA 2: VENCIMIENTOS & LOTES ───────────────────────── */}
       {activeTab === "vencimientos" && (
