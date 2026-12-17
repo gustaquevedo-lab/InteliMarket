@@ -468,7 +468,7 @@ async def get_executive_analysis(
             for p in matched_props[:3]
         ]
         matched_dept = next(
-            (d for d in depts if any(tok in d.departamento.upper() for tok in tokens)),
+            (d for d in depts if any(tok in str(d.get("departamento", "")).upper() for tok in tokens)),
             None,
         )
         pasos = list(base_payload.get("pasos_concretos") or [])
@@ -485,8 +485,8 @@ async def get_executive_analysis(
                     )
             if matched_dept:
                 pasos.append(
-                    f"Departamento {matched_dept.departamento}: margen actual {matched_dept.margen_pct}% "
-                    f"sobre facturación de {int(matched_dept.facturacion_gs):,d}"
+                    f"Departamento {matched_dept['departamento']}: margen actual {matched_dept['margen_actual_pct']}% "
+                    f"sobre facturación de {int(matched_dept['facturacion_gs']):,d}"
                 )
 
         if top_skus and not base_payload.get("product_id"):
@@ -496,11 +496,13 @@ async def get_executive_analysis(
 
         base_payload["skus"] = top_skus
         if matched_dept:
+            dept_fact = float(matched_dept.get("facturacion_gs") or 0)
+            dept_margen = float(matched_dept.get("margen_actual_pct") or 0)
             base_payload["dept_resumen"] = {
-                "departamento": matched_dept.departamento,
-                "margen_pct": matched_dept.margen_pct,
-                "facturacion_gs": float(matched_dept.facturacion_gs),
-                "ganancia_bruta_gs": float(matched_dept.ganancia_bruta_gs),
+                "departamento": matched_dept["departamento"],
+                "margen_pct": dept_margen,
+                "facturacion_gs": dept_fact,
+                "ganancia_bruta_gs": round(dept_fact * (dept_margen / 100.0), 0),
             }
         base_payload["pasos_concretos"] = pasos
         return base_payload
