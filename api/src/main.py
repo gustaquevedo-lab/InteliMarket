@@ -116,6 +116,7 @@ from api.src.general_agent.router import router as general_agent_router
 from api.src.fiscal.router import router as fiscal_router
 from api.src.distribuidora.router import router as distribuidora_router
 from api.src.distribuidora.tracking_router import router as distribuidora_tracking_router
+from api.src.distribuidora.cargos_router import router as distribuidora_cargos_router
 from api.src.ruta_caja.router import router as ruta_caja_router
 from api.src.viajes.router import router as viajes_router
 from api.src.pagares.router import router as pagares_router
@@ -475,6 +476,7 @@ app.include_router(marketing_router)
 app.include_router(data_migration_router)
 app.include_router(distribuidora_router)
 app.include_router(distribuidora_tracking_router)
+app.include_router(distribuidora_cargos_router)
 app.include_router(ruta_caja_router)
 app.include_router(viajes_router, prefix="/api/v1/distribuidora")
 app.include_router(pagares_router)

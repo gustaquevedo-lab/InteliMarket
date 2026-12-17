@@ -1,0 +1,78 @@
+"""Tests de API para el panel de Cargos Logísticos Columbia (contra sandbox Minisforum)."""
+import pytest
+from httpx import ASGITransport, AsyncClient
+
+
+@pytest.mark.asyncio
+async def test_cargos_columbia_crud_y_simulador():
+    from fastapi import FastAPI
+    from api.src.distribuidora.cargos_router import router as cargos_router
+    from api.src.auth.middleware import require_auth
+
+    app = FastAPI()
+    app.include_router(cargos_router)
+    app.dependency_overrides[require_auth] = lambda: {"sub": "test-admin", "role": "admin"}
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Leer config inicial
+            r = await client.get("/api/v1/distribuidora/cargos-columbia/config")
+            assert r.status_code == 200
+            cfg = r.json()
+            assert "activo" in cfg
+            assert cfg["target_host"] == "192.168.1.247"
+            assert cfg["target_port"] == 3307
+
+            # 2. Encender ON con default 2.50%
+            r = await client.put(
+                "/api/v1/distribuidora/cargos-columbia/config",
+                json={"activo": True, "porcentaje_default": 2.5, "updated_by": "pytest"},
+            )
+            assert r.status_code == 200
+            assert r.json()["activo"] is True
+            assert float(r.json()["porcentaje_default"]) == 2.5
+
+            # 3. Crear regla exenta para cliente 1286
+            r = await client.post(
+                "/api/v1/distribuidora/cargos-columbia/reglas",
+                json={
+                    "nombre": "Test Exento 1286",
+                    "prioridad": 5,
+                    "id_cliente": "1286",
+                    "canal": "ALL",
+                    "porcentaje": 0,
+                    "activo": True,
+                },
+            )
+            assert r.status_code == 201
+            regla_id = r.json()["id"]
+
+            # 4. Simular cliente 1286 -> 0%
+            r = await client.post(
+                "/api/v1/distribuidora/cargos-columbia/simular",
+                json={"id_cliente": "1286", "canal": "PREVENTA", "monto_base": 1000000},
+            )
+            assert r.status_code == 200
+            sim = r.json()
+            assert float(sim["porcentaje_aplicado"]) == 0.0
+            assert sim["monto_cargo"] == 0
+
+            # 5. Simular cliente normal -> 2.5% (25.000 Gs)
+            r = await client.post(
+                "/api/v1/distribuidora/cargos-columbia/simular",
+                json={"id_cliente": "999999", "canal": "PREVENTA", "monto_base": 1000000},
+            )
+            assert r.status_code == 200
+            sim2 = r.json()
+            assert float(sim2["porcentaje_aplicado"]) == 2.5
+            assert sim2["monto_cargo"] == 25000
+            assert sim2["total_final"] == 1025000
+
+            # 6. Limpiar regla y apagar kill-switch
+            r = await client.delete(f"/api/v1/distribuidora/cargos-columbia/reglas/{regla_id}")
+            assert r.status_code == 200
+            await client.put(
+                "/api/v1/distribuidora/cargos-columbia/config",
+                json={"activo": False, "porcentaje_default": 0, "updated_by": "pytest"},
+            )
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
