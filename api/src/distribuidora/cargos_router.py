@@ -65,3 +65,11 @@ async def resumen_contable(
     _=Depends(require_auth),
 ):
     return await svc.resumen_contable(desde, hasta)
+
+
+@router.post("/simular-emision-sandbox", response_model=sc.SimularEmisionOut)
+async def simular_emision_sandbox(body: sc.SimularEmisionIn, _=Depends(require_auth)):
+    try:
+        return await svc.simular_emision_sandbox(body.model_dump())
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))

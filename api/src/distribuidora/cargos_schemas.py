@@ -101,3 +101,23 @@ class ResumenContableOut(BaseModel):
     neto_gravado_10: int
     iva_10: int
     asiento_reclasificacion: list[AsientoLineaOut]
+
+
+class SimularEmisionIn(BaseModel):
+    id_cliente: str = "1286"
+    id_tipo_venta: int = 1
+    id_deposito: int = 1
+    monto_base: int = Field(default=1000000, gt=0)
+
+
+class SimularEmisionOut(BaseModel):
+    id_pedido: int
+    id_facventas: int
+    numfac: str
+    cdc_simulado: str
+    monto_base: int
+    monto_cargo: int
+    total_factura: int
+    items: list[dict]
+    asientos: list[AsientoLineaOut]
+    txt_sicfe: str

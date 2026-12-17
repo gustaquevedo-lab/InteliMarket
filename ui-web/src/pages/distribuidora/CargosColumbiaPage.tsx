@@ -85,6 +85,31 @@ interface ResumenContable {
   }[]
 }
 
+interface SimularEmisionOut {
+  id_pedido: number
+  id_facventas: number
+  numfac: string
+  cdc_simulado: string
+  monto_base: number
+  monto_cargo: number
+  total_factura: number
+  items: {
+    id_producto: string
+    codigo: string
+    nombre: string
+    cantidad: number
+    precio_unitario: number
+    subtotal: number
+  }[]
+  asientos: {
+    codicuent: number
+    concepto: string
+    debe: number
+    haber: number
+  }[]
+  txt_sicfe: string
+}
+
 const BASE = "/v1/distribuidora/cargos-columbia"
 const formatPYG = (n?: number | string | null) =>
   `Gs ${Number(n || 0).toLocaleString("es-PY")}`
@@ -130,6 +155,27 @@ export default function CargosColumbiaPage() {
   const [desde, setDesde] = useState(today.slice(0, 8) + "01")
   const [hasta, setHasta] = useState(today)
   const [resumen, setResumen] = useState<ResumenContable | null>(null)
+  const [emisionLoading, setEmisionLoading] = useState(false)
+  const [emisionOut, setEmisionOut] = useState<SimularEmisionOut | null>(null)
+
+  const handleSimularEmision = async () => {
+    setEmisionLoading(true)
+    try {
+      const res = await client.post<SimularEmisionOut>(`${BASE}/simular-emision-sandbox`, {
+        id_cliente: simIn.id_cliente.trim() || "1286",
+        id_tipo_venta: Number(simIn.id_tipo_venta),
+        id_deposito: Number(simIn.id_deposito || 1),
+        monto_base: Number(simIn.monto_base || 1000000),
+      })
+      setEmisionOut(res)
+      toast.success(`Factura sandbox #${res.numfac} generada (sin enviar a SIFEN)`)
+      loadAll()
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Error al simular emisión")
+    } finally {
+      setEmisionLoading(false)
+    }
+  }
 
   const loadResumen = async (d = desde, h = hasta) => {
     try {
@@ -652,6 +698,96 @@ export default function CargosColumbiaPage() {
           </>
         )}
       </div>
+
+      {/* Simulador E2E Legacy + TXT SICFE (Solo Sandbox) */}
+      {config?.target_env === "SANDBOX" && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-6 shadow-sm">
+          <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h2 className="text-lg font-semibold text-slate-900">
+                Simulador E2E Legacy: Pedido → Factura → Asiento → TXT SICFE (Solo Sandbox)
+              </h2>
+              <p className="text-xs text-slate-600">
+                Dispara una venta real en el sandbox usando los parámetros del Simulador (sin enviar a SET/SIFEN).
+              </p>
+            </div>
+            <button
+              onClick={handleSimularEmision}
+              disabled={emisionLoading}
+              className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+            >
+              {emisionLoading && <Loader2 className="h-4 w-4 animate-spin" />}
+              Disparar Venta Ejemplo en Sandbox
+            </button>
+          </div>
+
+          {emisionOut && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3 rounded-lg bg-white p-4 text-xs shadow-sm md:grid-cols-4">
+                <div><span className="text-slate-500">Pedido ID:</span> <strong>#{emisionOut.id_pedido}</strong></div>
+                <div><span className="text-slate-500">Factura Nº:</span> <strong className="font-mono">{emisionOut.numfac}</strong></div>
+                <div><span className="text-slate-500">Cargo Aplicado:</span> <strong className="text-emerald-700">{formatPYG(emisionOut.monto_cargo)}</strong></div>
+                <div><span className="text-slate-500">Total Factura:</span> <strong>{formatPYG(emisionOut.total_factura)}</strong></div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="rounded-lg bg-white p-4 shadow-sm">
+                  <h3 className="mb-2 text-xs font-bold uppercase text-slate-600">Ítems en FAC_VENTAS / ITEM_VENTAS</h3>
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b text-slate-500">
+                        <th className="py-1">Producto</th>
+                        <th className="py-1 text-right">Cant</th>
+                        <th className="py-1 text-right">Subtotal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {emisionOut.items.map((it, idx) => (
+                        <tr key={idx}>
+                          <td className="py-1.5 font-medium">{it.nombre}</td>
+                          <td className="py-1.5 text-right">{it.cantidad}</td>
+                          <td className="py-1.5 text-right font-semibold">{formatPYG(it.subtotal)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <h3 className="mb-2 mt-4 text-xs font-bold uppercase text-slate-600">Asiento Contable (ASSIENTO)</h3>
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b text-slate-500">
+                        <th className="py-1">Cta</th>
+                        <th className="py-1">Concepto</th>
+                        <th className="py-1 text-right">Debe</th>
+                        <th className="py-1 text-right">Haber</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y">
+                      {emisionOut.asientos.map((a, idx) => (
+                        <tr key={idx}>
+                          <td className="py-1 font-mono">{a.codicuent}</td>
+                          <td className="py-1">{a.concepto}</td>
+                          <td className="py-1 text-right">{a.debe > 0 ? formatPYG(a.debe) : "-"}</td>
+                          <td className="py-1 text-right">{a.haber > 0 ? formatPYG(a.haber) : "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="rounded-lg bg-slate-900 p-4 text-slate-100 shadow-sm">
+                  <div className="mb-2 text-xs font-bold uppercase text-emerald-400">
+                    TXT SICFE v150 Generado (Simulado · CDC {emisionOut.cdc_simulado})
+                  </div>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-relaxed">
+                    {emisionOut.txt_sicfe}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Auditoría */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">

@@ -79,7 +79,19 @@ async def test_cargos_columbia_crud_y_simulador():
             assert res_cont["asiento_reclasificacion"][0]["codicuent"] == 3112
             assert res_cont["asiento_reclasificacion"][1]["codicuent"] == 31113
 
-            # 7. Limpiar regla y apagar kill-switch
+            # 7. Simular emision E2E en sandbox (pedido -> SP -> fac_ventas -> assiento -> TXT SICFE)
+            r = await client.post(
+                "/api/v1/distribuidora/cargos-columbia/simular-emision-sandbox",
+                json={"id_cliente": "999999", "id_tipo_venta": 1, "id_deposito": 1, "monto_base": 1000000},
+            )
+            assert r.status_code == 200
+            em = r.json()
+            assert em["monto_cargo"] == 25000
+            assert em["total_factura"] == 1025000
+            assert "SERVICIOS LOGISTICOS Y ADMINISTRATIVOS" in em["txt_sicfe"]
+            assert sum(a["debe"] for a in em["asientos"]) == sum(a["haber"] for a in em["asientos"])
+
+            # 8. Limpiar regla y apagar kill-switch
             r = await client.delete(f"/api/v1/distribuidora/cargos-columbia/reglas/{regla_id}")
             assert r.status_code == 200
             await client.put(

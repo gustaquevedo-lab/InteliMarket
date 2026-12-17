@@ -341,3 +341,184 @@ async def list_logs(limit: int = 100) -> list[dict]:
 
 async def resumen_contable(desde: str, hasta: str) -> dict:
     return await asyncio.to_thread(_resumen_contable_sync, desde, hasta)
+
+
+def _simular_emision_sandbox_sync(payload: dict) -> dict:
+    cfg_conn = _mysql_cfg()
+    if cfg_conn["host"] == "192.168.1.103":
+        raise PermissionError("La simulación de emisión está bloqueada en producción")
+
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        id_cliente = payload.get("id_cliente") or "1286"
+        id_deposito = int(payload.get("id_deposito") or 1)
+        id_tipo_venta = int(payload.get("id_tipo_venta") or 1)
+        monto_base = int(payload.get("monto_base") or 1000000)
+
+        cur.execute(
+            "SELECT RAZONSOCIAL, NOMBRE, RUC, DV, DIRECION, EMAIL FROM clientes WHERE IDCLIENTES = %s LIMIT 1",
+            (id_cliente,),
+        )
+        cli = cur.fetchone() or {
+            "RAZONSOCIAL": "CLIENTE DEMO SANDBOX",
+            "NOMBRE": "CLIENTE DEMO SANDBOX",
+            "RUC": "80053752",
+            "DV": "1",
+            "DIRECION": "ASUNCION",
+            "EMAIL": "demo@sandbox.local",
+        }
+        ruc_cli = str(cli.get("RUC") or "80053752").strip()
+        dv_cli = str(cli.get("DV") or "1").strip()
+        nom_cli = str(cli.get("RAZONSOCIAL") or cli.get("NOMBRE") or "CLIENTE DEMO SANDBOX").strip()
+        dir_cli = str(cli.get("DIRECION") or "ASUNCION").strip()
+        email_cli = str(cli.get("EMAIL") or "").strip()
+
+        # 1. Crear pedido en pedidos_clientes + item_pedidos_clientes
+        cur.execute(
+            "INSERT INTO pedidos_clientes (IDCLIENTE, ID_DEPOSITO, DEPOSITO, TIPOVENTA, MONTO, FECHA, HORA, RESUMIDO) "
+            "VALUES (%s, %s, %s, %s, %s, CURDATE(), NOW(), 0)",
+            (id_cliente, id_deposito, id_deposito, id_tipo_venta, monto_base),
+        )
+        id_pedido = cur.lastrowid
+        iva_base = round(monto_base / 11.0, 2)
+        grav10_base = round(monto_base - iva_base, 2)
+        cur.execute(
+            "INSERT INTO item_pedidos_clientes "
+            "(ID_PEDIDO_CLIENTES, IDPRODUCTO, CANTIDAD, PRECVENTA, DESCUENTO, IMPUESTO, SUBTOTAL, DEPOSITO, EXENTAS, GRAV5, GRAV10, TSIVA, EXISTE, CONFIRMADO) "
+            "VALUES (%s, '31', 1, %s, 0, %s, %s, %s, 0, 0, %s, 10, 1, 1)",
+            (id_pedido, monto_base, iva_base, monto_base, id_deposito, grav10_base),
+        )
+        conn.commit()
+
+        # 2. Ejecutar SP de cargo
+        cur.callproc("sp_im_aplicar_cargo_pedido", (id_pedido,))
+        conn.commit()
+
+        # Leer pedido actualizado e ítems
+        cur.execute("SELECT MONTO FROM pedidos_clientes WHERE ID_PEDIDOS = %s", (id_pedido,))
+        total_factura = int(cur.fetchone()["MONTO"])
+
+        cur.execute(
+            """
+            SELECT ipc.IDPRODUCTO, p.CODIGO, p.NOMBRE, ipc.CANTIDAD, ipc.PRECVENTA,
+                   ipc.DESCUENTO, ipc.IMPUESTO, ipc.SUBTOTAL, ipc.GRAV10, ipc.TSIVA
+              FROM item_pedidos_clientes ipc
+              LEFT JOIN productos p ON p.IDPRODUCTO = CAST(ipc.IDPRODUCTO AS UNSIGNED)
+             WHERE ipc.ID_PEDIDO_CLIENTES = %s
+             ORDER BY ipc.IDITEMPEDIDOS ASC
+            """,
+            (id_pedido,),
+        )
+        ped_items = cur.fetchall()
+
+        # 3. Simular pase a fac_ventas + item_ventas + assiento (como Resumen.Exe)
+        seq = 9000000 + (id_pedido % 999999)
+        numfac = f"20001001{seq:07d}"
+        id_caja_sim = 9000000 + (id_pedido % 999999)
+        cur.execute(
+            """
+            INSERT INTO fac_ventas
+                (IDVENDEDOR, IDCLIENTE, IDCAMION, IDRESUMEN, IDDEPOSITO, NUMFAC, MONTO, FECHA, HORA,
+                 MODOPAGO, RENDIDO, CIERRE, IMPRESO, ID_CAJA, IDTIPO_VENTA, RUC, DV, TIMBRADO)
+            VALUES ('999', %s, 1, 0, %s, %s, %s, CURDATE(), NOW(), 1, 0, 1, 1, %s, %s, %s, %s, '17090459')
+            """,
+            (id_cliente, id_deposito, numfac, total_factura, id_caja_sim, id_tipo_venta, ruc_cli, dv_cli),
+        )
+        id_facventas = cur.lastrowid
+
+        items_out = []
+        monto_cargo = 0
+        for it in ped_items:
+            cur.execute(
+                """
+                INSERT INTO item_ventas
+                    (IDVENTAS, IDDEPOSITO, NUMFAC, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO,
+                     IMPUESTO, SUBTOTAL, FECHA, HORA, EXENTAS, GRAV5, GRAV10, TSIVA)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, CURDATE(), NOW(), 0, 0, %s, %s)
+                """,
+                (
+                    id_facventas, id_deposito, numfac, it["IDPRODUCTO"], it["CANTIDAD"],
+                    it["PRECVENTA"], it["DESCUENTO"], it["IMPUESTO"], it["SUBTOTAL"],
+                    it["GRAV10"], it["TSIVA"],
+                ),
+            )
+            if (it["NOMBRE"] or "").strip() == "SERVICIOS LOGISTICOS Y ADMINISTRATIVOS":
+                monto_cargo = int(round(float(it["SUBTOTAL"])))
+            items_out.append({
+                "id_producto": it["IDPRODUCTO"],
+                "codigo": it["CODIGO"] or it["IDPRODUCTO"],
+                "nombre": it["NOMBRE"] or f"Producto {it['IDPRODUCTO']}",
+                "cantidad": float(it["CANTIDAD"]),
+                "precio_unitario": int(round(float(it["PRECVENTA"]))),
+                "subtotal": int(round(float(it["SUBTOTAL"]))),
+                "iva": float(it["IMPUESTO"]),
+                "grav10": float(it["GRAV10"]),
+            })
+
+        cur.execute("UPDATE pedidos_clientes SET RESUMIDO = 1, FACTURADO = 1, NUMFAC = %s WHERE ID_PEDIDOS = %s", (numfac, id_pedido))
+
+        iva_total = int(round(total_factura / 11.0))
+        neto_total = total_factura - iva_total
+        asientos = [
+            {"codicuent": 1127, "concepto": "Mercaderias En Transito Ventas", "debe": total_factura, "haber": 0},
+            {"codicuent": 3112, "concepto": "Ventas Mercaderias Gravadas", "debe": 0, "haber": neto_total},
+            {"codicuent": 1213, "concepto": "Iva Ventas", "debe": 0, "haber": iva_total},
+        ]
+        for a in asientos:
+            dh = 0 if a["debe"] > 0 else 1
+            monto_a = a["debe"] if a["debe"] > 0 else a["haber"]
+            cur.execute(
+                """
+                INSERT INTO assiento (IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, DEPOSITO)
+                VALUES (%s, %s, %s, CURDATE(), %s, %s, CURDATE(), %s, %s)
+                """,
+                (a["codicuent"], id_caja_sim, str(id_caja_sim), a["concepto"], monto_a, dh, id_deposito),
+            )
+        conn.commit()
+
+        # 4. Armar TXT SICFE v150 simulado (sin enviar a SET)
+        cdc_sim = f"01800054270001001{seq:07d}22026121719999999990"
+        lines = [
+            "AA001;150;",
+            "B001;1;Normal;;",
+            f"C001;1;Factura electrónica;001;001;{seq:07d};;17090459;2024-03-13;",
+            "D001;2026-12-17T10:45:00;",
+            "D010;1;Venta de mercaderia;1;IVA;PYG;Guarani;;;;;",
+            "D100;80005427;0;;CASA GONZALITO;JORGE CASACCIA CASI PICUIBA;1;;14;AMAMBAY;185;PEDRO JUAN CABALLERO;2;",
+            "D130;46699;COMERCIO AL POR MAYOR DE OTROS PRODUCTOS N.C.P.;",
+            f"D200;1;1;PRY;Paraguay;2;{ruc_cli};{dv_cli};;;{nom_cli};;{dir_cli};1;;;;;;;;{email_cli};",
+            f"E600;{id_tipo_venta};{'Contado' if id_tipo_venta == 1 else 'Crédito'};",
+        ]
+        for it in items_out:
+            lines.extend([
+                f"E700;{it['codigo']};;;;;;{it['nombre']};77;UNI;{it['cantidad']:.4f};;;;;;;;;",
+                f"E720;{it['precio_unitario']:.3f};;{it['subtotal']:.3f};",
+                "EA001;;0.000;;;0.000;;;",
+                f"E730;1;GRAVADO IVA;100;10;{it['grav10']:.3f};{it['iva']:.3f};0;",
+            ])
+        lines.extend([
+            f"F001;0.000;0;0.000;{total_factura:.3f};{total_factura:.3f};0.000;0;0;0;0;0;0;0;0;;{total_factura:.3f};0.000;{iva_total:.3f};;;{iva_total:.3f};0.000;{neto_total:.3f};{neto_total:.3f};",
+            "H000;1;",
+            f"H001;1;Electrónico;{cdc_sim};;;;;;;;;;;;",
+            "J001;SIMULACION SANDBOX - NO ENVIADO A SIFEN;",
+        ])
+
+        return {
+            "id_pedido": id_pedido,
+            "id_facventas": id_facventas,
+            "numfac": numfac,
+            "cdc_simulado": cdc_sim,
+            "monto_base": monto_base,
+            "monto_cargo": monto_cargo,
+            "total_factura": total_factura,
+            "items": items_out,
+            "asientos": asientos,
+            "txt_sicfe": "\n".join(lines),
+        }
+    finally:
+        conn.close()
+
+
+async def simular_emision_sandbox(payload: dict) -> dict:
+    return await asyncio.to_thread(_simular_emision_sandbox_sync, payload)
