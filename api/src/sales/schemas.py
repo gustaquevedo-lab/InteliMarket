@@ -16,6 +16,29 @@ class SaleItemInput(BaseModel):
     descuento_pct: Decimal = Field(default=0, ge=0, le=100)
     iva_tasa: Decimal = Field(default=10)
     costo_unitario: Optional[Decimal] = None
+    promocion_id: Optional[UUID] = None
+    precio_regular: Optional[Decimal] = None
+
+    @field_validator("promocion_id", mode="before")
+    @classmethod
+    def _promo_id_tolerante(cls, v):
+        if v is None or isinstance(v, UUID):
+            return v
+        try:
+            return UUID(str(v).strip())
+        except (ValueError, TypeError, AttributeError):
+            return None
+
+    @field_validator("precio_regular", mode="before")
+    @classmethod
+    def _precio_reg_tolerante(cls, v):
+        if v is None or isinstance(v, bool):
+            return None
+        try:
+            d = Decimal(str(v).strip())
+        except (ArithmeticError, ValueError, TypeError):
+            return None
+        return d if d.is_finite() else None
 
 
 class SalePaymentInput(BaseModel):

@@ -457,11 +457,70 @@ const TOP_CATALOG_SEED: Partial<Product>[] = [
   { id: "seed-24", nombre: "ZANAHORIA KG", sku: "120289", codigo_barra: "2000105", precio_venta: 12500 as any, stock_minimo: 40, tipo_venta: "peso" as any, imagen_url: "/uploads/products/120289.jpg" }
 ]
 
+function isProductPromoVigente(product: any): boolean {
+  if (!product?.en_promocion || !product?.precio_promo) return false
+  try {
+    const now = new Date()
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Asuncion",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    })
+    const parts = fmt.formatToParts(now)
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? "00"
+    const todayStr = `${get("year")}-${get("month")}-${get("day")}`
+    const hh = parseInt(get("hour"), 10)
+    const mm = parseInt(get("minute"), 10)
+    const legacyDow = new Date(`${todayStr}T12:00:00`).getDay() // 0=Dom..6=Sab
+
+    // 1. Vigencia desde / hasta
+    if (product.promo_valido_desde && todayStr < product.promo_valido_desde) return false
+    if (product.promo_valido_hasta && product.promo_valido_hasta < todayStr) return false
+
+    // 2. Fechas de excepción (ej. 24/12, 31/12)
+    if (Array.isArray(product.promo_excluir_fechas) && product.promo_excluir_fechas.includes(todayStr)) {
+      return false
+    }
+
+    // 3. Días de semana
+    const dias = product.promo_dias_semana
+    if (Array.isArray(dias) && dias.length > 0 && !dias.includes(legacyDow)) {
+      return false
+    }
+
+    // 4. Horario (Hora Loca corta en punto; otras promos relámpago mantienen +60m)
+    if (product.promo_horario_desde && product.promo_horario_hasta) {
+      const [sh, sm] = String(product.promo_horario_desde).split(":").map(Number)
+      const [eh, em] = String(product.promo_horario_hasta).split(":").map(Number)
+      const nowMins = hh * 60 + mm
+      const startMins = sh * 60 + sm
+      const endMins = eh * 60 + em
+      const graceMins = product.promo_es_hora_loca ? 0 : 60
+      if (nowMins < startMins || nowMins > endMins + graceMins) {
+        return false
+      }
+    }
+
+    return true
+  } catch {
+    return true
+  }
+}
+
 export default function POSPage() {
   const { user, logout } = useAuth()
   const toast = useToast()
   const { dark, toggle: toggleTheme } = useTheme()
   const { isOnline: serverOnline, pendingSalesCount, getExtraClubOfflineBalance, recordExtraClubOfflineConsumption } = useOffline()
+  const [horaLocaTick, setHoraLocaTick] = useState(0)
+  useEffect(() => {
+    const id = setInterval(() => setHoraLocaTick((t) => t + 1), 30000)
+    return () => clearInterval(id)
+  }, [])
 
   // ── TOKENS DE TEMA REUTILIZABLES PARA TODOS LOS MODALES ────────────────────
   // Antes cada modal tenía el fondo oscuro fijo (bg-slate-900/950) sin
@@ -3413,63 +3472,7 @@ export default function POSPage() {
     // (si la caja no reinició al cruzar la medianoche o el sync falló).
     // Esta validación usa el reloj LOCAL de la PC + los metadatos de la promo
     // ya almacenados en el cache → funciona 100% offline, sin red.
-    const isPromoVigente = (() => {
-      if (!product.en_promocion || !product.precio_promo) return false
-      try {
-        const { ZonedDate } = (() => {
-          // Obtener fecha/hora en America/Asuncion desde el reloj local
-          const now = new Date()
-          const fmt = new Intl.DateTimeFormat("en-CA", {
-            timeZone: "America/Asuncion",
-            year: "numeric", month: "2-digit", day: "2-digit",
-            hour: "2-digit", minute: "2-digit", hour12: false,
-          })
-          const parts = fmt.formatToParts(now)
-          const get = (t: string) => parts.find(p => p.type === t)?.value ?? "00"
-          const todayStr = `${get("year")}-${get("month")}-${get("day")}`
-          const hh = parseInt(get("hour"), 10)
-          const mm = parseInt(get("minute"), 10)
-          // Python weekday 0=Lun…6=Dom → convertir a legacy 0=Dom…6=Sab
-          const jsDay = new Date(`${todayStr}T12:00:00`).getDay() // 0=Dom JS
-          const legacyDow = jsDay // JS 0=Dom coincide con el legacy 0=Dom
-          return { ZonedDate: { todayStr, hh, mm, legacyDow } }
-        })()
-        const { todayStr, hh, mm, legacyDow } = ZonedDate
-
-        // 1. Fecha de vigencia
-        if (product.promo_valido_hasta && product.promo_valido_hasta < todayStr) {
-          console.info(`[POS] Promo ignorada (venció ${product.promo_valido_hasta}): ${product.nombre}`)
-          return false
-        }
-
-        // 2. Días de semana
-        const dias = product.promo_dias_semana
-        if (dias && dias.length > 0 && !dias.includes(legacyDow)) {
-          console.info(`[POS] Promo ignorada (hoy no es día de promo, dow=${legacyDow}): ${product.nombre}`)
-          return false
-        }
-
-        // 3. Horario (si la promo tiene ventana horaria configurada)
-        if (product.promo_horario_desde && product.promo_horario_hasta) {
-          const [sh, sm] = product.promo_horario_desde.split(":").map(Number)
-          const [eh, em] = product.promo_horario_hasta.split(":").map(Number)
-          const nowMins = hh * 60 + mm
-          const startMins = sh * 60 + sm
-          const endMins = eh * 60 + em
-          if (nowMins < startMins || nowMins > endMins + 60) {
-            // +60 min de tolerancia post-cierre (mismo criterio que el backend)
-            console.info(`[POS] Promo ignorada (fuera de horario ${product.promo_horario_desde}-${product.promo_horario_hasta}): ${product.nombre}`)
-            return false
-          }
-        }
-
-        return true
-      } catch {
-        // Si algo falla en la validación, aplicar la promo por defecto
-        // (no penalizar al cliente por un error de fecha)
-        return true
-      }
-    })()
+    const isPromoVigente = isProductPromoVigente(product)
     const promoPrice = isPromoVigente && product.precio_promo
       ? Number(product.precio_promo)
       : null
@@ -3503,6 +3506,8 @@ export default function POSPage() {
           origen_balanza: origenBalanza || "balmak_bck30",
           ...(promoPrice !== null ? {
             en_promocion: true,
+            es_hora_loca: Boolean((product as any).promo_es_hora_loca),
+            es_hora_loca_ref: Boolean((product as any).promo_es_hora_loca),
             promocion_id: (product as any).promocion_id || null,
             promocion_nombre: (product as any).promocion_nombre || null,
             precio_promo_ref: promoPrice,
@@ -3551,6 +3556,8 @@ export default function POSPage() {
           origen_balanza: null,
           ...(promoPrice !== null ? {
             en_promocion: true,
+            es_hora_loca: Boolean((product as any).promo_es_hora_loca),
+            es_hora_loca_ref: Boolean((product as any).promo_es_hora_loca),
             promocion_id: (product as any).promocion_id || null,
             promocion_nombre: (product as any).promocion_nombre || null,
             precio_promo_ref: promoPrice,
@@ -3686,6 +3693,7 @@ export default function POSPage() {
         ...item,
         precio: offerRef,
         en_promocion: false,
+        es_hora_loca: false,
         es_oferta_personalizada: true,
         oferta_personalizada_titulo: matchingOffer?.titulo || "Oferta Te Extrañamos",
       }
@@ -3695,6 +3703,7 @@ export default function POSPage() {
         ...item,
         precio: promoRef,
         en_promocion: true,
+        es_hora_loca: Boolean(item.es_hora_loca_ref ?? item.es_hora_loca),
         promocion_id: item.promocion_id_ref ?? item.promocion_id ?? null,
         promocion_nombre: item.promocion_nombre_ref ?? item.promocion_nombre ?? null,
         es_oferta_personalizada: false,
@@ -3706,6 +3715,7 @@ export default function POSPage() {
         ...item,
         precio: scaleRef,
         en_promocion: false,
+        es_hora_loca: false,
         es_oferta_personalizada: false,
         oferta_personalizada_titulo: undefined,
       }
@@ -3714,6 +3724,7 @@ export default function POSPage() {
       ...item,
       precio: basePrice,
       en_promocion: false,
+      es_hora_loca: false,
       es_oferta_personalizada: false,
       oferta_personalizada_titulo: undefined,
     }
@@ -8392,6 +8403,8 @@ export default function POSPage() {
           descuento_monto: Math.round(itemTotalBruto * (pctDesc / 100)),
           subtotal: itemTotalBruto,
           origen_balanza: i.origen_balanza || undefined,
+          promocion_id: (i as any).en_promocion && (i as any).promocion_id ? (i as any).promocion_id : undefined,
+          precio_regular: (i as any).en_promocion && i.precio_base ? Number(i.precio_base) : undefined,
         }
       })
 
@@ -9778,6 +9791,19 @@ export default function POSPage() {
                 lo que confundia a la cajera cuando algo (ej. Extra Club)
                 fallaba sin explicacion. Se basa en el heartbeat real de
                 OfflineContext, no en navigator.onLine. */}
+            {(() => {
+              void horaLocaTick
+              const hlProd = products.find((pr) => (pr as any).promo_es_hora_loca && isProductPromoVigente(pr))
+              if (!hlProd) return null
+              return (
+                <span
+                  className="flex items-center gap-1 text-[10px] font-extrabold px-2.5 py-1 rounded-full bg-gradient-to-r from-amber-500/20 to-orange-500/20 text-amber-500 border border-amber-500/40 shrink-0 animate-pulse"
+                  title={`${(hlProd as any).promocion_nombre || "Hora Loca"} (${(hlProd as any).promo_horario_desde}-${(hlProd as any).promo_horario_hasta})`}
+                >
+                  ⚡ HORA LOCA ACTIVA ({(hlProd as any).promo_horario_desde}-{(hlProd as any).promo_horario_hasta})
+                </span>
+              )
+            })()}
             {!serverOnline && (
               <span
                 className="flex items-center gap-1 text-[10px] font-bold px-2 py-1 rounded-full bg-amber-500/15 text-amber-500 border border-amber-500/40 shrink-0 animate-pulse"
@@ -10112,8 +10138,14 @@ export default function POSPage() {
                         <td className="py-2 px-2">
                           <div className={`font-bold text-xs ${textHeading} flex items-start gap-1`}>
                             {((item as any).en_promocion || (item.precio_base && item.precio < item.precio_base)) && (
-                              <span className="inline-flex items-center gap-0.5 bg-gradient-to-r from-red-600 to-amber-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded shrink-0 animate-pulse shadow-xs mt-0.5">
-                                🔥 PROMO
+                              <span
+                                className={`inline-flex items-center gap-0.5 text-white text-[8px] font-black px-1.5 py-0.5 rounded shrink-0 animate-pulse shadow-xs mt-0.5 ${
+                                  (item as any).es_hora_loca
+                                    ? "bg-gradient-to-r from-amber-500 to-orange-600"
+                                    : "bg-gradient-to-r from-red-600 to-amber-600"
+                                }`}
+                              >
+                                {(item as any).es_hora_loca ? "⚡ HORA LOCA" : "🔥 PROMO"}
                               </span>
                             )}
                             <span className="leading-tight">{item.nombre}</span>
@@ -10435,7 +10467,8 @@ export default function POSPage() {
                   <tbody className={`divide-y ${dark ? "divide-slate-800/40" : "divide-slate-200"}`}>
                     {filteredProducts.map((p) => {
                       const pBase = Number(p.precio_venta) || 0
-                      const isPromo = Boolean((p as any).en_promocion && (p as any).precio_promo)
+                      const isPromo = isProductPromoVigente(p)
+                      const isHoraLoca = isPromo && Boolean((p as any).promo_es_hora_loca)
                       const pPromo = isPromo ? Number((p as any).precio_promo) : null
                       const pEffective = isPromo && pPromo ? pPromo : pBase
                       const pMayor = Math.round(pEffective * 0.93)
@@ -10455,8 +10488,14 @@ export default function POSPage() {
                           <td className="py-2 px-2">
                             <div className={`font-bold text-xs group-hover:text-blue-600 ${textHeading} flex items-start gap-1`}>
                               {isPromo && (
-                                <span className="inline-flex items-center gap-0.5 bg-gradient-to-r from-red-600 to-amber-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded shrink-0 animate-pulse shadow-xs mt-0.5">
-                                  🔥 OFERTA
+                                <span
+                                  className={`inline-flex items-center gap-0.5 text-white text-[8px] font-black px-1.5 py-0.5 rounded shrink-0 animate-pulse shadow-xs mt-0.5 ${
+                                    isHoraLoca
+                                      ? "bg-gradient-to-r from-amber-500 to-orange-600"
+                                      : "bg-gradient-to-r from-red-600 to-amber-600"
+                                  }`}
+                                >
+                                  {isHoraLoca ? "⚡ HORA LOCA" : "🔥 OFERTA"}
                                 </span>
                               )}
                               <span className="leading-tight">{p.nombre}</span>
@@ -10513,7 +10552,8 @@ export default function POSPage() {
                 <div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
                   {filteredProducts.map((p) => {
                     const pBase = Number(p.precio_venta) || 0
-                    const isPromo = Boolean((p as any).en_promocion && (p as any).precio_promo)
+                    const isPromo = isProductPromoVigente(p)
+                    const isHoraLoca = isPromo && Boolean((p as any).promo_es_hora_loca)
                     const pPromo = isPromo ? Number((p as any).precio_promo) : null
                     const pEffective = isPromo && pPromo ? pPromo : pBase
                     const pMayor = Math.round(pEffective * 0.93)
@@ -10532,8 +10572,14 @@ export default function POSPage() {
                       >
                         <div className={`w-full h-20 rounded-lg overflow-hidden mb-1 flex items-center justify-center border relative ${bgInner}`}>
                           {isPromo && (
-                            <span className="absolute top-1 left-1 bg-gradient-to-r from-red-600 to-amber-600 text-white text-[8px] font-black px-1.5 py-0.5 rounded shadow-xs z-10 animate-pulse">
-                              🔥 OFERTA
+                            <span
+                              className={`absolute top-1 left-1 text-white text-[8px] font-black px-1.5 py-0.5 rounded shadow-xs z-10 animate-pulse ${
+                                isHoraLoca
+                                  ? "bg-gradient-to-r from-amber-500 to-orange-600"
+                                  : "bg-gradient-to-r from-red-600 to-amber-600"
+                              }`}
+                            >
+                              {isHoraLoca ? "⚡ HORA LOCA" : "🔥 OFERTA"}
                             </span>
                           )}
                           {p.imagen_url ? (

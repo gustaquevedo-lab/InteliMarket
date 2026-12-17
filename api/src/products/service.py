@@ -1458,9 +1458,12 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promocion_id"] = None
             p.__dict__["promocion_nombre"] = None
             p.__dict__["promo_dias_semana"] = None
+            p.__dict__["promo_valido_desde"] = None
             p.__dict__["promo_valido_hasta"] = None
             p.__dict__["promo_horario_desde"] = None
             p.__dict__["promo_horario_hasta"] = None
+            p.__dict__["promo_es_hora_loca"] = False
+            p.__dict__["promo_excluir_fechas"] = None
             continue
 
         pv = Decimal(str(p.precio_venta)) if (p.precio_venta and p.precio_venta > 0) else Decimal("0")
@@ -1472,9 +1475,12 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promocion_id"] = None
             p.__dict__["promocion_nombre"] = None
             p.__dict__["promo_dias_semana"] = None
+            p.__dict__["promo_valido_desde"] = None
             p.__dict__["promo_valido_hasta"] = None
             p.__dict__["promo_horario_desde"] = None
             p.__dict__["promo_horario_hasta"] = None
+            p.__dict__["promo_es_hora_loca"] = False
+            p.__dict__["promo_excluir_fechas"] = None
             continue
 
         best_promo = None
@@ -1542,9 +1548,13 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promocion_id"] = str(best_promo.id)
             p.__dict__["promocion_nombre"] = best_promo.nombre
             p.__dict__["promo_dias_semana"] = best_promo.dias_semana
+            p.__dict__["promo_valido_desde"] = best_promo.valido_desde.isoformat() if best_promo.valido_desde else None
             p.__dict__["promo_valido_hasta"] = best_promo.valido_hasta.isoformat() if best_promo.valido_hasta else None
             p.__dict__["promo_horario_desde"] = best_promo.horario_desde.strftime("%H:%M") if best_promo.horario_desde else None
             p.__dict__["promo_horario_hasta"] = best_promo.horario_hasta.strftime("%H:%M") if best_promo.horario_hasta else None
+            p.__dict__["promo_es_hora_loca"] = bool(getattr(best_promo, "es_hora_loca", False))
+            ex_f = getattr(best_promo, "excluir_fechas", None) or []
+            p.__dict__["promo_excluir_fechas"] = [d.isoformat() for d in ex_f] if ex_f else None
             p.__dict__["precio_regular"] = best_regular_base or pv
         else:
             p.__dict__["precio_promo"] = None
@@ -1552,9 +1562,12 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promocion_id"] = None
             p.__dict__["promocion_nombre"] = None
             p.__dict__["promo_dias_semana"] = None
+            p.__dict__["promo_valido_desde"] = None
             p.__dict__["promo_valido_hasta"] = None
             p.__dict__["promo_horario_desde"] = None
             p.__dict__["promo_horario_hasta"] = None
+            p.__dict__["promo_es_hora_loca"] = False
+            p.__dict__["promo_excluir_fechas"] = None
 
 
 async def get_products_stats(db: AsyncSession, company_id: str) -> dict:

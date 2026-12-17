@@ -718,6 +718,31 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         )
         db.add(item)
 
+        if item_data.promocion_id:
+            try:
+                async with db.begin_nested():
+                    await db.flush()
+                    from api.src.promotions.models import PromotionUsage
+                    reg_unit = item_data.precio_regular if (item_data.precio_regular and item_data.precio_regular > item_data.precio_unitario) else item_data.precio_unitario
+                    desc_promo = max(Decimal("0"), (reg_unit - item_data.precio_unitario) * item_data.cantidad)
+                    if desc_promo > Decimal("0") or item_data.precio_regular is not None:
+                        db.add(PromotionUsage(
+                            promotion_id=item_data.promocion_id,
+                            company_id=data.company_id,
+                            sale_id=sale.id,
+                            customer_id=data.customer_id,
+                            branch_id=data.branch_id,
+                            product_id=item_data.product_id,
+                            cantidad_items=item_data.cantidad,
+                            precio_regular_unitario=reg_unit,
+                            precio_promo_unitario=item_data.precio_unitario,
+                            descuento_aplicado=desc_promo.quantize(Decimal("1")),
+                            es_venta_mayorista=False,
+                            items_aplicados=[item.id],
+                        ))
+            except Exception:
+                pass
+
         subtotal += taxes["subtotal_bruto"]
         descuento_total += taxes["descuento_monto"]
         iva_tasa = Decimal(str(item_data.iva_tasa))
