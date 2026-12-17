@@ -1,4 +1,5 @@
 import { useState, useMemo } from "react"
+import { createPortal } from "react-dom"
 import {
   X, Search, Loader2, ArrowUpDown, ArrowUp, ArrowDown,
   FileSpreadsheet, FileText, Eye, Warehouse, TrendingDown,
@@ -491,7 +492,7 @@ export default function SupplierStockAnalysisModal({
     )
   }
 
-  return (
+  return createPortal(
     <>
       <div className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
         <div
@@ -979,6 +980,7 @@ export default function SupplierStockAnalysisModal({
           </div>
         </div>
       )}
-    </>
+    </>,
+    document.body
   )
 }
