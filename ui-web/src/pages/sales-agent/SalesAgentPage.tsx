@@ -144,10 +144,11 @@ export default function SalesAgentPage() {
   const [customMotivo, setCustomMotivo] = useState<string>("")
   const [customScales, setCustomScales] = useState<Array<{min_qty: number; precio_unitario: number; descripcion: string}>>([])
 
-  // Modal de Configuración de Metas
+  // Modal de Configuración de Metas y WhatsApp por Sección
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
   const [targetMinPct, setTargetMinPct] = useState<number>(20.0)
   const [targetIdealPct, setTargetIdealPct] = useState<number>(24.0)
+  const [whatsappPorSeccion, setWhatsappPorSeccion] = useState<Record<string, string>>({})
 
   // Estado de Pareto
   const [paretoData, setParetoData] = useState<any>(null)
@@ -368,6 +369,9 @@ export default function SalesAgentPage() {
       setAnalysis(data)
       setTargetMinPct(data.margen_minimo_target_pct || 20.0)
       setTargetIdealPct(data.margen_ideal_target_pct || 24.0)
+      api.salesAgent.getSettings(companyId).then((cfg: any) => {
+        if (cfg?.whatsapp_por_seccion) setWhatsappPorSeccion(cfg.whatsapp_por_seccion)
+      }).catch(() => {})
     } catch (e: any) {
       console.error("SalesAgent load error:", e)
       toast.error("Error al cargar análisis de ventas", e?.message || "Verifique la conexión con la API central")
@@ -733,34 +737,42 @@ export default function SalesAgentPage() {
     }
   }
 
-  // Guardar Metas Comerciales
+  // Guardar Metas Comerciales y WhatsApp por Sección
   const handleSaveSettings = async () => {
     try {
       await api.salesAgent.updateSettings({
         company_id: companyId,
         target_margen_minimo_pct: targetMinPct,
-        target_margen_ideal_pct: targetIdealPct
+        target_margen_ideal_pct: targetIdealPct,
+        whatsapp_por_seccion: whatsappPorSeccion,
       })
-      toast.success("Metas de margen actualizadas exitosamente")
+      toast.success("Configuración guardada exitosamente")
       setSettingsModalOpen(false)
       loadData()
     } catch (e: any) {
-      toast.error("Error al actualizar metas")
+      toast.error("Error al actualizar configuración")
     }
   }
 
   // Ejecutar Acción Operativa 1-Click
   const handleExecuteTask = async (task: any, tipo: string) => {
     try {
-      await api.salesAgent.executeTaskAction({
+      const res = await api.salesAgent.executeTaskAction({
         company_id: companyId,
         task_id: task.id,
         tipo_accion: tipo
       })
-      toast.success(`Acción ejecutada: ${task.titulo}`)
+      const sentTo = res?.resultado?.sent_to ? ` → ${res.resultado.sent_to}` : ""
+      toast.success(`Acción ejecutada: ${task.titulo}${sentTo}`)
       loadData()
     } catch (e: any) {
-      toast.error("Error al ejecutar acción")
+      const msg = e?.message || "Error al ejecutar acción"
+      if (msg.toLowerCase().includes("whatsapp")) {
+        toast.warning("Falta configurar WhatsApp", msg)
+        setSettingsModalOpen(true)
+      } else {
+        toast.error(msg)
+      }
     }
   }
 
@@ -2116,41 +2128,62 @@ export default function SalesAgentPage() {
         </div>
       )}
 
-      {/* ══════════════════════ MODAL DE METAS CONFIGURABLES ══════════════════════ */}
+      {/* ══════════════════════ MODAL DE METAS Y WHATSAPP POR SECCIÓN ══════════════════════ */}
       {settingsModalOpen && createPortal(
         <div className="fixed inset-0 z-[9999] bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-md w-full p-6 space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Configurar Metas de Margen</h3>
+          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl max-w-lg w-full max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white uppercase tracking-wider">Metas y WhatsApp por Sección</h3>
               <button onClick={() => setSettingsModalOpen(false)} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="space-y-4 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 dark:text-slate-300">Margen Mínimo Aceptable (%)</label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={targetMinPct}
-                  onChange={(e) => setTargetMinPct(Number(e.target.value))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
-                />
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300">Margen Mínimo (%)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={targetMinPct}
+                    onChange={(e) => setTargetMinPct(Number(e.target.value))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700 dark:text-slate-300">Margen Ideal (%)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={targetIdealPct}
+                    onChange={(e) => setTargetIdealPct(Number(e.target.value))}
+                    className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="font-bold text-slate-700 dark:text-slate-300">Margen Óptimo / Meta Ideal (%)</label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={targetIdealPct}
-                  onChange={(e) => setTargetIdealPct(Number(e.target.value))}
-                  className="w-full mt-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono font-bold"
-                />
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+                <p className="font-bold text-slate-700 dark:text-slate-300">WhatsApp por Sección (ej: 595981123456)</p>
+                {Array.from(new Set([
+                  "Carnicería", "Verdulería", "Panadería", "Fiambrería", "Bebidas", "Lácteos", "Almacén", "Limpieza", "Perfumería", "General",
+                  ...Object.keys(whatsappPorSeccion),
+                  ...(analysis?.plan_accion_diario || []).map((t: any) => t.area).filter(Boolean),
+                ])).map((sec) => (
+                  <div key={sec} className="flex items-center justify-between gap-3">
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 truncate min-w-[120px]">{sec}</span>
+                    <input
+                      type="text"
+                      placeholder="595981..."
+                      value={whatsappPorSeccion[sec] || ""}
+                      onChange={(e) => setWhatsappPorSeccion((prev) => ({ ...prev, [sec]: e.target.value }))}
+                      className="keep-case flex-1 px-3 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono"
+                    />
+                  </div>
+                ))}
               </div>
             </div>
-            <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <div className="shrink-0 flex justify-end gap-2 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
               <button onClick={() => setSettingsModalOpen(false)} className="px-4 py-2 rounded-xl text-xs font-bold text-slate-500">Cancelar</button>
-              <button onClick={handleSaveSettings} className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700">Guardar Metas</button>
+              <button onClick={handleSaveSettings} className="px-4 py-2 rounded-xl text-xs font-bold bg-indigo-600 text-white hover:bg-indigo-700">Guardar Configuración</button>
             </div>
           </div>
         </div>,

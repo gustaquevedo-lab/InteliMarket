@@ -2,6 +2,8 @@
 import uuid
 import json
 import logging
+import unicodedata
+from fastapi import HTTPException
 from decimal import Decimal
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -101,10 +103,28 @@ def _get_period_clause(periodo_tipo: str = "mes_actual", fecha_desde: Optional[d
         }
 
 
+def _norm_section(name: Optional[str]) -> str:
+    s = unicodedata.normalize("NFKD", (name or "").strip().lower())
+    return "".join(ch for ch in s if not unicodedata.combining(ch))
+
+
+def _resolve_section_whatsapp(whatsapp_map: Optional[dict[str, str]], area: Optional[str]) -> Optional[str]:
+    """Busca el número WhatsApp configurado para la sección (sin sensibilidad a mayúsculas/acentos)."""
+    if not whatsapp_map:
+        return None
+    target = _norm_section(area)
+    for k, v in whatsapp_map.items():
+        if _norm_section(k) == target and v:
+            digits = "".join(c for c in str(v) if c.isdigit())
+            if digits:
+                return digits
+    return None
+
+
 async def get_company_settings(db: AsyncSession, company_id: str) -> dict:
-    """Obtiene las metas comerciales configurables de la empresa."""
+    """Obtiene las metas comerciales y contactos WhatsApp por sección de la empresa."""
     res = await db.execute(text("""
-        SELECT target_margen_minimo_pct, target_margen_ideal_pct, metas_por_categoria
+        SELECT target_margen_minimo_pct, target_margen_ideal_pct, metas_por_categoria, whatsapp_por_seccion
         FROM sales_agent_settings
         WHERE company_id = :cid
     """), {"cid": company_id})
@@ -113,7 +133,8 @@ async def get_company_settings(db: AsyncSession, company_id: str) -> dict:
         return {
             "min_pct": float(row["target_margen_minimo_pct"] or 20.0),
             "ideal_pct": float(row["target_margen_ideal_pct"] or 24.0),
-            "metas_por_categoria": dict(row["metas_por_categoria"] or {})
+            "metas_por_categoria": dict(row["metas_por_categoria"] or {}),
+            "whatsapp_por_seccion": dict(row["whatsapp_por_seccion"] or {}),
         }
     return {
         "min_pct": 20.0,
@@ -126,7 +147,8 @@ async def get_company_settings(db: AsyncSession, company_id: str) -> dict:
             "Almacén": 22.0,
             "Verdulería": 28.0,
             "Fiambrería": 26.0
-        }
+        },
+        "whatsapp_por_seccion": {},
     }
 
 
@@ -135,26 +157,41 @@ async def update_company_settings(
     company_id: str,
     target_min: float,
     target_ideal: float,
-    metas_por_categoria: Optional[dict[str, float]] = None
+    metas_por_categoria: Optional[dict[str, float]] = None,
+    whatsapp_por_seccion: Optional[dict[str, str]] = None,
 ) -> dict:
-    """Actualiza las metas comerciales configurables de la empresa."""
-    metas_json = json.dumps(metas_por_categoria or {})
+    """Actualiza las metas comerciales y contactos WhatsApp por sección."""
+    existing = await get_company_settings(db, company_id)
+    metas_json = json.dumps(metas_por_categoria if metas_por_categoria is not None else existing.get("metas_por_categoria", {}))
+    clean_ws = (
+        {k.strip(): "".join(c for c in str(v) if c.isdigit()) for k, v in whatsapp_por_seccion.items() if k.strip() and str(v).strip()}
+        if whatsapp_por_seccion is not None
+        else existing.get("whatsapp_por_seccion", {})
+    )
+    ws_json = json.dumps(clean_ws)
     await db.execute(text("""
-        INSERT INTO sales_agent_settings (company_id, target_margen_minimo_pct, target_margen_ideal_pct, metas_por_categoria, updated_at)
-        VALUES (:cid, :tmin, :tideal, CAST(:metas AS jsonb), NOW())
+        INSERT INTO sales_agent_settings (company_id, target_margen_minimo_pct, target_margen_ideal_pct, metas_por_categoria, whatsapp_por_seccion, updated_at)
+        VALUES (:cid, :tmin, :tideal, CAST(:metas AS jsonb), CAST(:ws AS jsonb), NOW())
         ON CONFLICT (company_id) DO UPDATE
         SET target_margen_minimo_pct = EXCLUDED.target_margen_minimo_pct,
             target_margen_ideal_pct = EXCLUDED.target_margen_ideal_pct,
             metas_por_categoria = EXCLUDED.metas_por_categoria,
+            whatsapp_por_seccion = EXCLUDED.whatsapp_por_seccion,
             updated_at = NOW();
     """), {
         "cid": company_id,
         "tmin": target_min,
         "tideal": target_ideal,
-        "metas": metas_json
+        "metas": metas_json,
+        "ws": ws_json,
     })
     await db.commit()
-    return {"success": True, "target_margen_minimo_pct": target_min, "target_margen_ideal_pct": target_ideal}
+    return {
+        "success": True,
+        "target_margen_minimo_pct": target_min,
+        "target_margen_ideal_pct": target_ideal,
+        "whatsapp_por_seccion": clean_ws,
+    }
 
 
 async def get_executive_analysis(
@@ -1238,8 +1275,18 @@ async def execute_action_task(
     resultado_ejecucion = {}
 
     if tipo_accion == "alerta_whatsapp":
-        dest_phone = telefono_whatsapp or payload.get("telefono") or "595981000000"
-        clean_phone = "".join(c for c in dest_phone if c.isdigit())
+        cfg = await get_company_settings(db, company_id)
+        dest_phone = (
+            telefono_whatsapp
+            or payload.get("telefono")
+            or _resolve_section_whatsapp(cfg.get("whatsapp_por_seccion"), t_row["area"])
+        )
+        clean_phone = "".join(c for c in (dest_phone or "") if c.isdigit())
+        if not clean_phone:
+            raise HTTPException(
+                status_code=400,
+                detail=f"No hay número de WhatsApp configurado para la sección '{t_row['area']}'. Configuralo en Metas & Contactos.",
+            )
         msg_text = (
             f"🚨 *Directiva del Gerente de Ventas IA - Extra Supermercado*\n\n"
             f"*Área:* {t_row['area']}\n"

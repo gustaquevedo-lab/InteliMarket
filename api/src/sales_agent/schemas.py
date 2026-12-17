@@ -310,12 +310,14 @@ class SettingsUpdateRequest(BaseModel):
     target_margen_minimo_pct: float
     target_margen_ideal_pct: float
     metas_por_categoria: Optional[dict[str, float]] = None
+    whatsapp_por_seccion: Optional[dict[str, str]] = None
 
 
 class SalesAgentSettingsResponse(BaseModel):
     target_margen_minimo_pct: float
     target_margen_ideal_pct: float
     metas_por_categoria: dict[str, float]
+    whatsapp_por_seccion: dict[str, str] = {}
 
 
 class BusinessRuleCreateRequest(BaseModel):

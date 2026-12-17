@@ -166,7 +166,8 @@ async def get_settings(
     return SalesAgentSettingsResponse(
         target_margen_minimo_pct=cfg["min_pct"],
         target_margen_ideal_pct=cfg["ideal_pct"],
-        metas_por_categoria=cfg["metas_por_categoria"]
+        metas_por_categoria=cfg["metas_por_categoria"],
+        whatsapp_por_seccion=cfg.get("whatsapp_por_seccion", {}),
     )
 
 
@@ -175,9 +176,10 @@ async def update_settings(
     body: SettingsUpdateRequest,
     db: AsyncSession = Depends(get_db)
 ):
-    """Actualiza las metas comerciales configurables."""
+    """Actualiza las metas comerciales configurables y WhatsApp por sección."""
     return await service.update_company_settings(
-        db, str(body.company_id), body.target_margen_minimo_pct, body.target_margen_ideal_pct, body.metas_por_categoria
+        db, str(body.company_id), body.target_margen_minimo_pct, body.target_margen_ideal_pct,
+        body.metas_por_categoria, body.whatsapp_por_seccion
     )
 
 
