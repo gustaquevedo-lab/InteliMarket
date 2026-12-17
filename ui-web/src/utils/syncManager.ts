@@ -42,8 +42,17 @@ export async function syncProductPriceDelta(): Promise<any[]> {
   if (!base) return []
   const startedAt = new Date().toISOString()
   const since = new Date(new Date(base).getTime() - DELTA_OVERLAP_MS).toISOString()
-  const products = await api.products.list({ limit: 2000, include_inactive: true, updated_since: since })
-  const cached = (products || []).map((p: any) => ({
+  const PAGE_SIZE = 2000
+  let offset = 0
+  const allProducts: any[] = []
+  while (true) {
+    const batch = await api.products.list({ limit: PAGE_SIZE, offset, include_inactive: true, updated_since: since })
+    if (!batch || batch.length === 0) break
+    allProducts.push(...batch)
+    if (batch.length < PAGE_SIZE) break
+    offset += PAGE_SIZE
+  }
+  const cached = allProducts.map((p: any) => ({
     ...p,
     id: p.id,
     sku: p.sku,
