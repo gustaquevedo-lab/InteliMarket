@@ -129,4 +129,130 @@ proc_main: BEGIN
     VALUES ('PREVENTA', p_id_pedido, v_id_cliente, v_regla_id, v_pct, v_base, v_monto_cargo, 'APLICADO', 'Cargo aplicado correctamente', NOW());
 END$$
 
+DROP PROCEDURE IF EXISTS sp_im_aplicar_cargo_tventa$$
+
+CREATE PROCEDURE sp_im_aplicar_cargo_tventa(IN p_id_facventas INT)
+proc_salon: BEGIN
+    DECLARE v_activo TINYINT(1) DEFAULT 0;
+    DECLARE v_id_producto INT DEFAULT NULL;
+    DECLARE v_prod_str VARCHAR(8);
+    DECLARE v_pct_default DECIMAL(5,2) DEFAULT 0.00;
+
+    DECLARE v_id_cliente VARCHAR(15) DEFAULT NULL;
+    DECLARE v_id_deposito INT DEFAULT 0;
+    DECLARE v_tipoventa INT DEFAULT 1;
+    DECLARE v_cierre INT DEFAULT 0;
+
+    DECLARE v_grupo_cliente INT DEFAULT NULL;
+    DECLARE v_zona_cliente VARCHAR(60) DEFAULT NULL;
+
+    DECLARE v_base DECIMAL(18,2) DEFAULT 0.00;
+    DECLARE v_regla_id INT DEFAULT NULL;
+    DECLARE v_pct DECIMAL(5,2) DEFAULT 0.00;
+    DECLARE v_monto_cargo DECIMAL(18,2) DEFAULT 0.00;
+    DECLARE v_iva DECIMAL(11,2) DEFAULT 0.00;
+    DECLARE v_grav10 DECIMAL(11,2) DEFAULT 0.00;
+
+    SELECT activo, id_producto, porcentaje_default
+      INTO v_activo, v_id_producto, v_pct_default
+      FROM im_cargo_config
+     WHERE id = 1
+     LIMIT 1;
+
+    IF v_id_producto IS NULL THEN
+        LEAVE proc_salon;
+    END IF;
+    SET v_prod_str = CAST(v_id_producto AS CHAR(8));
+
+    SELECT IDCLIENTE, COALESCE(IDDEPOSITO, 0), COALESCE(IDTIPO_VENTA, 1), COALESCE(CIERRE, 0)
+      INTO v_id_cliente, v_id_deposito, v_tipoventa, v_cierre
+      FROM tventas
+     WHERE IDFACVENTAS = p_id_facventas
+     LIMIT 1;
+
+    IF v_id_cliente IS NULL OR v_cierre <> 0 THEN
+        LEAVE proc_salon;
+    END IF;
+
+    SELECT COALESCE(SUM(SUBTOTAL), 0)
+      INTO v_base
+      FROM tventasdet
+     WHERE IDVENTAS = p_id_facventas
+       AND IDPRODUCTOS <> v_prod_str;
+
+    IF v_activo = 0 OR v_base <= 0 THEN
+        DELETE FROM tventasdet
+         WHERE IDVENTAS = p_id_facventas
+           AND IDPRODUCTOS = v_prod_str;
+
+        UPDATE tventas
+           SET MONTO = ROUND(v_base, 0)
+         WHERE IDFACVENTAS = p_id_facventas;
+
+        INSERT INTO im_cargo_log (canal, id_venta, id_cliente, regla_id, porcentaje_aplicado, base_calculo, monto_cargo, estado, mensaje, created_at)
+        VALUES ('SALON', p_id_facventas, v_id_cliente, NULL, 0.00, v_base, 0.00, 'OMITIDO_OFF', 'Configuracion apagada o base 0', NOW());
+        LEAVE proc_salon;
+    END IF;
+
+    SELECT LISTA, ZONA
+      INTO v_grupo_cliente, v_zona_cliente
+      FROM clientes
+     WHERE IDCLIENTES = v_id_cliente
+     LIMIT 1;
+
+    SET v_regla_id = NULL;
+    SET v_pct = v_pct_default;
+
+    SELECT id, porcentaje
+      INTO v_regla_id, v_pct
+      FROM im_cargo_reglas
+     WHERE activo = 1
+       AND canal IN ('ALL', 'SALON')
+       AND (id_cliente IS NULL OR id_cliente = '' OR id_cliente = v_id_cliente)
+       AND (grupo_cliente IS NULL OR grupo_cliente = v_grupo_cliente)
+       AND (id_tipo_venta IS NULL OR id_tipo_venta = v_tipoventa)
+       AND (id_deposito IS NULL OR id_deposito = v_id_deposito)
+       AND (zona_ruta IS NULL OR zona_ruta = '' OR zona_ruta = v_zona_cliente)
+       AND (monto_min IS NULL OR v_base >= monto_min)
+       AND (monto_max IS NULL OR v_base <= monto_max)
+     ORDER BY prioridad ASC, id ASC
+     LIMIT 1;
+
+    SET v_monto_cargo = ROUND(v_base * (v_pct / 100.0), 0);
+
+    DELETE FROM tventasdet
+     WHERE IDVENTAS = p_id_facventas
+       AND IDPRODUCTOS = v_prod_str;
+
+    IF v_monto_cargo <= 0 THEN
+        UPDATE tventas
+           SET MONTO = ROUND(v_base, 0)
+         WHERE IDFACVENTAS = p_id_facventas;
+
+        INSERT INTO im_cargo_log (canal, id_venta, id_cliente, regla_id, porcentaje_aplicado, base_calculo, monto_cargo, estado, mensaje, created_at)
+        VALUES ('SALON', p_id_facventas, v_id_cliente, v_regla_id, v_pct, v_base, 0.00, 'EXENTO_CERO', 'Porcentaje 0% o monto redondeado a 0', NOW());
+        LEAVE proc_salon;
+    END IF;
+
+    SET v_iva = ROUND(v_monto_cargo / 11.0, 2);
+    SET v_grav10 = ROUND(v_monto_cargo - v_iva, 2);
+
+    INSERT INTO tventasdet (
+        IDVENTAS, IDDEPOSITO, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO,
+        IMPUESTO, SUBTOTAL, EXENTAS, GRAV5, GRAV10, TSIVA,
+        IDCLIENTE, IDTIPOVTA
+    ) VALUES (
+        p_id_facventas, v_id_deposito, v_prod_str, 1.00, v_monto_cargo, 0,
+        ROUND(v_iva, 0), ROUND(v_monto_cargo, 0), 0.00, 0.00, v_grav10, 10.00,
+        v_id_cliente, v_tipoventa
+    );
+
+    UPDATE tventas
+       SET MONTO = ROUND(v_base + v_monto_cargo, 0)
+     WHERE IDFACVENTAS = p_id_facventas;
+
+    INSERT INTO im_cargo_log (canal, id_venta, id_cliente, regla_id, porcentaje_aplicado, base_calculo, monto_cargo, estado, mensaje, created_at)
+    VALUES ('SALON', p_id_facventas, v_id_cliente, v_regla_id, v_pct, v_base, v_monto_cargo, 'APLICADO', 'Cargo aplicado correctamente', NOW());
+END$$
+
 DELIMITER ;

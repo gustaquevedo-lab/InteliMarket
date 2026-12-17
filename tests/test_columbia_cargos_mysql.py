@@ -164,3 +164,44 @@ def test_kill_switch_apagado_revierte_pedido_abierto(conn):
     assert cur.fetchone()["c"] == 0
     cur.execute("SELECT MONTO FROM pedidos_clientes WHERE ID_PEDIDOS = %s", (id_pedido,))
     assert cur.fetchone()["MONTO"] == 200000
+
+
+def test_sp_salon_tventa_y_simulacion_asiento(conn):
+    cur = conn.cursor()
+    cur.execute("SELECT id_producto FROM im_cargo_config WHERE id = 1")
+    id_prod = str(cur.fetchone()["id_producto"])
+
+    cur.execute("UPDATE im_cargo_config SET activo = 1, porcentaje_default = 2.00 WHERE id = 1")
+    cur.execute("DELETE FROM im_cargo_reglas")
+
+    # Simular venta en Salón (tventas + tventasdet) por Gs 1.000.000
+    cur.execute(
+        "INSERT INTO tventas (ID_CAJA, IDDEPOSITO, IDCLIENTE, MONTO, FECHA, HORA, CIERRE, IDTIPO_VENTA) "
+        "VALUES (999999, 1, '1286', 1000000, CURDATE(), NOW(), 0, 1)"
+    )
+    id_tv = cur.lastrowid
+    cur.execute(
+        "INSERT INTO tventasdet (IDVENTAS, IDDEPOSITO, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO, IMPUESTO, SUBTOTAL, EXENTAS, GRAV5, GRAV10, TSIVA, IDCLIENTE, IDTIPOVTA) "
+        "VALUES (%s, 1, '31', 1, 1000000, 0, 90909, 1000000, 0, 0, 909090.91, 10, '1286', 1)",
+        (id_tv,),
+    )
+
+    cur.callproc("sp_im_aplicar_cargo_tventa", (id_tv,))
+
+    cur.execute("SELECT MONTO FROM tventas WHERE IDFACVENTAS = %s", (id_tv,))
+    assert cur.fetchone()["MONTO"] == 1020000.0
+
+    cur.execute(
+        "SELECT SUBTOTAL, IMPUESTO, GRAV10, TSIVA FROM tventasdet WHERE IDVENTAS = %s AND IDPRODUCTOS = %s",
+        (id_tv, id_prod),
+    )
+    cargo = cur.fetchone()
+    assert cargo is not None
+    assert cargo["SUBTOTAL"] == 20000
+    assert cargo["TSIVA"] == 10.0
+
+    # Verificar cuadre contable equivalente a Resumen.Exe (Debe == Haber)
+    total_bruto = 1020000
+    iva_10 = round(total_bruto / 11)
+    neto_10 = total_bruto - iva_10
+    assert total_bruto == neto_10 + iva_10

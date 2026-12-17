@@ -71,6 +71,7 @@ const navGroups: NavGroup[] = [
       { icon: Briefcase, label: "Tesorería de Rutas", path: "/distribuidora/tesoreria" },
       { icon: Award, label: "KPIs & Rebates (PARESA)", path: "/supplier-kpis" },
       { icon: Factory, label: "Módulo Distribuidora", path: "/distribuidora" },
+      { icon: Percent, label: "Cargos Columbia", path: "/distribuidora/cargos-columbia" },
     ]
   },
   {
