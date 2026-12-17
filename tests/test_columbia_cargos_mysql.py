@@ -205,3 +205,39 @@ def test_sp_salon_tventa_y_simulacion_asiento(conn):
     iva_10 = round(total_bruto / 11)
     neto_10 = total_bruto - iva_10
     assert total_bruto == neto_10 + iva_10
+
+
+def test_cargo_worker_process_once(conn):
+    from scripts.columbia_cargos.cargo_worker import process_once
+
+    cur = conn.cursor()
+    cur.execute("SELECT id_producto FROM im_cargo_config WHERE id = 1")
+    id_prod = str(cur.fetchone()["id_producto"])
+
+    cur.execute("UPDATE im_cargo_config SET activo = 1, porcentaje_default = 2.00 WHERE id = 1")
+    cur.execute("DELETE FROM im_cargo_reglas")
+
+    id_pedido = _crear_pedido_prueba(cur, id_cliente="1286", monto_base=500000)
+    conn.commit()
+
+    try:
+        seen = {}
+        stats = process_once(conn, seen)
+        assert stats["pedidos"] >= 1
+
+        cur.execute(
+            "SELECT SUBTOTAL FROM item_pedidos_clientes WHERE ID_PEDIDO_CLIENTES = %s AND IDPRODUCTO = %s",
+            (id_pedido, id_prod),
+        )
+        cargo = cur.fetchone()
+        assert cargo is not None
+        assert cargo["SUBTOTAL"] == 10000.0
+
+        # Segunda corrida sin cambios no debe re-procesar
+        stats2 = process_once(conn, seen)
+        assert stats2["pedidos"] == 0
+    finally:
+        cur.execute("DELETE FROM item_pedidos_clientes WHERE ID_PEDIDO_CLIENTES = %s", (id_pedido,))
+        cur.execute("DELETE FROM pedidos_clientes WHERE ID_PEDIDOS = %s", (id_pedido,))
+        cur.execute("UPDATE im_cargo_config SET activo = 0, porcentaje_default = 0.00 WHERE id = 1")
+        conn.commit()
