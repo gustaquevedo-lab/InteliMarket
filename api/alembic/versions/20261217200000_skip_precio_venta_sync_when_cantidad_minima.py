@@ -8,7 +8,7 @@ Create Date: 2026-12-17 20:00:00
 from alembic import op
 
 revision = "20261217200000"
-down_revision = "20261214091500"
+down_revision = "20261217093500"
 branch_labels = None
 depends_on = None
 
