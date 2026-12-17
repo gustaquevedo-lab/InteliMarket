@@ -5721,7 +5721,13 @@ export default function AccountsReceivablePage() {
                                 type="date"
                                 className="input-field text-xs py-1"
                                 value={chq.fecha_emision}
-                                onChange={e => actualizarChequeCliente(chq.id, "fecha_emision", e.target.value)}
+                                onChange={e => {
+                                  const fEm = e.target.value
+                                  actualizarChequeCliente(chq.id, "fecha_emision", fEm)
+                                  if (chq.fecha_cobro && fEm && chq.fecha_cobro > fEm) {
+                                    actualizarChequeCliente(chq.id, "es_diferido", true)
+                                  }
+                                }}
                               />
                             </div>
                             <div>
@@ -5733,7 +5739,7 @@ export default function AccountsReceivablePage() {
                                 onChange={e => {
                                   const fecha = e.target.value
                                   actualizarChequeCliente(chq.id, "fecha_cobro", fecha)
-                                  if (fecha > getTodayAsuncion()) {
+                                  if (fecha > getTodayAsuncion() || (chq.fecha_emision && fecha > chq.fecha_emision)) {
                                     actualizarChequeCliente(chq.id, "es_diferido", true)
                                   }
                                 }}
@@ -6119,14 +6125,30 @@ export default function AccountsReceivablePage() {
             {/* FOOTER FIJO / STICKY CON BOTÓN PROMINENTE DE COBRO */}
             <div className="shrink-0 p-4 sm:p-5 border-t border-gray-200 dark:border-slate-800 bg-white dark:bg-slate-950 z-20 shadow-2xl flex flex-col sm:flex-row items-center justify-between gap-3">
               <div className="text-xs text-gray-500 dark:text-slate-400 text-center sm:text-left">
-                {montoTotalPago > 0 ? (
-                  <span>
-                    Cobro listo: <b className="text-gray-900 dark:text-white font-mono">{formatPYG(montoTotalPago)}</b>
-                    {aplicaRetencion && montoRetencionFinal > 0 && (
-                      <span> · Percibido en {payFormaPago}: <b className="text-emerald-600 dark:text-emerald-400 font-mono">{formatPYG(montoEfectivoRecibido)}</b></span>
-                    )}
-                  </span>
-                ) : (
+                {montoTotalPago > 0 ? (() => {
+                  const totalChqsFooter = payFormaPago === "cheque" && payChequesList.length > 0
+                    ? payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0)
+                    : 0
+                  const excChqsFooter = totalChqsFooter > montoTotalPago ? totalChqsFooter - montoTotalPago : 0
+                  return (
+                    <span>
+                      {excChqsFooter > 0 ? (
+                        <>
+                          Total cheques: <b className="text-gray-900 dark:text-white font-mono">{formatPYG(totalChqsFooter)}</b>
+                          <span> · Facturas: <b className="font-mono text-emerald-600 dark:text-emerald-400">{formatPYG(montoTotalPago)}</b></span>
+                          <span> · Saldo retenido: <b className="font-mono text-amber-600 dark:text-amber-400">{formatPYG(excChqsFooter)}</b></span>
+                        </>
+                      ) : (
+                        <>
+                          Cobro listo: <b className="text-gray-900 dark:text-white font-mono">{formatPYG(montoTotalPago)}</b>
+                          {aplicaRetencion && montoRetencionFinal > 0 && (
+                            <span> · Percibido en {payFormaPago}: <b className="text-emerald-600 dark:text-emerald-400 font-mono">{formatPYG(montoEfectivoRecibido)}</b></span>
+                          )}
+                        </>
+                      )}
+                    </span>
+                  )
+                })() : (
                   <span className="text-amber-600 dark:text-amber-400 font-medium">
                     ⚠️ Ingresá un monto en la cascada FIFO o asigná valores a las facturas
                   </span>
@@ -6169,7 +6191,11 @@ export default function AccountsReceivablePage() {
                     <>
                       <CheckCircle2 className="w-5 h-5" />
                       <span>
-                        💰 REGISTRAR COBRO ({formatPYG(aplicaRetencion ? montoEfectivoRecibido : montoTotalPago)})
+                        💰 REGISTRAR COBRO ({formatPYG(
+                          payFormaPago === "cheque" && payChequesList.length > 0
+                            ? Math.max(montoTotalPago, payChequesList.reduce((acc, c) => acc + (c.monto || 0), 0))
+                            : (aplicaRetencion ? montoEfectivoRecibido : montoTotalPago)
+                        )})
                       </span>
                     </>
                   )}

@@ -573,6 +573,8 @@ async def _post_ar_payment_accounting(
                 lines.append((ACC_CXC, "haber", monto_facturas_q))
             if monto_dif_q > 0 and tipo_diferencia == "gastos_administrativos":
                 lines.append((ACC_INGRESOS_ADMINISTRATIVOS, "haber", monto_dif_q))
+            elif monto_dif_q > 0 and tipo_diferencia == "saldo_a_favor_retenido":
+                lines.append((ACC_CXC, "haber", monto_dif_q))
 
             concepto = f"Cobro Recibo #{numero_recibo} - {customer_name}"
             if aplica_retencion and retencion_numero_comprobante:
@@ -1116,7 +1118,7 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
         monto_retencion=monto_retencion,
         retencion_numero_comprobante=retencion_numero_comprobante,
         tipo_diferencia=tipo_diferencia,
-        diferencia_monto=diferencia_monto,
+        diferencia_monto=saldo_a_favor_generado if tipo_diferencia == "saldo_a_favor_retenido" else diferencia_monto,
         monto_facturas_canceladas=monto_facturas,
         forma_pago=data.forma_pago or "efectivo",
     )
@@ -2080,7 +2082,7 @@ async def apply_global_payment(
         monto_retencion=monto_retencion,
         retencion_numero_comprobante=retencion_numero_comprobante,
         tipo_diferencia=tipo_diferencia,
-        diferencia_monto=diferencia_monto,
+        diferencia_monto=saldo_a_favor_generado if tipo_diferencia == "saldo_a_favor_retenido" else diferencia_monto,
         monto_facturas_canceladas=monto_facturas,
         forma_pago=data.forma_pago or "efectivo",
     )
