@@ -14,7 +14,7 @@ import CurrencyInput from "../../components/CurrencyInput"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
 import ImprimirChequeContinentalModal from "./ImprimirChequeContinentalModal"
 
-type ChequeTab = "cartera" | "emitidos" | "depositados" | "rechazados" | "dashboard"
+type ChequeTab = "cartera" | "recibidos" | "emitidos" | "depositados" | "rechazados" | "dashboard"
 type ChequeTipo = "recibido" | "emitido"
 
 const BANCOS_PARAGUAY = [
@@ -192,12 +192,17 @@ export default function ChequesPage() {
   // KPIs
   const analytics = useMemo(() => {
     const enCartera = snapshotCheques.filter(c => c.estado === "en_cartera" || c.estado === "pendiente" || c.estado === "entregado")
+    const recibidosCartera = snapshotCheques.filter(c => {
+      const esRecibido = c.tipo === "recibido" || (!c.bank_account_id && !c.supplier_id && c.tipo_cheque !== "emitido")
+      return esRecibido && ["en_cartera", "pendiente", "depositado"].includes(c.estado)
+    })
     const depositados = snapshotCheques.filter(c => c.estado === "depositado")
     const cobrados = snapshotCheques.filter(c => c.estado === "cobrado")
     const rechazados = snapshotCheques.filter(c => c.estado === "rechazado")
     const emitidos = snapshotCheques.filter(c => c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id)
 
     const montoCartera = enCartera.reduce((s, c) => s + Number(c.monto || 0), 0)
+    const montoRecibidosCartera = recibidosCartera.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoCobrado = cobrados.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoRechazado = rechazados.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoEmitidos = emitidos.reduce((s, c) => s + Number(c.monto || 0), 0)
@@ -208,6 +213,8 @@ export default function ChequesPage() {
       totalCheques: snapshotCheques.length,
       enCarteraCount: enCartera.length,
       montoCartera,
+      recibidosCarteraCount: recibidosCartera.length,
+      montoRecibidosCartera,
       depositadosCount: depositados.length,
       cobradosCount: cobrados.length,
       montoCobrado,
@@ -290,7 +297,9 @@ export default function ChequesPage() {
       const matchesTipo = filterTipo === "all" || (filterTipo === "emitido" ? (c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id) : (c.tipo === "recibido" || (!c.bank_account_id && c.tipo_cheque !== "emitido")))
 
       // Tab matching
+      const esRecibido = c.tipo === "recibido" || (!c.bank_account_id && !c.supplier_id && c.tipo_cheque !== "emitido")
       if (tab === "cartera" && !["en_cartera", "pendiente", "entregado"].includes(c.estado)) return false
+      if (tab === "recibidos" && !(esRecibido && ["en_cartera", "pendiente", "depositado"].includes(c.estado))) return false
       if (tab === "depositados" && c.estado !== "cobrado" && c.estado !== "depositado") return false
       if (tab === "rechazados" && c.estado !== "rechazado") return false
       if (tab === "emitidos" && c.tipo !== "emitido" && c.tipo_cheque !== "emitido" && !c.bank_account_id) return false
@@ -830,6 +839,7 @@ export default function ChequesPage() {
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
         {[
           { id: "dashboard", label: "Torre de Control", icon: Sparkles },
+          { id: "recibidos", label: "Recibidos en Cartera", icon: Receipt, count: analytics.recibidosCarteraCount },
           { id: "cartera", label: "Diferidos en Cartera", icon: CreditCard, count: analytics.enCarteraCount },
           { id: "depositados", label: "Cobrados / Compensados", icon: CheckCircle2, count: analytics.cobradosCount },
           { id: "emitidos", label: "Emitidos a Proveedores", icon: Building2, count: analytics.emitidosCount },
