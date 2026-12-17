@@ -223,6 +223,17 @@
         <button data-tab="stock_cero" onclick="setProdTab('stock_cero')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Stock = 0 (con Costo)</button>
         <button data-tab="costo_cero" onclick="setProdTab('costo_cero')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Stock &gt; 0 con Costo = 0</button>
         <button data-tab="agosto" onclick="setProdTab('agosto')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Salto de Agosto (+506M)</button>
+        <button data-tab="legacy_junio" onclick="setProdTab('legacy_junio')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Afectados Legacy Jun-26 (PDF)</button>
+      </div>
+
+      <div id="legacy-junio-bar" class="hidden space-y-3 rounded-2xl bg-slate-950/70 border border-amber-500/30 p-3.5 text-xs">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+          <div id="legacy-junio-summary" class="text-slate-300 leading-relaxed"></div>
+          <button onclick="exportLegacyJunioCsv()" class="no-print shrink-0 px-3 py-1.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-300 border border-amber-500/30 font-bold transition">
+            Exportar CSV
+          </button>
+        </div>
+        <div id="legacy-junio-filters" class="no-print flex flex-wrap gap-2"></div>
       </div>
 
       <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
@@ -263,9 +274,10 @@
   </div>
 
   <script>
-    const D = window.AUDITORIA_STOCK_DATA || { monthly: [], top_negativos: [], top_stock_cero: [], top_costo_cero: [], top_outliers_agosto: [] };
+    const D = window.AUDITORIA_STOCK_DATA || { monthly: [], top_negativos: [], top_stock_cero: [], top_costo_cero: [], top_outliers_agosto: [], legacy_junio_afectados: [] };
     const STORAGE_KEY = 'auditoria_stock_decision_v1';
     let currentTab = 'negativos';
+    let legacyMotivoFilter = 'all';
     let chartComp = null;
     let chartAnom = null;
     let chatHistory = [];
@@ -444,11 +456,84 @@
       renderProductTable();
     }
 
+    function setLegacyMotivoFilter(motivo) {
+      legacyMotivoFilter = motivo;
+      renderProductTable();
+    }
+
+    function getFilteredLegacyJunioRows() {
+      const q = (document.getElementById('sku-search').value || '').trim().toLowerCase();
+      return (D.legacy_junio_afectados || []).filter((r) => {
+        if (legacyMotivoFilter !== 'all' && !(r.motivos || []).includes(legacyMotivoFilter)) return false;
+        if (!q) return true;
+        return String(r.sku || '').toLowerCase().includes(q) || String(r.nombre || '').toLowerCase().includes(q);
+      });
+    }
+
+    function exportLegacyJunioCsv() {
+      const rows = getFilteredLegacyJunioRows();
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const header = ['SKU', 'Producto', 'IVA', 'Existencia', 'Costo Unitario', 'Costo Total', 'Precio Venta', 'Lucro Total', 'Motivos'];
+      const lines = [header.join(',')].concat(rows.map((r) => [
+        esc(r.sku), esc(r.nombre), r.iva, r.existencia, r.costo_unit, r.costo_total, r.precio_venta, r.lucro_total, esc((r.motivos || []).join(' | '))
+      ].join(',')));
+      const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `afectados_legacy_junio_2026_${legacyMotivoFilter}.csv`;
+      a.click();
+    }
+
     function renderProductTable() {
       const q = (document.getElementById('sku-search').value || '').trim().toLowerCase();
       const filterFn = (r) => !q || String(r.sku || '').toLowerCase().includes(q) || String(r.nombre || '').toLowerCase().includes(q) || String(r.proveedor || '').toLowerCase().includes(q);
       const thead = document.getElementById('thead-products');
       const tbody = document.getElementById('tbody-products');
+      const legacyBar = document.getElementById('legacy-junio-bar');
+      legacyBar.classList.toggle('hidden', currentTab !== 'legacy_junio');
+
+      if (currentTab === 'legacy_junio') {
+        const res = D.legacy_junio_resumen || {};
+        document.getElementById('legacy-junio-summary').innerHTML = `
+          <span class="font-bold text-amber-300">PDF Legacy 30/06/2026:</span>
+          <span>${fmtNum(res.total_afectados || 0)} productos afectados de ${fmtNum(res.total_skus_pdf || 0)} totales.</span>
+          <span class="text-rose-300 font-semibold">Stock &lt; 0 sumó +${fmtPYG(res.negativos_costo_sumado || 0)} al Costo Total</span> ·
+          <span class="text-amber-300 font-semibold">Costo = 0 infló +${fmtPYG(res.costo_cero_lucro_sumado || 0)} en Lucro</span> ·
+          <span class="text-sky-300 font-semibold">Precio Venta = 0 suma ${fmtPYG(res.precio_cero_costo_sumado || 0)} en Costo</span>.
+        `;
+        const filters = [
+          { id: 'all', label: `Todos (${fmtNum(res.total_afectados || 0)})` },
+          { id: 'stock_negativo', label: `Stock Negativo (${fmtNum(res.negativos_cnt || 0)})` },
+          { id: 'costo_cero', label: `Costo = 0 (${fmtNum(res.costo_cero_cnt || 0)})` },
+          { id: 'precio_cero', label: `Precio Venta = 0 (${fmtNum(res.precio_cero_cnt || 0)})` },
+        ];
+        document.getElementById('legacy-junio-filters').innerHTML = filters.map((f) => {
+          const active = legacyMotivoFilter === f.id;
+          return `<button onclick="setLegacyMotivoFilter('${f.id}')" class="px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${active ? 'bg-amber-500/20 text-amber-300 border-amber-500/40' : 'bg-slate-900 text-slate-400 border-slate-700 hover:text-slate-200'}">${f.label}</button>`;
+        }).join('');
+
+        thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3 text-center">IVA</th><th class="py-2 px-3 text-right">Existencia</th><th class="py-2 px-3 text-right">Costo Unit.</th><th class="py-2 px-3 text-right">Costo Total</th><th class="py-2 px-3 text-right">Precio Venta</th><th class="py-2 px-3 text-right">Lucro Total</th><th class="py-2 px-3">Motivos</th></tr>';
+        const badgeMap = {
+          stock_negativo: '<span class="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[10px] font-bold whitespace-nowrap">Stock &lt; 0</span>',
+          costo_cero: '<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold whitespace-nowrap">Costo = 0</span>',
+          precio_cero: '<span class="px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 text-[10px] font-bold whitespace-nowrap">Precio = 0</span>',
+        };
+        const rows = getFilteredLegacyJunioRows();
+        tbody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40">
+            <td class="py-2 px-3 font-mono text-slate-300">${r.sku || ''}</td>
+            <td class="py-2 px-3 text-white">${r.nombre}</td>
+            <td class="py-2 px-3 text-center text-slate-400">${r.iva}%</td>
+            <td class="py-2 px-3 text-right font-bold ${r.existencia < 0 ? 'text-rose-400' : 'text-slate-200'}">${fmtNum(r.existencia)}</td>
+            <td class="py-2 px-3 text-right ${r.costo_unit === 0 ? 'text-amber-300 font-bold' : 'text-slate-300'}">${fmtPYG(r.costo_unit)}</td>
+            <td class="py-2 px-3 text-right font-bold ${r.existencia < 0 && r.costo_total > 0 ? 'text-rose-300' : 'text-white'}">${fmtPYG(r.costo_total)}</td>
+            <td class="py-2 px-3 text-right ${r.precio_venta === 0 ? 'text-sky-300 font-bold' : 'text-slate-300'}">${fmtPYG(r.precio_venta)}</td>
+            <td class="py-2 px-3 text-right ${r.lucro_total < 0 ? 'text-rose-400' : 'text-emerald-300'}">${fmtPYG(r.lucro_total)}</td>
+            <td class="py-2 px-3"><div class="flex flex-wrap gap-1">${(r.motivos || []).map(m => badgeMap[m] || m).join('')}</div></td>
+          </tr>
+        `).join('');
+        return;
+      }
 
       if (currentTab === 'negativos') {
         thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3">Proveedor</th><th class="py-2 px-3 text-right">Stock Hoy</th><th class="py-2 px-3 text-right">Delta Post Jul</th><th class="py-2 px-3 text-right">Stock Rec. Jul</th><th class="py-2 px-3 text-right">Costo</th><th class="py-2 px-3 text-right">Impacto Oculto</th></tr>';
