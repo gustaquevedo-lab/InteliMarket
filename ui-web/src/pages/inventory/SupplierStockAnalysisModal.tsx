@@ -493,7 +493,7 @@ export default function SupplierStockAnalysisModal({
 
   return (
     <>
-      <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <div className="fixed inset-0 z-[110] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
         <div
           className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl"
           onClick={e => e.stopPropagation()}
