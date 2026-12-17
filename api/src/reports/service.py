@@ -3216,3 +3216,53 @@ async def get_card_sales_by_issuer(
         },
         "emisores": emisores,
     }
+
+
+async def ask_inventory_audit_gemini(
+    question: str,
+    history: list[dict] | None = None,
+    decision_state: dict | None = None,
+    monthly_summary: list[dict] | None = None,
+) -> str:
+    """Responde preguntas de Dirección sobre la auditoría de stock valorizado Ene-Ago 2026 usando Gemini."""
+    from fastapi import HTTPException
+    from google import genai
+    from google.genai import types
+    from api.src.config import settings
+
+    if not settings.gemini_api_key:
+        raise HTTPException(status_code=503, detail="GEMINI_API_KEY no configurada en el servidor")
+
+    system_prompt = (
+        "Sos el Auditor Financiero & de Inventario IA de Extra Supermercado (InteliMarket ERP, Paraguay). "
+        "Asesorás a la Dirección sobre las diferencias de stock valorizado de Enero a Agosto 2026 entre el sistema legacy y el ERP.\n"
+        "Hechos verificados en la base de datos:\n"
+        "1. De 706.235 movimientos en inventory_movements previos a agosto 2026, solo 1.602 (0,23%) tienen costo_unitario > 0; "
+        "por eso el legacy NO puede servir como fuente de verdad por SKU y cualquier reconstrucción hacia atrás usa costos actuales (diciembre).\n"
+        "2. La fórmula inicial del ERP usaba Stock(fecha_corte) = Stock(hoy) - SUM(todos los movimientos posteriores) con GREATEST(0, ...), "
+        "lo cual inflaba Enero-Julio (+263M a +675M) porque los ajustes negativos posteriores (correccion_sistema, saldo_inicial) se sumaban hacia atrás.\n"
+        "3. Se corrigió el SQL (HAVING -> AND), se excluyeron correccion_sistema y saldo_inicial, y se cargaron snapshots oficiales para Ene-Jul 2026.\n"
+        "4. En Agosto 2026 hay un salto reconstruido (~2.204M) porque en Septiembre (arranque) las salidas superaron a las entradas registradas.\n"
+        "5. Existen SKUs con stock negativo reconstruido (ocultados por GREATEST(0)), SKUs activos con stock 0, y SKUs con costo 0.\n"
+        "Respondé en español, con cifras exactas del contexto recibido, sin prefijar 'Gs.' en montos (usar formato paraguayo con punto de miles o símbolo ₲), "
+        "y proponé soluciones prácticas y buenas prácticas de saneamiento contable y operativo."
+    )
+    ctx_json = json.dumps(
+        {"decision_state": decision_state or {}, "monthly_summary": monthly_summary or []},
+        ensure_ascii=False,
+    )
+    full_system = f"{system_prompt}\n\nContexto actual del simulador:\n{ctx_json}"
+
+    client = genai.Client(api_key=settings.gemini_api_key)
+    contents = []
+    for h in (history or [])[-8:]:
+        role = "model" if h.get("role") == "assistant" else "user"
+        contents.append(types.Content(role=role, parts=[types.Part(text=str(h.get("content", "")))]))
+    contents.append(types.Content(role="user", parts=[types.Part(text=question)]))
+
+    resp = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=contents,
+        config=types.GenerateContentConfig(system_instruction=full_system),
+    )
+    return resp.text or "No se recibió respuesta del modelo."

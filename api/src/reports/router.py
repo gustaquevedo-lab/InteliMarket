@@ -823,3 +823,28 @@ async def export_sales_by_card_issuer_pdf(
     return _pdf_response(pdf_bytes, filename)
 
 
+from pydantic import BaseModel
+
+
+class InventoryAuditChatRequest(BaseModel):
+    question: str
+    history: list[dict] = []
+    decision_state: dict = {}
+    monthly_summary: list[dict] = []
+
+
+@router.post("/inventory-audit-chat")
+async def inventory_audit_chat(
+    body: InventoryAuditChatRequest,
+    user=Depends(require_auth),
+):
+    """Agente Gemini para responder consultas de Dirección sobre la auditoría de stock Ene-Ago 2026."""
+    answer = await service.ask_inventory_audit_gemini(
+        question=body.question,
+        history=body.history,
+        decision_state=body.decision_state,
+        monthly_summary=body.monthly_summary,
+    )
+    return {"answer": answer}
+
+

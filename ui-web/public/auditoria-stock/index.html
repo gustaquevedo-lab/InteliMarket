@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="es" class="bg-slate-950 text-slate-100">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Auditoría de Stock Valorizado (Ene–Ago 2026) — Extra Supermercado</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="/auditoria-stock/auditoria_stock_data.js"></script>
+  <style>
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #090d16; }
+    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 4px; }
+    .num { font-variant-numeric: tabular-nums; }
+    @media print {
+      body { background: #fff !important; color: #0f172a !important; }
+      .no-print { display: none !important; }
+      .print-card { background: #fff !important; border: 1px solid #cbd5e1 !important; color: #0f172a !important; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-950 text-slate-100 antialiased">
+  <div class="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6 min-w-0 overflow-x-hidden">
+
+    <!-- HEADER EJECUTIVO -->
+    <header class="print-card rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/60 border border-slate-800 p-6 shadow-2xl">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div class="space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+              Extra Supermercado Mayorista · RUC 80150377-9
+            </span>
+            <span class="px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-300 border border-amber-500/30">
+              Auditoría Dirección · Ene–Ago 2026
+            </span>
+          </div>
+          <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white">
+            Auditoría de Stock Valorizado &amp; Panel de Decisión
+          </h1>
+          <p class="text-sm text-slate-300 max-w-3xl">
+            Exposición técnica y contable de cómo estaba el cálculo, qué corregimos, por qué el sistema legacy no constituye fuente de verdad por SKU, y simulador interactivo para que Dirección defina el criterio de saneamiento.
+          </p>
+        </div>
+        <div class="no-print flex flex-wrap items-center gap-2 shrink-0">
+          <button onclick="exportDecisionJson()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+            Exportar Acta JSON
+          </button>
+          <button onclick="window.print()" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-slate-200 transition">
+            Imprimir / PDF
+          </button>
+          <a href="#agente-gemini" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white shadow-lg shadow-emerald-950/50 transition">
+            Consultar Agente Gemini
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <!-- KPIS PRINCIPALES -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" id="kpi-grid"></section>
+
+    <!-- NARRATIVA: CÓMO ESTABA -> QUÉ CORREGIMOS -> POR QUÉ LEGACY NO ES FUENTE DE VERDAD -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div class="print-card rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-2">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-rose-400">1. Cómo estaba (Problema original)</span>
+        <h2 class="text-base font-bold text-white">Reconstrucción sesgada + Error SQL</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Al consultar una fecha de corte, <code class="text-rose-300">get_inventory_valuation</code> fallaba con <code class="text-rose-300">GroupingError</code> (<code class="text-slate-400">HAVING</code> sin <code class="text-slate-400">GROUP BY</code>). Además, restaba hacia atrás <strong>todos</strong> los movimientos posteriores —incluidos <code class="text-amber-300">correccion_sistema</code> y <code class="text-amber-300">saldo_inicial</code>— y aplicaba <code class="text-amber-300">GREATEST(0, ...)</code>, ocultando negativos e inflando Enero–Julio entre +263M y +675M.
+        </p>
+      </div>
+
+      <div class="print-card rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-2">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">2. Qué corregimos ya</span>
+        <h2 class="text-base font-bold text-white">Fix SQL + Snapshots Oficiales Ene–Jul</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Se corrigió la consulta SQL (<code class="text-emerald-300">HAVING</code> → <code class="text-emerald-300">AND</code>), se excluyeron <code class="text-emerald-300">correccion_sistema</code> y <code class="text-emerald-300">saldo_inicial</code> de la reconstrucción hacia atrás, y se creó <code class="text-emerald-300">inventory_valuation_snapshots</code> con los 7 cierres oficiales de Enero a Julio 2026 para que el reporte general coincida al guaraní.
+        </p>
+      </div>
+
+      <div class="print-card rounded-2xl bg-slate-900/90 border border-slate-800 p-5 space-y-2">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-amber-400">3. Por qué Legacy no es fuente de verdad</span>
+        <h2 class="text-base font-bold text-white">99,77% del Kardex previo sin costo histórico</h2>
+        <p class="text-xs text-slate-300 leading-relaxed">
+          Verificado en PostgreSQL: de <strong>706.235</strong> movimientos anteriores a Agosto 2026, solo <strong>1.602 (0,23%)</strong> registran <code class="text-amber-300">costo_unitario &gt; 0</code>. El sistema viejo exportó totales globales mensuales pero sin trazabilidad de costo ni stock auditado por SKU, y en Agosto (arranque) las salidas registradas superaron a las compras, generando un salto artificial de +506M.
+        </p>
+      </div>
+    </section>
+
+    <!-- PANEL DE DECISIÓN INTERACTIVO PARA DIRECCIÓN -->
+    <section class="print-card rounded-3xl bg-slate-900 border border-emerald-500/30 p-6 space-y-5 shadow-xl">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-slate-800 pb-4">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-400">Gobierno &amp; Saneamiento</span>
+          <h2 class="text-xl font-black text-white">Panel de Decisión para Dirección (Simulador en Vivo)</h2>
+          <p class="text-xs text-slate-400">Cambiá los criterios abajo para simular el impacto real mes a mes sobre Enero–Agosto 2026 antes de aprobar el saneamiento definitivo.</p>
+        </div>
+        <button onclick="resetDecisions()" class="no-print px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-slate-300 border border-slate-700 self-start">
+          Restaurar Recomendado
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
+        <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <label class="font-bold text-slate-200 block">1. Snapshots Ene–Jul</label>
+          <select id="dec-snapshots" onchange="onDecisionChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white">
+            <option value="mantener">Mantener oficiales Legacy (Ene–Jul)</option>
+            <option value="reconstruido">Usar reconstrucción ERP por SKU</option>
+          </select>
+          <p class="text-[11px] text-slate-400">Define si Enero–Julio respetan los cierres históricos o recalculan por SKU.</p>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <label class="font-bold text-slate-200 block">2. Stock Negativo Reconstruido</label>
+          <select id="dec-negativos" onchange="onDecisionChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white">
+            <option value="clampar_cero">Clampar a 0 / Excluir (actual)</option>
+            <option value="restar_neto">Netear (restar saldo negativo)</option>
+          </select>
+          <p class="text-[11px] text-slate-400">Hoy <code class="text-slate-300">GREATEST(0)</code> ignora negativos; netear resta su valor del total.</p>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <label class="font-bold text-slate-200 block">3. Stock &gt; 0 con Costo = 0</label>
+          <select id="dec-costocero" onchange="onDecisionChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white">
+            <option value="mantener_cero">Mantener en 0 (estricto)</option>
+            <option value="estimar_75">Estimar al 75% del Precio Venta</option>
+          </select>
+          <p class="text-[11px] text-slate-400">Aplica costo estimado a ítems con existencia física pero costo 0.</p>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <label class="font-bold text-slate-200 block">4. Ajustes / Migración Post.</label>
+          <select id="dec-ajustes" onchange="onDecisionChange()" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white">
+            <option value="limpio">Excluir correccion_sistema + saldo_inicial</option>
+            <option value="todos">Incluir todos los movimientos (antes)</option>
+          </select>
+          <p class="text-[11px] text-slate-400">Evita que saneamientos de Oct/Nov inflen meses anteriores.</p>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+          <label class="font-bold text-slate-200 block">5. Cierre Agosto 2026</label>
+          <input id="dec-agosto-manual" type="text" placeholder="Ej: 1.750.000.000 (opcional)" oninput="onAgostoInput(this)" class="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-white num" />
+          <p class="text-[11px] text-slate-400">Si se deja vacío usa reconstruido limpio; si ingresan cifra oficial, fija Agosto.</p>
+        </div>
+      </div>
+
+      <!-- BUENAS PRÁCTICAS -->
+      <div class="rounded-2xl bg-emerald-950/25 border border-emerald-500/20 p-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <div>
+          <p class="font-bold text-emerald-300">A. Snapshot Mensual Automático</p>
+          <p class="text-slate-300 mt-0.5">Congelar foto por SKU (stock + costo) el último día de cada mes a las 23:59 para no reconstruir nunca más hacia atrás.</p>
+        </div>
+        <div>
+          <p class="font-bold text-emerald-300">B. Prohibir Costo Cero en Altas</p>
+          <p class="text-slate-300 mt-0.5">Bloquear ingresos o ventas de SKUs con <code class="text-emerald-200">costo_promedio = 0</code>; sanear los 16 ítems actuales.</p>
+        </div>
+        <div>
+          <p class="font-bold text-emerald-300">C. Conteo Cíclico en Outliers</p>
+          <p class="text-slate-300 mt-0.5">Priorizar auditoría física en el Top 20 de capital (carnicería, bebidas, mermas) antes del cierre anual.</p>
+        </div>
+        <div>
+          <p class="font-bold text-emerald-300">D. No Mezclar Legacy en Calibración</p>
+          <p class="text-slate-300 mt-0.5">Mantener cortes separados entre historial legacy (pre-ago) y operación nativa InteliMarket (sep+).</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- GRÁFICOS -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-4 min-w-0">
+      <div class="print-card lg:col-span-2 rounded-2xl bg-slate-900 border border-slate-800 p-5 min-w-0">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h3 class="text-sm font-bold text-white">Evolución Mensual: Legacy vs. ERP Antes vs. ERP Limpio vs. Simulación</h3>
+            <p class="text-xs text-slate-400">Comparativa Ene–Ago 2026 (en millones de guaraníes)</p>
+          </div>
+        </div>
+        <div class="h-72"><canvas id="chart-comparativo"></canvas></div>
+      </div>
+
+      <div class="print-card rounded-2xl bg-slate-900 border border-slate-800 p-5">
+        <div class="mb-3">
+          <h3 class="text-sm font-bold text-white">Anomalías por Mes (SKUs)</h3>
+          <p class="text-xs text-slate-400">Negativos reconstruidos, Stock = 0 y Costo = 0</p>
+        </div>
+        <div class="h-72"><canvas id="chart-anomalias"></canvas></div>
+      </div>
+    </section>
+
+    <!-- TABLA COMPARATIVA MES A MES -->
+    <section class="print-card rounded-2xl bg-slate-900 border border-slate-800 p-5 overflow-hidden min-w-0">
+      <h3 class="text-sm font-bold text-white mb-3">Comparativa Detallada Mes a Mes (Enero – Agosto 2026)</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left border-collapse">
+          <thead>
+            <tr class="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <th class="py-2.5 px-3">Mes</th>
+              <th class="py-2.5 px-3 text-right">Legacy Oficial</th>
+              <th class="py-2.5 px-3 text-right">ERP Antes</th>
+              <th class="py-2.5 px-3 text-right">ERP Limpio</th>
+              <th class="py-2.5 px-3 text-right text-emerald-400">Simulado Dirección</th>
+              <th class="py-2.5 px-3 text-right">Brecha vs Legacy</th>
+              <th class="py-2.5 px-3 text-right">SKUs &lt; 0</th>
+              <th class="py-2.5 px-3 text-right">Impacto &lt; 0</th>
+              <th class="py-2.5 px-3 text-right">Stock = 0</th>
+              <th class="py-2.5 px-3 text-right">Costo = 0</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-monthly" class="divide-y divide-slate-800/70 num"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- DETALLE DE PRODUCTOS -->
+    <section class="print-card rounded-2xl bg-slate-900 border border-slate-800 p-5 space-y-4 min-w-0 overflow-hidden">
+      <div class="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div>
+          <h3 class="text-base font-bold text-white">Detalle por Producto (Auditoría SKU por SKU)</h3>
+          <p class="text-xs text-slate-400">Inspeccioná qué productos componen el stock negativo reconstruido, stock en cero, costo en cero y el salto de Agosto.</p>
+        </div>
+        <input id="sku-search" type="search" oninput="renderProductTable()" placeholder="Buscar por SKU, producto o proveedor..." class="no-print w-full md:w-72 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500" />
+      </div>
+
+      <div class="no-print flex flex-wrap gap-2 border-b border-slate-800 pb-3" id="prod-tabs">
+        <button data-tab="negativos" onclick="setProdTab('negativos')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">Stock Negativo Reconstruido</button>
+        <button data-tab="stock_cero" onclick="setProdTab('stock_cero')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Stock = 0 (con Costo)</button>
+        <button data-tab="costo_cero" onclick="setProdTab('costo_cero')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Stock &gt; 0 con Costo = 0</button>
+        <button data-tab="agosto" onclick="setProdTab('agosto')" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700">Salto de Agosto (+506M)</button>
+      </div>
+
+      <div class="overflow-x-auto max-h-[460px] overflow-y-auto">
+        <table class="w-full text-xs text-left border-collapse">
+          <thead id="thead-products" class="sticky top-0 bg-slate-900 border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400"></thead>
+          <tbody id="tbody-products" class="divide-y divide-slate-800/70 num"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- AGENTE IA GEMINI -->
+    <section id="agente-gemini" class="no-print rounded-3xl bg-slate-900 border border-indigo-500/30 p-6 space-y-4 shadow-2xl">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <span class="text-[11px] font-bold uppercase tracking-wider text-indigo-400">Asistente de Dirección · Gemini</span>
+          <h3 class="text-lg font-black text-white">Agente Auditor de Stock (Conectado al Contexto Real)</h3>
+        </div>
+        <span id="auth-status-badge" class="px-2.5 py-1 rounded-full text-[11px] font-bold"></span>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        <button onclick="askPreset('¿Por qué los totales del legacy no coinciden por SKU y qué recomienda Dirección hacer con Ene-Jul?')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700">¿Por qué no coincide con Legacy?</button>
+        <button onclick="askPreset('¿Qué conviene hacer con los productos que dan stock negativo reconstruido?')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700">¿Qué hacer con stock negativo?</button>
+        <button onclick="askPreset('¿Por qué salta Agosto a 2.204M y cómo deberíamos sanearlo?')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700">¿Por qué salta Agosto?</button>
+        <button onclick="askPreset('Dame un plan concreto de 4 pasos para sanear el inventario antes del cierre anual.')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 border border-slate-700">Plan de saneamiento anual</button>
+      </div>
+
+      <div id="chat-messages" class="space-y-3 max-h-80 overflow-y-auto bg-slate-950/70 border border-slate-800 rounded-2xl p-4 text-xs">
+        <div class="text-slate-400">Hacé cualquier pregunta puntual sobre esta auditoría o sobre la simulación actual del Panel de Decisión.</div>
+      </div>
+
+      <form onsubmit="sendGeminiQuestion(event)" class="flex gap-2 min-w-0">
+        <input id="chat-input" type="text" placeholder="Ej: ¿Cuánto cambia Julio si neteamos los stocks negativos?" class="flex-1 min-w-0 bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 outline-none" />
+        <button id="chat-send-btn" type="submit" class="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white transition shrink-0">Preguntar</button>
+      </form>
+    </section>
+
+  </div>
+
+  <script>
+    const D = window.AUDITORIA_STOCK_DATA || { monthly: [], top_negativos: [], top_stock_cero: [], top_costo_cero: [], top_outliers_agosto: [] };
+    const STORAGE_KEY = 'auditoria_stock_decision_v1';
+    let currentTab = 'negativos';
+    let chartComp = null;
+    let chartAnom = null;
+    let chatHistory = [];
+
+    const fmtPYG = (n) => {
+      if (n === null || n === undefined || Number.isNaN(Number(n))) return '—';
+      const v = Math.round(Number(n));
+      return v.toLocaleString('es-PY');
+    };
+    const fmtNum = (n) => Number(n || 0).toLocaleString('es-PY', { maximumFractionDigits: 2 });
+
+    function loadDecisionState() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        if (saved) {
+          document.getElementById('dec-snapshots').value = saved.snapshots || 'mantener';
+          document.getElementById('dec-negativos').value = saved.negativos || 'clampar_cero';
+          document.getElementById('dec-costocero').value = saved.costocero || 'mantener_cero';
+          document.getElementById('dec-ajustes').value = saved.ajustes || 'limpio';
+          document.getElementById('dec-agosto-manual').value = saved.agostoManualRaw || '';
+        }
+      } catch {}
+    }
+
+    function getDecisionState() {
+      const augRaw = document.getElementById('dec-agosto-manual').value.replace(/\D/g, '');
+      return {
+        snapshots: document.getElementById('dec-snapshots').value,
+        negativos: document.getElementById('dec-negativos').value,
+        costocero: document.getElementById('dec-costocero').value,
+        ajustes: document.getElementById('dec-ajustes').value,
+        agostoManual: augRaw ? Number(augRaw) : null,
+        agostoManualRaw: document.getElementById('dec-agosto-manual').value,
+      };
+    }
+
+    function onAgostoInput(el) {
+      const digits = el.value.replace(/\D/g, '');
+      el.value = digits ? Number(digits).toLocaleString('es-PY') : '';
+      onDecisionChange();
+    }
+
+    function resetDecisions() {
+      document.getElementById('dec-snapshots').value = 'mantener';
+      document.getElementById('dec-negativos').value = 'clampar_cero';
+      document.getElementById('dec-costocero').value = 'mantener_cero';
+      document.getElementById('dec-ajustes').value = 'limpio';
+      document.getElementById('dec-agosto-manual').value = '';
+      onDecisionChange();
+    }
+
+    function computeSimulatedRows() {
+      const dec = getDecisionState();
+      const extraCostoCero = D.top_costo_cero.reduce((acc, r) => acc + Number(r.valor_venta_est || 0) * 0.75, 0);
+      return D.monthly.map((m) => {
+        let base = dec.ajustes === 'limpio' ? m.erp_limpio : m.erp_antes;
+        if (dec.negativos === 'restar_neto') {
+          base += m.neg_val; // neg_val es negativo
+        }
+        if (dec.costocero === 'estimar_75') {
+          base += Math.round(extraCostoCero);
+        }
+        let sim = base;
+        if (m.mes === '2026-08' && dec.agostoManual !== null) {
+          sim = dec.agostoManual;
+        } else if (dec.snapshots === 'mantener' && m.legacy_oficial !== null) {
+          sim = m.legacy_oficial;
+        }
+        return { ...m, simulado: Math.round(sim) };
+      });
+    }
+
+    function onDecisionChange() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(getDecisionState()));
+      renderAll();
+    }
+
+    function renderKPIs(rows) {
+      const jul = rows.find((r) => r.mes === '2026-07') || {};
+      const aug = rows.find((r) => r.mes === '2026-08') || {};
+      const maxBrecha = Math.max(...rows.filter(r => r.legacy_oficial).map(r => Math.abs(r.erp_antes - r.legacy_oficial)));
+      const kpis = [
+        { label: 'Kardex Pre-Ago con Costo', val: `${D.kardex_pre_aug?.pct_with_cost || 0.23}%`, sub: `${fmtNum(D.kardex_pre_aug?.with_cost || 1602)} de ${fmtNum(D.kardex_pre_aug?.total_movs || 706235)} movs`, cls: 'text-amber-400' },
+        { label: 'Brecha Máxima (ERP Antes)', val: fmtPYG(maxBrecha), sub: 'Inflado por ajustes post. y costo actual', cls: 'text-rose-400' },
+        { label: 'SKUs Negativos (Jul)', val: fmtNum(jul.neg_cnt || 0), sub: `Impacto oculto: ${fmtPYG(jul.neg_val || 0)}`, cls: 'text-sky-400' },
+        { label: 'Stock=0 / Costo=0 (Ago)', val: `${fmtNum(aug.zero_cnt || 0)} / ${fmtNum(aug.cost_zero_cnt || 0)}`, sub: 'Activos en 0 / Sin costo unitario', cls: 'text-emerald-400' },
+      ];
+      document.getElementById('kpi-grid').innerHTML = kpis.map((k) => `
+        <div class="print-card rounded-2xl bg-slate-900 border border-slate-800 p-4">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-400">${k.label}</span>
+          <p class="text-2xl font-black num mt-1 ${k.cls}">${k.val}</p>
+          <p class="text-xs text-slate-400 mt-1">${k.sub}</p>
+        </div>
+      `).join('');
+    }
+
+    function renderMonthlyTable(rows) {
+      document.getElementById('tbody-monthly').innerHTML = rows.map((r) => {
+        const diff = r.legacy_oficial ? r.simulado - r.legacy_oficial : null;
+        const diffCls = diff === null ? 'text-slate-500' : diff === 0 ? 'text-emerald-400' : 'text-amber-400';
+        return `
+          <tr class="hover:bg-slate-800/40">
+            <td class="py-2.5 px-3 font-bold text-white">${r.mes}</td>
+            <td class="py-2.5 px-3 text-right text-slate-300">${fmtPYG(r.legacy_oficial)}</td>
+            <td class="py-2.5 px-3 text-right text-rose-300">${fmtPYG(r.erp_antes)}</td>
+            <td class="py-2.5 px-3 text-right text-sky-300">${fmtPYG(r.erp_limpio)}</td>
+            <td class="py-2.5 px-3 text-right font-bold text-emerald-400">${fmtPYG(r.simulado)}</td>
+            <td class="py-2.5 px-3 text-right font-semibold ${diffCls}">${diff === null ? 'Sin cierre legacy' : (diff >= 0 ? '+' : '') + fmtPYG(diff)}</td>
+            <td class="py-2.5 px-3 text-right text-rose-300">${fmtNum(r.neg_cnt)}</td>
+            <td class="py-2.5 px-3 text-right text-rose-400">${fmtPYG(r.neg_val)}</td>
+            <td class="py-2.5 px-3 text-right text-slate-300">${fmtNum(r.zero_cnt)}</td>
+            <td class="py-2.5 px-3 text-right text-amber-300">${fmtNum(r.cost_zero_cnt)}</td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function renderCharts(rows) {
+      const labels = rows.map(r => r.mes);
+      const toM = (v) => v === null || v === undefined ? null : Math.round(v / 1e6);
+
+      if (chartComp) chartComp.destroy();
+      chartComp = new Chart(document.getElementById('chart-comparativo'), {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            { label: 'Legacy Oficial (M)', data: rows.map(r => toM(r.legacy_oficial)), borderColor: '#f59e0b', backgroundColor: '#f59e0b33', tension: 0.25, borderWidth: 2.5 },
+            { label: 'ERP Antes (M)', data: rows.map(r => toM(r.erp_antes)), borderColor: '#f43f5e', borderDash: [5, 4], tension: 0.25, borderWidth: 2 },
+            { label: 'ERP Limpio (M)', data: rows.map(r => toM(r.erp_limpio)), borderColor: '#38bdf8', tension: 0.25, borderWidth: 2 },
+            { label: 'Simulado Dirección (M)', data: rows.map(r => toM(r.simulado)), borderColor: '#10b981', backgroundColor: '#10b98122', fill: true, tension: 0.25, borderWidth: 3 },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
+            y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } }
+          }
+        }
+      });
+
+      if (chartAnom) chartAnom.destroy();
+      chartAnom = new Chart(document.getElementById('chart-anomalias'), {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [
+            { label: 'Stock < 0', data: rows.map(r => r.neg_cnt), backgroundColor: '#f43f5e' },
+            { label: 'Stock = 0', data: rows.map(r => r.zero_cnt), backgroundColor: '#64748b' },
+            { label: 'Costo = 0', data: rows.map(r => r.cost_zero_cnt), backgroundColor: '#f59e0b' },
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { labels: { color: '#cbd5e1', font: { size: 11 } } } },
+          scales: {
+            x: { stacked: false, ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } },
+            y: { ticks: { color: '#94a3b8' }, grid: { color: '#1e293b' } }
+          }
+        }
+      });
+    }
+
+    function setProdTab(tab) {
+      currentTab = tab;
+      document.querySelectorAll('#prod-tabs button').forEach((btn) => {
+        const active = btn.dataset.tab === tab;
+        btn.className = active
+          ? 'px-3 py-1.5 rounded-xl text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+          : 'px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 text-slate-300 border border-slate-700';
+      });
+      renderProductTable();
+    }
+
+    function renderProductTable() {
+      const q = (document.getElementById('sku-search').value || '').trim().toLowerCase();
+      const filterFn = (r) => !q || String(r.sku || '').toLowerCase().includes(q) || String(r.nombre || '').toLowerCase().includes(q) || String(r.proveedor || '').toLowerCase().includes(q);
+      const thead = document.getElementById('thead-products');
+      const tbody = document.getElementById('tbody-products');
+
+      if (currentTab === 'negativos') {
+        thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3">Proveedor</th><th class="py-2 px-3 text-right">Stock Hoy</th><th class="py-2 px-3 text-right">Delta Post Jul</th><th class="py-2 px-3 text-right">Stock Rec. Jul</th><th class="py-2 px-3 text-right">Costo</th><th class="py-2 px-3 text-right">Impacto Oculto</th></tr>';
+        const rows = (D.top_negativos || []).filter(filterFn);
+        tbody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40"><td class="py-2 px-3 font-mono text-slate-300">${r.sku || ''}</td><td class="py-2 px-3 text-white">${r.nombre}</td><td class="py-2 px-3 text-slate-400">${r.proveedor}</td><td class="py-2 px-3 text-right">${fmtNum(r.stock_hoy)}</td><td class="py-2 px-3 text-right">${fmtNum(r.delta_post)}</td><td class="py-2 px-3 text-right font-bold text-rose-400">${fmtNum(r.stock_rec)}</td><td class="py-2 px-3 text-right">${fmtPYG(r.costo)}</td><td class="py-2 px-3 text-right font-bold text-rose-400">${fmtPYG(r.impacto)}</td></tr>
+        `).join('');
+      } else if (currentTab === 'stock_cero') {
+        thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3">Proveedor</th><th class="py-2 px-3 text-right">Stock Hoy</th><th class="py-2 px-3 text-right">Delta Post Jul</th><th class="py-2 px-3 text-right">Costo</th><th class="py-2 px-3 text-right">Precio Venta</th></tr>';
+        const rows = (D.top_stock_cero || []).filter(filterFn);
+        tbody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40"><td class="py-2 px-3 font-mono text-slate-300">${r.sku || ''}</td><td class="py-2 px-3 text-white">${r.nombre}</td><td class="py-2 px-3 text-slate-400">${r.proveedor}</td><td class="py-2 px-3 text-right">${fmtNum(r.stock_hoy)}</td><td class="py-2 px-3 text-right">${fmtNum(r.delta_post)}</td><td class="py-2 px-3 text-right text-emerald-300">${fmtPYG(r.costo)}</td><td class="py-2 px-3 text-right">${fmtPYG(r.precio_venta)}</td></tr>
+        `).join('');
+      } else if (currentTab === 'costo_cero') {
+        thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3">Proveedor</th><th class="py-2 px-3 text-right">Stock Rec. Jul</th><th class="py-2 px-3 text-right">Precio Venta</th><th class="py-2 px-3 text-right">Valor Venta Est.</th></tr>';
+        const rows = (D.top_costo_cero || []).filter(filterFn);
+        tbody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40"><td class="py-2 px-3 font-mono text-slate-300">${r.sku || ''}</td><td class="py-2 px-3 text-white">${r.nombre}</td><td class="py-2 px-3 text-slate-400">${r.proveedor}</td><td class="py-2 px-3 text-right font-bold text-amber-300">${fmtNum(r.stock_rec)}</td><td class="py-2 px-3 text-right">${fmtPYG(r.precio_venta)}</td><td class="py-2 px-3 text-right text-emerald-300">${fmtPYG(r.valor_venta_est)}</td></tr>
+        `).join('');
+      } else {
+        thead.innerHTML = '<tr><th class="py-2 px-3">SKU</th><th class="py-2 px-3">Producto</th><th class="py-2 px-3">Proveedor</th><th class="py-2 px-3 text-right">Stock Hoy</th><th class="py-2 px-3 text-right">Stock Rec. Ago</th><th class="py-2 px-3 text-right">Costo</th><th class="py-2 px-3 text-right">Valor Ago</th><th class="py-2 px-3 text-right">Valor Hoy</th></tr>';
+        const rows = (D.top_outliers_agosto || []).filter(filterFn);
+        tbody.innerHTML = rows.map(r => `
+          <tr class="hover:bg-slate-800/40"><td class="py-2 px-3 font-mono text-slate-300">${r.sku || ''}</td><td class="py-2 px-3 text-white">${r.nombre}</td><td class="py-2 px-3 text-slate-400">${r.proveedor}</td><td class="py-2 px-3 text-right">${fmtNum(r.stock_hoy)}</td><td class="py-2 px-3 text-right font-bold text-sky-300">${fmtNum(r.stock_ago)}</td><td class="py-2 px-3 text-right">${fmtPYG(r.costo)}</td><td class="py-2 px-3 text-right font-bold text-amber-300">${fmtPYG(r.valor_ago)}</td><td class="py-2 px-3 text-right text-slate-300">${fmtPYG(r.valor_hoy)}</td></tr>
+        `).join('');
+      }
+    }
+
+    function exportDecisionJson() {
+      const rows = computeSimulatedRows();
+      const acta = {
+        fecha_acta: new Date().toISOString(),
+        empresa: 'GRUPO SANTA TERESA E.A.S. (Extra Supermercado Mayorista)',
+        criterios_seleccionados: getDecisionState(),
+        resumen_mensual: rows,
+      };
+      const blob = new Blob([JSON.stringify(acta, null, 2)], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `acta_saneamiento_stock_2026.json`;
+      a.click();
+    }
+
+    function updateAuthBadge() {
+      const token = localStorage.getItem('access_token');
+      const badge = document.getElementById('auth-status-badge');
+      if (token) {
+        badge.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30';
+        badge.textContent = 'Sesión InteliMarket activa';
+      } else {
+        badge.className = 'px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-500/15 text-rose-300 border border-rose-500/30';
+        badge.innerHTML = 'Sin sesión · <a href="/login" class="underline">Iniciar sesión</a>';
+      }
+    }
+
+    function appendChat(role, text) {
+      const box = document.getElementById('chat-messages');
+      const div = document.createElement('div');
+      div.className = role === 'user'
+        ? 'ml-auto max-w-[85%] bg-indigo-600/30 border border-indigo-500/40 rounded-2xl px-3.5 py-2.5 text-white'
+        : 'mr-auto max-w-[90%] bg-slate-900 border border-slate-700 rounded-2xl px-3.5 py-2.5 text-slate-200 whitespace-pre-wrap leading-relaxed';
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function askPreset(q) {
+      document.getElementById('chat-input').value = q;
+      sendGeminiQuestion(new Event('submit'));
+    }
+
+    async function sendGeminiQuestion(e) {
+      e.preventDefault();
+      const input = document.getElementById('chat-input');
+      const q = input.value.trim();
+      if (!q) return;
+      const token = localStorage.getItem('access_token');
+      if (!token) {
+        appendChat('assistant', 'Para consultar al agente Gemini primero iniciá sesión en InteliMarket (/login) en este mismo navegador.');
+        return;
+      }
+      input.value = '';
+      appendChat('user', q);
+      const btn = document.getElementById('chat-send-btn');
+      btn.disabled = true;
+      btn.textContent = 'Analizando...';
+      try {
+        const res = await fetch('/api/reports/inventory-audit-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+          body: JSON.stringify({
+            question: q,
+            history: chatHistory,
+            decision_state: getDecisionState(),
+            monthly_summary: computeSimulatedRows(),
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.detail || data?.error?.message || `HTTP ${res.status}`);
+        chatHistory.push({ role: 'user', content: q }, { role: 'assistant', content: data.answer });
+        appendChat('assistant', data.answer);
+      } catch (err) {
+        appendChat('assistant', `Error al consultar Gemini: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Preguntar';
+      }
+    }
+
+    function renderAll() {
+      const rows = computeSimulatedRows();
+      renderKPIs(rows);
+      renderMonthlyTable(rows);
+      renderCharts(rows);
+    }
+
+    loadDecisionState();
+    updateAuthBadge();
+    renderAll();
+    renderProductTable();
+  </script>
+</body>
+</html>
