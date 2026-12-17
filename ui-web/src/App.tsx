@@ -108,6 +108,7 @@ const LiquidacionesPage = lazy(() => import("./pages/distribuidora/Liquidaciones
 const TesoreriaPage = lazy(() => import("./pages/distribuidora/TesoreriaPage"))
 const DespachoPage = lazy(() => import("./pages/distribuidora/DespachoPage"))
 const MiViajeHoyPage = lazy(() => import("./pages/distribuidora/MiViajeHoyPage"))
+const CargosColumbiaPage = lazy(() => import("./pages/distribuidora/CargosColumbiaPage"))
 const SupplierKpisPage = lazy(() => import("./pages/supplier-kpis/SupplierKpisPage"))
 const InteliforcePage = lazy(() => import("./pages/inteliforce/InteliforcePage"))
 const SalesTargetsPage = lazy(() => import("./pages/sales-targets/SalesTargetsPage"))
@@ -358,6 +359,7 @@ function AppRoutes() {
           ["distribuidora/tesoreria", <TesoreriaPage />],
           ["distribuidora/despacho", <DespachoPage />],
           ["distribuidora/mi-viaje", <MiViajeHoyPage />],
+          ["distribuidora/cargos-columbia", <CargosColumbiaPage />],
           ["supplier-kpis", <SupplierKpisPage />],
           ["inteliforce", <InteliforcePage />],
           ["proveedor-kpis", <SupplierKpisPage />],

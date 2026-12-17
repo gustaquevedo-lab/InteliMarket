@@ -1,0 +1,588 @@
+import { useEffect, useState } from "react"
+import { client } from "../../api"
+import { useAuth } from "../../context/AuthContext"
+import { useToast } from "../../context/ToastContext"
+import {
+  Activity,
+  Calculator,
+  Loader2,
+  Plus,
+  Power,
+  ShieldAlert,
+  Trash2,
+} from "lucide-react"
+
+interface CargoConfig {
+  id: number
+  activo: boolean
+  id_producto: number
+  porcentaje_default: number | string
+  updated_at?: string | null
+  updated_by?: string | null
+  target_host: string
+  target_port: number
+  target_env: string
+}
+
+interface CargoRegla {
+  id: number
+  nombre: string
+  prioridad: number
+  id_cliente?: string | null
+  grupo_cliente?: number | null
+  id_tipo_venta?: number | null
+  id_deposito?: number | null
+  canal: "ALL" | "PREVENTA" | "SALON"
+  zona_ruta?: string | null
+  monto_min?: number | string | null
+  monto_max?: number | string | null
+  porcentaje: number | string
+  activo: boolean
+}
+
+interface CargoSimularOut {
+  activo: boolean
+  regla_id?: number | null
+  regla_nombre?: string | null
+  porcentaje_aplicado: number | string
+  monto_base: number
+  monto_cargo: number
+  iva_10: number
+  gravada_10: number
+  total_final: number
+}
+
+interface CargoLog {
+  id: number
+  canal: string
+  id_pedido?: number | null
+  id_venta?: number | null
+  numfac?: string | null
+  id_cliente?: string | null
+  regla_id?: number | null
+  porcentaje_aplicado: number | string
+  base_calculo: number | string
+  monto_cargo: number | string
+  estado: string
+  mensaje?: string | null
+  created_at: string
+}
+
+const BASE = "/v1/distribuidora/cargos-columbia"
+const formatPYG = (n?: number | string | null) =>
+  `Gs ${Number(n || 0).toLocaleString("es-PY")}`
+
+export default function CargosColumbiaPage() {
+  const { user } = useAuth()
+  const toast = useToast()
+
+  const [config, setConfig] = useState<CargoConfig | null>(null)
+  const [reglas, setReglas] = useState<CargoRegla[]>([])
+  const [logs, setLogs] = useState<CargoLog[]>([])
+  const [loading, setLoading] = useState(true)
+  const [savingConfig, setSavingConfig] = useState(false)
+  const [defaultPct, setDefaultPct] = useState("0")
+
+  // Nueva regla
+  const [showForm, setShowForm] = useState(false)
+  const [form, setForm] = useState({
+    nombre: "",
+    prioridad: "100",
+    id_cliente: "",
+    grupo_cliente: "",
+    id_tipo_venta: "",
+    id_deposito: "",
+    canal: "ALL" as "ALL" | "PREVENTA" | "SALON",
+    zona_ruta: "",
+    monto_min: "",
+    monto_max: "",
+    porcentaje: "2.50",
+  })
+
+  // Simulador
+  const [simIn, setSimIn] = useState({
+    id_cliente: "",
+    id_tipo_venta: "1",
+    id_deposito: "1",
+    canal: "PREVENTA" as "PREVENTA" | "SALON",
+    monto_base: "1000000",
+  })
+  const [simOut, setSimOut] = useState<CargoSimularOut | null>(null)
+
+  const loadAll = async () => {
+    try {
+      const [cfg, rgs, lgs] = await Promise.all([
+        client.get<CargoConfig>(`${BASE}/config`),
+        client.get<CargoRegla[]>(`${BASE}/reglas`),
+        client.get<CargoLog[]>(`${BASE}/logs?limit=50`),
+      ])
+      setConfig(cfg)
+      setDefaultPct(String(cfg.porcentaje_default ?? "0"))
+      setReglas(rgs)
+      setLogs(lgs)
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Error al cargar configuración de Columbia")
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    loadAll()
+  }, [])
+
+  const handleToggleActivo = async () => {
+    if (!config) return
+    setSavingConfig(true)
+    try {
+      const next = await client.put<CargoConfig>(`${BASE}/config`, {
+        activo: !config.activo,
+        porcentaje_default: Number(defaultPct || 0),
+        updated_by: user?.email || "admin",
+      })
+      setConfig(next)
+      toast.success(next.activo ? "Cargo automático ACTIVADO" : "Cargo automático APAGADO (revertido)")
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "No se pudo actualizar el interruptor")
+    } finally {
+      setSavingConfig(false)
+    }
+  }
+
+  const handleSaveDefaultPct = async () => {
+    if (!config) return
+    setSavingConfig(true)
+    try {
+      const next = await client.put<CargoConfig>(`${BASE}/config`, {
+        activo: config.activo,
+        porcentaje_default: Number(defaultPct || 0),
+        updated_by: user?.email || "admin",
+      })
+      setConfig(next)
+      toast.success("Porcentaje default actualizado en Columbia")
+    } catch (e: unknown) {
+      toast.error(e instanceof Error ? e.message : "Error al guardar porcentaje default")
+    } finally {
+      setSavingConfig(false)
+    }
+  }
+
+  const handleCreateRegla = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      await client.post(`${BASE}/reglas`, {
+        nombre: form.nombre.trim(),
+        prioridad: Number(form.prioridad || 100),
+        id_cliente: form.id_cliente.trim() || null,
+        grupo_cliente: form.grupo_cliente ? Number(form.grupo_cliente) : null,
+        id_tipo_venta: form.id_tipo_venta ? Number(form.id_tipo_venta) : null,
+        id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
+        canal: form.canal,
+        zona_ruta: form.zona_ruta.trim() || null,
+        monto_min: form.monto_min ? Number(form.monto_min) : null,
+        monto_max: form.monto_max ? Number(form.monto_max) : null,
+        porcentaje: Number(form.porcentaje || 0),
+        activo: true,
+      })
+      toast.success("Regla creada y sincronizada")
+      setShowForm(false)
+      setForm({
+        nombre: "",
+        prioridad: "100",
+        id_cliente: "",
+        grupo_cliente: "",
+        id_tipo_venta: "",
+        id_deposito: "",
+        canal: "ALL",
+        zona_ruta: "",
+        monto_min: "",
+        monto_max: "",
+        porcentaje: "2.50",
+      })
+      loadAll()
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Error al crear regla")
+    }
+  }
+
+  const handleDeleteRegla = async (id: number) => {
+    try {
+      await client.delete(`${BASE}/reglas/${id}`)
+      toast.success("Regla eliminada")
+      loadAll()
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Error al eliminar regla")
+    }
+  }
+
+  const handleSimular = async (e: React.FormEvent) => {
+    e.preventDefault()
+    try {
+      const res = await client.post<CargoSimularOut>(`${BASE}/simular`, {
+        id_cliente: simIn.id_cliente.trim() || null,
+        id_tipo_venta: Number(simIn.id_tipo_venta),
+        id_deposito: Number(simIn.id_deposito || 1),
+        canal: simIn.canal,
+        monto_base: Number(simIn.monto_base || 0),
+      })
+      setSimOut(res)
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Error al simular")
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center p-16">
+        <Loader2 className="h-8 w-8 animate-spin text-emerald-600" />
+      </div>
+    )
+  }
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-6 p-6">
+      {/* Header + Target Banner */}
+      <div className="flex flex-col gap-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm md:flex-row md:items-center md:justify-between">
+        <div>
+          <div className="flex items-center gap-3">
+            <h1 className="text-2xl font-bold text-slate-900">
+              Cargos Logísticos y Administrativos (Columbia)
+            </h1>
+            {config && (
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  config.target_env === "SANDBOX"
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-red-100 text-red-800"
+                }`}
+              >
+                {config.target_env} ({config.target_host}:{config.target_port})
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-sm text-slate-600">
+            Producto ID #{config?.id_producto ?? "-"} · SERVICIOS LOGISTICOS Y ADMINISTRATIVOS (IVA 10% incluido)
+          </p>
+        </div>
+
+        {/* Master Kill Switch */}
+        <div className="flex items-center gap-4">
+          <button
+            onClick={handleToggleActivo}
+            disabled={savingConfig}
+            className={`inline-flex items-center gap-2 rounded-lg px-5 py-3 text-sm font-bold text-white shadow-sm transition ${
+              config?.activo
+                ? "bg-emerald-600 hover:bg-emerald-700"
+                : "bg-slate-600 hover:bg-slate-700"
+            }`}
+          >
+            <Power className="h-4 w-4" />
+            {config?.activo ? "ACTIVO (ON)" : "APAGADO (OFF)"}
+          </button>
+        </div>
+      </div>
+
+      {/* Default % + Simulador */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-800">
+            <ShieldAlert className="h-5 w-5 text-emerald-600" />
+            Porcentaje Default (sin regla específica)
+          </div>
+          <div className="flex items-end gap-3">
+            <div className="flex-1">
+              <label className="block text-xs font-medium text-slate-600">Porcentaje (%)</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="100"
+                value={defaultPct}
+                onChange={(e) => setDefaultPct(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <button
+              onClick={handleSaveDefaultPct}
+              disabled={savingConfig}
+              className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800"
+            >
+              Guardar Default
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-800">
+            <Calculator className="h-5 w-5 text-emerald-600" />
+            Simulador de Cálculo
+          </div>
+          <form onSubmit={handleSimular} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <input
+              placeholder="ID Cliente (opc)"
+              value={simIn.id_cliente}
+              onChange={(e) => setSimIn({ ...simIn, id_cliente: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <select
+              value={simIn.id_tipo_venta}
+              onChange={(e) => setSimIn({ ...simIn, id_tipo_venta: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="1">Contado</option>
+              <option value="2">Crédito</option>
+            </select>
+            <select
+              value={simIn.canal}
+              onChange={(e) => setSimIn({ ...simIn, canal: e.target.value as "PREVENTA" | "SALON" })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              <option value="PREVENTA">Preventa</option>
+              <option value="SALON">Salón</option>
+            </select>
+            <input
+              type="number"
+              placeholder="Monto Base Gs"
+              value={simIn.monto_base}
+              onChange={(e) => setSimIn({ ...simIn, monto_base: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+            <button
+              type="submit"
+              className="col-span-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 sm:col-span-4"
+            >
+              Simular Cargo
+            </button>
+          </form>
+          {simOut && (
+            <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm text-slate-700">
+              <div>
+                <strong>Estado:</strong> {simOut.activo ? "ACTIVO" : "APAGADO"} ·{" "}
+                <strong>Regla:</strong> {simOut.regla_nombre || "-"} ({simOut.porcentaje_aplicado}%)
+              </div>
+              <div className="mt-1">
+                <strong>Cargo:</strong> {formatPYG(simOut.monto_cargo)} (IVA 10%: {formatPYG(simOut.iva_10)}) ·{" "}
+                <strong>Total Final:</strong> {formatPYG(simOut.total_final)}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Reglas por prioridad */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="mb-4 flex items-center justify-between">
+          <h2 className="text-lg font-semibold text-slate-900">Reglas por Prioridad (menor número gana)</h2>
+          <button
+            onClick={() => setShowForm(!showForm)}
+            className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+          >
+            <Plus className="h-4 w-4" />
+            Nueva Regla
+          </button>
+        </div>
+
+        {showForm && (
+          <form onSubmit={handleCreateRegla} className="mb-6 grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 md:grid-cols-4">
+            <input
+              required
+              placeholder="Nombre regla"
+              value={form.nombre}
+              onChange={(e) => setForm({ ...form, nombre: e.target.value })}
+              className="col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              required
+              placeholder="Prioridad (ej. 10)"
+              value={form.prioridad}
+              onChange={(e) => setForm({ ...form, prioridad: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              step="0.01"
+              required
+              placeholder="Porcentaje %"
+              value={form.porcentaje}
+              onChange={(e) => setForm({ ...form, porcentaje: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              placeholder="ID Cliente (opc)"
+              value={form.id_cliente}
+              onChange={(e) => setForm({ ...form, id_cliente: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              placeholder="Grupo/Lista (opc)"
+              value={form.grupo_cliente}
+              onChange={(e) => setForm({ ...form, grupo_cliente: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <select
+              value={form.id_tipo_venta}
+              onChange={(e) => setForm({ ...form, id_tipo_venta: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="">Condición: Todas</option>
+              <option value="1">Contado</option>
+              <option value="2">Crédito</option>
+            </select>
+            <select
+              value={form.canal}
+              onChange={(e) => setForm({ ...form, canal: e.target.value as "ALL" | "PREVENTA" | "SALON" })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="ALL">Canal: Todos</option>
+              <option value="PREVENTA">Preventa</option>
+              <option value="SALON">Salón</option>
+            </select>
+            <input
+              type="number"
+              placeholder="ID Depósito (opc)"
+              value={form.id_deposito}
+              onChange={(e) => setForm({ ...form, id_deposito: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              placeholder="Zona/Ruta (opc)"
+              value={form.zona_ruta}
+              onChange={(e) => setForm({ ...form, zona_ruta: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              placeholder="Monto Mín (opc)"
+              value={form.monto_min}
+              onChange={(e) => setForm({ ...form, monto_min: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <input
+              type="number"
+              placeholder="Monto Máx (opc)"
+              value={form.monto_max}
+              onChange={(e) => setForm({ ...form, monto_max: e.target.value })}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+            />
+            <div className="col-span-2 flex justify-end gap-2 md:col-span-4">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Guardar Regla
+              </button>
+            </div>
+          </form>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 text-xs uppercase text-slate-500">
+              <tr>
+                <th className="py-2 pr-3">Prio</th>
+                <th className="py-2 pr-3">Nombre</th>
+                <th className="py-2 pr-3">Canal</th>
+                <th className="py-2 pr-3">Filtros</th>
+                <th className="py-2 pr-3">%</th>
+                <th className="py-2 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {reglas.map((r) => (
+                <tr key={r.id}>
+                  <td className="py-2.5 pr-3 font-mono font-semibold">{r.prioridad}</td>
+                  <td className="py-2.5 pr-3 font-medium text-slate-900">{r.nombre}</td>
+                  <td className="py-2.5 pr-3">{r.canal}</td>
+                  <td className="py-2.5 pr-3 text-xs text-slate-600">
+                    {[
+                      r.id_cliente ? `Cli:${r.id_cliente}` : null,
+                      r.grupo_cliente != null ? `Grupo:${r.grupo_cliente}` : null,
+                      r.id_tipo_venta ? (r.id_tipo_venta === 1 ? "Contado" : "Crédito") : null,
+                      r.id_deposito != null ? `Dep:${r.id_deposito}` : null,
+                      r.zona_ruta ? `Zona:${r.zona_ruta}` : null,
+                      r.monto_min != null ? `>=${r.monto_min}` : null,
+                      r.monto_max != null ? `<=${r.monto_max}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "Todos"}
+                  </td>
+                  <td className="py-2.5 pr-3 font-bold text-emerald-700">{r.porcentaje}%</td>
+                  <td className="py-2.5 text-right">
+                    <button
+                      onClick={() => handleDeleteRegla(r.id)}
+                      className="rounded p-1 text-red-600 hover:bg-red-50"
+                      title="Eliminar regla"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {reglas.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="py-6 text-center text-slate-500">
+                    No hay reglas configuradas; se aplicará el porcentaje default.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Auditoría */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="mb-4 flex items-center gap-2 text-lg font-semibold text-slate-900">
+          <Activity className="h-5 w-5 text-emerald-600" />
+          Auditoría de Ejecuciones (`im_cargo_log`)
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-200 uppercase text-slate-500">
+              <tr>
+                <th className="py-2 pr-3">Fecha</th>
+                <th className="py-2 pr-3">Canal</th>
+                <th className="py-2 pr-3">Pedido/Venta</th>
+                <th className="py-2 pr-3">Cliente</th>
+                <th className="py-2 pr-3">%</th>
+                <th className="py-2 pr-3">Base</th>
+                <th className="py-2 pr-3">Cargo</th>
+                <th className="py-2 pr-3">Estado</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {logs.map((l) => (
+                <tr key={l.id}>
+                  <td className="py-2 pr-3 text-slate-500">{new Date(l.created_at).toLocaleString("es-PY")}</td>
+                  <td className="py-2 pr-3">{l.canal}</td>
+                  <td className="py-2 pr-3">{l.numfac || l.id_pedido || l.id_venta || "-"}</td>
+                  <td className="py-2 pr-3">{l.id_cliente || "-"}</td>
+                  <td className="py-2 pr-3">{l.porcentaje_aplicado}%</td>
+                  <td className="py-2 pr-3">{formatPYG(l.base_calculo)}</td>
+                  <td className="py-2 pr-3 font-semibold">{formatPYG(l.monto_cargo)}</td>
+                  <td className="py-2 pr-3">{l.estado}</td>
+                </tr>
+              ))}
+              {logs.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="py-6 text-center text-slate-500">
+                    Sin ejecuciones registradas aún.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}
