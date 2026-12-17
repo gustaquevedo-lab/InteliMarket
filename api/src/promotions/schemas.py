@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field, model_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, model_validator, computed_field, field_validator
 from typing import Optional, List, Any
 from datetime import date, time, datetime
 from decimal import Decimal
@@ -214,6 +214,15 @@ class PromotionResponse(BaseModel):
     valido_hasta: Optional[date] = None
     horario_desde: Optional[str] = None
     horario_hasta: Optional[str] = None
+
+    @field_validator("horario_desde", "horario_hasta", mode="before")
+    @classmethod
+    def _serialize_time_str(cls, v: Any) -> Optional[str]:
+        if v is None:
+            return None
+        if isinstance(v, time):
+            return v.strftime("%H:%M")
+        return str(v)
     dias_semana: Optional[list[int]] = None
     excluir_fechas: Optional[list[date]] = None
     codigo_cupon: Optional[str] = None
