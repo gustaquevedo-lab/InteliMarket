@@ -1084,41 +1084,43 @@ async def get_fiscal_rg90_ventas(
         clean_nombre = ""
 
         es_consumidor_final = nombre_upper in ("CONSUMIDOR FINAL", "SIN NOMBRE", "CLIENTE OCASIONAL", "CLIENTE")
-        ruc_base_raw = raw_ruc.split("-")[0] if "-" in raw_ruc else raw_ruc
-        ruc_digits = _clean_doc_digits(ruc_base_raw)
-        ci_digits = _clean_doc_digits(raw_ci)
-
-        # RUC paraguayo válido: tiene cuerpo de 4-9 dígitos, no es genérico (4444444 / 44444401)
-        # y no es un CPF brasileño de 11 dígitos sin guion.
-        raw_ruc_digits = re.sub(r"\D", "", raw_ruc)
+        tiene_dv_ruc = "-" in raw_ruc
+        ruc_base_raw = raw_ruc.split("-")[0] if tiene_dv_ruc else raw_ruc
+        ruc_base_all_digits = re.sub(r"\D", "", ruc_base_raw)
+        ruc_digits = ruc_base_all_digits.lstrip("0")
         raw_ci_digits = re.sub(r"\D", "", raw_ci)
-        es_cpf_en_ruc = ("-" not in raw_ruc) and len(raw_ruc_digits) == 11
+        ci_digits = raw_ci_digits.lstrip("0")
+
+        # 14 = Extranjero (CPF brasileño de 11 dígitos, con o sin -DV)
+        es_cpf_en_ruc = len(ruc_base_all_digits) == 11
         es_cpf_en_ci = len(raw_ci_digits) == 11
 
+        # Si el campo ruc NO tiene guion (-DV), es una CI copiada en ruc (no un RUC registrado)
+        ci_efectiva = ci_digits or (ruc_digits if not tiene_dv_ruc else "")
+
         if (
-            ruc_digits
+            tiene_dv_ruc
+            and ruc_digits
             and not es_consumidor_final
             and not es_cpf_en_ruc
             and ruc_digits not in ("44444401", "4444444")
-            and 4 <= len(ruc_digits) <= 9
+            and 5 <= len(ruc_digits) <= 8
         ):
             tipo_ident = 11
             num_ident = ruc_digits
             clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
+        elif (es_cpf_en_ruc or es_cpf_en_ci) and not es_consumidor_final:
+            tipo_ident = 14
+            num_ident = ruc_base_all_digits if es_cpf_en_ruc else raw_ci_digits
+            clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
         elif (
-            ci_digits
+            ci_efectiva
             and not es_consumidor_final
-            and not es_cpf_en_ci
-            and ci_digits not in ("44444401", "4444444")
-            and 4 <= len(ci_digits) <= 9
+            and ci_efectiva not in ("44444401", "4444444")
+            and 5 <= len(ci_efectiva) <= 8
         ):
             tipo_ident = 12
-            num_ident = ci_digits
-            clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
-        elif (es_cpf_en_ruc or es_cpf_en_ci) and not es_consumidor_final:
-            # 14 = Comprador extranjero (ej. CPF brasileño de 11 dígitos)
-            tipo_ident = 14
-            num_ident = raw_ruc_digits if es_cpf_en_ruc else raw_ci_digits
+            num_ident = ci_efectiva
             clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
         else:
             tipo_ident = 15
