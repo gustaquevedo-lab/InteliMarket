@@ -1074,22 +1074,43 @@ async def get_fiscal_rg90_ventas(
         raw_ruc = (r["cliente_ruc"] or "").strip()
         raw_ci = (r["cliente_ci"] or "").strip()
         raw_nombre = (r["cliente_razon_social"] or "Sin Nombre").strip()
+        nombre_upper = raw_nombre.upper()
+
+        def _clean_doc_digits(val: str) -> str:
+            return re.sub(r"\D", "", val).lstrip("0")
 
         tipo_ident = 15
         num_ident = "44444401"
         clean_nombre = ""
 
-        if raw_ruc and raw_ruc not in ("44444401-7", "44444401", "XXX"):
+        es_consumidor_final = nombre_upper in ("CONSUMIDOR FINAL", "SIN NOMBRE", "CLIENTE OCASIONAL", "CLIENTE")
+        ruc_base_raw = raw_ruc.split("-")[0] if "-" in raw_ruc else raw_ruc
+        ruc_digits = _clean_doc_digits(ruc_base_raw)
+        ci_digits = _clean_doc_digits(raw_ci)
+
+        # RUC paraguayo válido: tiene cuerpo de 4-9 dígitos, no es genérico (4444444 / 44444401)
+        # y no es un CPF brasileño de 11 dígitos sin guion.
+        es_cpf_sin_guion = ("-" not in raw_ruc) and len(re.sub(r"\D", "", raw_ruc)) == 11
+        if (
+            ruc_digits
+            and not es_consumidor_final
+            and not es_cpf_sin_guion
+            and ruc_digits not in ("44444401", "4444444")
+            and 4 <= len(ruc_digits) <= 9
+        ):
             tipo_ident = 11
-            # RUC sin dígito verificador para el estándar RG 90
-            num_ident = re.sub(r"\D", "", raw_ruc.split("-")[0])
+            num_ident = ruc_digits
             clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
-        elif raw_ci:
-            clean_ci = re.sub(r"\D", "", raw_ci)
-            if clean_ci:
-                tipo_ident = 12
-                num_ident = clean_ci
-                clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
+        elif (
+            ci_digits
+            and not es_consumidor_final
+            and ci_digits not in ("44444401", "4444444")
+            and len(re.sub(r"\D", "", raw_ci)) != 11
+            and 4 <= len(ci_digits) <= 9
+        ):
+            tipo_ident = 12
+            num_ident = ci_digits
+            clean_nombre = re.sub(r"[\r\n\t;]", " ", raw_nombre).strip()[:250]
         else:
             tipo_ident = 15
             num_ident = "44444401"
