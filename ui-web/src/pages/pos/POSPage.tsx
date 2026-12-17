@@ -3473,16 +3473,18 @@ export default function POSPage() {
     // Esta validación usa el reloj LOCAL de la PC + los metadatos de la promo
     // ya almacenados en el cache → funciona 100% offline, sin red.
     const isPromoVigente = isProductPromoVigente(product)
+    const promoMinQty = Number((product as any).promo_cantidad_minima) || 1
     const promoPrice = isPromoVigente && product.precio_promo
       ? Number(product.precio_promo)
       : null
-    const effectivePrice = promoPrice !== null ? promoPrice : unitPrice
+    const promoAppliesNow = promoPrice !== null && finalQty >= promoMinQty
+    const effectivePrice = promoAppliesNow ? promoPrice : unitPrice
     // El conector Ñemuha, cuando el producto tiene promo activa, sincroniza
     // precio_venta = precio de promo y respalda el precio original en
     // precio_regular (ver nemuha_connector/service.py). Si se usara precio_venta
     // como base para calcular el ahorro, quedaría igual al precio de promo y
     // el cartel "TU EXTRA AHORRO HOY" nunca se mostraría.
-    const basePrice = promoPrice !== null && Number(product.precio_regular) > 0
+    const basePrice = promoAppliesNow && Number(product.precio_regular) > 0
       ? Number(product.precio_regular)
       : unitPrice
 
@@ -3505,12 +3507,13 @@ export default function POSPage() {
           es_pesable: true,
           origen_balanza: origenBalanza || "balmak_bck30",
           ...(promoPrice !== null ? {
-            en_promocion: true,
-            es_hora_loca: Boolean((product as any).promo_es_hora_loca),
+            en_promocion: promoAppliesNow,
+            es_hora_loca: promoAppliesNow && Boolean((product as any).promo_es_hora_loca),
             es_hora_loca_ref: Boolean((product as any).promo_es_hora_loca),
-            promocion_id: (product as any).promocion_id || null,
-            promocion_nombre: (product as any).promocion_nombre || null,
+            promocion_id: promoAppliesNow ? ((product as any).promocion_id || null) : null,
+            promocion_nombre: promoAppliesNow ? ((product as any).promocion_nombre || null) : null,
             precio_promo_ref: promoPrice,
+            promo_cantidad_minima_ref: promoMinQty,
             promocion_id_ref: (product as any).promocion_id || null,
             promocion_nombre_ref: (product as any).promocion_nombre || null,
           } : {})
@@ -3555,12 +3558,13 @@ export default function POSPage() {
           es_pesable: false,
           origen_balanza: null,
           ...(promoPrice !== null ? {
-            en_promocion: true,
-            es_hora_loca: Boolean((product as any).promo_es_hora_loca),
+            en_promocion: promoAppliesNow,
+            es_hora_loca: promoAppliesNow && Boolean((product as any).promo_es_hora_loca),
             es_hora_loca_ref: Boolean((product as any).promo_es_hora_loca),
-            promocion_id: (product as any).promocion_id || null,
-            promocion_nombre: (product as any).promocion_nombre || null,
+            promocion_id: promoAppliesNow ? ((product as any).promocion_id || null) : null,
+            promocion_nombre: promoAppliesNow ? ((product as any).promocion_nombre || null) : null,
             precio_promo_ref: promoPrice,
+            promo_cantidad_minima_ref: promoMinQty,
             promocion_id_ref: (product as any).promocion_id || null,
             promocion_nombre_ref: (product as any).promocion_nombre || null,
           } : {})
@@ -3680,9 +3684,13 @@ export default function POSPage() {
 
   const resolveBestPriceForItem = (item: any, scaleOrListPrice: number | null) => {
     const basePrice = Number(item.precio_base) > 0 ? Number(item.precio_base) : Number(item.precio)
-    const promoRef = Number(item.precio_promo_ref) > 0
-      ? Number(item.precio_promo_ref)
-      : (item.en_promocion && Number(item.precio) > 0 && Number(item.precio) < basePrice ? Number(item.precio) : Infinity)
+    const minQtyPromo = Number(item.promo_cantidad_minima_ref) || 1
+    const meetsPromoMinQty = (Number(item.quantity) || 0) >= minQtyPromo
+    const promoRef = !meetsPromoMinQty
+      ? Infinity
+      : Number(item.precio_promo_ref) > 0
+        ? Number(item.precio_promo_ref)
+        : (item.en_promocion && Number(item.precio) > 0 && Number(item.precio) < basePrice ? Number(item.precio) : Infinity)
     const matchingOffer = activeCustomerOffersRef.current.find((o) => o.product_id === item.product_id)
     const offerRef = matchingOffer && Number(matchingOffer.precio_oferta) > 0 ? Number(matchingOffer.precio_oferta) : Infinity
     const scaleRef = scaleOrListPrice !== null && !isNaN(scaleOrListPrice) && scaleOrListPrice > 0 ? scaleOrListPrice : Infinity
@@ -10469,8 +10477,10 @@ export default function POSPage() {
                       const pBase = Number(p.precio_venta) || 0
                       const isPromo = isProductPromoVigente(p)
                       const isHoraLoca = isPromo && Boolean((p as any).promo_es_hora_loca)
+                      const promoMinQty = Number((p as any).promo_cantidad_minima) || 1
+                      const isPromoMinQty = isPromo && promoMinQty > 1
                       const pPromo = isPromo ? Number((p as any).precio_promo) : null
-                      const pEffective = isPromo && pPromo ? pPromo : pBase
+                      const pEffective = isPromo && !isPromoMinQty && pPromo ? pPromo : pBase
                       const pMayor = Math.round(pEffective * 0.93)
                       const isPesable = isPesableProduct(p)
                       const ahorroUnit = isPromo && pPromo ? Math.max(0, pBase - pPromo) : 0
@@ -10495,7 +10505,7 @@ export default function POSPage() {
                                       : "bg-gradient-to-r from-red-600 to-amber-600"
                                   }`}
                                 >
-                                  {isHoraLoca ? "⚡ HORA LOCA" : "🔥 OFERTA"}
+                                  {isHoraLoca ? "⚡ HORA LOCA" : isPromoMinQty ? `🔥 OFERTA ${promoMinQty}+ u.` : "🔥 OFERTA"}
                                 </span>
                               )}
                               <span className="leading-tight">{p.nombre}</span>
@@ -10554,8 +10564,10 @@ export default function POSPage() {
                     const pBase = Number(p.precio_venta) || 0
                     const isPromo = isProductPromoVigente(p)
                     const isHoraLoca = isPromo && Boolean((p as any).promo_es_hora_loca)
+                    const promoMinQty = Number((p as any).promo_cantidad_minima) || 1
+                    const isPromoMinQty = isPromo && promoMinQty > 1
                     const pPromo = isPromo ? Number((p as any).precio_promo) : null
-                    const pEffective = isPromo && pPromo ? pPromo : pBase
+                    const pEffective = isPromo && !isPromoMinQty && pPromo ? pPromo : pBase
                     const pMayor = Math.round(pEffective * 0.93)
                     const isPesable = isPesableProduct(p)
                     const ahorroUnit = isPromo && pPromo ? Math.max(0, pBase - pPromo) : 0
@@ -10579,7 +10591,7 @@ export default function POSPage() {
                                   : "bg-gradient-to-r from-red-600 to-amber-600"
                               }`}
                             >
-                              {isHoraLoca ? "⚡ HORA LOCA" : "🔥 OFERTA"}
+                              {isHoraLoca ? "⚡ HORA LOCA" : isPromoMinQty ? `🔥 OFERTA ${promoMinQty}+ u.` : "🔥 OFERTA"}
                             </span>
                           )}
                           {p.imagen_url ? (

@@ -1464,6 +1464,7 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promo_horario_hasta"] = None
             p.__dict__["promo_es_hora_loca"] = False
             p.__dict__["promo_excluir_fechas"] = None
+            p.__dict__["promo_cantidad_minima"] = None
             continue
 
         pv = Decimal(str(p.precio_venta)) if (p.precio_venta and p.precio_venta > 0) else Decimal("0")
@@ -1481,6 +1482,7 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promo_horario_hasta"] = None
             p.__dict__["promo_es_hora_loca"] = False
             p.__dict__["promo_excluir_fechas"] = None
+            p.__dict__["promo_cantidad_minima"] = None
             continue
 
         best_promo = None
@@ -1499,11 +1501,6 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             if pr.aplica_a == "carrito" and getattr(pr, "excluir_en_promocion", True):
                 if has_specific_promo or (pr_val > pv):
                     continue
-
-            # Promos con umbral mínimo de compra de volumen mayorista (ej. a partir de 6 unidades)
-            # que no correspondan a mecánicas de promoción directa (2x1, 3x2) se excluyen de la ficha unitaria
-            if pr.tipo not in volume_types and pr.cantidad_minima and pr.cantidad_minima > 1:
-                continue
 
             # Para mecánicas de volumen (2x1, 3x2, etc.), la base de cálculo de la unidad equivalente
             # es siempre el precio de venta en góndola (pv). Para precio_fijo_oferta / % sincronizado,
@@ -1555,6 +1552,7 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promo_es_hora_loca"] = bool(getattr(best_promo, "es_hora_loca", False))
             ex_f = getattr(best_promo, "excluir_fechas", None) or []
             p.__dict__["promo_excluir_fechas"] = [d.isoformat() for d in ex_f] if ex_f else None
+            p.__dict__["promo_cantidad_minima"] = int(best_promo.cantidad_minima) if getattr(best_promo, "cantidad_minima", None) and best_promo.cantidad_minima > 1 else None
             p.__dict__["precio_regular"] = best_regular_base or pv
         else:
             p.__dict__["precio_promo"] = None
@@ -1568,6 +1566,7 @@ async def annotate_products_with_promos(db: AsyncSession, company_id: str, produ
             p.__dict__["promo_horario_hasta"] = None
             p.__dict__["promo_es_hora_loca"] = False
             p.__dict__["promo_excluir_fechas"] = None
+            p.__dict__["promo_cantidad_minima"] = None
 
 
 async def get_products_stats(db: AsyncSession, company_id: str) -> dict:

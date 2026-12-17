@@ -248,6 +248,7 @@ class ProductResponse(BaseModel):
     promo_horario_hasta: Optional[str] = None
     promo_es_hora_loca: bool = False
     promo_excluir_fechas: Optional[list[str]] = None
+    promo_cantidad_minima: Optional[int] = None
     # Escala mayorista preferencial / primer escalón (sp_tiered_prices)
     precio_mayorista: Optional[Decimal] = None
     precio_mayorista_min_qty: Optional[int] = None
