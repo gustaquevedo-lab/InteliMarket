@@ -68,6 +68,23 @@ interface CargoLog {
   created_at: string
 }
 
+interface ResumenContable {
+  desde: string
+  hasta: string
+  id_producto: number
+  cuenta_destino: number
+  facturas_count: number
+  total_bruto: number
+  neto_gravado_10: number
+  iva_10: number
+  asiento_reclasificacion: {
+    codicuent: number
+    concepto: string
+    debe: number
+    haber: number
+  }[]
+}
+
 const BASE = "/v1/distribuidora/cargos-columbia"
 const formatPYG = (n?: number | string | null) =>
   `Gs ${Number(n || 0).toLocaleString("es-PY")}`
@@ -109,6 +126,22 @@ export default function CargosColumbiaPage() {
   })
   const [simOut, setSimOut] = useState<CargoSimularOut | null>(null)
 
+  const today = new Date().toISOString().split("T")[0]
+  const [desde, setDesde] = useState(today.slice(0, 8) + "01")
+  const [hasta, setHasta] = useState(today)
+  const [resumen, setResumen] = useState<ResumenContable | null>(null)
+
+  const loadResumen = async (d = desde, h = hasta) => {
+    try {
+      const res = await client.get<ResumenContable>(
+        `${BASE}/resumen-contable?desde=${d}&hasta=${h}`
+      )
+      setResumen(res)
+    } catch {
+      // ignore initial if empty
+    }
+  }
+
   const loadAll = async () => {
     try {
       const [cfg, rgs, lgs] = await Promise.all([
@@ -120,6 +153,7 @@ export default function CargosColumbiaPage() {
       setDefaultPct(String(cfg.porcentaje_default ?? "0"))
       setReglas(rgs)
       setLogs(lgs)
+      await loadResumen()
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : "Error al cargar configuración de Columbia")
     } finally {
@@ -537,6 +571,86 @@ export default function CargosColumbiaPage() {
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* Resumen Contable & Reclasificación */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
+        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">
+              Resumen Contable y Reclasificación (Cuenta 3112 → {resumen?.cuenta_destino ?? 31113})
+            </h2>
+            <p className="text-xs text-slate-500">
+              Totales facturados bajo el ítem SERVICIOS LOGISTICOS Y ADMINISTRATIVOS para separar en Contabilidad.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="date"
+              value={desde}
+              onChange={(e) => setDesde(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+            <input
+              type="date"
+              value={hasta}
+              onChange={(e) => setHasta(e.target.value)}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+            <button
+              onClick={() => loadResumen(desde, hasta)}
+              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Consultar
+            </button>
+          </div>
+        </div>
+
+        {resumen && (
+          <>
+            <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-xs text-slate-500">Facturas con cargo</div>
+                <div className="text-xl font-bold text-slate-900">{resumen.facturas_count}</div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-xs text-slate-500">Total Cobrado (Bruto)</div>
+                <div className="text-xl font-bold text-slate-900">{formatPYG(resumen.total_bruto)}</div>
+              </div>
+              <div className="rounded-lg bg-emerald-50 p-3">
+                <div className="text-xs text-emerald-700">Neto Servicios (Cta {resumen.cuenta_destino})</div>
+                <div className="text-xl font-bold text-emerald-800">{formatPYG(resumen.neto_gravado_10)}</div>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-3">
+                <div className="text-xs text-slate-500">IVA 10% Débito Fiscal</div>
+                <div className="text-xl font-bold text-slate-900">{formatPYG(resumen.iva_10)}</div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 uppercase text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3">Cuenta</th>
+                    <th className="py-2 pr-3">Concepto Asiento Reclasificación</th>
+                    <th className="py-2 pr-3 text-right">Debe</th>
+                    <th className="py-2 text-right">Haber</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {resumen.asiento_reclasificacion.map((a) => (
+                    <tr key={a.codicuent}>
+                      <td className="py-2 pr-3 font-mono font-semibold">{a.codicuent}</td>
+                      <td className="py-2 pr-3">{a.concepto}</td>
+                      <td className="py-2 pr-3 text-right">{a.debe > 0 ? formatPYG(a.debe) : "-"}</td>
+                      <td className="py-2 text-right">{a.haber > 0 ? formatPYG(a.haber) : "-"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )}
       </div>
 
       {/* Auditoría */}

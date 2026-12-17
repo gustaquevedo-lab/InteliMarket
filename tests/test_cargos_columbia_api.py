@@ -67,7 +67,19 @@ async def test_cargos_columbia_crud_y_simulador():
             assert sim2["monto_cargo"] == 25000
             assert sim2["total_final"] == 1025000
 
-            # 6. Limpiar regla y apagar kill-switch
+            # 6. Verificar resumen contable y reclasificacion 3112 -> 31113
+            r = await client.get(
+                "/api/v1/distribuidora/cargos-columbia/resumen-contable",
+                params={"desde": "2026-12-01", "hasta": "2026-12-31"},
+            )
+            assert r.status_code == 200
+            res_cont = r.json()
+            assert res_cont["cuenta_destino"] == 31113
+            assert len(res_cont["asiento_reclasificacion"]) == 2
+            assert res_cont["asiento_reclasificacion"][0]["codicuent"] == 3112
+            assert res_cont["asiento_reclasificacion"][1]["codicuent"] == 31113
+
+            # 7. Limpiar regla y apagar kill-switch
             r = await client.delete(f"/api/v1/distribuidora/cargos-columbia/reglas/{regla_id}")
             assert r.status_code == 200
             await client.put(

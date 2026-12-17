@@ -56,3 +56,12 @@ async def simular_cargo(body: sc.CargoSimularIn, _=Depends(require_auth)):
 @router.get("/logs", response_model=list[sc.CargoLogOut])
 async def list_logs(limit: int = Query(100, ge=1, le=500), _=Depends(require_auth)):
     return await svc.list_logs(limit)
+
+
+@router.get("/resumen-contable", response_model=sc.ResumenContableOut)
+async def resumen_contable(
+    desde: str = Query(..., description="YYYY-MM-DD"),
+    hasta: str = Query(..., description="YYYY-MM-DD"),
+    _=Depends(require_auth),
+):
+    return await svc.resumen_contable(desde, hasta)

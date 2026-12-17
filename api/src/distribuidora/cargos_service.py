@@ -253,6 +253,60 @@ def _list_logs_sync(limit: int = 100) -> list[dict]:
         conn.close()
 
 
+def _resumen_contable_sync(desde: str, hasta: str) -> dict:
+    cfg = _get_config_sync()
+    id_prod = str(cfg["id_producto"])
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT COUNT(DISTINCT iv.IDVENTAS) AS facturas_count,
+                   COALESCE(SUM(iv.SUBTOTAL), 0) AS total_bruto
+              FROM item_ventas iv
+             INNER JOIN fac_ventas fv ON fv.IDFACVENTAS = iv.IDVENTAS
+             WHERE iv.IDPRODUCTOS = %s
+               AND fv.FECHA BETWEEN %s AND %s
+            """,
+            (id_prod, desde, hasta),
+        )
+        row = cur.fetchone() or {"facturas_count": 0, "total_bruto": 0}
+        total_bruto = int(round(float(row["total_bruto"] or 0)))
+        iva_10 = int(round(total_bruto / 11.0)) if total_bruto > 0 else 0
+        neto_10 = total_bruto - iva_10
+
+        cur.execute("SELECT CODCTASERVICIO FROM productos WHERE IDPRODUCTO = %s LIMIT 1", (cfg["id_producto"],))
+        prod = cur.fetchone()
+        cta_dest = int(prod["CODCTASERVICIO"]) if prod and prod["CODCTASERVICIO"] else 31113
+
+        return {
+            "desde": desde,
+            "hasta": hasta,
+            "id_producto": cfg["id_producto"],
+            "cuenta_destino": cta_dest,
+            "facturas_count": int(row["facturas_count"] or 0),
+            "total_bruto": total_bruto,
+            "neto_gravado_10": neto_10,
+            "iva_10": iva_10,
+            "asiento_reclasificacion": [
+                {
+                    "codicuent": 3112,
+                    "concepto": "Ventas de Mercaderias Gravadas (Reclasif. Servicios Logisticos)",
+                    "debe": neto_10,
+                    "haber": 0,
+                },
+                {
+                    "codicuent": cta_dest,
+                    "concepto": "INGRESOS POR SERVICIOS LOGISTICOS Y ADMINISTRATIVOS",
+                    "debe": 0,
+                    "haber": neto_10,
+                },
+            ],
+        }
+    finally:
+        conn.close()
+
+
 async def get_config() -> dict:
     return await asyncio.to_thread(_get_config_sync)
 
@@ -283,3 +337,7 @@ async def simular(payload: dict) -> dict:
 
 async def list_logs(limit: int = 100) -> list[dict]:
     return await asyncio.to_thread(_list_logs_sync, limit)
+
+
+async def resumen_contable(desde: str, hasta: str) -> dict:
+    return await asyncio.to_thread(_resumen_contable_sync, desde, hasta)

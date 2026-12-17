@@ -82,3 +82,22 @@ class CargoLogOut(BaseModel):
     estado: str
     mensaje: str | None = None
     created_at: datetime
+
+
+class AsientoLineaOut(BaseModel):
+    codicuent: int
+    concepto: str
+    debe: int
+    haber: int
+
+
+class ResumenContableOut(BaseModel):
+    desde: str
+    hasta: str
+    id_producto: int
+    cuenta_destino: int
+    facturas_count: int
+    total_bruto: int
+    neto_gravado_10: int
+    iva_10: int
+    asiento_reclasificacion: list[AsientoLineaOut]
