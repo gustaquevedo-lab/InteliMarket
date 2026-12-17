@@ -836,3 +836,21 @@ async def get_customer_credit_balance(
     return await service.get_customer_credit_balance(db, company_id, customer_id)
 
 
+@router.post("/companies/{company_id}/accounts-receivable/payments/{payment_id}/void")
+async def void_receivable_payment_endpoint(
+    company_id: str,
+    payment_id: str,
+    body: CorporateRemissionRevertInput,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Anula un recibo de cobro sin eliminarlo, revirtiendo facturas, cheques, bóveda/bancos y saldo a favor."""
+    rol = str(user.get("rol") or "").lower()
+    if not user.get("is_superadmin") and rol not in ("admin", "supervisor", "gerente", "tesorero"):
+        raise HTTPException(status_code=403, detail="Solo Admin o Supervisor puede anular cobros emitidos.")
+    result = await service.void_receivable_payment(db, company_id, payment_id, body.motivo or "", user.get("id"))
+    if "error" in result:
+        raise HTTPException(status_code=400, detail=result["error"])
+    return result
+
+

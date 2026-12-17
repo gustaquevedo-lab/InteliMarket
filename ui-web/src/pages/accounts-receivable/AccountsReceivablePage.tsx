@@ -270,6 +270,11 @@ export default function AccountsReceivablePage() {
   const [payObservaciones, setPayObservaciones] = useState("")
   const [submittingPayment, setSubmittingPayment] = useState(false)
 
+  // Anulación de recibo de cobro (sin eliminar el registro)
+  const [voidPaymentTarget, setVoidPaymentTarget] = useState<any | null>(null)
+  const [voidPaymentMotivo, setVoidPaymentMotivo] = useState("")
+  const [voidingPayment, setVoidingPayment] = useState(false)
+
   // 💵 Desglose Multimoneda & Bóveda Físico
   const [payMontoPYG, setPayMontoPYG] = useState<number>(0)
   const [payMontoBRL, setPayMontoBRL] = useState<number>(0)
@@ -3092,10 +3097,19 @@ export default function AccountsReceivablePage() {
                           </td>
                         </tr>
                       ) : (
-                        receiptsList.map(p => (
-                          <tr key={p.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors">
+                        receiptsList.map(p => {
+                          const isAnulado = p.tipo_diferencia === "anulado" || (p.observaciones && String(p.observaciones).includes("[ANULADO"))
+                          return (
+                          <tr key={p.id} className={`hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors ${isAnulado ? "opacity-65 bg-rose-50/30 dark:bg-rose-950/10" : ""}`}>
                             <td className="p-3.5 font-mono font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
-                              {p.numero_recibo || p.id?.slice(0, 8)}
+                              <div className="flex items-center gap-1.5">
+                                <span className={isAnulado ? "line-through text-slate-400" : ""}>{p.numero_recibo || p.id?.slice(0, 8)}</span>
+                                {isAnulado && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300 text-[9px] font-black uppercase">
+                                    Anulado
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="p-3.5 text-xs font-mono text-gray-500 whitespace-nowrap">
                               {p.fecha || "—"}
@@ -3142,7 +3156,7 @@ export default function AccountsReceivablePage() {
                                 <span className="text-gray-400">—</span>
                               )}
                             </td>
-                            <td className="p-3.5 text-right font-mono font-extrabold text-gray-900 dark:text-white whitespace-nowrap">
+                            <td className={`p-3.5 text-right font-mono font-extrabold whitespace-nowrap ${isAnulado ? "line-through text-slate-400" : "text-gray-900 dark:text-white"}`}>
                               {formatPYG(p.monto_total || 0)}
                             </td>
                             <td className="p-3.5 text-right whitespace-nowrap">
@@ -3161,17 +3175,29 @@ export default function AccountsReceivablePage() {
                                 >
                                   <ExternalLink className="w-3.5 h-3.5" />
                                 </button>
-                                <button
-                                  onClick={() => handleOpenRectify(p)}
-                                  className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-blue-600"
-                                  title="Rectificar Medio de Pago o Cuenta Bancaria"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
+                                {!isAnulado && (
+                                  <>
+                                    <button
+                                      onClick={() => handleOpenRectify(p)}
+                                      className="p-1.5 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 text-blue-600"
+                                      title="Rectificar Medio de Pago o Cuenta Bancaria"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      onClick={() => { setVoidPaymentTarget(p); setVoidPaymentMotivo("") }}
+                                      className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-600 text-rose-700 hover:text-white dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-600 text-[11px] font-bold transition flex items-center gap-1"
+                                      title="Anular cobro sin eliminar el recibo (revierte facturas, cheques y bóveda/banco)"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" /> Anular
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </td>
                           </tr>
-                        ))
+                          )
+                        })
                       )}
                     </tbody>
                   </table>
@@ -9048,6 +9074,118 @@ export default function AccountsReceivablePage() {
               >
                 {rectifyLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
                 Guardar Rectificación
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Anular Cobro (Sin eliminar el recibo) */}
+      {voidPaymentTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !voidingPayment && setVoidPaymentTarget(null)}
+        >
+          <div
+            className="bg-white dark:bg-slate-900 w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl border border-slate-200 dark:border-slate-700"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-rose-50/70 dark:bg-rose-950/20">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-rose-600 text-white">
+                  <Ban className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    Anular Recibo de Cobro
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    {voidPaymentTarget.numero_recibo || voidPaymentTarget.id?.slice(0, 8)} · {voidPaymentTarget.customer_name || "Cliente"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={voidingPayment}
+                onClick={() => setVoidPaymentTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-200/60 dark:hover:bg-slate-800 text-slate-400"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
+              <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 flex items-center justify-between">
+                <div>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Monto del Recibo</span>
+                  <span className="text-lg font-black font-mono text-slate-900 dark:text-white">
+                    {formatPYG(voidPaymentTarget.monto_total || 0)}
+                  </span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block">Forma de Pago</span>
+                  <span className="font-bold capitalize text-slate-700 dark:text-slate-200">
+                    {(voidPaymentTarget.forma_pago || "pago").replace(/_/g, " ")}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 space-y-1">
+                <p className="font-bold">Esta acción conservará el recibo marcado como ANULADO y revertirá automáticamente:</p>
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  <li>Los saldos pendientes de las facturas canceladas por este recibo.</li>
+                  <li>Los cheques recibidos en cartera vinculados (si no fueron cobrados aún).</li>
+                  <li>Los ingresos registrados en Bóveda Central o Cuentas Bancarias.</li>
+                  <li>Cualquier saldo a favor retenido/disponible no utilizado generado por este recibo.</li>
+                </ul>
+              </div>
+
+              <div>
+                <label className="label-field font-bold text-slate-700 dark:text-slate-300">
+                  Motivo de Anulación *
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Ej: Cobro cargado por error en cheque en lugar de efectivo..."
+                  value={voidPaymentMotivo}
+                  onChange={e => setVoidPaymentMotivo(e.target.value)}
+                  className="input-field text-xs resize-none"
+                />
+              </div>
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={voidingPayment}
+                onClick={() => setVoidPaymentTarget(null)}
+                className="btn-outline text-xs"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={voidingPayment || voidPaymentMotivo.trim().length < 3}
+                onClick={async () => {
+                  setVoidingPayment(true)
+                  try {
+                    const res = await api.accountsReceivable.voidPayment(voidPaymentTarget.id, voidPaymentMotivo.trim())
+                    toast.success(
+                      "Recibo Anulado",
+                      `Recibo #${res.numero_recibo} anulado. Se reabrieron ${res.documentos_reabiertos} facturas (${formatPYG(res.monto_restaurado)}).`
+                    )
+                    setVoidPaymentTarget(null)
+                    await Promise.all([fetchReceipts(), fetchData()])
+                  } catch (err: any) {
+                    toast.error("No se pudo anular", err?.message || "Error al anular el recibo")
+                  } finally {
+                    setVoidingPayment(false)
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {voidingPayment ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Ban className="w-3.5 h-3.5" />}
+                Confirmar Anulación
               </button>
             </div>
           </div>

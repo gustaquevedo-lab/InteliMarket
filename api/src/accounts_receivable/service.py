@@ -1561,6 +1561,7 @@ async def list_company_payments(
     query = """
         SELECT rp.id, rp.numero_recibo, rp.fecha, rp.monto_total, rp.moneda,
                rp.forma_pago, rp.referencia, rp.observaciones, rp.destino_fondos,
+               rp.tipo_diferencia,
                rp.bank_account_id, rp.fecha_transferencia, rp.referencia_transferencia,
                rp.created_at,
                rp.customer_id,
@@ -4319,6 +4320,246 @@ async def get_customer_credit_balance(db: AsyncSession, company_id: str, custome
         "disponible": float(disponible),
         "retenido_por_cheque": float(retenido),
         "items": items,
+    }
+
+
+async def void_receivable_payment(
+    db: AsyncSession,
+    company_id: str,
+    payment_id: str,
+    motivo: str,
+    user_id: str | None,
+) -> dict:
+    """Anula un recibo de cobro (receivable_payments) SIN eliminar el comprobante:
+    - Marca el recibo con tipo_diferencia = 'anulado' y deja rastro en observaciones.
+    - Devuelve el saldo pendiente a las facturas imputadas y reajusta la línea de crédito.
+    - Anula los cheques recibidos vinculados (si ninguno fue cobrado en banco aún).
+    - Revierte ingresos en bóveda y transacciones bancarias asociadas.
+    - Anula el saldo a favor generado si aún no fue consumido."""
+    motivo_clean = (motivo or "").strip()
+    if len(motivo_clean) < 3:
+        return {"error": "Debe indicar un motivo válido para anular el cobro."}
+
+    rp_row = (
+        await db.execute(
+            text("SELECT * FROM receivable_payments WHERE id = :pid AND company_id = :cid"),
+            {"pid": payment_id, "cid": company_id},
+        )
+    ).first()
+    if not rp_row:
+        return {"error": "Recibo de cobro no encontrado."}
+
+    if rp_row.tipo_diferencia == "anulado" or (rp_row.observaciones and "[ANULADO" in rp_row.observaciones):
+        return {"error": f"El recibo {rp_row.numero_recibo} ya se encuentra anulado."}
+
+    rp_ids = [rp_row.id]
+    child_rows = (
+        await db.execute(
+            text("SELECT id, vault_entry_id, cheque_id FROM receivable_payments WHERE parent_payment_id = :pid"),
+            {"pid": rp_row.id},
+        )
+    ).fetchall()
+    ve_ids = [rp_row.vault_entry_id] if rp_row.vault_entry_id else []
+    chq_ids = [rp_row.cheque_id] if rp_row.cheque_id else []
+    for ch in child_rows:
+        rp_ids.append(ch.id)
+        if ch.vault_entry_id and ch.vault_entry_id not in ve_ids:
+            ve_ids.append(ch.vault_entry_id)
+        if ch.cheque_id and ch.cheque_id not in chq_ids:
+            chq_ids.append(ch.cheque_id)
+
+    # 1. Verificar cheques vinculados (no permitir anular si alguno ya fue cobrado en banco)
+    chq_rows = (
+        await db.execute(
+            text("""
+                SELECT id, numero, estado
+                FROM cheques
+                WHERE company_id = :cid
+                  AND (receivable_payment_id = ANY(:rp_ids) OR id = ANY(:chq_ids))
+            """),
+            {"cid": company_id, "rp_ids": rp_ids, "chq_ids": chq_ids or [uuid.UUID(int=0)]},
+        )
+    ).fetchall()
+    for c in chq_rows:
+        if c.estado == "cobrado":
+            return {"error": f"El cheque N° {c.numero} ya fue cobrado en banco. Revertilo primero en Gestión de Cheques."}
+
+    # 2. Verificar saldo a favor generado (no permitir anular si ya fue usado en otro cobro)
+    cb_rows = (
+        await db.execute(
+            text("""
+                SELECT id, monto_original, monto_disponible, estado
+                FROM customer_credit_balances
+                WHERE company_id = :cid AND payment_id = ANY(:rp_ids)
+            """),
+            {"cid": company_id, "rp_ids": rp_ids},
+        )
+    ).fetchall()
+    for cb in cb_rows:
+        if cb.estado == "aplicado" or (cb.estado == "disponible" and Decimal(str(cb.monto_disponible or 0)) < Decimal(str(cb.monto_original or 0))):
+            return {"error": "El saldo a favor generado por este recibo ya fue utilizado en otro cobro."}
+
+    # 3. Reabrir saldo pendiente de las facturas imputadas
+    alloc_rows = (
+        await db.execute(
+            text("""
+                SELECT rpa.accounts_receivable_id, rpa.monto, ar.monto_original, ar.saldo_pendiente
+                FROM receivable_payment_allocations rpa
+                JOIN accounts_receivable ar ON ar.id = rpa.accounts_receivable_id
+                WHERE rpa.receivable_payment_id = ANY(:rp_ids)
+            """),
+            {"rp_ids": rp_ids},
+        )
+    ).fetchall()
+
+    total_restaurado = Decimal("0")
+    for a in alloc_rows:
+        m_alloc = Decimal(str(a.monto or 0))
+        if m_alloc <= 0:
+            continue
+        m_orig = Decimal(str(a.monto_original or 0))
+        s_act = Decimal(str(a.saldo_pendiente or 0))
+        nuevo_saldo = s_act + m_alloc
+        if m_orig > 0:
+            nuevo_saldo = min(m_orig, nuevo_saldo)
+        nuevo_estado = "pendiente" if (m_orig <= 0 or nuevo_saldo >= m_orig) else "parcial"
+        await db.execute(
+            text("""
+                UPDATE accounts_receivable
+                SET saldo_pendiente = :saldo, estado = :estado, updated_at = NOW()
+                WHERE id = :arid
+            """),
+            {"saldo": float(nuevo_saldo), "estado": nuevo_estado, "arid": str(a.accounts_receivable_id)},
+        )
+        total_restaurado += m_alloc
+
+    # Reajustar línea de crédito del cliente
+    if total_restaurado > 0:
+        await db.execute(
+            text("""
+                UPDATE credit_accounts
+                SET saldo_utilizado = saldo_utilizado + :monto,
+                    saldo_disponible = GREATEST(0, limite_credito - (saldo_utilizado + :monto))
+                WHERE company_id = :cid AND customer_id = :cust_id
+            """),
+            {"monto": float(total_restaurado), "cid": company_id, "cust_id": str(rp_row.customer_id)},
+        )
+        ca_row = (
+            await db.execute(
+                text("SELECT saldo_utilizado FROM credit_accounts WHERE company_id = :cid AND customer_id = :cust_id"),
+                {"cid": company_id, "cust_id": str(rp_row.customer_id)},
+            )
+        ).first()
+        if ca_row is not None:
+            await db.execute(
+                text("UPDATE customers SET credito_usado = :monto WHERE id = :cust_id"),
+                {"monto": float(ca_row.saldo_utilizado), "cust_id": str(rp_row.customer_id)},
+            )
+
+    # 4. Anular cheques recibidos vinculados
+    uid = uuid.UUID(str(user_id)) if user_id else None
+    for c in chq_rows:
+        if c.estado != "anulado":
+            await db.execute(
+                text("""
+                    UPDATE cheques
+                    SET estado = 'anulado', motivo_rechazo = :motivo,
+                        estado_updated_by = :uid, estado_updated_at = NOW(), updated_at = NOW()
+                    WHERE id = :chid
+                """),
+                {"motivo": f"Recibo #{rp_row.numero_recibo} anulado: {motivo_clean}", "uid": uid, "chid": str(c.id)},
+            )
+            await db.execute(
+                text("""
+                    INSERT INTO cheque_historial
+                        (id, cheque_id, estado_anterior, estado_nuevo, user_id, user_nombre, notas, created_at)
+                    VALUES
+                        (gen_random_uuid(), :chid, :est_ant, 'anulado', :uid, 'Sistema (Anulación Recibo)', :notas, NOW())
+                """),
+                {
+                    "chid": str(c.id),
+                    "est_ant": c.estado,
+                    "uid": uid,
+                    "notas": f"Anulado por anulación de Recibo #{rp_row.numero_recibo}: {motivo_clean}",
+                },
+            )
+
+    # 5. Revertir ingresos en bóveda
+    if ve_ids:
+        await db.execute(
+            text("DELETE FROM vault_entries WHERE id = ANY(:ve_ids)"),
+            {"ve_ids": ve_ids},
+        )
+    if rp_row.numero_recibo:
+        await db.execute(
+            text("DELETE FROM vault_entries WHERE company_id = :cid AND origen = 'cobranza_ar' AND observaciones ILIKE :rec"),
+            {"cid": company_id, "rec": f"%{rp_row.numero_recibo}%"},
+        )
+
+    # 6. Revertir transacciones bancarias asociadas al recibo
+    if rp_row.numero_recibo:
+        bt_rows = (
+            await db.execute(
+                text("""
+                    SELECT id, bank_account_id, monto
+                    FROM bank_transactions
+                    WHERE company_id = :cid
+                      AND (descripcion ILIKE :rec OR referencia ILIKE :rec)
+                """),
+                {"cid": company_id, "rec": f"%{rp_row.numero_recibo}%"},
+            )
+        ).fetchall()
+        for bt in bt_rows:
+            if bt.bank_account_id and bt.monto:
+                await db.execute(
+                    text("UPDATE bank_accounts SET saldo_actual = saldo_actual - :monto, updated_at = NOW() WHERE id = :id"),
+                    {"monto": float(bt.monto), "id": str(bt.bank_account_id)},
+                )
+            await db.execute(
+                text("DELETE FROM bank_transactions WHERE id = :id"),
+                {"id": str(bt.id)},
+            )
+
+    # 7. Anular saldo a favor generado (si existía)
+    if cb_rows:
+        await db.execute(
+            text("""
+                UPDATE customer_credit_balances
+                SET estado = 'anulado_por_rechazo',
+                    monto_disponible = 0,
+                    notas = COALESCE(notas, '') || :nota,
+                    updated_at = NOW()
+                WHERE id = ANY(:cb_ids)
+            """),
+            {
+                "nota": f" | Anulado por anulación de recibo: {motivo_clean}",
+                "cb_ids": [str(cb.id) for cb in cb_rows],
+            },
+        )
+
+    # 8. Marcar recibo como ANULADO sin eliminar el registro
+    nota_anulacion = f"[ANULADO el {datetime.now(ZoneInfo('America/Asuncion')).strftime('%d/%m/%Y %H:%M')}: {motivo_clean}]"
+    await db.execute(
+        text("""
+            UPDATE receivable_payments
+            SET tipo_diferencia = 'anulado',
+                observaciones = CASE
+                    WHEN observaciones IS NULL OR trim(observaciones) = '' THEN :nota
+                    ELSE observaciones || ' | ' || :nota
+                END
+            WHERE id = ANY(:rp_ids)
+        """),
+        {"nota": nota_anulacion, "rp_ids": rp_ids},
+    )
+
+    await db.commit()
+    return {
+        "success": True,
+        "payment_id": str(rp_row.id),
+        "numero_recibo": rp_row.numero_recibo,
+        "documentos_reabiertos": len(alloc_rows),
+        "monto_restaurado": float(total_restaurado),
+        "cheques_anulados": len(chq_rows),
     }
 
 
