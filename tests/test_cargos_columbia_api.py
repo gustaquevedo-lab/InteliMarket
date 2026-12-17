@@ -91,6 +91,15 @@ async def test_cargos_columbia_crud_y_simulador():
             assert "SERVICIOS LOGISTICOS Y ADMINISTRATIVOS" in em["txt_sicfe"]
             assert sum(a["debe"] for a in em["asientos"]) == sum(a["haber"] for a in em["asientos"])
 
+            # 7b. Verificar catalogos y busqueda de clientes
+            r = await client.get("/api/v1/distribuidora/cargos-columbia/catalogos")
+            assert r.status_code == 200
+            cats = r.json()
+            assert len(cats["depositos"]) > 0
+            r = await client.get("/api/v1/distribuidora/cargos-columbia/clientes", params={"q": "1286"})
+            assert r.status_code == 200
+            assert len(r.json()) >= 1
+
             # 8. Limpiar regla y apagar kill-switch
             r = await client.delete(f"/api/v1/distribuidora/cargos-columbia/reglas/{regla_id}")
             assert r.status_code == 200

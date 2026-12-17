@@ -5,6 +5,7 @@ import { useToast } from "../../context/ToastContext"
 import {
   Activity,
   Calculator,
+  Edit2,
   Loader2,
   Plus,
   Power,
@@ -110,6 +111,21 @@ interface SimularEmisionOut {
   txt_sicfe: string
 }
 
+interface Catalogos {
+  depositos: { id: number; nombre: string }[]
+  listas: number[]
+  zonas: string[]
+}
+
+interface ClienteItem {
+  id: string
+  nombre: string
+  ruc?: string | null
+  dv?: string | null
+  lista?: number | null
+  zona?: string | null
+}
+
 const BASE = "/v1/distribuidora/cargos-columbia"
 const formatPYG = (n?: number | string | null) =>
   `Gs ${Number(n || 0).toLocaleString("es-PY")}`
@@ -121,6 +137,10 @@ export default function CargosColumbiaPage() {
   const [config, setConfig] = useState<CargoConfig | null>(null)
   const [reglas, setReglas] = useState<CargoRegla[]>([])
   const [logs, setLogs] = useState<CargoLog[]>([])
+  const [catalogos, setCatalogos] = useState<Catalogos>({ depositos: [], listas: [], zonas: [] })
+  const [clientesSugeridos, setClientesSugeridos] = useState<ClienteItem[]>([])
+  const [clienteQuery, setClienteQuery] = useState("")
+  const [editingId, setEditingId] = useState<number | null>(null)
   const [loading, setLoading] = useState(true)
   const [savingConfig, setSavingConfig] = useState(false)
   const [defaultPct, setDefaultPct] = useState("0")
@@ -190,15 +210,17 @@ export default function CargosColumbiaPage() {
 
   const loadAll = async () => {
     try {
-      const [cfg, rgs, lgs] = await Promise.all([
+      const [cfg, rgs, lgs, cats] = await Promise.all([
         client.get<CargoConfig>(`${BASE}/config`),
         client.get<CargoRegla[]>(`${BASE}/reglas`),
         client.get<CargoLog[]>(`${BASE}/logs?limit=50`),
+        client.get<Catalogos>(`${BASE}/catalogos`).catch(() => ({ depositos: [], listas: [], zonas: [] })),
       ])
       setConfig(cfg)
       setDefaultPct(String(cfg.porcentaje_default ?? "0"))
       setReglas(rgs)
       setLogs(lgs)
+      setCatalogos(cats)
       await loadResumen()
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : "Error al cargar configuración de Columbia")
@@ -247,41 +269,100 @@ export default function CargosColumbiaPage() {
     }
   }
 
-  const handleCreateRegla = async (e: React.FormEvent) => {
+  const emptyForm = {
+    nombre: "",
+    prioridad: "100",
+    id_cliente: "",
+    grupo_cliente: "",
+    id_tipo_venta: "",
+    id_deposito: "",
+    canal: "ALL" as "ALL" | "PREVENTA" | "SALON",
+    zona_ruta: "",
+    monto_min: "",
+    monto_max: "",
+    porcentaje: "2.50",
+  }
+
+  const handleSaveRegla = async (e: React.FormEvent) => {
     e.preventDefault()
+    const payload = {
+      nombre: form.nombre.trim(),
+      prioridad: Number(form.prioridad || 100),
+      id_cliente: form.id_cliente.trim() || null,
+      grupo_cliente: form.grupo_cliente ? Number(form.grupo_cliente) : null,
+      id_tipo_venta: form.id_tipo_venta ? Number(form.id_tipo_venta) : null,
+      id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
+      canal: form.canal,
+      zona_ruta: form.zona_ruta.trim() || null,
+      monto_min: form.monto_min ? Number(form.monto_min) : null,
+      monto_max: form.monto_max ? Number(form.monto_max) : null,
+      porcentaje: Number(form.porcentaje || 0),
+      activo: true,
+    }
     try {
-      await client.post(`${BASE}/reglas`, {
-        nombre: form.nombre.trim(),
-        prioridad: Number(form.prioridad || 100),
-        id_cliente: form.id_cliente.trim() || null,
-        grupo_cliente: form.grupo_cliente ? Number(form.grupo_cliente) : null,
-        id_tipo_venta: form.id_tipo_venta ? Number(form.id_tipo_venta) : null,
-        id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
-        canal: form.canal,
-        zona_ruta: form.zona_ruta.trim() || null,
-        monto_min: form.monto_min ? Number(form.monto_min) : null,
-        monto_max: form.monto_max ? Number(form.monto_max) : null,
-        porcentaje: Number(form.porcentaje || 0),
-        activo: true,
-      })
-      toast.success("Regla creada y sincronizada")
+      if (editingId) {
+        await client.put(`${BASE}/reglas/${editingId}`, payload)
+        toast.success("Regla actualizada y sincronizada")
+      } else {
+        await client.post(`${BASE}/reglas`, payload)
+        toast.success("Regla creada y sincronizada")
+      }
       setShowForm(false)
-      setForm({
-        nombre: "",
-        prioridad: "100",
-        id_cliente: "",
-        grupo_cliente: "",
-        id_tipo_venta: "",
-        id_deposito: "",
-        canal: "ALL",
-        zona_ruta: "",
-        monto_min: "",
-        monto_max: "",
-        porcentaje: "2.50",
-      })
+      setEditingId(null)
+      setForm(emptyForm)
       loadAll()
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Error al crear regla")
+      toast.error(err instanceof Error ? err.message : "Error al guardar regla")
+    }
+  }
+
+  const handleEditRegla = (r: CargoRegla) => {
+    setEditingId(r.id)
+    setForm({
+      nombre: r.nombre,
+      prioridad: String(r.prioridad),
+      id_cliente: r.id_cliente || "",
+      grupo_cliente: r.grupo_cliente != null ? String(r.grupo_cliente) : "",
+      id_tipo_venta: r.id_tipo_venta != null ? String(r.id_tipo_venta) : "",
+      id_deposito: r.id_deposito != null ? String(r.id_deposito) : "",
+      canal: r.canal,
+      zona_ruta: r.zona_ruta || "",
+      monto_min: r.monto_min != null ? String(r.monto_min) : "",
+      monto_max: r.monto_max != null ? String(r.monto_max) : "",
+      porcentaje: String(r.porcentaje),
+    })
+    setShowForm(true)
+  }
+
+  const applyPreset = (preset: "exento" | "credito" | "deposito" | "escala" | "salon" | "zona") => {
+    setEditingId(null)
+    setShowForm(true)
+    if (preset === "exento") {
+      setForm({ ...emptyForm, nombre: "Cliente Exento (0%)", prioridad: "10", porcentaje: "0.00" })
+    } else if (preset === "credito") {
+      setForm({ ...emptyForm, nombre: "Ventas a Crédito", prioridad: "30", id_tipo_venta: "2", porcentaje: "3.00" })
+    } else if (preset === "deposito") {
+      setForm({ ...emptyForm, nombre: "Sucursal / Depósito específico", prioridad: "40", id_deposito: String(catalogos.depositos[0]?.id ?? 1), porcentaje: "2.00" })
+    } else if (preset === "escala") {
+      setForm({ ...emptyForm, nombre: "Escala Monto >= 5.000.000", prioridad: "20", monto_min: "5000000", porcentaje: "1.50" })
+    } else if (preset === "salon") {
+      setForm({ ...emptyForm, nombre: "Canal Salón / Mostrador", prioridad: "50", canal: "SALON", porcentaje: "1.00" })
+    } else if (preset === "zona") {
+      setForm({ ...emptyForm, nombre: "Por Zona / Ruta", prioridad: "60", zona_ruta: catalogos.zonas[0] || "", porcentaje: "2.50" })
+    }
+  }
+
+  const handleSearchClientes = async (q: string) => {
+    setClienteQuery(q)
+    if (q.trim().length < 2) {
+      setClientesSugeridos([])
+      return
+    }
+    try {
+      const res = await client.get<ClienteItem[]>(`${BASE}/clientes?q=${encodeURIComponent(q)}`)
+      setClientesSugeridos(res)
+    } catch {
+      setClientesSugeridos([])
     }
   }
 
@@ -397,7 +478,7 @@ export default function CargosColumbiaPage() {
             <Calculator className="h-5 w-5 text-emerald-600" />
             Simulador de Cálculo
           </div>
-          <form onSubmit={handleSimular} className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          <form onSubmit={handleSimular} className="grid grid-cols-2 gap-3 sm:grid-cols-5">
             <input
               placeholder="ID Cliente (opc)"
               value={simIn.id_cliente}
@@ -411,6 +492,19 @@ export default function CargosColumbiaPage() {
             >
               <option value="1">Contado</option>
               <option value="2">Crédito</option>
+            </select>
+            <select
+              value={simIn.id_deposito}
+              onChange={(e) => setSimIn({ ...simIn, id_deposito: e.target.value })}
+              className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            >
+              {catalogos.depositos.length > 0 ? (
+                catalogos.depositos.map((d) => (
+                  <option key={d.id} value={String(d.id)}>{d.id} - {d.nombre}</option>
+                ))
+              ) : (
+                <option value="1">1 - Central</option>
+              )}
             </select>
             <select
               value={simIn.canal}
@@ -429,7 +523,7 @@ export default function CargosColumbiaPage() {
             />
             <button
               type="submit"
-              className="col-span-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 sm:col-span-4"
+              className="col-span-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 sm:col-span-5"
             >
               Simular Cargo
             </button>
@@ -451,10 +545,19 @@ export default function CargosColumbiaPage() {
 
       {/* Reglas por prioridad */}
       <div className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-slate-900">Reglas por Prioridad (menor número gana)</h2>
+        <div className="mb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Escenarios y Reglas por Prioridad (menor número gana)</h2>
+            <p className="text-xs text-slate-500">
+              Combiná múltiples escenarios: cliente exento (0%), Contado vs Crédito, sucursal/depósito, escala de monto, canal o zona.
+            </p>
+          </div>
           <button
-            onClick={() => setShowForm(!showForm)}
+            onClick={() => {
+              setEditingId(null)
+              setForm(emptyForm)
+              setShowForm(!showForm)
+            }}
             className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
           >
             <Plus className="h-4 w-4" />
@@ -462,11 +565,22 @@ export default function CargosColumbiaPage() {
           </button>
         </div>
 
+        {/* Presets rápidos de escenarios */}
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-slate-500">Escenarios rápidos:</span>
+          <button type="button" onClick={() => applyPreset("exento")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Cliente Exento (0%)</button>
+          <button type="button" onClick={() => applyPreset("credito")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Crédito vs Contado</button>
+          <button type="button" onClick={() => applyPreset("deposito")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Por Sucursal / Depósito</button>
+          <button type="button" onClick={() => applyPreset("escala")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Escala de Monto</button>
+          <button type="button" onClick={() => applyPreset("salon")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Canal Salón / Preventa</button>
+          <button type="button" onClick={() => applyPreset("zona")} className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100">+ Por Zona / Ruta</button>
+        </div>
+
         {showForm && (
-          <form onSubmit={handleCreateRegla} className="mb-6 grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 md:grid-cols-4">
+          <form onSubmit={handleSaveRegla} className="mb-6 grid grid-cols-2 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4 md:grid-cols-4">
             <input
               required
-              placeholder="Nombre regla"
+              placeholder="Nombre escenario / regla"
               value={form.nombre}
               onChange={(e) => setForm({ ...form, nombre: e.target.value })}
               className="col-span-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -488,19 +602,49 @@ export default function CargosColumbiaPage() {
               onChange={(e) => setForm({ ...form, porcentaje: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             />
-            <input
-              placeholder="ID Cliente (opc)"
-              value={form.id_cliente}
-              onChange={(e) => setForm({ ...form, id_cliente: e.target.value })}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            />
-            <input
-              type="number"
-              placeholder="Grupo/Lista (opc)"
+
+            {/* Buscador cliente + ID directo */}
+            <div className="relative col-span-2">
+              <input
+                placeholder="Buscar cliente por nombre/RUC o escribir ID..."
+                value={form.id_cliente || clienteQuery}
+                onChange={(e) => {
+                  setForm({ ...form, id_cliente: e.target.value })
+                  handleSearchClientes(e.target.value)
+                }}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              />
+              {clientesSugeridos.length > 0 && (
+                <div className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                  {clientesSugeridos.map((c) => (
+                    <button
+                      type="button"
+                      key={c.id}
+                      onClick={() => {
+                        setForm({ ...form, id_cliente: c.id })
+                        setClienteQuery(`${c.id} - ${c.nombre}`)
+                        setClientesSugeridos([])
+                      }}
+                      className="block w-full px-3 py-1.5 text-left text-xs hover:bg-emerald-50"
+                    >
+                      <strong>{c.id}</strong> — {c.nombre} {c.ruc ? `(RUC ${c.ruc})` : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <select
               value={form.grupo_cliente}
               onChange={(e) => setForm({ ...form, grupo_cliente: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            />
+            >
+              <option value="">Grupo/Lista: Todos</option>
+              {catalogos.listas.map((l) => (
+                <option key={l} value={String(l)}>Lista / Grupo {l}</option>
+              ))}
+            </select>
+
             <select
               value={form.id_tipo_venta}
               onChange={(e) => setForm({ ...form, id_tipo_venta: e.target.value })}
@@ -510,6 +654,7 @@ export default function CargosColumbiaPage() {
               <option value="1">Contado</option>
               <option value="2">Crédito</option>
             </select>
+
             <select
               value={form.canal}
               onChange={(e) => setForm({ ...form, canal: e.target.value as "ALL" | "PREVENTA" | "SALON" })}
@@ -519,29 +664,39 @@ export default function CargosColumbiaPage() {
               <option value="PREVENTA">Preventa</option>
               <option value="SALON">Salón</option>
             </select>
-            <input
-              type="number"
-              placeholder="ID Depósito (opc)"
+
+            <select
               value={form.id_deposito}
               onChange={(e) => setForm({ ...form, id_deposito: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            />
-            <input
-              placeholder="Zona/Ruta (opc)"
+            >
+              <option value="">Depósito/Sucursal: Todos</option>
+              {catalogos.depositos.map((d) => (
+                <option key={d.id} value={String(d.id)}>{d.id} - {d.nombre}</option>
+              ))}
+            </select>
+
+            <select
               value={form.zona_ruta}
               onChange={(e) => setForm({ ...form, zona_ruta: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            />
+            >
+              <option value="">Zona/Ruta: Todas</option>
+              {catalogos.zonas.map((z) => (
+                <option key={z} value={z}>{z}</option>
+              ))}
+            </select>
+
             <input
               type="number"
-              placeholder="Monto Mín (opc)"
+              placeholder="Monto Mín Gs (opc)"
               value={form.monto_min}
               onChange={(e) => setForm({ ...form, monto_min: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             />
             <input
               type="number"
-              placeholder="Monto Máx (opc)"
+              placeholder="Monto Máx Gs (opc)"
               value={form.monto_max}
               onChange={(e) => setForm({ ...form, monto_max: e.target.value })}
               className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -549,7 +704,10 @@ export default function CargosColumbiaPage() {
             <div className="col-span-2 flex justify-end gap-2 md:col-span-4">
               <button
                 type="button"
-                onClick={() => setShowForm(false)}
+                onClick={() => {
+                  setShowForm(false)
+                  setEditingId(null)
+                }}
                 className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm"
               >
                 Cancelar
@@ -558,7 +716,7 @@ export default function CargosColumbiaPage() {
                 type="submit"
                 className="rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
               >
-                Guardar Regla
+                {editingId ? "Actualizar Regla" : "Guardar Regla"}
               </button>
             </div>
           </form>
@@ -597,6 +755,13 @@ export default function CargosColumbiaPage() {
                   </td>
                   <td className="py-2.5 pr-3 font-bold text-emerald-700">{r.porcentaje}%</td>
                   <td className="py-2.5 text-right">
+                    <button
+                      onClick={() => handleEditRegla(r)}
+                      className="mr-1 rounded p-1 text-slate-600 hover:bg-slate-100"
+                      title="Editar regla"
+                    >
+                      <Edit2 className="h-4 w-4" />
+                    </button>
                     <button
                       onClick={() => handleDeleteRegla(r.id)}
                       className="rounded p-1 text-red-600 hover:bg-red-50"

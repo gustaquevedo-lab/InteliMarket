@@ -522,3 +522,47 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
 
 async def simular_emision_sandbox(payload: dict) -> dict:
     return await asyncio.to_thread(_simular_emision_sandbox_sync, payload)
+
+
+def _get_catalogos_sync() -> dict:
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT ID_DEPOSITO AS id, DESCRIPCION AS nombre FROM deposito ORDER BY ID_DEPOSITO")
+        depositos = cur.fetchall()
+        cur.execute("SELECT DISTINCT LISTA AS id FROM clientes WHERE LISTA IS NOT NULL AND LISTA > 0 ORDER BY LISTA")
+        listas = [r["id"] for r in cur.fetchall()]
+        cur.execute("SELECT DISTINCT ZONA AS nombre FROM clientes WHERE ZONA IS NOT NULL AND ZONA != '' ORDER BY ZONA LIMIT 100")
+        zonas = [r["nombre"] for r in cur.fetchall()]
+        return {"depositos": depositos, "listas": listas, "zonas": zonas}
+    finally:
+        conn.close()
+
+
+def _buscar_clientes_sync(q: str) -> list[dict]:
+    conn = _connect()
+    try:
+        cur = conn.cursor()
+        like = f"%{q.strip()}%"
+        cur.execute(
+            """
+            SELECT IDCLIENTES AS id, RAZONSOCIAL AS nombre, RUC, DV, LISTA, ZONA
+              FROM clientes
+             WHERE INACTIVO = 0
+               AND (IDCLIENTES LIKE %s OR RAZONSOCIAL LIKE %s OR RUC LIKE %s)
+             ORDER BY RAZONSOCIAL ASC
+             LIMIT 20
+            """,
+            (like, like, like),
+        )
+        return cur.fetchall()
+    finally:
+        conn.close()
+
+
+async def get_catalogos() -> dict:
+    return await asyncio.to_thread(_get_catalogos_sync)
+
+
+async def buscar_clientes(q: str) -> list[dict]:
+    return await asyncio.to_thread(_buscar_clientes_sync, q)

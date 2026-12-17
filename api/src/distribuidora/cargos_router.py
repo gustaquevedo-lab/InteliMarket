@@ -73,3 +73,13 @@ async def simular_emision_sandbox(body: sc.SimularEmisionIn, _=Depends(require_a
         return await svc.simular_emision_sandbox(body.model_dump())
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.get("/catalogos")
+async def get_catalogos(_=Depends(require_auth)):
+    return await svc.get_catalogos()
+
+
+@router.get("/clientes")
+async def buscar_clientes(q: str = Query("", min_length=1), _=Depends(require_auth)):
+    return await svc.buscar_clientes(q)
