@@ -13,7 +13,8 @@ Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
 
 import uuid
 import re
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from typing import Optional
 from sqlalchemy import text, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
