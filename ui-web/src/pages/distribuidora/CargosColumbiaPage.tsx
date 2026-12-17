@@ -181,7 +181,7 @@ export default function CargosColumbiaPage() {
   const [prodQuery, setProdQuery] = useState("")
   const [prodSug, setProdSug] = useState<ProductoItem[]>([])
   const [carrito, setCarrito] = useState<
-    { id_producto: string; codigo: string; nombre: string; impuesto: number; cantidad: number; precio_unitario: number }[]
+    { id_producto: string; codigo: string; nombre: string; impuesto: number; cantidad: number | string; precio_unitario: number | string }[]
   >([])
   const [emisionLoading, setEmisionLoading] = useState(false)
   const [emisionOut, setEmisionOut] = useState<SimularEmisionOut | null>(null)
@@ -384,8 +384,8 @@ export default function CargosColumbiaPage() {
         id_deposito: Number(pracDeposito),
         items: carrito.map((c) => ({
           id_producto: c.id_producto,
-          cantidad: c.cantidad,
-          precio_unitario: c.precio_unitario,
+          cantidad: Math.max(1, Number(c.cantidad) || 1),
+          precio_unitario: Math.max(0, Number(c.precio_unitario) || 0),
         })),
       })
       setEmisionOut(res)
@@ -411,7 +411,10 @@ export default function CargosColumbiaPage() {
     )
   }
 
-  const totalCarrito = carrito.reduce((acc, c) => acc + c.cantidad * c.precio_unitario, 0)
+  const totalCarrito = carrito.reduce(
+    (acc, c) => acc + (Number(c.cantidad) || 0) * (Number(c.precio_unitario) || 0),
+    0
+  )
   const receptor = emisionOut ? parseReceptorFromTxt(emisionOut.txt_sicfe) : null
 
   return (
@@ -654,8 +657,13 @@ export default function CargosColumbiaPage() {
                             type="number"
                             min="1"
                             value={c.cantidad}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) => {
-                              const val = Math.max(1, Number(e.target.value || 1))
+                              const raw = e.target.value
+                              setCarrito((prev) => prev.map((it, i) => (i === idx ? { ...it, cantidad: raw } : it)))
+                            }}
+                            onBlur={() => {
+                              const val = Math.max(1, Number(c.cantidad) || 1)
                               setCarrito((prev) => prev.map((it, i) => (i === idx ? { ...it, cantidad: val } : it)))
                             }}
                             className="w-20 rounded border border-slate-300 px-2 py-1 text-xs"
@@ -666,14 +674,21 @@ export default function CargosColumbiaPage() {
                             type="number"
                             min="0"
                             value={c.precio_unitario}
+                            onFocus={(e) => e.target.select()}
                             onChange={(e) => {
-                              const val = Math.max(0, Number(e.target.value || 0))
+                              const raw = e.target.value
+                              setCarrito((prev) => prev.map((it, i) => (i === idx ? { ...it, precio_unitario: raw } : it)))
+                            }}
+                            onBlur={() => {
+                              const val = Math.max(0, Number(c.precio_unitario) || 0)
                               setCarrito((prev) => prev.map((it, i) => (i === idx ? { ...it, precio_unitario: val } : it)))
                             }}
                             className="w-28 rounded border border-slate-300 px-2 py-1 text-xs"
                           />
                         </td>
-                        <td className="px-3 py-2 text-right font-semibold">{formatPYG(c.cantidad * c.precio_unitario)}</td>
+                        <td className="px-3 py-2 text-right font-semibold">
+                          {formatPYG((Number(c.cantidad) || 0) * (Number(c.precio_unitario) || 0))}
+                        </td>
                         <td className="px-3 py-2 text-right">
                           <button
                             type="button"
