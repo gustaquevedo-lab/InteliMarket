@@ -625,6 +625,20 @@ async def _record_treasury_ingress(
     else:
         destino_fondos = "banco" if es_bancario else (getattr(data, "destino_fondos", None) or "boveda")
 
+    def _coerce_date(val, fallback: date | None = None) -> date:
+        if val is None or val == "":
+            return fallback or date.today()
+        if isinstance(val, datetime):
+            return val.date()
+        if isinstance(val, date):
+            return val
+        if isinstance(val, str):
+            try:
+                return date.fromisoformat(val.strip()[:10])
+            except ValueError:
+                return fallback or date.today()
+        return fallback or date.today()
+
     uid = uuid.UUID(str(registrado_por)) if registrado_por else None
 
     vault_entry_id = None
@@ -759,7 +773,7 @@ async def _record_treasury_ingress(
                 if not bank_tx_id:
                     bank_tx_id = tx_id
                 ref_str = f" - Ref/Voucher: {ref_val}" if ref_val else ""
-                fecha_op = f_val or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None) or date.today()
+                fecha_op = _coerce_date(f_val or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None))
                 await db.execute(
                     text("""
                         INSERT INTO bank_transactions
@@ -800,9 +814,9 @@ async def _record_treasury_ingress(
             if c_monto <= 0:
                 continue
             ch_id = uuid.uuid4()
-            c_em = ch.get("fecha_emision") or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None) or date.today()
-            c_cob = ch.get("fecha_cobro") or ch.get("fecha_vencimiento") or c_em
-            dif = bool(c_cob and c_em and str(c_cob) > str(c_em))
+            c_em = _coerce_date(ch.get("fecha_emision") or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None))
+            c_cob = _coerce_date(ch.get("fecha_cobro") or ch.get("fecha_vencimiento"), c_em)
+            dif = bool(c_cob and c_em and c_cob > c_em)
             await db.execute(
                 text("""
                     INSERT INTO cheques
@@ -852,8 +866,8 @@ async def _record_treasury_ingress(
         m_ch = Decimal(str(getattr(data, "monto_cheque", 0) or (monto if forma_pago == "cheque" else 0)))
         if m_ch > 0:
             cheque_id = uuid.uuid4()
-            chq_f_emision = getattr(data, "cheque_fecha_emision", None) or getattr(data, "fecha_cheque_emision", None) or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None) or date.today()
-            chq_f_cobro = getattr(data, "cheque_fecha_cobro", None) or getattr(data, "fecha_cheque_cobro", None) or chq_f_emision
+            chq_f_emision = _coerce_date(getattr(data, "cheque_fecha_emision", None) or getattr(data, "fecha_cheque_emision", None) or getattr(data, "fecha", None) or getattr(data, "fecha_pago", None))
+            chq_f_cobro = _coerce_date(getattr(data, "cheque_fecha_cobro", None) or getattr(data, "fecha_cheque_cobro", None), chq_f_emision)
             diferido = bool(getattr(data, "es_cheque_diferido", False) or (chq_f_cobro and chq_f_emision and chq_f_cobro > chq_f_emision))
             c_num = getattr(data, "cheque_numero", None) or getattr(data, "numero_cheque", None) or getattr(data, "referencia", None) or f"CHQ-{str(payment_id)[:8].upper()}"
             await db.execute(
