@@ -85,15 +85,15 @@ async def get_config(user=Depends(require_auth)):
 @router.post("/webhook")
 async def webhook(data: dict, db: AsyncSession = Depends(get_db)):
     process_id = data.get("process_id", "")
-    status = data.get("response", "")
+    resp_status = data.get("response", "")
     if process_id:
         from sqlalchemy import select, update as sa_update
         result = await db.execute(select(BancardTransaction).where(BancardTransaction.process_id == process_id))
         txn = result.scalar_one_or_none()
         if txn:
-            txn.status = "approved" if status == "approved" else "declined"
+            txn.status = "approved" if resp_status == "approved" else "declined"
             txn.webhook_data = str(data)
-            if status == "approved":
+            if resp_status == "approved":
                 txn.authorization_code = data.get("authorization_number", "")
                 txn.card_last4 = data.get("card_last4", "")
                 txn.card_brand = data.get("card_brand", "")

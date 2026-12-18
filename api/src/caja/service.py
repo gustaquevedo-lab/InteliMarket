@@ -5271,7 +5271,7 @@ async def list_payment_adjustments(db: AsyncSession, session_id: str, company_id
     ]
 
 
-async def delete_payment_adjustment(db: AsyncSession, adjustment_id: str, session_id: str, company_id: str) -> bool:
+async def delete_payment_adjustment(db: AsyncSession, adjustment_id: str, session_id: str, company_id: str, user_id: str | None = None) -> bool:
     cid = uuid.UUID(company_id)
     sid = uuid.UUID(session_id)
     aid = uuid.UUID(adjustment_id)

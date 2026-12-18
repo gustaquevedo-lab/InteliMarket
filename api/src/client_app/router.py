@@ -395,8 +395,8 @@ async def pagopar_webhook(
 ):
     """Pagopar IPN callback — updates order status on payment confirmation."""
     order_id = data.get("order_id") or data.get("pedido_id")
-    status = data.get("status") or data.get("estado")
-    if order_id and status == "confirmed":
+    pay_status = data.get("status") or data.get("estado")
+    if order_id and pay_status == "confirmed":
         await service.confirm_payment(db, order_id, "pagado")
     return {"ok": True}
 
@@ -407,8 +407,8 @@ async def kuapay_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     order_id = data.get("order_id")
-    status = data.get("status")
-    if order_id and status == "confirmed":
+    pay_status = data.get("status")
+    if order_id and pay_status == "confirmed":
         await service.confirm_payment(db, order_id, "pagado")
     return {"ok": True}
 
@@ -419,7 +419,7 @@ async def spi_webhook(
     db: AsyncSession = Depends(get_db),
 ):
     order_id = data.get("order_id")
-    status = data.get("status")
-    if order_id and status == "confirmed":
+    pay_status = data.get("status")
+    if order_id and pay_status == "confirmed":
         await service.confirm_payment(db, order_id, "pagado")
     return {"ok": True}

@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any, List
 from uuid import UUID
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import logging
 import re
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func, or_
@@ -20,6 +21,8 @@ from api.src.inventory.models import StockLot
 from api.src.companies.models import Company
 from api.src.promotions.models import Promotion
 from api.src.cupones.models import CuponTicket
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_CHATBOT_CONFIG = {

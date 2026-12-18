@@ -187,7 +187,7 @@ def generate_cobranzas_report_pdf(company: dict, payments: list[dict], fecha_des
         ])
     data.append([_cell(""), _cell("TOTAL", bold=True), _cell(""), _cell(""), _cell(""), _num(_fmt_gs(total), bold=True)])
 
-    t = Table(data, colWidths=[20 * mm, 34 * mm, 24 * mm, 28 * mm, 44 * mm, 30 * mm], repeatRows=1)
+    t = Table(data, colWidths=[20 * mm, 34 * mm, 24 * mm, 28 * mm, 44 * mm, 30 * mm], repeatRows=1, splitInRow=1)  # un cobro global puede cubrir cientos de facturas: la fila se parte entre paginas
     t.setStyle(_table_style(5))
     elements.append(t)
 

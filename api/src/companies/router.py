@@ -58,7 +58,6 @@ async def upload_company_logo(
     """
     import io
     from PIL import Image, ImageOps
-    from pathlib import Path
     
     content = await file.read()
     if not content:

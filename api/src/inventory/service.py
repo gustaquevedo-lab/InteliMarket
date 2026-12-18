@@ -1,10 +1,11 @@
 """Inventory service — workflow doble aprobación (Gerencia + Administración),
 audit trail inmutable, toma física con doble conteo ciego."""
 
-from sqlalchemy import select, update, func, delete
+from sqlalchemy import select, update, func, delete, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
 import uuid
+from decimal import Decimal
 
 from api.src.inventory.models import (
     Warehouse, Stock, InventoryMovement, StockLot,

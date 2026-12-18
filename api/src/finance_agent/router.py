@@ -12,7 +12,7 @@ from api.src.finance_agent.schemas import (
     FinanceCardDetailResponse
 )
 
-router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"])
+router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/control-tower", response_model=LiquidityControlTower)

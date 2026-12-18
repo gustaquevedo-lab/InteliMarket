@@ -1,6 +1,6 @@
 """Notifications schemas"""
 
-from pydantic import BaseModel, ConfigDict, Field, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Optional
 from datetime import datetime, time
 from enum import Enum

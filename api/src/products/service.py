@@ -1,5 +1,6 @@
 """Product and category service with rich 360 view, stats and full data integration"""
 
+import logging
 import uuid
 from datetime import date, datetime
 from decimal import Decimal
@@ -37,6 +38,8 @@ from api.src.promotions.models import Promotion
 from api.src.sales.models import Sale, SaleItem
 from api.src.customers.models import Customer
 from api.src.pack_barcodes.models import ProductPackBarcode
+
+logger = logging.getLogger(__name__)
 
 
 # ═══════════════════════════════════════════════════════════════

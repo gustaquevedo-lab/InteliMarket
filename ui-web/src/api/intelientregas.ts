@@ -95,7 +95,6 @@ export const intelientregasApi = {
       const filtered = Object.entries(params || {}).filter(([_, v]) => v !== undefined).map(([k, v]) => [k, String(v)])
       return request<TrackVehicle[]>(`/v1/intelientregas/vehicles?${new URLSearchParams(filtered)}`)
     },
-    get: (id: string) => request<TrackVehicle>(`/v1/intelientregas/vehicles/${id}`),
     create: (data: any) => request<TrackVehicle>("/v1/intelientregas/vehicles", { method: "POST", body: JSON.stringify(data) }),
   },
   deliveries: {

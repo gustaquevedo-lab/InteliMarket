@@ -1,7 +1,7 @@
 from sqlalchemy import select, func as sa_func, and_, or_, desc, delete, extract, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Dict, Optional
 import uuid, math, random
 
 from api.src.customer360.models import (

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from datetime import datetime, date
 from uuid import UUID
+from decimal import Decimal
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth

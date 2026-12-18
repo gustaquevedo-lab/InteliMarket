@@ -17,6 +17,7 @@ from api.src.financial.models import SupplierInvoice, SupplierInvoiceItem, Suppl
 from api.src.purchases.models import Supplier
 from api.src.inventory.models import Stock, InventoryMovement, Warehouse
 from api.src.auth.models import User
+from api.src.integrated_finance.models import AccountPlan
 from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO
 
 logger = logging.getLogger(__name__)

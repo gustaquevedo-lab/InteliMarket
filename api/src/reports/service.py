@@ -11,6 +11,7 @@ Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
   anulado=false → estado <> 'cancelado'.
 """
 
+import json
 import uuid
 import re
 from datetime import date, datetime, timedelta

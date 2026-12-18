@@ -2483,7 +2483,6 @@ export const api = {
   },
   categories: {
     list: () => client.get<Category[]>(`/v1/companies/${COMPANY_ID}/categories`),
-    get: (id: string) => client.get<Category>(`/v1/companies/${COMPANY_ID}/categories/${id}`),
     create: (data: { nombre: string; codigo?: string; parent_id?: string; section_id?: string }) => client.post<Category>("/v1/categories", { ...data, company_id: COMPANY_ID }),
     update: (id: string, data: Partial<Category>) => client.patch<Category>(`/v1/categories/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/categories/${id}`),
@@ -2599,11 +2598,6 @@ export const api = {
       client.post<{ ok: boolean; estado: string; mensaje: string }>(`/v1/inventory/adjustments/${id}/approve-administracion`, body || {}),
     rejectAdjustment: (id: string, body: { motivo_rechazo: string }) =>
       client.post<{ ok: boolean; estado: string; mensaje: string }>(`/v1/inventory/adjustments/${id}/reject`, body),
-    uploadEvidencia: (file: File) => {
-      const fd = new FormData()
-      fd.append("file", file)
-      return requestMultipart<{ url: string; filename: string }>("/v1/petty-cash/upload-comprobante", fd)
-    },
     transfers: {
       list: (params?: { warehouse_id?: string; limit?: number; offset?: number }) =>
         client.get<any[]>("/v1/inventory/transfers", { company_id: COMPANY_ID, ...params } as any),
@@ -2717,7 +2711,6 @@ export const api = {
     attachTicket: (id: string, ticketB64: string) => client.patch<any>(`/v1/sales/${id}/ticket`, { recibo_escpos_b64: ticketB64 }),
     reopenCustomer: (id: string, data: { customer_id?: string | null; autorizado_por_id: string; autorizado_por_nombre: string }) => client.patch<Sale>(`/v1/sales/${id}/customer`, data),
     reopenPayment: (id: string, data: { forma_pago: string; motivo: string; autorizado_por_id: string; autorizado_por_nombre: string; customer_id?: string; voucher?: string; lote?: string; tarjeta_marca?: string; terminal_ip?: string; moneda?: string; monto_moneda?: number; payments?: Array<{ forma_pago: string; monto: number; moneda?: string; voucher?: string; lote?: string; tarjeta_marca?: string }> }) => client.patch<Sale>(`/v1/sales/${id}/payment-method`, data),
-    downloadReceipt: (id: string) => client.get<Blob>(`/v1/receipts/${id}`),
   },
   payments: {
     methods: () => client.get<PaymentMethod[]>(`/v1/companies/${COMPANY_ID}/payment-methods`),
@@ -2727,7 +2720,6 @@ export const api = {
   paymentMethods: {
     list: () => client.get<PaymentMethod[]>(`/v1/companies/${COMPANY_ID}/payment-methods`),
     create: (data: Partial<PaymentMethod>) => client.post<PaymentMethod>("/v1/payment-methods", data),
-    update: (id: string, data: Partial<PaymentMethod>) => client.patch<PaymentMethod>(`/v1/payment-methods/${id}`, data),
   },
   warehouses: {
     list: () => client.get<Warehouse[]>(`/v1/companies/${COMPANY_ID}/warehouses`),
@@ -2856,7 +2848,6 @@ export const api = {
     },
     openSession: (data: { caja_id: string; monto_apertura: number }) => client.post<CashSession>("/v1/cash-sessions/open", data),
     closeSession: (id: string, data: { monto_cierre: number; observaciones?: string }) => client.post<CashSession>(`/v1/cash-sessions/${id}/close`, data),
-    summary: (id: string) => client.get<CashSessionSummary>(`/v1/cash-sessions/${id}/summary`),
     registerMovements: (params?: { tipo?: string }) => client.get<{ id: string; register_id: string; tipo: string; monto: number; moneda: string; fecha: string; usuario: string; observaciones: string }[]>("/v1/cash-register-movements", { company_id: COMPANY_ID, ...params } as any),
     handoffs: {
       list: (params?: { estado?: string }) => client.get<CashHandoff[]>("/v1/cash-handoffs", params as any),
@@ -3657,10 +3648,8 @@ export const api = {
   sifen: {
     timbrados: {
       list: () => client.get<SifenTimbrado[]>("/api/v1/sifen/timbrados"),
-      get: (id: string) => client.get<SifenTimbrado>(`/api/v1/sifen/timbrados/${id}`),
       create: (data: Partial<SifenTimbrado>) => client.post<SifenTimbrado>("/api/v1/sifen/timbrados", data),
     },
-    getTimbrado: (id: string) => client.get<SifenTimbrado>(`/api/v1/sifen/timbrados/${id}`),
     createTimbrado: (data: Partial<SifenTimbrado>) => client.post<SifenTimbrado>("/api/v1/sifen/timbrados", data),
     responses: {
       list: (params?: { estado?: string; company_id?: string; limit?: number }) =>
@@ -4197,26 +4186,14 @@ export const api = {
   },
   kuapay: {
     checkout: (data: { sale_id?: string; monto?: number; amount?: number; description?: string; order_id?: string; customer_email?: string; customer_name?: string; customer_phone?: string; customer_ci?: string; payment_method?: string }) => client.post<any>("/v1/kuapay/checkout", data),
-    webhook: (data: unknown) => client.post<any>("/v1/kuapay/webhook", data),
     transactions: () => client.get<any[]>("/v1/kuapay/transactions"),
     getTransaction: (id: string) => client.get<any>(`/v1/kuapay/transactions/${id}`),
   },
   settings: {
     companies: () => client.get<Company[]>("/v1/companies"),
-  currencies: {
-    list: () => client.get<Currency[]>("/v1/currency"),
-    create: (data: Partial<Currency>) => client.post<Currency>("/v1/currency", data),
-  },
-    paymentMethods: {
-      list: () => client.get<PaymentMethod[]>("/v1/payments/methods"),
-      create: (data: Partial<PaymentMethod>) => client.post<PaymentMethod>("/v1/payments/methods", data),
-      update: (id: string, data: Partial<PaymentMethod>) => client.patch<PaymentMethod>(`/v1/payments/methods/${id}`, data),
-    },
   exchangeRates: {
     list: () => client.get<ExchangeRate[]>("/v1/currency/rates"),
-    sync: () => client.post<any>("/v1/currency/sync"),
   },
-    syncExchangeRates: () => client.post<any>("/v1/currency/sync"),
     verticals: () => client.get<Vertical[]>("/v1/admin/verticals"),
   },
   commissions: {
@@ -4281,7 +4258,6 @@ export const api = {
     update: (id: string, data: Partial<Return>) => client.patch<Return>(`/v1/returns/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/returns/${id}`),
     motivos: () => client.get<string[]>("/v1/returns/motivos"),
-    getItems: (id: string) => client.get<ReturnItem[]>(`/v1/returns/${id}/items`),
     approve: (id: string, aprobado_por?: string) => client.post<Return>(`/v1/returns/${id}/approve`, { aprobado_por }),
     reject: (id: string, motivo?: string) => client.post<Return>(`/v1/returns/${id}/reject`, { motivo }),
     downloadPdf: (returnId: string, numero?: string) => {
@@ -4343,8 +4319,6 @@ export const api = {
   },
   verticals: {
     list: () => client.get<Vertical[]>("/v1/admin/verticals"),
-    getCompanyConfig: () => client.get<CompanyVerticalConfig>("/v1/companies/current/vertical-config"),
-    updateCompanyConfig: (config: { vertical_id?: string; features?: string[]; config?: Record<string, unknown> }) => client.put<CompanyVerticalConfig>("/v1/companies/current/vertical-config", config),
   },
   financeAgent: {
     run: () => client.post<FinanceAgentRun>("/v1/finance-agent/run", { company_id: COMPANY_ID }),
@@ -4360,10 +4334,10 @@ export const api = {
     recommendations: (status?: string, tipo?: string, limit?: number, offset?: number) =>
       client.get<FinanceRecommendation[]>("/v1/finance-agent/recommendations", { company_id: COMPANY_ID, status, tipo, limit, offset }),
     countByTipo: (status?: string) => client.get<{ tipo: string; cantidad: number }[]>("/v1/finance-agent/recommendations/count-by-tipo", { company_id: COMPANY_ID, status }),
-    approve: (id: string, approved_by: string, comments?: string) => client.post<FinanceRecommendation>(`/v1/finance-agent/recommendations/${id}/approve`, { approved_by, comments }),
-    reject: (id: string, approved_by: string, comments?: string) => client.post<FinanceRecommendation>(`/v1/finance-agent/recommendations/${id}/reject`, { approved_by, comments }),
+    approve: (id: string, approved_by: string, comments?: string) => client.post<{ updated: number }>("/v1/finance-agent/recommendations/bulk-decide?approve=true", { ids: [id], approved_by, comments }),
+    reject: (id: string, approved_by: string, comments?: string) => client.post<{ updated: number }>("/v1/finance-agent/recommendations/bulk-decide?approve=false", { ids: [id], approved_by, comments }),
     bulkDecide: (approve: boolean, ids: string[], approved_by: string, comments?: string) =>
-      client.post<{ decididas: number }>(`/v1/finance-agent/recommendations/bulk-decide?approve=${approve}`, { ids, approved_by, comments }),
+      client.post<{ updated: number }>(`/v1/finance-agent/recommendations/bulk-decide?approve=${approve}`, { ids, approved_by, comments }),
   },
   marketingAgent: {
     dashboard: (companyId?: string) =>
@@ -4704,8 +4678,8 @@ export const api = {
     delete: (id: string) => client.delete<void>(`/v1/price-lists/${id}`),
     items: (listId: string) => client.get<PriceListItem[]>(`/v1/price-lists/${listId}/items`),
     addItem: (listId: string, data: Partial<PriceListItem>) => client.post<PriceListItem>(`/v1/price-lists/${listId}/items`, data),
-    updateItem: (listId: string, itemId: string, data: Partial<PriceListItem>) => client.patch<PriceListItem>(`/v1/price-lists/${listId}/items/${itemId}`, data),
-    removeItem: (listId: string, itemId: string) => client.delete<void>(`/v1/price-lists/${listId}/items/${itemId}`),
+    updateItem: (itemId: string, data: Partial<PriceListItem>) => client.patch<PriceListItem>(`/v1/price-lists/items/${itemId}`, data),
+    removeItem: (itemId: string) => client.delete<void>(`/v1/price-lists/items/${itemId}`),
     getAuditModifiedProducts: () => client.get<any[]>("/v1/price-lists/audit-modified-products"),
     resolvePrice: (customerId: string, productId: string, quantity = 1) => client.get<{ precio: number; price_list_id: string; source: string } | null>("/v1/price-lists/lookup", { customer_id: customerId, product_id: productId, quantity }),
     tiersSummary: () => client.get<{ total_lists: number; active_lists: number; total_tiers: number; total_products_with_tiers: number; breakdown: { min_qty: number; count: number }[] }>("/v1/price-lists/tiers-summary"),
@@ -4873,8 +4847,8 @@ export const api = {
     entries: () => client.get<InteliContEntry[]>("/v1/intelicont/entries"),
     generate: () => client.post<any>("/v1/intelicont/generate"),
     sync: () => client.post<any>("/v1/intelicont/sync"),
-    pending: () => client.get<any[]>("/v1/intelicont/pending"),
-    bulkSync: () => client.post<any>("/v1/intelicont/bulk-sync"),
+    pending: () => client.get<any[]>("/v1/intelicont/entries?limit=200").then(rows => rows.filter(e => e.sync_status === "pendiente")),
+    bulkSync: () => client.post<any>("/v1/intelicont/sync-all"),
   },
   inteliaudit: {
     syncConfig: () => client.get<any>("/v1/inteliaudit/sync-config"),
@@ -5128,14 +5102,7 @@ export const api = {
     audit: (dryRun: boolean = true) => client.post<any>(`/v1/loyalty/audit?dry_run=${dryRun}`),
   },
   imports: {
-    templates: () => client.get<ImportTemplate[]>("/v1/imports/templates"),
-    upload: (data: FormData) => client.post<ImportResult>("/v1/imports/upload", data),
     preview: (data: unknown) => client.post<any>("/v1/imports/preview", data),
-    process: (importId: string) => client.post<ImportResult>(`/v1/imports/${importId}/process`),
-  },
-  receipts: {
-    generate: (saleId: string) => client.get<Blob>(`/v1/receipts/${saleId}`, undefined),
-    get: (saleId: string) => client.get<{ pdf_url: string; qr_url: string }>(`/v1/receipts/${saleId}/info`),
   },
   supermer: {
     dashboard: () => client.get<SupermerDashboard>("/v1/supermer/dashboard"),
@@ -5701,8 +5668,6 @@ export const api = {
     approveSuggestions: (data: ApproveSuggestionInput) => client.post<{ aprobadas: number; total: number }>("/v1/mobile/approve-suggestions", data),
   },
   ecommerce: {
-    triggerSync: (tipo: string) => client.post<EcommerceSyncResult>(`/v1/ecommerce/sync/${tipo}`),
-    syncLogs: () => client.get<EcommerceSyncLog[]>("/v1/ecommerce/sync-logs"),
     catalog: () => client.get<{ generated_at: string; company_id: string; categories: any[]; products: any[] }>("/v1/ecommerce/catalog"),
   },
   fiscal: {
@@ -5962,27 +5927,8 @@ export const api = {
 
   // ===== Credit Scoring =====
   creditScoring: {
-    getSummary: (companyId: string) => client.get<any>("/v1/credit-scoring/summary", { company_id: companyId }),
-
-    evaluate: (companyId: string, customerId: string) => client.post<any>(`/v1/credit-scoring/evaluate/${customerId}`, { company_id: companyId }),
-    bulkEvaluate: (companyId: string) => client.post<any>("/v1/credit-scoring/evaluate-bulk", { company_id: companyId }),
-
-    getScore: (companyId: string, customerId: string) => client.get<any>(`/v1/credit-scoring/scores/${customerId}`, { company_id: companyId }),
     listScores: (companyId: string, riskLevel?: string, status?: string) => client.get<any[]>("/v1/credit-scoring/scores", { company_id: companyId, risk_level: riskLevel, status }),
-
-    listAlerts: (companyId: string, alertType?: string, severity?: string) => client.get<any[]>("/v1/credit-scoring/alerts", { company_id: companyId, alert_type: alertType, severity }),
-    resolveAlert: (companyId: string, alertId: string) => client.post<any>(`/v1/credit-scoring/alerts/${alertId}/resolve`, { company_id: companyId }),
-    resolveAlertsBulk: (companyId: string, alertIds: string[]) => client.post<any>("/v1/credit-scoring/alerts/resolve-bulk", { company_id: companyId, alert_ids: alertIds }),
-
-    updateLimit: (companyId: string, data: any) => client.patch<any>("/v1/credit-scoring/limit", { company_id: companyId, ...data }),
-    block: (companyId: string, customerId: string, reason: string) => client.post<any>("/v1/credit-scoring/block", { company_id: companyId, customer_id: customerId, reason }),
-    unblock: (companyId: string, customerId: string, reason: string) => client.post<any>("/v1/credit-scoring/unblock", { company_id: companyId, customer_id: customerId, reason }),
-
-    listEvents: (companyId: string, customerId?: string, eventType?: string) => client.get<any[]>("/v1/credit-scoring/events", { company_id: companyId, customer_id: customerId, event_type: eventType }),
-
-    getDashboard: (companyId: string) => client.get<any>("/v1/credit-scoring/dashboard", { company_id: companyId }),
   },
-
   // ===== Oportunidades Comerciales =====
   oportunidades: {
     getDashboard: (companyId: string) => client.get<any>("/v1/comerciales/dashboard", { company_id: companyId }),
@@ -6475,7 +6421,6 @@ export const api = {
 
   // ===== Shrinkage Analysis =====
   shrinkage: {
-    compute: (data: any) => client.post<any[]>("/v1/shrinkage/compute", data),
     listRecords: (companyId: string, fecha_desde: string, fecha_hasta: string, category?: string) =>
       client.get<any[]>("/v1/shrinkage/records", { company_id: companyId, fecha_desde, fecha_hasta, category }),
     listAlerts: (companyId: string, params?: { category?: string; is_resolved?: boolean; min_severity?: string }) =>
@@ -6677,13 +6622,8 @@ export const api = {
   },
   supplierKpis: {
     listPeriods: (supplierId: string) => client.get<any[]>(`/v1/supplier-kpis/periods?supplier_id=${supplierId}`),
-    createPeriod: (data: any) => client.post<any>("/v1/supplier-kpis/periods", data),
     getSummary: (periodId: string, branchId?: string) => client.get<any>(`/v1/supplier-kpis/periods/${periodId}/summary`, { branch_id: branchId }),
-    getDashboard: (companyId?: string) => client.get<any>("/v1/supplier-kpis/dashboard", { company_id: companyId || COMPANY_ID }),
-    updateIndicator: (id: string, data: any) => client.put<any>(`/v1/supplier-kpis/indicators/${id}`, data),
     bulkUpdateIndicators: (periodId: string, data: any) => client.put<any>(`/v1/supplier-kpis/periods/${periodId}/indicators/bulk`, data),
-    deleteIndicator: (id: string) => client.delete<void>(`/v1/supplier-kpis/indicators/${id}`),
-    addIndicator: (periodId: string, data: any) => client.post<any>(`/v1/supplier-kpis/periods/${periodId}/indicators`, data),
   },
   supplierRebates: {
     getDashboard: (mes?: string, branchId?: string) => client.get<any>("/v1/supplier-kpis/dashboard", { mes, branch_id: branchId }),

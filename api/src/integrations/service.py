@@ -8,6 +8,7 @@ import logging
 from typing import Optional
 from datetime import datetime
 from sqlalchemy import select, text as sa_text
+from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.db import get_db
 
 logger = logging.getLogger(__name__)

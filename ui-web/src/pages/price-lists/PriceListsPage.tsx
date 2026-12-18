@@ -703,7 +703,7 @@ function ItemsTab({ lists }: { lists: PriceList[] }) {
 
   async function handleRemoveItem(itemId: string) {
     try {
-      await api.priceLists.removeItem(selectedListId, itemId)
+      await api.priceLists.removeItem(itemId)
       toast.success("Eliminado", "Item eliminado de la lista")
       loadItems(selectedListId)
     } catch { toast.error("Error", "No se pudo eliminar el item") }
@@ -819,7 +819,7 @@ function ItemFormModal({ listId, item, productNames, onClose, onSaved }: { listI
     setSaving(true)
     try {
       if (item) {
-        await api.priceLists.updateItem(listId, item.id, { precio, notas })
+        await api.priceLists.updateItem(item.id, { precio, notas })
         toast.success("Actualizado", "Item actualizado correctamente")
       } else {
         await api.priceLists.addItem(listId, { product_id: productId, precio, notas, moneda: "PYG" })

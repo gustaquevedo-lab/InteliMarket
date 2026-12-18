@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import uuid
 
 from sqlalchemy import select, func as sa_func, text
@@ -845,7 +845,6 @@ async def get_convenio_customer_detail(
     import time
     import json
     import httpx
-    from sqlalchemy import text
     from api.src.customers.models import Customer
     from api.src.accounts_receivable.models import Account
     from api.src.customer360.qwen_service import get_customer_consumption_vector

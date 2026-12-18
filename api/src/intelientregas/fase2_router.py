@@ -163,13 +163,13 @@ async def fleet_dashboard(
 @router.get("/fleet/maintenance", response_model=list[MaintenanceResponse])
 async def list_maintenance(
     vehicle_id: str | None = Query(None),
-    status: str | None = Query(None),
+    status_filter: str | None = Query(None, alias="status"),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     tenant_id = UUID(user["tenant_id"])
     v_id = UUID(vehicle_id) if vehicle_id else None
-    return await fleet_service.list_maintenance(db, tenant_id, v_id, status)
+    return await fleet_service.list_maintenance(db, tenant_id, v_id, status_filter)
 
 
 @router.post("/fleet/maintenance", response_model=MaintenanceResponse, status_code=201)

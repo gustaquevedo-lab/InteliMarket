@@ -524,7 +524,7 @@ export default function AjustesTab({ warehouses, products }: AjustesTabProps) {
     if (!file) return
     setUploadingEvidencia(true)
     try {
-      const res = await api.inventory.uploadEvidencia(file)
+      const res = await api.expenses.uploadComprobante(file)
       if (res?.url) {
         setCreateEvidenciaUrls((prev) => [...prev, res.url])
         toast.success("Evidencia adjuntada", file.name)
@@ -1653,7 +1653,7 @@ export default function AjustesTab({ warehouses, products }: AjustesTabProps) {
                       <span>{uploadingEvidencia ? "Subiendo..." : "Subir Archivo"}</span>
                       <input
                         type="file"
-                        accept="image/*,application/pdf"
+                        accept=".jpg,.jpeg,.png,.webp,.pdf"
                         onChange={handleUploadEvidencia}
                         disabled={uploadingEvidencia}
                         className="hidden"

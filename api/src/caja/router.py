@@ -1103,7 +1103,7 @@ async def delete_payment_adjustment(
     user=Depends(require_auth),
 ):
     try:
-        await service.delete_payment_adjustment(db, adjustment_id, session_id, user["company_id"])
+        await service.delete_payment_adjustment(db, adjustment_id, session_id, user["company_id"], user.get("id"))
         return {"ok": True, "message": "Reclasificación eliminada con éxito"}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

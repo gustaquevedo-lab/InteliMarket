@@ -457,6 +457,7 @@ async def get_customer_offers_by_qr_token(
     """Valida el token QR firmado de Customer 360 y retorna el cliente + sus ofertas 1-a-1 vigentes."""
     from api.src.customer360.service import verify_customer_qr_token, get_customer_offers
     from api.src.customers.models import Customer
+    from sqlalchemy import select
     import uuid as _uuid
 
     customer_id = verify_customer_qr_token(token)

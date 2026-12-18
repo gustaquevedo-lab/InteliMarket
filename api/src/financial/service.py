@@ -55,8 +55,6 @@ from fastapi import HTTPException
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-import re
-
 TZ_ASUNCION = ZoneInfo("America/Asuncion")
 
 

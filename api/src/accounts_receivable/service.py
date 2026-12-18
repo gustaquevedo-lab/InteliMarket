@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import re
 import uuid
 import json
+from typing import Any
 
 from sqlalchemy import select, text, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1118,7 +1119,7 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
         monto_retencion=monto_retencion,
         retencion_numero_comprobante=retencion_numero_comprobante,
         tipo_diferencia=tipo_diferencia,
-        diferencia_monto=saldo_a_favor_generado if tipo_diferencia == "saldo_a_favor_retenido" else diferencia_monto,
+        diferencia_monto=diferencia_monto,
         monto_facturas_canceladas=monto_facturas,
         forma_pago=data.forma_pago or "efectivo",
     )

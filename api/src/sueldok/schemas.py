@@ -136,30 +136,6 @@ class SettlementUpdate(BaseModel):
     @classmethod
     def normalize_aliases(cls, data: any) -> any:
         if isinstance(data, dict):
-            if not data.get("fecha_salida") and data.get("fecha_egreso"):
-                data["fecha_salida"] = data["fecha_egreso"]
-            if not data.get("motivo") and data.get("motivo_egreso"):
-                data["motivo"] = data["motivo_egreso"]
-            if data.get("salario_mes_monto") is not None and data.get("monto_dias_trabajados") is None:
-                data["monto_dias_trabajados"] = data["salario_mes_monto"]
-            if data.get("vacaciones_causadas_monto") is not None and data.get("vacaciones_monto") is None:
-                data["vacaciones_monto"] = data["vacaciones_causadas_monto"]
-            if data.get("aguinaldo_proporcional_monto") is not None and data.get("aguinaldo_proporcional") is None:
-                data["aguinaldo_proporcional"] = data["aguinaldo_proporcional_monto"]
-            if data.get("preaviso_monto") is not None and data.get("preaviso") is None:
-                data["preaviso"] = data["preaviso_monto"]
-            if data.get("indemnizacion_monto") is not None and data.get("indemnizacion_legal") is None:
-                data["indemnizacion_legal"] = data["indemnizacion_monto"]
-            if data.get("descuentos_monto") is not None and data.get("descuentos_varios") is None:
-                data["descuentos_varios"] = data["descuentos_monto"]
-            if data.get("total_neto") is not None and data.get("total_liquidacion_neta") is None:
-                data["total_liquidacion_neta"] = data["total_neto"]
-        return data
-
-    @model_validator(mode="before")
-    @classmethod
-    def normalize_aliases(cls, data: any) -> any:
-        if isinstance(data, dict):
             # Normalizar fechas
             if not data.get("fecha_salida") and data.get("fecha_egreso"):
                 data["fecha_salida"] = data["fecha_egreso"]

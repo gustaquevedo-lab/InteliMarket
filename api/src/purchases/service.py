@@ -37,7 +37,7 @@ from api.src.purchases.schemas import (
     ForecastRuleCreate, ForecastRuleUpdate,
     BudgetCreate, BudgetUpdate,
     RfqCreate, RfqResponseSubmit,
-    ConsignmentSettlementCreate,
+    ConsignmentSettlementCreate, ConsignmentSettlementItemCreate,
 )
 from api.src.inventory.models import Stock, StockLot, InventoryMovement
 from api.src.financial.models import SupplierInvoice, SupplierInvoiceItem
@@ -3937,7 +3937,7 @@ async def create_consignment_settlement(
     data: ConsignmentSettlementCreate,
 ) -> ConsignmentSettlement:
     from api.src.financial.models import SupplierInvoice
-    from .models import ConsignmentSettlement, ConsignmentSettlementItem
+    from .models import ConsignmentSettlement
 
     numero = await generate_consignment_settlement_number(db)
     now_utc = datetime.now(timezone.utc)
@@ -4038,7 +4038,7 @@ async def list_consignment_settlements(
     company_id: str,
     supplier_id: str | None = None,
 ) -> list[ConsignmentSettlement]:
-    from .models import ConsignmentSettlement, ConsignmentSettlementItem
+    from .models import ConsignmentSettlement
     c_uuid = UUID(company_id)
     stmt = (
         select(ConsignmentSettlement)
@@ -4059,7 +4059,7 @@ async def get_consignment_settlement(
     db: AsyncSession,
     settlement_id: str,
 ) -> ConsignmentSettlement | None:
-    from .models import ConsignmentSettlement, ConsignmentSettlementItem
+    from .models import ConsignmentSettlement
     stmt = (
         select(ConsignmentSettlement)
         .options(

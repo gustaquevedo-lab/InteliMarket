@@ -6,7 +6,7 @@ from datetime import datetime
 
 from typing import Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form, Body
-from sqlalchemy import text
+from sqlalchemy import text, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
@@ -21,6 +21,7 @@ from api.src.products.schemas import (
     AssignSupplierRequest, AssignSupplierBatchRequest, ToggleProductActiveRequest,
 )
 from api.src.products import service
+from api.src.products.models import Product
 from api.src.products.service import annotate_products_with_promos
 
 logger = logging.getLogger(__name__)

@@ -2,39 +2,10 @@
 
 import httpx
 import logging
-import re
 from typing import Optional, Dict, Any
 from api.src.config import settings
 
 logger = logging.getLogger("cupones.whatsapp")
-
-
-def normalize_phone_e164(phone: Optional[str]) -> Optional[str]:
-    """
-    Normaliza el número de teléfono al formato internacional E.164 (sin signos + ni guiones).
-    Soporta Paraguay (595...) y Brasil (55...).
-    """
-    if not phone:
-        return None
-    cleaned = re.sub(r"[^\d]", "", phone)
-    if not cleaned:
-        return None
-
-    # Si empieza con 09, es Paraguay local -> 5959...
-    if cleaned.startswith("09") and len(cleaned) == 10:
-        return "595" + cleaned[1:]
-    elif cleaned.startswith("9") and len(cleaned) == 9:
-        return "595" + cleaned
-
-    # Si ya tiene prefijo 595 o 55
-    if cleaned.startswith("595") or cleaned.startswith("55"):
-        return cleaned
-
-    # Default: si tiene 9 o 10 dígitos y empieza por 67 o 9
-    if len(cleaned) in (10, 11) and cleaned.startswith("67"):
-        return "55" + cleaned
-
-    return cleaned
 
 
 from api.src.whatsapp.evolution_client import evolution_client, normalize_phone_e164

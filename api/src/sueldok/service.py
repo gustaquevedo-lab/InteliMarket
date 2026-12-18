@@ -8,6 +8,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -1582,7 +1583,7 @@ async def sync_payroll_dossier_from_sueldok(
     from sqlalchemy.orm import selectinload
     from api.src.sueldok.models import PayrollDossier
     from api.src.sueldok.schemas import (
-        PayrollDossierCreate, BankBatch, DisbursementBatchEntry,
+        BankBatch, DisbursementBatchEntry,
         ExtraClubTicket, ThirdPartyDeduction
     )
 
