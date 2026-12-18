@@ -36,7 +36,11 @@ proc_main: BEGIN
     IF v_id_producto IS NULL THEN
         LEAVE proc_main;
     END IF;
-    SET v_prod_str = CAST(v_id_producto AS CHAR(8));
+    SELECT COALESCE(CODIGO, CAST(v_id_producto AS CHAR(8)))
+      INTO v_prod_str
+      FROM productos
+     WHERE IDPRODUCTO = v_id_producto
+     LIMIT 1;
 
     SELECT IDCLIENTE, COALESCE(ID_DEPOSITO, 0), COALESCE(TIPOVENTA, 1), COALESCE(RESUMIDO, 0)
       INTO v_id_cliente, v_id_deposito, v_tipoventa, v_resumido
@@ -142,6 +146,13 @@ proc_salon: BEGIN
     DECLARE v_id_deposito INT DEFAULT 0;
     DECLARE v_tipoventa INT DEFAULT 1;
     DECLARE v_cierre INT DEFAULT 0;
+    DECLARE v_numfac DOUBLE(18,0) DEFAULT 0;
+    DECLARE v_id_caja INT DEFAULT 0;
+    DECLARE v_id_vendedor VARCHAR(7) DEFAULT NULL;
+    DECLARE v_ruc VARCHAR(20) DEFAULT NULL;
+    DECLARE v_dv VARCHAR(1) DEFAULT NULL;
+    DECLARE v_timbrado VARCHAR(20) DEFAULT NULL;
+    DECLARE v_timfec VARCHAR(11) DEFAULT NULL;
 
     DECLARE v_grupo_cliente INT DEFAULT NULL;
     DECLARE v_zona_cliente VARCHAR(60) DEFAULT NULL;
@@ -162,10 +173,16 @@ proc_salon: BEGIN
     IF v_id_producto IS NULL THEN
         LEAVE proc_salon;
     END IF;
-    SET v_prod_str = CAST(v_id_producto AS CHAR(8));
+    SELECT COALESCE(CODIGO, CAST(v_id_producto AS CHAR(8)))
+      INTO v_prod_str
+      FROM productos
+     WHERE IDPRODUCTO = v_id_producto
+     LIMIT 1;
 
-    SELECT IDCLIENTE, COALESCE(IDDEPOSITO, 0), COALESCE(IDTIPO_VENTA, 1), COALESCE(CIERRE, 0)
-      INTO v_id_cliente, v_id_deposito, v_tipoventa, v_cierre
+    SELECT IDCLIENTE, COALESCE(IDDEPOSITO, 0), COALESCE(IDTIPO_VENTA, 1), COALESCE(CIERRE, 0),
+           COALESCE(NUMFAC, 0), COALESCE(ID_CAJA, 0), IDVENDEDOR, RUC, DV, TIMBRADO, TIMFEC
+      INTO v_id_cliente, v_id_deposito, v_tipoventa, v_cierre,
+           v_numfac, v_id_caja, v_id_vendedor, v_ruc, v_dv, v_timbrado, v_timfec
       FROM tventas
      WHERE IDFACVENTAS = p_id_facventas
      LIMIT 1;
@@ -238,13 +255,13 @@ proc_salon: BEGIN
     SET v_grav10 = ROUND(v_monto_cargo - v_iva, 2);
 
     INSERT INTO tventasdet (
-        IDVENTAS, IDDEPOSITO, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO,
+        IDVENTAS, NUMFAC, IDDEPOSITO, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO,
         IMPUESTO, SUBTOTAL, EXENTAS, GRAV5, GRAV10, TSIVA,
-        IDCLIENTE, IDTIPOVTA
+        IDCLIENTE, IDVENDEDOR, ID_CAJA, IDTIPOVTA, RUC, DV, TIMBRADO, TIMFEC
     ) VALUES (
-        p_id_facventas, v_id_deposito, v_prod_str, 1.00, v_monto_cargo, 0,
+        p_id_facventas, v_numfac, v_id_deposito, v_prod_str, 1.00, v_monto_cargo, 0,
         ROUND(v_iva, 0), ROUND(v_monto_cargo, 0), 0.00, 0.00, v_grav10, 10.00,
-        v_id_cliente, v_tipoventa
+        v_id_cliente, v_id_vendedor, v_id_caja, v_tipoventa, v_ruc, v_dv, v_timbrado, v_timfec
     );
 
     UPDATE tventas

@@ -54,11 +54,20 @@ def process_once(conn, seen_state: dict[str, str]) -> dict[str, int]:
     stats = {"pedidos": 0, "tventas": 0}
     cur = conn.cursor()
 
-    cur.execute("SELECT activo, porcentaje_default, updated_at, id_producto FROM im_cargo_config WHERE id = 1 LIMIT 1")
+    cur.execute(
+        """
+        SELECT c.activo, c.porcentaje_default, c.updated_at,
+               COALESCE(p.CODIGO, CAST(c.id_producto AS CHAR)) AS cod_prod
+          FROM im_cargo_config c
+          LEFT JOIN productos p ON p.IDPRODUCTO = c.id_producto
+         WHERE c.id = 1
+         LIMIT 1
+        """
+    )
     cfg = cur.fetchone()
     if not cfg:
         return stats
-    id_prod = str(cfg["id_producto"])
+    id_prod = str(cfg["cod_prod"])
 
     cur.execute("SELECT COUNT(*) AS n, COALESCE(MAX(updated_at), '') AS u FROM im_cargo_reglas")
     reg_meta = cur.fetchone()
