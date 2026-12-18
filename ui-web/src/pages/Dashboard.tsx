@@ -780,47 +780,49 @@ export default function Dashboard() {
       ────────────────────────────────────────────────────────────────────────── */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         {/* KPI 1: Ventas */}
-        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-emerald-500 hover:shadow-md hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-              {timeRange === "hoy" ? "Ventas de Hoy" : timeRange === "7d" ? "Ventas Últimos 7 Días" : timeRange === "mes" ? "Ventas Este Mes" : timeRange === "custom" ? "Ventas del Rango" : "Ventas Últimos 30 Días"}
-            </span>
-            <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
-              <DollarSign className="w-4 h-4" />
+        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-emerald-500 hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
+                {timeRange === "hoy" ? "Ventas de Hoy" : timeRange === "7d" ? "Ventas Últimos 7 Días" : timeRange === "mes" ? "Ventas Este Mes" : timeRange === "custom" ? "Ventas del Rango" : "Ventas Últimos 30 Días"}
+              </span>
+              <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
+                <DollarSign className="w-4 h-4" />
+              </div>
             </div>
+            <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-gray-900 dark:text-white">
+              {formatPYG(totalVentasMonto)}
+            </p>
+            <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+              <div className="flex items-center justify-between gap-2">
+                <span>Contado Efectivo</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_contado_efectivo || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Otros Medios</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_otros_medios || 0)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Crédito (Extra Club)</span>
+                <span className="font-mono font-bold text-amber-600 dark:text-amber-400">{formatPYG(salesSummary?.ventas_credito || 0)}</span>
+              </div>
+            </div>
+            {salesTrendData.length > 2 && (
+              <div className="h-8 -mx-1 mt-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="sparkVentas" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#10b981" stopOpacity={0.35} />
+                        <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <Area type="monotone" dataKey="actual" stroke="#10b981" strokeWidth={1.5} fill="url(#sparkVentas)" isAnimationActive={false} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
-          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-gray-900 dark:text-white">
-            {formatPYG(totalVentasMonto)}
-          </p>
-          <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-            <div className="flex items-center justify-between gap-2">
-              <span>Contado Efectivo</span>
-              <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_contado_efectivo || 0)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span>Otros Medios</span>
-              <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(salesSummary?.ventas_otros_medios || 0)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span>Crédito (Extra Club)</span>
-              <span className="font-mono font-bold text-amber-600 dark:text-amber-400">{formatPYG(salesSummary?.ventas_credito || 0)}</span>
-            </div>
-          </div>
-          {salesTrendData.length > 2 && (
-            <div className="h-8 -mx-1 mt-1">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="sparkVentas" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#10b981" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <Area type="monotone" dataKey="actual" stroke="#10b981" strokeWidth={1.5} fill="url(#sparkVentas)" isAnimationActive={false} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
           <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
             <span>Tickets: <strong className="text-gray-700 dark:text-gray-200 font-mono">{totalTickets.toLocaleString()}</strong></span>
             {chartSummaryKPIs.totalMesPasado > 0 && (
@@ -833,117 +835,229 @@ export default function Dashboard() {
         </div>
 
         {/* KPI 2: Margen Bruto Comercial (Gs. y %) */}
-        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-teal-500 hover:shadow-md hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Margen Bruto</span>
-            <div className="p-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400">
-              <TrendingUp className="w-4 h-4" />
+        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-teal-500 hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Margen Bruto</span>
+              <div className="p-2 rounded-xl bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400">
+                <TrendingUp className="w-4 h-4" />
+              </div>
             </div>
-          </div>
-          <div className="flex items-baseline justify-between gap-1 flex-wrap">
-            <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-teal-600 dark:text-teal-400 font-mono tracking-tight">
-              {formatPYG(margenBrutoGs)}
-            </p>
-            <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black font-mono bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
-              {margenBrutoPct.toFixed(1)}%
-            </span>
-          </div>
-          {salesTrendData.length > 2 && (
-            <div className="h-8 -mx-1 mt-1">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="sparkMargen" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#14b8a6" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="#14b8a6" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <Area type="monotone" dataKey="rentabilidad_real" stroke="#14b8a6" strokeWidth={1.5} fill="url(#sparkMargen)" isAnimationActive={false} />
-                </AreaChart>
-              </ResponsiveContainer>
+            <div className="flex items-baseline justify-between gap-1 flex-wrap">
+              <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-teal-600 dark:text-teal-400">
+                {formatPYG(margenBrutoGs)}
+              </p>
+              <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-xs font-black font-mono bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
+                {margenBrutoPct.toFixed(1)}%
+              </span>
             </div>
-          )}
+            <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+              <div className="flex items-center justify-between gap-2">
+                <span>Facturación</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(totalVentasMonto)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Costo Mercadería</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(costoTotalMercaderias)}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Meta Rentab. (22%)</span>
+                <span className="font-mono font-bold text-teal-600 dark:text-teal-400">{formatPYG(Math.round(totalVentasMonto * 0.22))}</span>
+              </div>
+            </div>
+            {salesTrendData.length > 2 && (
+              <div className="h-8 -mx-1 mt-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="sparkMargen" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#14b8a6" stopOpacity={0.35} />
+                        <stop offset="100%" stopColor="#14b8a6" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <Area type="monotone" dataKey="rentabilidad_real" stroke="#14b8a6" strokeWidth={1.5} fill="url(#sparkMargen)" isAnimationActive={false} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
           <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-            <span className="truncate">Costo: <strong className="text-gray-700 dark:text-gray-200 font-mono">{formatPYG(costoTotalMercaderias)}</strong></span>
-            <span className="text-teal-600 font-bold font-mono">Ganancia</span>
+            <span>Meta: <strong className="text-gray-700 dark:text-gray-200 font-mono">22.0%</strong></span>
+            <span className={`font-bold font-mono ${margenBrutoPct >= 22 ? "text-emerald-600" : "text-amber-600 dark:text-amber-400"}`}>
+              {margenBrutoPct >= 22 ? `+${(margenBrutoPct - 22).toFixed(1)} pp` : `${(margenBrutoPct - 22).toFixed(1)} pp vs meta`}
+            </span>
           </div>
         </div>
 
         {/* KPI 3: Ticket Promedio */}
-        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-indigo-500 hover:shadow-md hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Ticket Promedio</span>
-            <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400">
-              <ShoppingCart className="w-4 h-4" />
+        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-indigo-500 hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Ticket Promedio</span>
+              <div className="p-2 rounded-xl bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400">
+                <ShoppingCart className="w-4 h-4" />
+              </div>
             </div>
+            <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-indigo-600 dark:text-indigo-400">
+              {formatPYG(ticketPromedio)}
+            </p>
+            <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+              <div className="flex items-center justify-between gap-2">
+                <span>Tickets Emitidos</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{totalTickets.toLocaleString()}</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Unidades Vendidas</span>
+                <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{Math.round(totalItems).toLocaleString()} un.</span>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span>Canasta Media</span>
+                <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{canastaMedia} un./tkt</span>
+              </div>
+            </div>
+            {salesTrendData.length > 2 && (
+              <div className="h-8 -mx-1 mt-1">
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="sparkTicket" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="#6366f1" stopOpacity={0.35} />
+                        <stop offset="100%" stopColor="#6366f1" stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <Area type="monotone" dataKey="ticket_promedio" stroke="#6366f1" strokeWidth={1.5} fill="url(#sparkTicket)" isAnimationActive={false} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </div>
-          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-indigo-600 dark:text-indigo-400 font-mono tracking-tight">
-            {formatPYG(ticketPromedio)}
-          </p>
-          {salesTrendData.length > 2 && (
-            <div className="h-8 -mx-1 mt-1">
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
-                  <defs>
-                    <linearGradient id="sparkTicket" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#6366f1" stopOpacity={0.35} />
-                      <stop offset="100%" stopColor="#6366f1" stopOpacity={0} />
-                    </linearGradient>
-                  </defs>
-                  <Area type="monotone" dataKey="ticket_promedio" stroke="#6366f1" strokeWidth={1.5} fill="url(#sparkTicket)" isAnimationActive={false} />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-          )}
           <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-            <span>Canasta: <strong className="text-gray-700 dark:text-gray-200 font-mono">{canastaMedia} un.</strong></span>
+            <span>Prom. día: <strong className="text-gray-700 dark:text-gray-200 font-mono">{formatPYG(chartSummaryKPIs.ticketPromedio)}</strong></span>
+            <button
+              onClick={() => navigate("/sales")}
+              className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
+            >
+              Ver ventas <ArrowRight className="w-3 h-3" />
+            </button>
           </div>
         </div>
 
         {/* KPI 4: Liquidez Total */}
-        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-blue-500 hover:shadow-md hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Caja & Bancos</span>
-            <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
-              <Wallet className="w-4 h-4" />
+        {(() => {
+          const baseLiq = saldoBancos + saldoBoveda
+          const pctBancos = baseLiq > 0 ? Math.round((saldoBancos / baseLiq) * 100) : 0
+          const pctBoveda = baseLiq > 0 ? 100 - pctBancos : 0
+          const totalCxc = Number(agingData?.total_cartera ?? agingData?.total_pendiente ?? 0)
+          return (
+            <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-blue-500 hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Caja & Bancos</span>
+                  <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+                    <Wallet className="w-4 h-4" />
+                  </div>
+                </div>
+                <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-blue-600 dark:text-blue-400">
+                  {formatPYG(saldoLiquidezTotal)}
+                </p>
+                <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Bancos ({pctBancos}%)</span>
+                    <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBancos)}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Bóveda ({pctBoveda}%)</span>
+                    <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBoveda)}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Por Cobrar (CxC)</span>
+                    <strong className="text-blue-600 dark:text-blue-400 font-mono whitespace-nowrap">{formatPYG(totalCxc)}</strong>
+                  </div>
+                </div>
+                <div className="mt-3 space-y-1">
+                  <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden flex">
+                    <div className="bg-blue-500 h-full transition-all" style={{ width: `${pctBancos}%` }} />
+                    <div className="bg-emerald-500 h-full transition-all" style={{ width: `${pctBoveda}%` }} />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-gray-400 font-mono">
+                    <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-blue-500 inline-block" />Banco</span>
+                    <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block" />Bóveda</span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+                <span>Liquidez inmediata</span>
+                <button
+                  onClick={() => navigate("/boveda")}
+                  className="text-[11px] font-bold text-blue-600 hover:underline flex items-center gap-0.5"
+                >
+                  Tesorería <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
             </div>
-          </div>
-          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-blue-600 dark:text-blue-400 font-mono tracking-tight">
-            {formatPYG(saldoLiquidezTotal)}
-          </p>
-          <div className="flex flex-col gap-0.5 text-[11px] text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-            <div className="flex items-center justify-between gap-2">
-              <span>Bancos</span>
-              <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBancos)}</strong>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span>Bóveda</span>
-              <strong className="text-gray-700 dark:text-gray-200 font-mono whitespace-nowrap">{formatPYG(saldoBoveda)}</strong>
-            </div>
-          </div>
-        </div>
+          )
+        })()}
 
         {/* KPI 5: Alertas de Stock IA */}
-        <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-red-500 hover:shadow-md hover:-translate-y-0.5 transition-all">
-          <div className="flex items-center justify-between mb-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Riesgo Quiebre IA</span>
-            <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400">
-              <AlertTriangle className="w-4 h-4" />
+        {(() => {
+          const totalAlertas = totalQuiebresIA + totalBajosIA
+          const pctCriticos = totalAlertas > 0 ? Math.round((totalQuiebresIA / totalAlertas) * 100) : 0
+          const pctBajos = totalAlertas > 0 ? 100 - pctCriticos : 0
+          const topAlertaNombre = purchaseSuggestions[0]?.producto_nombre || purchaseSuggestions[0]?.product_name || lowStockItems[0]?.nombre || "Sin quiebres críticos"
+          return (
+            <div className="card p-5 bg-white dark:bg-slate-800/90 border-slate-200 dark:border-slate-700/60 border-l-4 border-l-red-500 hover:shadow-md hover:-translate-y-0.5 transition-all flex flex-col justify-between">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">Riesgo Quiebre IA</span>
+                  <div className="p-2 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 dark:text-red-400">
+                    <AlertTriangle className="w-4 h-4" />
+                  </div>
+                </div>
+                <div className="flex items-baseline justify-between gap-1">
+                  <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-red-600 dark:text-red-400">
+                    {totalAlertas}
+                  </p>
+                  <span className="text-[11px] font-bold font-mono text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-2 py-0.5 rounded-lg border border-red-200 dark:border-red-900">
+                    {totalQuiebresIA} críticos
+                  </span>
+                </div>
+                <div className="mt-2 space-y-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Quiebre Crítico</span>
+                    <span className="font-mono font-bold text-red-600 dark:text-red-400">{totalQuiebresIA} prod.</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Stock Bajo</span>
+                    <span className="font-mono font-bold text-amber-600 dark:text-amber-400">{totalBajosIA} prod.</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Reposición Est.</span>
+                    <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{formatPYG(montoOrdenSugeridaIA)}</span>
+                  </div>
+                </div>
+                <div className="mt-3 space-y-1">
+                  <div className="h-2 w-full rounded-full bg-slate-100 dark:bg-slate-700 overflow-hidden flex">
+                    <div className="bg-red-500 h-full transition-all" style={{ width: `${pctCriticos}%` }} />
+                    <div className="bg-amber-400 h-full transition-all" style={{ width: `${pctBajos}%` }} />
+                  </div>
+                  <div className="flex items-center justify-between text-[10px] text-gray-400 font-mono">
+                    <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-red-500 inline-block" />Críticos ({pctCriticos}%)</span>
+                    <span className="flex items-center gap-1"><span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />Bajos ({pctBajos}%)</span>
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2 text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
+                <span className="truncate text-[11px] text-gray-500 dark:text-gray-400" title={topAlertaNombre}>{topAlertaNombre}</span>
+                <button
+                  onClick={() => navigate("/purchases")}
+                  className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5 shrink-0"
+                >
+                  Pedir IA <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
             </div>
-          </div>
-          <p className="text-base sm:text-lg font-black font-mono tracking-tight truncate text-red-600 dark:text-red-400 font-mono tracking-tight">
-            {totalQuiebresIA + totalBajosIA}
-          </p>
-          <div className="flex items-center justify-between text-xs text-gray-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-700/60">
-            <span className="text-red-500 font-bold font-mono">{totalQuiebresIA} críticos</span>
-            <button
-              onClick={() => navigate("/purchases")}
-              className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center gap-0.5"
-            >
-              Pedir IA <ArrowRight className="w-3 h-3" />
-            </button>
-          </div>
-        </div>
+          )
+        })()}
       </div>
 
       {/* ──────────────────────────────────────────────────────────────────────────
