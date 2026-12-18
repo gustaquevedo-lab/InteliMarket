@@ -197,17 +197,20 @@ export default function ChequesPage() {
       })
   }, [cheques, fechaHasta])
 
+  const isChequeEmitido = (c: any) => {
+    if (c.tipo === "recibido" || c.tipo_cheque === "recibido") return false
+    if (c.tipo === "emitido" || c.tipo_cheque === "emitido") return true
+    return Boolean(c.bank_account_id || c.supplier_id)
+  }
+
   // KPIs
   const analytics = useMemo(() => {
     const enCartera = snapshotCheques.filter(c => c.estado === "en_cartera" || c.estado === "pendiente" || c.estado === "entregado")
-    const recibidosCartera = snapshotCheques.filter(c => {
-      const esRecibido = c.tipo === "recibido" || (!c.bank_account_id && !c.supplier_id && c.tipo_cheque !== "emitido")
-      return esRecibido && ["en_cartera", "pendiente", "depositado"].includes(c.estado)
-    })
+    const recibidosCartera = snapshotCheques.filter(c => !isChequeEmitido(c) && ["en_cartera", "pendiente", "depositado"].includes(c.estado))
     const depositados = snapshotCheques.filter(c => c.estado === "depositado")
     const cobrados = snapshotCheques.filter(c => c.estado === "cobrado")
     const rechazados = snapshotCheques.filter(c => c.estado === "rechazado")
-    const emitidos = snapshotCheques.filter(c => c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id)
+    const emitidos = snapshotCheques.filter(c => isChequeEmitido(c))
 
     const montoCartera = enCartera.reduce((s, c) => s + Number(c.monto || 0), 0)
     const montoRecibidosCartera = recibidosCartera.reduce((s, c) => s + Number(c.monto || 0), 0)
@@ -249,7 +252,7 @@ export default function ChequesPage() {
     }
 
     snapshotCheques.forEach(c => {
-      const esEmitidoActivo = (c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id) &&
+      const esEmitidoActivo = isChequeEmitido(c) &&
         (c.estado === "entregado" || c.estado === "pendiente")
       if (!esEmitidoActivo) return
 
@@ -302,19 +305,19 @@ export default function ChequesPage() {
 
       const matchesBanco = filterBanco === "all" || c.banco_emisor === filterBanco
       const matchesEstado = filterEstado === "all" || c.estado === filterEstado
-      const matchesTipo = filterTipo === "all" || (filterTipo === "emitido" ? (c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id) : (c.tipo === "recibido" || (!c.bank_account_id && c.tipo_cheque !== "emitido")))
+      const matchesTipo = filterTipo === "all" || (filterTipo === "emitido" ? isChequeEmitido(c) : !isChequeEmitido(c))
 
       // Tab matching
-      const esRecibido = c.tipo === "recibido" || (!c.bank_account_id && !c.supplier_id && c.tipo_cheque !== "emitido")
+      const esRecibido = !isChequeEmitido(c)
       if (tab === "cartera" && !["en_cartera", "pendiente", "entregado"].includes(c.estado)) return false
       if (tab === "recibidos" && !(esRecibido && ["en_cartera", "pendiente", "depositado"].includes(c.estado))) return false
       if (tab === "depositados" && c.estado !== "cobrado" && c.estado !== "depositado") return false
       if (tab === "rechazados" && c.estado !== "rechazado") return false
-      if (tab === "emitidos" && c.tipo !== "emitido" && c.tipo_cheque !== "emitido" && !c.bank_account_id) return false
+      if (tab === "emitidos" && !isChequeEmitido(c)) return false
 
       // Filtro interactivo de Cronograma de Vencimientos
       if (filtroVencimiento !== "all") {
-        const esEmitidoActivo = (c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id) &&
+        const esEmitidoActivo = isChequeEmitido(c) &&
           (c.estado === "entregado" || c.estado === "pendiente")
         if (!esEmitidoActivo) return false
         const todayStr = getTodayAsuncion()
@@ -538,7 +541,7 @@ export default function ChequesPage() {
   }
 
   const handleAbrirEditar = (c: any) => {
-    const esEmitido = c.tipo === "emitido" || c.tipo_cheque === "emitido" || Boolean(c.bank_account_id)
+    const esEmitido = isChequeEmitido(c)
     const bancoDetectado = c.banco_emisor || (bankAccounts.find((b: any) => b.id === c.bank_account_id)?.banco || BANCOS_PARAGUAY[0])
     setChequeAEditar(c)
     setEditForm({
@@ -1097,7 +1100,7 @@ export default function ChequesPage() {
               <tbody className="divide-y divide-gray-100 dark:divide-slate-800/60">
                 {filteredCheques.slice(0, 100).map((c: any) => {
                   const cfg = statusConfig[c.estado] || statusConfig.en_cartera
-                  const esEmitido = c.tipo === "emitido" || c.tipo_cheque === "emitido" || c.bank_account_id
+                  const esEmitido = isChequeEmitido(c)
                   return (
                     <tr key={c.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-800/40 transition">
                       <td className="p-3.5">
