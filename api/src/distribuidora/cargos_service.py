@@ -410,7 +410,7 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
                     iva_it = 0.0
                     ex_it, g5_it, g10_it = float(sub), 0.0, 0.0
                 prepared_items.append({
-                    "id_producto": str(prow["IDPRODUCTO"]),
+                    "id_producto": str(prow["CODIGO"]),
                     "cantidad": qty,
                     "precio": unit_price,
                     "subtotal": sub,
@@ -467,7 +467,7 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
             SELECT ipc.IDPRODUCTO, p.CODIGO, p.NOMBRE, ipc.CANTIDAD, ipc.PRECVENTA,
                    ipc.DESCUENTO, ipc.IMPUESTO, ipc.SUBTOTAL, ipc.GRAV10, ipc.TSIVA
               FROM item_pedidos_clientes ipc
-              LEFT JOIN productos p ON p.IDPRODUCTO = CAST(ipc.IDPRODUCTO AS UNSIGNED)
+              LEFT JOIN productos p ON p.CODIGO = ipc.IDPRODUCTO
              WHERE ipc.ID_PEDIDO_CLIENTES = %s
              ORDER BY ipc.IDITEMPEDIDOS ASC
             """,
