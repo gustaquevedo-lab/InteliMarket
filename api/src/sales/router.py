@@ -28,8 +28,13 @@ async def _get_customer_email_phone(db: AsyncSession, customer_id: str) -> tuple
     return (c.email, c.telefono) if c else (None, None)
 
 
+# Apagado por decisión del cliente: no enviar WhatsApp automáticos de venta,
+# anulación ni pago. No reactivar sin su pedido explícito.
+ENVIAR_WHATSAPP_DE_VENTAS = False
+
+
 async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo: str = "venta.creada", extra: dict | None = None):
-    if not customer_phone or not sale.company_id:
+    if not ENVIAR_WHATSAPP_DE_VENTAS or not customer_phone or not sale.company_id:
         return
     template = await get_wa_template(db, sale.company_id, tipo)
     if not template:
@@ -86,6 +91,8 @@ async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo
             g_x_p = int(l_cfg.guarani_por_punto)
     except Exception:
         pass
+    puntos_int = int(puntos_val or 0)
+    puntos_str = f"{puntos_int:,}".replace(",", ".")
     valor_monetario_str = f"{puntos_int * g_x_p:,}".replace(",", ".")
 
     # 5. Cupones de Sorteo generados
