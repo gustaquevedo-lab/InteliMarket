@@ -110,6 +110,8 @@ async def update_estado(cheque_id: str, data: ChequeEstadoUpdate, db: AsyncSessi
             motivo_rechazo=data.motivo_rechazo,
             costo_rechazo=data.costo_rechazo,
             bank_account_id=data.bank_account_id,
+            numero_boleta=data.numero_boleta,
+            fecha_deposito=data.fecha_deposito,
         )
     except ValueError as e:
         raise HTTPException(400, str(e))

@@ -184,10 +184,12 @@ async def _sync_cheque_bancario(
     estado_anterior: str,
     nuevo_estado: str,
     target_bank_account_id: uuid.UUID | str | None = None,
+    numero_boleta: str | None = None,
+    fecha_deposito: date | None = None,
 ) -> None:
-    """Sincroniza atómicamente el estado del cheque emitido con el módulo de Cuentas Bancarias.
-    1. Al pasar a 'cobrado': crea el débito en bank_transactions y resta bank_accounts.saldo_actual.
-    2. Al revertir de 'cobrado' a otro estado: elimina el débito y restituye bank_accounts.saldo_actual."""
+    """Sincroniza atómicamente el estado del cheque con el módulo de Cuentas Bancarias.
+    - Cheque emitido: al pasar a 'cobrado' crea el débito y resta saldo; al revertir elimina el débito.
+    - Cheque recibido: al pasar a 'cobrado' crea/absorbe el crédito con la boleta y suma saldo; al revertir elimina el crédito."""
     ba_id = target_bank_account_id or cheque.bank_account_id
     if not ba_id:
         return
@@ -196,7 +198,65 @@ async def _sync_cheque_bancario(
 
     from api.src.financial.models import BankAccount, BankTransaction
 
-    # Transición 1: Cheque compensado / cobrado en banco
+    es_recibido = getattr(cheque, "tipo_cheque", None) == "recibido" or (
+        not cheque.supplier_id and bool(getattr(cheque, "customer_id", None) or getattr(cheque, "receivable_payment_id", None))
+    )
+
+    if es_recibido:
+        # Transición 1 (Recibido): Cheque depositado y efectivizado en banco -> Crédito
+        if nuevo_estado == "cobrado" and estado_anterior != "cobrado":
+            tx_existente = await db.execute(
+                select(BankTransaction).where(
+                    BankTransaction.cheque_id == cheque.id,
+                    BankTransaction.tipo.in_(["credito", "ingreso"]),
+                )
+            )
+            if not tx_existente.scalars().first():
+                bank_acc = await db.get(BankAccount, ba_id)
+                if bank_acc:
+                    from api.src.financial.service import record_or_absorb_bank_tx
+                    f_dep = fecha_deposito or cheque.fecha_deposito or date.today()
+                    boleta_clean = (numero_boleta or "").strip()
+                    ref_val = boleta_clean or str(cheque.numero)
+                    librador_txt = cheque.librador_nombre or cheque.beneficiario or "Cliente"
+                    desc_txt = f"Depósito Cheque Recibido #{cheque.numero}"
+                    if boleta_clean:
+                        desc_txt += f" - Boleta #{boleta_clean}"
+                    bt, _ = await record_or_absorb_bank_tx(
+                        db,
+                        company_id=cheque.company_id,
+                        bank_account=bank_acc,
+                        fecha=f_dep,
+                        tipo="credito",
+                        monto=Decimal(str(cheque.monto)),
+                        moneda=cheque.moneda or bank_acc.moneda or "PYG",
+                        descripcion=desc_txt,
+                        referencia=ref_val,
+                        contraparte=librador_txt,
+                        categoria="deposito_caja",
+                        conciliado=True,
+                    )
+                    bt.cheque_id = cheque.id
+                    db.add(bt)
+                    db.add(bank_acc)
+
+        # Transición 2 (Recibido): Reversión desde cobrado -> eliminar crédito y descontar saldo
+        elif estado_anterior == "cobrado" and nuevo_estado != "cobrado":
+            tx_res = await db.execute(
+                select(BankTransaction).where(
+                    BankTransaction.cheque_id == cheque.id,
+                    BankTransaction.tipo.in_(["credito", "ingreso"]),
+                )
+            )
+            for tx in tx_res.scalars().all():
+                bank_acc = await db.get(BankAccount, tx.bank_account_id)
+                if bank_acc:
+                    bank_acc.saldo_actual = (bank_acc.saldo_actual or Decimal("0")) - Decimal(str(tx.monto))
+                    db.add(bank_acc)
+                await db.delete(tx)
+        return
+
+    # Transición 1 (Emitido): Cheque compensado / cobrado en banco
     if nuevo_estado == "cobrado" and estado_anterior != "cobrado":
         # Validar si ya existe un débito para este cheque (idempotencia)
         tx_existente = await db.execute(
@@ -229,7 +289,7 @@ async def _sync_cheque_bancario(
                 bank_acc.saldo_actual = (bank_acc.saldo_actual or Decimal("0")) - Decimal(str(cheque.monto))
                 db.add(bank_acc)
 
-    # Transición 2: Reversión (desmarcar de cobrado a pendiente/entregado/anulado/etc)
+    # Transición 2 (Emitido): Reversión (desmarcar de cobrado a pendiente/entregado/anulado/etc)
     elif estado_anterior == "cobrado" and nuevo_estado != "cobrado":
         tx_res = await db.execute(
             select(BankTransaction).where(
@@ -413,6 +473,8 @@ async def update_estado(
     motivo_rechazo: str | None = None,
     costo_rechazo: Decimal | None = None,
     bank_account_id: uuid.UUID | str | None = None,
+    numero_boleta: str | None = None,
+    fecha_deposito: date | None = None,
 ) -> Cheque:
     cheque = await get_cheque(db, cheque_id)
     if not cheque:
@@ -427,6 +489,22 @@ async def update_estado(
     cheque.estado_updated_at = datetime.now(timezone.utc)
     if nuevo_estado == "entregado" and not cheque.fecha_entrega:
         cheque.fecha_entrega = date.today()
+    if nuevo_estado in ("depositado", "cobrado"):
+        if bank_account_id:
+            cheque.bank_account_id = uuid.UUID(str(bank_account_id))
+        if fecha_deposito:
+            cheque.fecha_deposito = fecha_deposito
+        elif nuevo_estado == "depositado" and not cheque.fecha_deposito:
+            cheque.fecha_deposito = date.today()
+        if numero_boleta and numero_boleta.strip():
+            boleta_tag = f"Boleta #{numero_boleta.strip()}"
+            if not cheque.notas:
+                cheque.notas = boleta_tag
+            elif boleta_tag not in cheque.notas:
+                cheque.notas = f"{cheque.notas} | {boleta_tag}"
+    elif nuevo_estado == "en_cartera" and (getattr(cheque, "tipo_cheque", None) == "recibido" or not cheque.supplier_id):
+        cheque.bank_account_id = None
+        cheque.fecha_deposito = None
     if motivo_rechazo:
         cheque.motivo_rechazo = motivo_rechazo
 
@@ -454,8 +532,11 @@ async def update_estado(
             if not cheque.bank_account_id:
                 cheque.bank_account_id = target_bid
 
-    # Sincronización automática con Cuentas Bancarias (débito/reversión al cobrar o anular)
-    await _sync_cheque_bancario(db, cheque, estado_anterior, nuevo_estado, target_ba_id)
+    # Sincronización automática con Cuentas Bancarias (débito/crédito/reversión al cobrar o anular)
+    await _sync_cheque_bancario(
+        db, cheque, estado_anterior, nuevo_estado, target_ba_id,
+        numero_boleta=numero_boleta, fecha_deposito=fecha_deposito,
+    )
 
     await db.flush()
 
@@ -532,6 +613,8 @@ async def update_estado(
             )
 
     hist_notas = notas or ""
+    if numero_boleta and numero_boleta.strip():
+        hist_notas = f"Boleta #{numero_boleta.strip()}. {hist_notas}".strip()
     if motivo_rechazo:
         hist_notas = f"Motivo: {motivo_rechazo}. {hist_notas}".strip()
     if costo_rechazo and costo_rechazo > 0:

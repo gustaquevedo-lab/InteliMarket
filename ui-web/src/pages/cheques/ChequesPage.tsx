@@ -100,6 +100,14 @@ export default function ChequesPage() {
   // Modal Edición Completa de Cheque (N°, Fechas, Monto, Estado, etc.)
   const [chequeAEditar, setChequeAEditar] = useState<any | null>(null)
   const [savingEdit, setSavingEdit] = useState(false)
+
+  // Modal Depósito / Efectivización de Cheque Recibido
+  const [chequeADepositar, setChequeADepositar] = useState<any | null>(null)
+  const [depositoModo, setDepositoModo] = useState<"depositado" | "cobrado">("depositado")
+  const [depositoBankId, setDepositoBankId] = useState("")
+  const [depositoBoleta, setDepositoBoleta] = useState("")
+  const [depositoFecha, setDepositoFecha] = useState(() => getTodayAsuncion())
+  const [depositando, setDepositando] = useState(false)
   const [editForm, setEditForm] = useState({
     numero: "",
     banco_emisor: BANCOS_PARAGUAY[0],
@@ -365,6 +373,48 @@ export default function ChequesPage() {
       loadData()
     } catch (e: any) {
       toast.error("Error al actualizar estado", e.message)
+    }
+  }
+
+  const openDepositoModal = (cheque: any, modo: "depositado" | "cobrado") => {
+    const boletaMatch = String(cheque.notas || "").match(/Boleta\s*#([A-Za-z0-9-]+)/i)
+    const defaultBank =
+      cheque.bank_account_id ||
+      bankAccounts.find((b: any) => b.tipo === "corriente" && b.moneda === (cheque.moneda || "PYG"))?.id ||
+      bankAccounts[0]?.id ||
+      ""
+    setChequeADepositar(cheque)
+    setDepositoModo(modo)
+    setDepositoBankId(defaultBank)
+    setDepositoBoleta(boletaMatch ? boletaMatch[1] : "")
+    setDepositoFecha(cheque.fecha_deposito ? String(cheque.fecha_deposito).slice(0, 10) : getTodayAsuncion())
+  }
+
+  const handleConfirmarDeposito = async () => {
+    if (!chequeADepositar || !depositoBankId || !depositoBoleta.trim()) return
+    setDepositando(true)
+    try {
+      await api.cheques.updateEstado(chequeADepositar.id, {
+        estado: depositoModo,
+        bank_account_id: depositoBankId,
+        numero_boleta: depositoBoleta.trim(),
+        fecha_deposito: depositoFecha || getTodayAsuncion(),
+        notas: depositoModo === "depositado"
+          ? `Depositado en banco con Boleta #${depositoBoleta.trim()}`
+          : `Efectivizado en banco con Boleta #${depositoBoleta.trim()}`,
+      })
+      toast.success(
+        depositoModo === "depositado" ? "Cheque Depositado" : "Cheque Efectivizado",
+        depositoModo === "depositado"
+          ? `Cheque #${chequeADepositar.numero} marcado en compensación (Boleta #${depositoBoleta.trim()}).`
+          : `Cheque #${chequeADepositar.numero} acreditado en cuenta bancaria (Boleta #${depositoBoleta.trim()}).`
+      )
+      setChequeADepositar(null)
+      loadData()
+    } catch (e: any) {
+      toast.error("Error al procesar depósito", e.message)
+    } finally {
+      setDepositando(false)
     }
   }
 
@@ -1148,18 +1198,18 @@ export default function ChequesPage() {
                           {/* ACCIONES CHEQUES RECIBIDOS DE CLIENTES */}
                           {!esEmitido && c.estado === "en_cartera" && (
                             <button
-                              onClick={() => handleUpdateEstado(c.id, "depositado")}
+                              onClick={() => openDepositoModal(c, "depositado")}
                               className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-blue-500/10 text-blue-400 border border-blue-500/25 hover:bg-blue-500/20 transition"
-                              title="Marcar cheque depositado en cuenta bancaria"
+                              title="Depositar cheque en cuenta bancaria con N° de Boleta"
                             >
                               Depositar
                             </button>
                           )}
                           {!esEmitido && (c.estado === "depositado" || c.estado === "en_cartera") && (
                             <button
-                              onClick={() => handleUpdateEstado(c.id, "cobrado")}
+                              onClick={() => openDepositoModal(c, "cobrado")}
                               className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/25 transition flex items-center gap-1"
-                              title="Efectivizar cobro de cheque"
+                              title="Efectivizar cobro de cheque y acreditar en cuenta bancaria"
                             >
                               <Check className="w-3 h-3" />Efectivizar
                             </button>
@@ -2485,6 +2535,129 @@ export default function ChequesPage() {
           </div>
         )
       })()}
+
+      {/* MODAL DEPÓSITO / EFECTIVIZACIÓN DE CHEQUE RECIBIDO */}
+      {chequeADepositar && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => { if (!depositando) setChequeADepositar(null) }}>
+          <div className="bg-white dark:bg-slate-900 rounded-2xl shadow-2xl w-full max-w-md border border-blue-300/60 dark:border-blue-700/40 flex flex-col max-h-[90vh] overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="px-6 py-4 border-b border-gray-100 dark:border-slate-800 bg-gradient-to-r from-blue-500/15 via-blue-500/5 to-transparent flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-xl bg-blue-500/20 text-blue-600 dark:text-blue-400 border border-blue-400/30">
+                  <Building2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-gray-900 dark:text-white">
+                    {depositoModo === "depositado" ? "Depositar Cheque en Banco" : "Efectivizar Cheque Depositado"}
+                  </h3>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
+                    Cheque N° <strong className="font-mono text-blue-600 dark:text-blue-400">{chequeADepositar.numero}</strong> · {formatCurrency(chequeADepositar.monto, chequeADepositar.moneda)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={depositando}
+                onClick={() => setChequeADepositar(null)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-slate-800 disabled:opacity-40"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 flex-1 overflow-y-auto text-xs">
+              <div className="bg-gray-50 dark:bg-slate-800/60 rounded-xl p-3 border border-gray-100 dark:border-slate-700 space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-gray-400">Banco Emisor:</span>
+                  <span className="font-bold text-gray-800 dark:text-gray-200">{chequeADepositar.banco_emisor || "—"}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-400">Librador:</span>
+                  <span className="font-bold text-gray-800 dark:text-gray-200">{chequeADepositar.librador_nombre || chequeADepositar.beneficiario || "—"}</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block mb-1.5">
+                  Cuenta Bancaria Destino <span className="text-red-500">*</span>
+                </label>
+                <select
+                  className="input-field w-full text-xs"
+                  value={depositoBankId}
+                  onChange={e => setDepositoBankId(e.target.value)}
+                >
+                  <option value="">Seleccionar cuenta bancaria...</option>
+                  {bankAccounts.map((b: any) => (
+                    <option key={b.id} value={b.id}>
+                      {b.alias || b.banco} ({b.numero_cuenta}) · {b.moneda}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block mb-1.5">
+                    N° de Boleta <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Ej: 42204308"
+                    className="input-field w-full text-xs font-mono"
+                    value={depositoBoleta}
+                    onChange={e => setDepositoBoleta(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block mb-1.5">
+                    Fecha de Depósito <span className="text-red-500">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    className="input-field w-full text-xs font-mono"
+                    value={depositoFecha}
+                    onChange={e => setDepositoFecha(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className={`p-3 rounded-xl border text-[11px] ${
+                depositoModo === "depositado"
+                  ? "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800/60 text-blue-800 dark:text-blue-200"
+                  : "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200"
+              }`}>
+                {depositoModo === "depositado"
+                  ? "El cheque quedará en estado Depositado / En Compensación vinculado a la cuenta elegida. Cuando acredite en banco, pulsá Efectivizar."
+                  : "El cheque pasará a Cobrado y se acreditará automáticamente en la cuenta bancaria seleccionada (sin duplicar si la boleta ya vino en el extracto)."}
+              </div>
+            </div>
+
+            <div className="px-6 py-4 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900 shrink-0">
+              <button
+                type="button"
+                disabled={depositando}
+                onClick={() => setChequeADepositar(null)}
+                className="btn-outline text-xs px-4 py-2 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={depositando || !depositoBankId || !depositoBoleta.trim()}
+                onClick={handleConfirmarDeposito}
+                className={`px-5 py-2.5 rounded-xl text-white text-xs font-black transition disabled:opacity-50 flex items-center gap-2 shadow-sm ${
+                  depositoModo === "depositado" ? "bg-blue-600 hover:bg-blue-500" : "bg-emerald-600 hover:bg-emerald-500"
+                }`}
+              >
+                {depositando ? (
+                  <><Loader2 className="w-4 h-4 animate-spin" /><span>Procesando...</span></>
+                ) : (
+                  <><Check className="w-4 h-4" /><span>{depositoModo === "depositado" ? "Confirmar Depósito" : "Confirmar Efectivización"}</span></>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL IMPRESIÓN CHEQUE BANCO CONTINENTAL (EPSON LX-300+ ESC/P) */}
       <ImprimirChequeContinentalModal

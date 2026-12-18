@@ -56,6 +56,22 @@ class ChequeEstadoUpdate(BaseModel):
     motivo_rechazo: Optional[str] = None
     costo_rechazo: Optional[Decimal] = None
     bank_account_id: Optional[UUID] = None
+    numero_boleta: Optional[str] = None
+    fecha_deposito: Optional[date] = None
+
+    @field_validator("fecha_deposito", mode="before")
+    @classmethod
+    def parse_optional_fecha_dep(cls, v):
+        if v == "" or v is None:
+            return None
+        return v
+
+    @field_validator("bank_account_id", mode="before")
+    @classmethod
+    def parse_optional_ba_id(cls, v):
+        if v == "" or v is None:
+            return None
+        return v
 
 
 class ChequeUpdate(BaseModel):
