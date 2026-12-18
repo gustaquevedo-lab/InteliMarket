@@ -6,6 +6,7 @@ import os
 import re
 import unicodedata
 from sqlalchemy import select, update, delete, func, cast, Integer, text, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone, timedelta
 from typing import Any, Optional
@@ -137,6 +138,22 @@ async def generate_internal_sale_number(db: AsyncSession, company_id: str) -> st
     )
     last = result.scalar_one_or_none()
     return str((last or 0) + 1)
+
+
+async def agregar_venta_con_numero_unico(db: AsyncSession, sale: Sale, numero_fijo: bool) -> None:
+    """Inserta la venta. Si otra caja tomó el mismo numero_interno al mismo
+    tiempo, toma el siguiente y reintenta dentro de un savepoint (sin bloqueo
+    global, así las cajas no se esperan entre sí)."""
+    for intento in range(10):
+        try:
+            async with db.begin_nested():
+                db.add(sale)
+                await db.flush()
+            return
+        except IntegrityError as e:
+            if numero_fijo or intento == 9 or "uq_sales_numero_interno" not in str(e.orig):
+                raise
+            sale.numero_interno = await generate_internal_sale_number(db, str(sale.company_id))
 
 
 async def resolve_sale_number(db: AsyncSession, data: SaleCreate) -> str:
@@ -694,7 +711,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         donacion_campana=data.donacion_campana,
         donacion_ong=data.donacion_ong,
     )
-    db.add(sale)
+    await agregar_venta_con_numero_unico(db, sale, numero_fijo=bool(data.numero_interno))
 
     for item_data in data.items:
         taxes = calculate_taxes(item_data.model_dump())
