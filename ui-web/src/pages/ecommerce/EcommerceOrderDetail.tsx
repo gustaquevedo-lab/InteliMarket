@@ -126,14 +126,6 @@ export default function EcommerceOrderDetail() {
           </div>
         )}
 
-        {order.invoice_id && (
-          <div className="mt-6 pt-4 border-t border-gray-200 dark:border-gray-700">
-            <Link to={`/api/v1/invoices/${order.invoice_id}/pdf`} target="_blank"
-              className="inline-flex items-center gap-2 text-sm text-blue-600 hover:underline">
-              📄 Descargar Factura (PDF)
-            </Link>
-          </div>
-        )}
       </div>
     </EcommerceLayout>
   )

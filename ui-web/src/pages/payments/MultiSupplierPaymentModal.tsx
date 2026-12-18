@@ -9,6 +9,7 @@ import { api } from "../../api"
 import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { useToast } from "../../context/ToastContext"
+import { useCotizaciones } from "../../hooks/useCotizaciones"
 
 
 interface InvoiceItem {
@@ -60,12 +61,13 @@ export default function MultiSupplierPaymentModal({
   onSuccess,
 }: Props) {
   const toast = useToast()
+  const cotizacion = useCotizaciones()
   const [submitting, setSubmitting] = useState(false)
   const [batchSuccessResult, setBatchSuccessResult] = useState<any | null>(null)
   const [downloadingReport, setDownloadingReport] = useState(false)
 
   // Cotización por defecto para Reales (R$)
-  const [globalTipoCambioBRL, setGlobalTipoCambioBRL] = useState<number>(1450)
+  const [globalTipoCambioBRL, setGlobalTipoCambioBRL] = useState<number>(0)
 
   // Proveedores y sus facturas agrupadas
   const [groups, setGroups] = useState<SupplierGroup[]>([])
@@ -185,6 +187,10 @@ export default function MultiSupplierPaymentModal({
   }, [])
 
   // Si cambia el tipo de cambio global de BRL, aplicarlo a proveedores con moneda BRL
+  useEffect(() => {
+    if (cotizacion.BRL > 0) setGlobalTipoCambioBRL(prev => prev || cotizacion.BRL)
+  }, [cotizacion.BRL])
+
   const handleApplyGlobalTipoCambio = (newTc: number) => {
     setGlobalTipoCambioBRL(newTc)
     setGroups(prev => prev.map(g => {
@@ -204,9 +210,13 @@ export default function MultiSupplierPaymentModal({
 
   // Modificar moneda de un proveedor
   const handleToggleGroupMoneda = (sId: string, moneda: "BRL" | "PYG") => {
+    if (moneda === "BRL" && !(globalTipoCambioBRL > 0 || cotizacion.BRL > 0)) {
+      toast.error("Falta la cotización", "Cargala en Configuración o escribila en la casilla antes de continuar.")
+      return
+    }
     setGroups(prev => prev.map(g => {
       if (g.supplier_id !== sId) return g
-      const tc = moneda === "BRL" ? (globalTipoCambioBRL > 0 ? globalTipoCambioBRL : 1450) : 1
+      const tc = moneda === "BRL" ? (globalTipoCambioBRL > 0 ? globalTipoCambioBRL : cotizacion.BRL) : 1
       return {
         ...g,
         moneda,

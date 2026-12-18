@@ -10,6 +10,7 @@ import { api, SupplierPaymentOrder } from "../../api"
 import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { useToast } from "../../context/ToastContext"
+import { useCotizaciones } from "../../hooks/useCotizaciones"
 import ImprimirChequeContinentalModal from "../cheques/ImprimirChequeContinentalModal"
 
 
@@ -80,6 +81,7 @@ export default function SupplierPaymentOrderModal({
   onSuccess,
 }: Props) {
   const toast = useToast()
+  const cotizacion = useCotizaciones()
   const [step, setStep] = useState<"step1_facturas" | "step2_desembolso">(
     existingOrder ? "step2_desembolso" : "step1_facturas"
   )
@@ -466,25 +468,25 @@ export default function SupplierPaymentOrderModal({
     }))
   }
 
-  // Cotización sugerida para BRL (desde facturas o 1.450 Gs./R$)
+  // Cotización sugerida para BRL (desde facturas o Configuración)
   const defaultExchangeRateBRL = useMemo(() => {
     for (const item of Object.values(selectedInvoicesMap)) {
       if ((item.inv as any).moneda === "BRL" && Number((item.inv as any).tipo_cambio) > 1) {
         return Number((item.inv as any).tipo_cambio)
       }
     }
-    return 1450
-  }, [selectedInvoicesMap])
+    return cotizacion.BRL
+  }, [selectedInvoicesMap, cotizacion])
 
-  // Cotización sugerida para USD (desde facturas o 7.800 Gs./USD)
+  // Cotización sugerida para USD (desde facturas o Configuración)
   const defaultExchangeRateUSD = useMemo(() => {
     for (const item of Object.values(selectedInvoicesMap)) {
       if ((item.inv as any).moneda === "USD" && Number((item.inv as any).tipo_cambio) > 1) {
         return Number((item.inv as any).tipo_cambio)
       }
     }
-    return 7800
-  }, [selectedInvoicesMap])
+    return cotizacion.USD
+  }, [selectedInvoicesMap, cotizacion])
 
   // Detección de proveedor BR o facturas con Reales
   const isSupplierBR = useMemo(() => {
@@ -513,6 +515,10 @@ export default function SupplierPaymentOrderModal({
   }, [disbursements, summaryFacturas.neto, defaultExchangeRateBRL, defaultExchangeRateUSD])
 
   const validateInvoiceAllocations = (): boolean => {
+    if (disbursements.some(d => (d.moneda === "BRL" || d.moneda === "USD") && !(Number(d.tipo_cambio) > 1))) {
+      toast.error("Falta la cotización", "Cargala en Configuración o escribila en la casilla antes de continuar.")
+      return false
+    }
     for (const item of Object.values(selectedInvoicesMap)) {
       const aplicado = Number(item.monto_aplicado || 0)
       const retencion = Number(item.monto_retencion || 0)

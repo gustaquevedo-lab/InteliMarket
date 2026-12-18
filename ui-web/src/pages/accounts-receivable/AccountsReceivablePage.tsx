@@ -10,6 +10,7 @@ import {
 } from "lucide-react"
 import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount } from "../../api"
 import { useToast } from "../../context/ToastContext"
+import { useCotizaciones } from "../../hooks/useCotizaciones"
 import { formatPYG, formatDate, formatPercentage, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 
@@ -127,6 +128,7 @@ export interface ChequeItem {
 }
 
 export default function AccountsReceivablePage() {
+  const cotizacion = useCotizaciones()
   const [tab, setTab] = useState<TabType>("documentos")
   const [docs, setDocs] = useState<AccountsReceivable[]>([])
   const [aging, setAging] = useState<AgingData | null>(null)
@@ -281,8 +283,8 @@ export default function AccountsReceivablePage() {
   const [payMontoUSD, setPayMontoUSD] = useState<number>(0)
   const [payMontoTransferencia, setPayMontoTransferencia] = useState<number>(0)
   const [payMontoCheque, setPayMontoCheque] = useState<number>(0)
-  const [payTasaBRL, setPayTasaBRL] = useState<number>(1450)
-  const [payTasaUSD, setPayTasaUSD] = useState<number>(7800)
+  const [payTasaBRL, setPayTasaBRL] = useState<number>(0)
+  const [payTasaUSD, setPayTasaUSD] = useState<number>(0)
 
   // 🏦 Medios Digitales y Bancarios Adicionales
   const [payMontoDeposito, setPayMontoDeposito] = useState<number>(0)
@@ -487,8 +489,8 @@ export default function AccountsReceivablePage() {
     monto_pyg: 0,
     monto_brl: 0,
     monto_usd: 0,
-    tasa_brl: 1450,
-    tasa_usd: 7800,
+    tasa_brl: 0,
+    tasa_usd: 0,
     monto_transferencia: 0,
     fecha_transferencia: getTodayAsuncion(),
     referencia_transferencia: "",
@@ -1000,6 +1002,10 @@ export default function AccountsReceivablePage() {
   const handlePayRemission = async () => {
     if (!showPayRemissionModal) return
     const isMixto = payRemForm.forma_pago === "mixto"
+    if (isMixto && ((payRemForm.monto_brl > 0 && !(payRemForm.tasa_brl > 1 || cotizacion.BRL > 0)) || (payRemForm.monto_usd > 0 && !(payRemForm.tasa_usd > 1 || cotizacion.USD > 0)))) {
+      toast.error("Falta la cotización", "Cargala en Configuración o escribila en la casilla antes de continuar.")
+      return
+    }
     let monto = 0
 
     if (isMixto) {
@@ -1049,8 +1055,8 @@ export default function AccountsReceivablePage() {
         monto_pyg: isMixto ? payRemForm.monto_pyg : (payRemForm.forma_pago === "efectivo" ? netoRem : 0),
         monto_brl: isMixto ? payRemForm.monto_brl : 0,
         monto_usd: isMixto ? payRemForm.monto_usd : 0,
-        tasa_brl: payRemForm.tasa_brl,
-        tasa_usd: payRemForm.tasa_usd,
+        tasa_brl: payRemForm.tasa_brl || cotizacion.BRL,
+        tasa_usd: payRemForm.tasa_usd || cotizacion.USD,
         monto_transferencia: isMixto ? payRemForm.monto_transferencia : (payRemForm.forma_pago === "transferencia" ? netoRem : 0),
         fecha_transferencia: payRemForm.fecha_transferencia || payRemForm.fecha_pago,
         referencia_transferencia: payRemForm.referencia_transferencia || payRemForm.referencia,
@@ -1752,17 +1758,11 @@ export default function AccountsReceivablePage() {
 
   const montoEfectivoRecibido = Math.max(0, montoTotalPago - montoRetencionFinal)
 
-  // Cargar cotizaciones oficiales del sistema al abrir
+  // Cotizaciones de Configuración (las mismas de las cajas)
   useEffect(() => {
-    api.settings.exchangeRates.list().then(rates => {
-      if (rates && Array.isArray(rates)) {
-        const brl = rates.find(r => r.moneda_origen === "BRL" || r.moneda_destino === "BRL")
-        if (brl && brl.tasa && Number(brl.tasa) > 0) setPayTasaBRL(Number(brl.tasa))
-        const usd = rates.find(r => r.moneda_origen === "USD" || r.moneda_destino === "USD")
-        if (usd && usd.tasa && Number(usd.tasa) > 0) setPayTasaUSD(Number(usd.tasa))
-      }
-    }).catch(() => {})
-  }, [])
+    if (cotizacion.BRL > 0) setPayTasaBRL(cotizacion.BRL)
+    if (cotizacion.USD > 0) setPayTasaUSD(cotizacion.USD)
+  }, [cotizacion])
 
   // Suma total cargada en cobro combinado / multimedio para cliente individual
   const totalMixtoClienteCargado = useMemo(() => {
@@ -1856,7 +1856,7 @@ export default function AccountsReceivablePage() {
 
   // Suma total cargada en cobro combinado / multimedio para remisión corporativa
   const totalMixtoRemisionCargado = useMemo(() => {
-    const efectivo = (payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || 1450)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || 7800))
+    const efectivo = (payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || cotizacion.BRL)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || cotizacion.USD))
     const transf = payRemForm.monto_transferencia || 0
     const dep = payRemForm.monto_deposito || 0
     const deb = payRemForm.monto_tarjeta_debito || 0
@@ -2039,6 +2039,10 @@ export default function AccountsReceivablePage() {
 
   const handleSubmitPayment = async () => {
     if (!showPaymentModal) return
+    if ((payMontoBRL > 0 && !(payTasaBRL > 1)) || (payMontoUSD > 0 && !(payTasaUSD > 1))) {
+      toast.error("Falta la cotización", "Cargala en Configuración o escribila en la casilla antes de continuar.")
+      return
+    }
     if (montoTotalPago <= 0) {
       toast.warning("Monto no asignado", "Ingresá un monto a cobrar en la cascada FIFO o asigná saldo a las facturas.")
       return
@@ -3838,8 +3842,8 @@ export default function AccountsReceivablePage() {
                                         monto_pyg: 0,
                                         monto_brl: 0,
                                         monto_usd: 0,
-                                        tasa_brl: 1450,
-                                        tasa_usd: 7800,
+                                        tasa_brl: 0,
+                                        tasa_usd: 0,
                                         monto_transferencia: 0,
                                         fecha_transferencia: getTodayAsuncion(),
                                         referencia_transferencia: "",
@@ -6926,7 +6930,7 @@ export default function AccountsReceivablePage() {
                       <span>Efectivo Multimoneda en Bóveda</span>
                     </span>
                     <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
-                      Total Efectivo: {formatPYG((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || 1450)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || 7800)))}
+                      Total Efectivo: {formatPYG((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || cotizacion.BRL)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || cotizacion.USD)))}
                     </span>
                   </div>
 
@@ -6955,7 +6959,7 @@ export default function AccountsReceivablePage() {
                           <span className="text-[9px] font-bold text-slate-400">Cotiz:</span>
                           <CurrencyInput
                             currency="PYG"
-                            value={payRemForm.tasa_brl || 1450}
+                            value={payRemForm.tasa_brl || cotizacion.BRL}
                             onChangeValue={(val) => setPayRemForm({ ...payRemForm, tasa_brl: val > 0 ? val : 1 })}
                             placeholder="1.450"
                             className="input-field text-right font-mono font-bold text-[10px] py-0.5 px-1.5 w-16 h-5 bg-slate-100 dark:bg-slate-800"
@@ -6971,7 +6975,7 @@ export default function AccountsReceivablePage() {
                       />
                       {(payRemForm.monto_brl || 0) > 0 && (
                         <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-bold block text-right">
-                          ≈ {formatPYG(Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || 1450)))}
+                          ≈ {formatPYG(Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || cotizacion.BRL)))}
                         </span>
                       )}
                     </div>
@@ -6986,7 +6990,7 @@ export default function AccountsReceivablePage() {
                           <span className="text-[9px] font-bold text-slate-400">Cotiz:</span>
                           <CurrencyInput
                             currency="PYG"
-                            value={payRemForm.tasa_usd || 7800}
+                            value={payRemForm.tasa_usd || cotizacion.USD}
                             onChangeValue={(val) => setPayRemForm({ ...payRemForm, tasa_usd: val > 0 ? val : 1 })}
                             placeholder="7.800"
                             className="input-field text-right font-mono font-bold text-[10px] py-0.5 px-1.5 w-16 h-5 bg-slate-100 dark:bg-slate-800"
@@ -7002,7 +7006,7 @@ export default function AccountsReceivablePage() {
                       />
                       {(payRemForm.monto_usd || 0) > 0 && (
                         <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-mono font-bold block text-right">
-                          ≈ {formatPYG(Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || 7800)))}
+                          ≈ {formatPYG(Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || cotizacion.USD)))}
                         </span>
                       )}
                     </div>
@@ -7495,8 +7499,8 @@ export default function AccountsReceivablePage() {
                       Resumen Desglosado del Pago de Empresa:
                     </span>
                     <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-700 dark:text-slate-300 font-semibold">
-                      {((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || 1450)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || 7800))) > 0 && (
-                        <span>💵 Efectivo: <b>{formatPYG((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || 1450)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || 7800)))}</b></span>
+                      {((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || cotizacion.BRL)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || cotizacion.USD))) > 0 && (
+                        <span>💵 Efectivo: <b>{formatPYG((payRemForm.monto_pyg || 0) + Math.round((payRemForm.monto_brl || 0) * (payRemForm.tasa_brl || cotizacion.BRL)) + Math.round((payRemForm.monto_usd || 0) * (payRemForm.tasa_usd || cotizacion.USD)))}</b></span>
                       )}
                       {(payRemForm.monto_transferencia || 0) > 0 && (
                         <span>📲 Transf: <b>{formatPYG(payRemForm.monto_transferencia)}</b></span>
