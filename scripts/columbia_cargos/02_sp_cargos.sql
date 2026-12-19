@@ -19,6 +19,7 @@ proc_main: BEGIN
 
     DECLARE v_grupo_cliente INT DEFAULT NULL;
     DECLARE v_zona_cliente VARCHAR(60) DEFAULT NULL;
+    DECLARE v_localidad_cliente VARCHAR(120) DEFAULT NULL;
 
     DECLARE v_base DECIMAL(18,2) DEFAULT 0.00;
     DECLARE v_regla_id INT DEFAULT NULL;
@@ -72,8 +73,8 @@ proc_main: BEGIN
         LEAVE proc_main;
     END IF;
 
-    SELECT LISTA, ZONA
-      INTO v_grupo_cliente, v_zona_cliente
+    SELECT LISTA, ZONA, TRIM(COALESCE(LOCALIDAD, ''))
+      INTO v_grupo_cliente, v_zona_cliente, v_localidad_cliente
       FROM clientes
      WHERE IDCLIENTES = v_id_cliente
      LIMIT 1;
@@ -91,6 +92,7 @@ proc_main: BEGIN
        AND (id_tipo_venta IS NULL OR id_tipo_venta = v_tipoventa)
        AND (id_deposito IS NULL OR id_deposito = v_id_deposito)
        AND (zona_ruta IS NULL OR zona_ruta = '' OR zona_ruta = v_zona_cliente)
+       AND (localidad IS NULL OR localidad = '' OR UPPER(v_localidad_cliente) LIKE CONCAT('%', UPPER(TRIM(localidad)), '%'))
        AND (monto_min IS NULL OR v_base >= monto_min)
        AND (monto_max IS NULL OR v_base <= monto_max)
      ORDER BY prioridad ASC, id ASC
@@ -156,6 +158,7 @@ proc_salon: BEGIN
 
     DECLARE v_grupo_cliente INT DEFAULT NULL;
     DECLARE v_zona_cliente VARCHAR(60) DEFAULT NULL;
+    DECLARE v_localidad_cliente VARCHAR(120) DEFAULT NULL;
 
     DECLARE v_base DECIMAL(18,2) DEFAULT 0.00;
     DECLARE v_regla_id INT DEFAULT NULL;
@@ -211,8 +214,8 @@ proc_salon: BEGIN
         LEAVE proc_salon;
     END IF;
 
-    SELECT LISTA, ZONA
-      INTO v_grupo_cliente, v_zona_cliente
+    SELECT LISTA, ZONA, TRIM(COALESCE(LOCALIDAD, ''))
+      INTO v_grupo_cliente, v_zona_cliente, v_localidad_cliente
       FROM clientes
      WHERE IDCLIENTES = v_id_cliente
      LIMIT 1;
@@ -230,6 +233,7 @@ proc_salon: BEGIN
        AND (id_tipo_venta IS NULL OR id_tipo_venta = v_tipoventa)
        AND (id_deposito IS NULL OR id_deposito = v_id_deposito)
        AND (zona_ruta IS NULL OR zona_ruta = '' OR zona_ruta = v_zona_cliente)
+       AND (localidad IS NULL OR localidad = '' OR UPPER(v_localidad_cliente) LIKE CONCAT('%', UPPER(TRIM(localidad)), '%'))
        AND (monto_min IS NULL OR v_base >= monto_min)
        AND (monto_max IS NULL OR v_base <= monto_max)
      ORDER BY prioridad ASC, id ASC

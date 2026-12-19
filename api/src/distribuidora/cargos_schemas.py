@@ -35,6 +35,7 @@ class CargoReglaIn(BaseModel):
     id_deposito: int | None = None
     canal: Literal["ALL", "PREVENTA", "SALON"] = "ALL"
     zona_ruta: str | None = Field(default=None, max_length=60)
+    localidad: str | None = Field(default=None, max_length=120)
     monto_min: Decimal | None = Field(default=None, ge=0)
     monto_max: Decimal | None = Field(default=None, ge=0)
     porcentaje: Decimal = Field(ge=0, le=100)
@@ -55,6 +56,7 @@ class CargoSimularIn(BaseModel):
     id_deposito: int = 1
     canal: Literal["PREVENTA", "SALON"] = "PREVENTA"
     zona_ruta: str | None = None
+    localidad: str | None = None
     monto_base: Decimal = Field(gt=0)
 
 

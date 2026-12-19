@@ -38,6 +38,7 @@ interface CargoRegla {
   id_deposito?: number | null
   canal: "ALL" | "PREVENTA" | "SALON"
   zona_ruta?: string | null
+  localidad?: string | null
   monto_min?: number | string | null
   monto_max?: number | string | null
   porcentaje: number | string
@@ -109,6 +110,7 @@ interface Catalogos {
   listas: number[]
   listas_detalle?: { id: number; nombre: string }[]
   zonas: string[]
+  localidades?: string[]
 }
 
 interface ClienteItem {
@@ -165,6 +167,7 @@ export default function CargosColumbiaPage() {
     id_deposito: "",
     canal: "ALL" as "ALL" | "PREVENTA" | "SALON",
     zona_ruta: "",
+    localidad: "",
     monto_min: "",
     monto_max: "",
     porcentaje: "2.50",
@@ -314,6 +317,7 @@ export default function CargosColumbiaPage() {
       id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
       canal: form.canal,
       zona_ruta: form.zona_ruta.trim() || null,
+      localidad: form.localidad.trim() || null,
       monto_min: form.monto_min ? Number(form.monto_min) : null,
       monto_max: form.monto_max ? Number(form.monto_max) : null,
       porcentaje: Number(form.porcentaje || 0),
@@ -349,6 +353,7 @@ export default function CargosColumbiaPage() {
       id_deposito: r.id_deposito != null ? String(r.id_deposito) : "",
       canal: r.canal,
       zona_ruta: r.zona_ruta || "",
+      localidad: r.localidad || "",
       monto_min: r.monto_min != null ? String(r.monto_min) : "",
       monto_max: r.monto_max != null ? String(r.monto_max) : "",
       porcentaje: String(r.porcentaje),
@@ -1063,6 +1068,17 @@ export default function CargosColumbiaPage() {
               </select>
 
               <select
+                value={form.localidad}
+                onChange={(e) => setForm({ ...form, localidad: e.target.value })}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+              >
+                <option value="">Ciudad/Localidad: Todas</option>
+                {(catalogos.localidades || ["PEDRO JUAN CABALLERO", "CAPITAN BADO", "BELLA VISTA", "SANTA ROSA"]).map((loc) => (
+                  <option key={loc} value={loc}>{loc}</option>
+                ))}
+              </select>
+
+              <select
                 value={form.zona_ruta}
                 onChange={(e) => setForm({ ...form, zona_ruta: e.target.value })}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -1138,6 +1154,7 @@ export default function CargosColumbiaPage() {
                           : null,
                         r.id_tipo_venta ? (r.id_tipo_venta === 1 ? "Contado" : "Crédito") : null,
                         r.id_deposito != null ? `Dep:${r.id_deposito}` : null,
+                        r.localidad ? `Ciudad:${r.localidad}` : null,
                         r.zona_ruta ? `Zona:${r.zona_ruta}` : null,
                         r.monto_min != null ? `>=${r.monto_min}` : null,
                         r.monto_max != null ? `<=${r.monto_max}` : null,

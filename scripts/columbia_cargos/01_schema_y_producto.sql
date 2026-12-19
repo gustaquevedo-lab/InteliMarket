@@ -117,6 +117,7 @@ CREATE TABLE IF NOT EXISTS im_cargo_reglas (
     id_deposito INT NULL,
     canal VARCHAR(20) NOT NULL DEFAULT 'ALL' COMMENT 'ALL, PREVENTA, SALON',
     zona_ruta VARCHAR(60) NULL,
+    localidad VARCHAR(120) NULL COMMENT 'Filtro por clientes.LOCALIDAD (ej. BELLA VISTA, CAPITAN BADO, SANTA ROSA, PEDRO JUAN CABALLERO)',
     monto_min DECIMAL(18,2) NULL,
     monto_max DECIMAL(18,2) NULL,
     porcentaje DECIMAL(5,2) NOT NULL,

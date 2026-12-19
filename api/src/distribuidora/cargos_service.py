@@ -129,8 +129,8 @@ def _create_regla_sync(data: dict) -> dict:
             """
             INSERT INTO im_cargo_reglas
                 (nombre, prioridad, id_cliente, grupo_cliente, id_tipo_venta, id_deposito,
-                 canal, zona_ruta, monto_min, monto_max, porcentaje, activo, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
+                 canal, zona_ruta, localidad, monto_min, monto_max, porcentaje, activo, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW(), NOW())
             """,
             (
                 data["nombre"],
@@ -141,6 +141,7 @@ def _create_regla_sync(data: dict) -> dict:
                 data.get("id_deposito"),
                 data.get("canal", "ALL"),
                 data.get("zona_ruta") or None,
+                (data.get("localidad") or "").strip() or None,
                 float(data["monto_min"]) if data.get("monto_min") is not None else None,
                 float(data["monto_max"]) if data.get("monto_max") is not None else None,
                 float(data["porcentaje"]),
@@ -165,7 +166,7 @@ def _update_regla_sync(regla_id: int, data: dict) -> dict | None:
             """
             UPDATE im_cargo_reglas
                SET nombre = %s, prioridad = %s, id_cliente = %s, grupo_cliente = %s,
-                   id_tipo_venta = %s, id_deposito = %s, canal = %s, zona_ruta = %s,
+                   id_tipo_venta = %s, id_deposito = %s, canal = %s, zona_ruta = %s, localidad = %s,
                    monto_min = %s, monto_max = %s, porcentaje = %s, activo = %s, updated_at = NOW()
              WHERE id = %s
             """,
@@ -178,6 +179,7 @@ def _update_regla_sync(regla_id: int, data: dict) -> dict | None:
                 data.get("id_deposito"),
                 data.get("canal", "ALL"),
                 data.get("zona_ruta") or None,
+                (data.get("localidad") or "").strip() or None,
                 float(data["monto_min"]) if data.get("monto_min") is not None else None,
                 float(data["monto_max"]) if data.get("monto_max") is not None else None,
                 float(data["porcentaje"]),
@@ -228,14 +230,17 @@ def _simular_sync(payload: dict) -> dict:
         cur = conn.cursor()
         grupo = payload.get("grupo_cliente")
         zona = payload.get("zona_ruta")
-        if payload.get("id_cliente") and (grupo is None or not zona):
-            cur.execute("SELECT LISTA, ZONA FROM clientes WHERE IDCLIENTES = %s LIMIT 1", (payload["id_cliente"],))
+        localidad = (payload.get("localidad") or "").strip()
+        if payload.get("id_cliente") and (grupo is None or not zona or not localidad):
+            cur.execute("SELECT LISTA, ZONA, LOCALIDAD FROM clientes WHERE IDCLIENTES = %s LIMIT 1", (payload["id_cliente"],))
             cli = cur.fetchone()
             if cli:
                 if grupo is None:
                     grupo = cli["LISTA"]
                 if not zona:
                     zona = cli["ZONA"]
+                if not localidad:
+                    localidad = (cli.get("LOCALIDAD") or "").strip()
 
         cur.execute(
             """
@@ -248,6 +253,7 @@ def _simular_sync(payload: dict) -> dict:
                AND (id_tipo_venta IS NULL OR id_tipo_venta = %s)
                AND (id_deposito IS NULL OR id_deposito = %s)
                AND (zona_ruta IS NULL OR zona_ruta = '' OR zona_ruta = %s)
+               AND (localidad IS NULL OR localidad = '' OR UPPER(%s) LIKE CONCAT('%%', UPPER(TRIM(localidad)), '%%'))
                AND (monto_min IS NULL OR %s >= monto_min)
                AND (monto_max IS NULL OR %s <= monto_max)
              ORDER BY prioridad ASC, id ASC
@@ -260,6 +266,7 @@ def _simular_sync(payload: dict) -> dict:
                 payload["id_tipo_venta"],
                 payload["id_deposito"],
                 zona or "",
+                localidad,
                 float(monto_base),
                 float(monto_base),
             ),
@@ -648,7 +655,20 @@ def _get_catalogos_sync() -> dict:
             listas_detalle.append({"id": lid, "nombre": desc})
         cur.execute("SELECT DISTINCT ZONA AS nombre FROM clientes WHERE ZONA IS NOT NULL AND ZONA != '' ORDER BY ZONA LIMIT 100")
         zonas = [r["nombre"] for r in cur.fetchall()]
-        return {"depositos": depositos, "listas": listas_ids, "listas_detalle": listas_detalle, "zonas": zonas}
+        cur.execute(
+            """
+            SELECT TRIM(LOCALIDAD) AS nombre, COUNT(*) AS cnt
+              FROM clientes
+             WHERE COALESCE(INACTIVO, 0) = 0
+               AND LOCALIDAD IS NOT NULL
+               AND TRIM(LOCALIDAD) NOT IN ('', '0')
+             GROUP BY TRIM(LOCALIDAD)
+             ORDER BY cnt DESC
+             LIMIT 80
+            """
+        )
+        localidades = [r["nombre"] for r in cur.fetchall()]
+        return {"depositos": depositos, "listas": listas_ids, "listas_detalle": listas_detalle, "zonas": zonas, "localidades": localidades}
     finally:
         conn.close()
 
