@@ -125,6 +125,13 @@ class Settings(BaseSettings):
     # .env compartido.
     run_scheduler: bool = True
 
+    # Conexión MySQL para Cargos Logísticos Columbia (Sandbox o Producción .103)
+    columbia_cargo_mysql_host: str = "127.0.0.1"
+    columbia_cargo_mysql_port: int = 3307
+    columbia_cargo_mysql_user: str = "root"
+    columbia_cargo_mysql_password: str = "sandbox_root"
+    columbia_cargo_mysql_db: str = "columbia"
+
     class Config:
         env_file = ".env"
 
