@@ -298,10 +298,14 @@ def _list_logs_sync(limit: int = 100) -> list[dict]:
 
 def _resumen_contable_sync(desde: str, hasta: str) -> dict:
     cfg = _get_config_sync()
-    id_prod = str(cfg["id_producto"])
     conn = _connect()
     try:
         cur = conn.cursor()
+        cur.execute("SELECT CODCTASERVICIO, CODIGO FROM productos WHERE IDPRODUCTO = %s LIMIT 1", (cfg["id_producto"],))
+        prod = cur.fetchone()
+        cta_dest = int(prod["CODCTASERVICIO"]) if prod and prod["CODCTASERVICIO"] else 31114
+        cod_prod = str(prod["CODIGO"]) if prod and prod.get("CODIGO") else str(cfg["id_producto"])
+
         cur.execute(
             """
             SELECT COUNT(DISTINCT iv.IDVENTAS) AS facturas_count,
@@ -311,16 +315,12 @@ def _resumen_contable_sync(desde: str, hasta: str) -> dict:
              WHERE iv.IDPRODUCTOS = %s
                AND fv.FECHA BETWEEN %s AND %s
             """,
-            (id_prod, desde, hasta),
+            (cod_prod, desde, hasta),
         )
         row = cur.fetchone() or {"facturas_count": 0, "total_bruto": 0}
         total_bruto = int(round(float(row["total_bruto"] or 0)))
         iva_10 = int(round(total_bruto / 11.0)) if total_bruto > 0 else 0
         neto_10 = total_bruto - iva_10
-
-        cur.execute("SELECT CODCTASERVICIO FROM productos WHERE IDPRODUCTO = %s LIMIT 1", (cfg["id_producto"],))
-        prod = cur.fetchone()
-        cta_dest = int(prod["CODCTASERVICIO"]) if prod and prod["CODCTASERVICIO"] else 31113
 
         return {
             "desde": desde,
