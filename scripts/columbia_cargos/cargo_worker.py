@@ -106,7 +106,14 @@ def process_once(conn, seen_state: dict[str, str]) -> dict[str, int]:
             continue
         cur.callproc("sp_im_aplicar_cargo_pedido", (row["id"],))
         conn.commit()
-        seen_state[key] = sig
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM item_pedidos_clientes WHERE ID_PEDIDO_CLIENTES = %s AND IDPRODUCTO = %s",
+            (row["id"], id_prod),
+        )
+        new_has_cargo = 1 if int(cur.fetchone()["c"] or 0) > 0 else 0
+        seen_state[key] = hashlib.md5(
+            f"{cfg_sig}|{row['IDCLIENTE']}|{row['TIPOVENTA']}|{row['ID_DEPOSITO']}|{row['base_sum']}|{new_has_cargo}".encode()
+        ).hexdigest()
         stats["pedidos"] += 1
 
     # 2. Salón: ventas abiertas (CIERRE = 0) de los últimos 3 días
@@ -141,7 +148,14 @@ def process_once(conn, seen_state: dict[str, str]) -> dict[str, int]:
             continue
         cur.callproc("sp_im_aplicar_cargo_tventa", (row["id"],))
         conn.commit()
-        seen_state[key] = sig
+        cur.execute(
+            "SELECT COUNT(*) AS c FROM tventasdet WHERE IDVENTAS = %s AND IDPRODUCTOS = %s",
+            (row["id"], id_prod),
+        )
+        new_has_cargo = 1 if int(cur.fetchone()["c"] or 0) > 0 else 0
+        seen_state[key] = hashlib.md5(
+            f"{cfg_sig}|{row['IDCLIENTE']}|{row['IDTIPO_VENTA']}|{row['IDDEPOSITO']}|{row['base_sum']}|{new_has_cargo}".encode()
+        ).hexdigest()
         stats["tventas"] += 1
 
     return stats

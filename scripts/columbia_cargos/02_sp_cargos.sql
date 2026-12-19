@@ -257,11 +257,11 @@ proc_salon: BEGIN
     INSERT INTO tventasdet (
         IDVENTAS, NUMFAC, IDDEPOSITO, IDPRODUCTOS, CANTIDAD, PRECVENTA, DESCUENTO,
         IMPUESTO, SUBTOTAL, EXENTAS, GRAV5, GRAV10, TSIVA,
-        IDCLIENTE, IDVENDEDOR, ID_CAJA, IDTIPOVTA, RUC, DV, TIMBRADO, TIMFEC
+        IDCLIENTE, IDVENDEDOR, ID_CAJA, IDTIPOVTA, RUC, DV, TIMBRADO, TIMFEC, ACTIV, LA
     ) VALUES (
         p_id_facventas, v_numfac, v_id_deposito, v_prod_str, 1.00, v_monto_cargo, 0,
         ROUND(v_iva, 0), ROUND(v_monto_cargo, 0), 0.00, 0.00, v_grav10, 10.00,
-        v_id_cliente, v_id_vendedor, v_id_caja, v_tipoventa, v_ruc, v_dv, v_timbrado, v_timfec
+        v_id_cliente, v_id_vendedor, v_id_caja, v_tipoventa, v_ruc, v_dv, v_timbrado, v_timfec, '0', '0'
     );
 
     UPDATE tventas

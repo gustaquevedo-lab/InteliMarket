@@ -19,7 +19,8 @@ async def test_cargos_columbia_crud_y_simulador():
             assert r.status_code == 200
             cfg = r.json()
             assert "activo" in cfg
-            assert cfg["target_host"] == "192.168.1.247"
+            assert cfg["target_host"] in ("127.0.0.1", "192.168.1.247", "100.104.93.77")
+            assert cfg["target_env"] == "SANDBOX"
             assert cfg["target_port"] == 3307
 
             # 2. Encender ON con default 2.50%
