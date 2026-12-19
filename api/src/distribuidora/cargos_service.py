@@ -11,7 +11,7 @@ import pymysql.cursors
 def _mysql_cfg() -> dict:
     """Retorna configuración de conexión hacia Columbia (por defecto apunta al sandbox Minisforum)."""
     return {
-        "host": os.getenv("COLUMBIA_CARGO_MYSQL_HOST", "192.168.1.247"),
+        "host": os.getenv("COLUMBIA_CARGO_MYSQL_HOST", "127.0.0.1"),
         "port": int(os.getenv("COLUMBIA_CARGO_MYSQL_PORT", "3307")),
         "user": os.getenv("COLUMBIA_CARGO_MYSQL_USER", "root"),
         "password": os.getenv("COLUMBIA_CARGO_MYSQL_PASSWORD", "sandbox_root"),
@@ -65,15 +65,57 @@ def _update_config_sync(activo: bool, porcentaje_default: Decimal, updated_by: s
     return _get_config_sync()
 
 
+def _normalize_clientes_csv(data: dict) -> str | None:
+    ids: list[str] = []
+    if data.get("clientes_ids"):
+        for cid in data["clientes_ids"]:
+            s = str(cid).strip()
+            if s and s not in ids:
+                ids.append(s)
+    elif data.get("id_cliente"):
+        for part in str(data["id_cliente"]).split(","):
+            s = part.strip()
+            if s and s not in ids:
+                ids.append(s)
+    return ",".join(ids) if ids else None
+
+
+def _enrich_reglas_clientes(cur, rows: list[dict]) -> list[dict]:
+    all_ids: list[str] = []
+    for r in rows:
+        r["activo"] = bool(r["activo"])
+        raw = str(r.get("id_cliente") or "").strip()
+        cids = [x.strip() for x in raw.split(",") if x.strip()]
+        r["clientes_ids"] = cids
+        for cid in cids:
+            if cid not in all_ids:
+                all_ids.append(cid)
+
+    names_map: dict[str, dict] = {}
+    if all_ids:
+        placeholders = ",".join(["%s"] * len(all_ids))
+        cur.execute(
+            f"SELECT IDCLIENTES AS id, RAZONSOCIAL AS nombre, RUC AS ruc FROM clientes WHERE IDCLIENTES IN ({placeholders})",
+            tuple(all_ids),
+        )
+        for c in cur.fetchall():
+            names_map[str(c["id"])] = {"id": str(c["id"]), "nombre": c["nombre"], "ruc": c.get("ruc")}
+
+    for r in rows:
+        r["clientes_detalle"] = [
+            names_map.get(cid, {"id": cid, "nombre": f"Cliente #{cid}", "ruc": None})
+            for cid in r["clientes_ids"]
+        ]
+    return rows
+
+
 def _list_reglas_sync() -> list[dict]:
     conn = _connect()
     try:
         cur = conn.cursor()
         cur.execute("SELECT * FROM im_cargo_reglas ORDER BY prioridad ASC, id ASC")
         rows = cur.fetchall()
-        for r in rows:
-            r["activo"] = bool(r["activo"])
-        return rows
+        return _enrich_reglas_clientes(cur, rows)
     finally:
         conn.close()
 
@@ -82,6 +124,7 @@ def _create_regla_sync(data: dict) -> dict:
     conn = _connect()
     try:
         cur = conn.cursor()
+        cli_csv = _normalize_clientes_csv(data)
         cur.execute(
             """
             INSERT INTO im_cargo_reglas
@@ -92,7 +135,7 @@ def _create_regla_sync(data: dict) -> dict:
             (
                 data["nombre"],
                 data["prioridad"],
-                data.get("id_cliente") or None,
+                cli_csv,
                 data.get("grupo_cliente"),
                 data.get("id_tipo_venta"),
                 data.get("id_deposito"),
@@ -108,8 +151,7 @@ def _create_regla_sync(data: dict) -> dict:
         conn.commit()
         cur.execute("SELECT * FROM im_cargo_reglas WHERE id = %s", (new_id,))
         row = cur.fetchone()
-        row["activo"] = bool(row["activo"])
-        return row
+        return _enrich_reglas_clientes(cur, [row])[0]
     finally:
         conn.close()
 
@@ -118,6 +160,7 @@ def _update_regla_sync(regla_id: int, data: dict) -> dict | None:
     conn = _connect()
     try:
         cur = conn.cursor()
+        cli_csv = _normalize_clientes_csv(data)
         cur.execute(
             """
             UPDATE im_cargo_reglas
@@ -129,7 +172,7 @@ def _update_regla_sync(regla_id: int, data: dict) -> dict | None:
             (
                 data["nombre"],
                 data["prioridad"],
-                data.get("id_cliente") or None,
+                cli_csv,
                 data.get("grupo_cliente"),
                 data.get("id_tipo_venta"),
                 data.get("id_deposito"),
@@ -146,8 +189,8 @@ def _update_regla_sync(regla_id: int, data: dict) -> dict | None:
         cur.execute("SELECT * FROM im_cargo_reglas WHERE id = %s", (regla_id,))
         row = cur.fetchone()
         if row:
-            row["activo"] = bool(row["activo"])
-        return row
+            return _enrich_reglas_clientes(cur, [row])[0]
+        return None
     finally:
         conn.close()
 
@@ -200,7 +243,7 @@ def _simular_sync(payload: dict) -> dict:
               FROM im_cargo_reglas
              WHERE activo = 1
                AND canal IN ('ALL', %s)
-               AND (id_cliente IS NULL OR id_cliente = '' OR id_cliente = %s)
+               AND (id_cliente IS NULL OR id_cliente = '' OR FIND_IN_SET(%s, REPLACE(id_cliente, ' ', '')) > 0)
                AND (grupo_cliente IS NULL OR grupo_cliente = %s)
                AND (id_tipo_venta IS NULL OR id_tipo_venta = %s)
                AND (id_deposito IS NULL OR id_deposito = %s)
@@ -593,11 +636,19 @@ def _get_catalogos_sync() -> dict:
         cur = conn.cursor()
         cur.execute("SELECT ID_DEPOSITO AS id, DESCRIPCION AS nombre FROM deposito ORDER BY ID_DEPOSITO")
         depositos = cur.fetchall()
-        cur.execute("SELECT DISTINCT LISTA AS id FROM clientes WHERE LISTA IS NOT NULL AND LISTA > 0 ORDER BY LISTA")
-        listas = [r["id"] for r in cur.fetchall()]
+        cur.execute("SELECT LISTA AS id, DISCRIPTION AS nombre FROM listas ORDER BY LISTA")
+        listas_map = {int(r["id"]): str(r["nombre"]).strip() for r in cur.fetchall() if r.get("id") is not None}
+        cur.execute("SELECT DISTINCT LISTA AS id FROM clientes WHERE LISTA IS NOT NULL ORDER BY LISTA")
+        listas_detalle = []
+        listas_ids = []
+        for r in cur.fetchall():
+            lid = int(r["id"])
+            listas_ids.append(lid)
+            desc = listas_map.get(lid) or f"Lista de Precios {lid}"
+            listas_detalle.append({"id": lid, "nombre": desc})
         cur.execute("SELECT DISTINCT ZONA AS nombre FROM clientes WHERE ZONA IS NOT NULL AND ZONA != '' ORDER BY ZONA LIMIT 100")
         zonas = [r["nombre"] for r in cur.fetchall()]
-        return {"depositos": depositos, "listas": listas, "zonas": zonas}
+        return {"depositos": depositos, "listas": listas_ids, "listas_detalle": listas_detalle, "zonas": zonas}
     finally:
         conn.close()
 

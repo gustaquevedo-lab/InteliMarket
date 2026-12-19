@@ -31,6 +31,8 @@ interface CargoRegla {
   nombre: string
   prioridad: number
   id_cliente?: string | null
+  clientes_ids?: string[] | null
+  clientes_detalle?: { id: string; nombre: string; ruc?: string | null }[] | null
   grupo_cliente?: number | null
   id_tipo_venta?: number | null
   id_deposito?: number | null
@@ -105,6 +107,7 @@ interface SimularEmisionOut {
 interface Catalogos {
   depositos: { id: number; nombre: string }[]
   listas: number[]
+  listas_detalle?: { id: number; nombre: string }[]
   zonas: string[]
 }
 
@@ -169,6 +172,7 @@ export default function CargosColumbiaPage() {
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
   const [form, setForm] = useState(emptyForm)
+  const [selectedClientes, setSelectedClientes] = useState<{ id: string; nombre: string; ruc?: string | null }[]>([])
   const [reglaCliQuery, setReglaCliQuery] = useState("")
   const [reglaCliSug, setReglaCliSug] = useState<ClienteItem[]>([])
 
@@ -292,11 +296,20 @@ export default function CargosColumbiaPage() {
 
   const handleSaveRegla = async (e: React.FormEvent) => {
     e.preventDefault()
+    const cliIds = selectedClientes.map((c) => c.id)
+    const manualTyped = reglaCliQuery.trim()
+    if (cliIds.length === 0 && manualTyped && /^\d+(,\s*\d+)*$/.test(manualTyped)) {
+      manualTyped.split(",").forEach((x) => {
+        const s = x.trim()
+        if (s && !cliIds.includes(s)) cliIds.push(s)
+      })
+    }
     const payload = {
       nombre: form.nombre.trim(),
       prioridad: Number(form.prioridad || 100),
-      id_cliente: form.id_cliente.trim() || null,
-      grupo_cliente: form.grupo_cliente ? Number(form.grupo_cliente) : null,
+      id_cliente: cliIds.length > 0 ? cliIds.join(",") : null,
+      clientes_ids: cliIds.length > 0 ? cliIds : null,
+      grupo_cliente: form.grupo_cliente !== "" ? Number(form.grupo_cliente) : null,
       id_tipo_venta: form.id_tipo_venta ? Number(form.id_tipo_venta) : null,
       id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
       canal: form.canal,
@@ -317,6 +330,7 @@ export default function CargosColumbiaPage() {
       setShowForm(false)
       setEditingId(null)
       setForm(emptyForm)
+      setSelectedClientes([])
       setReglaCliQuery("")
       loadAll()
     } catch (err: unknown) {
@@ -339,7 +353,20 @@ export default function CargosColumbiaPage() {
       monto_max: r.monto_max != null ? String(r.monto_max) : "",
       porcentaje: String(r.porcentaje),
     })
-    setReglaCliQuery(r.id_cliente || "")
+    if (r.clientes_detalle && r.clientes_detalle.length > 0) {
+      setSelectedClientes(r.clientes_detalle)
+    } else if (r.id_cliente) {
+      setSelectedClientes(
+        r.id_cliente
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean)
+          .map((id) => ({ id, nombre: `Cliente #${id}` }))
+      )
+    } else {
+      setSelectedClientes([])
+    }
+    setReglaCliQuery("")
     setShowForm(true)
   }
 
@@ -355,6 +382,8 @@ export default function CargosColumbiaPage() {
 
   const applyPreset = (preset: "exento" | "credito" | "deposito" | "escala" | "salon" | "zona") => {
     setEditingId(null)
+    setSelectedClientes([])
+    setReglaCliQuery("")
     setShowForm(true)
     if (preset === "exento") {
       setForm({ ...emptyForm, nombre: "Cliente Exento (0%)", prioridad: "10", porcentaje: "0.00" })
@@ -887,6 +916,9 @@ export default function CargosColumbiaPage() {
               onClick={() => {
                 setEditingId(null)
                 setForm(emptyForm)
+                setEditingId(null)
+                setForm(emptyForm)
+                setSelectedClientes([])
                 setReglaCliQuery("")
                 setShowForm(!showForm)
               }}
@@ -934,33 +966,67 @@ export default function CargosColumbiaPage() {
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               />
 
-              <div className="relative col-span-2">
+              <div className="relative col-span-2 md:col-span-4">
+                <label className="mb-1 block text-xs font-semibold text-slate-600">
+                  Clientes específicos (opcional — podés buscar y agregar varios clientes a esta misma regla)
+                </label>
+                {selectedClientes.length > 0 && (
+                  <div className="mb-2 flex flex-wrap gap-1.5">
+                    {selectedClientes.map((sc) => (
+                      <span
+                        key={sc.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-900"
+                      >
+                        <span>
+                          <strong>#{sc.id}</strong> {sc.nombre}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedClientes((prev) => prev.filter((x) => x.id !== sc.id))}
+                          className="ml-0.5 rounded-full px-1 text-emerald-700 hover:bg-emerald-200"
+                          title="Quitar cliente"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <input
-                  placeholder="Buscar cliente por nombre/RUC o ID..."
+                  placeholder="Buscar cliente por nombre, RUC o ID para agregar a la lista..."
                   value={reglaCliQuery}
                   onChange={(e) => {
                     setReglaCliQuery(e.target.value)
-                    setForm({ ...form, id_cliente: e.target.value })
                     searchClientes(e.target.value, setReglaCliSug)
                   }}
                   className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                 />
                 {reglaCliSug.length > 0 && (
-                  <div className="absolute z-20 mt-1 max-h-48 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
-                    {reglaCliSug.map((c) => (
-                      <button
-                        type="button"
-                        key={c.id}
-                        onClick={() => {
-                          setForm({ ...form, id_cliente: c.id })
-                          setReglaCliQuery(`${c.id} - ${c.nombre}`)
-                          setReglaCliSug([])
-                        }}
-                        className="block w-full px-3 py-1.5 text-left text-xs hover:bg-emerald-50"
-                      >
-                        <strong>{c.id}</strong> — {c.nombre} {c.ruc ? `(RUC ${c.ruc})` : ""}
-                      </button>
-                    ))}
+                  <div className="absolute z-20 mt-1 max-h-52 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                    {reglaCliSug.map((c) => {
+                      const already = selectedClientes.some((x) => x.id === c.id)
+                      return (
+                        <button
+                          type="button"
+                          key={c.id}
+                          onClick={() => {
+                            if (!already) {
+                              setSelectedClientes((prev) => [...prev, { id: c.id, nombre: c.nombre, ruc: c.ruc }])
+                            }
+                            setReglaCliQuery("")
+                            setReglaCliSug([])
+                          }}
+                          className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-emerald-50"
+                        >
+                          <span>
+                            <strong>{c.id}</strong> — {c.nombre} {c.ruc ? `(RUC ${c.ruc})` : ""}
+                          </span>
+                          <span className="font-semibold text-emerald-700">
+                            {already ? "Agregado ✓" : "+ Agregar"}
+                          </span>
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
               </div>
@@ -970,9 +1036,14 @@ export default function CargosColumbiaPage() {
                 onChange={(e) => setForm({ ...form, grupo_cliente: e.target.value })}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
               >
-                <option value="">Grupo/Lista: Todos</option>
-                {catalogos.listas.map((l) => (
-                  <option key={l} value={String(l)}>Lista / Grupo {l}</option>
+                <option value="">Lista de Precios (Columbia): Todas</option>
+                {(catalogos.listas_detalle && catalogos.listas_detalle.length > 0
+                  ? catalogos.listas_detalle
+                  : catalogos.listas.map((l) => ({ id: l, nombre: `Lista ${l}` }))
+                ).map((l) => (
+                  <option key={l.id} value={String(l.id)}>
+                    Lista {l.nombre}
+                  </option>
                 ))}
               </select>
 
@@ -1073,8 +1144,15 @@ export default function CargosColumbiaPage() {
                     <td className="py-2.5 pr-3">{r.canal}</td>
                     <td className="py-2.5 pr-3 text-xs text-slate-600">
                       {[
-                        r.id_cliente ? `Cli:${r.id_cliente}` : null,
-                        r.grupo_cliente != null ? `Grupo:${r.grupo_cliente}` : null,
+                        r.clientes_detalle && r.clientes_detalle.length > 0
+                          ? `Clientes (${r.clientes_detalle.length}): ${r.clientes_detalle
+                              .slice(0, 3)
+                              .map((c) => `#${c.id} ${c.nombre}`)
+                              .join(", ")}${r.clientes_detalle.length > 3 ? ` +${r.clientes_detalle.length - 3} más` : ""}`
+                          : r.id_cliente
+                          ? `Cli:${r.id_cliente}`
+                          : null,
+                        r.grupo_cliente != null ? `Lista Precios:${r.grupo_cliente}` : null,
                         r.id_tipo_venta ? (r.id_tipo_venta === 1 ? "Contado" : "Crédito") : null,
                         r.id_deposito != null ? `Dep:${r.id_deposito}` : null,
                         r.zona_ruta ? `Zona:${r.zona_ruta}` : null,

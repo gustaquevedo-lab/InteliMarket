@@ -86,7 +86,7 @@ proc_main: BEGIN
       FROM im_cargo_reglas
      WHERE activo = 1
        AND canal IN ('ALL', 'PREVENTA')
-       AND (id_cliente IS NULL OR id_cliente = '' OR id_cliente = v_id_cliente)
+       AND (id_cliente IS NULL OR id_cliente = '' OR FIND_IN_SET(v_id_cliente, REPLACE(id_cliente, ' ', '')) > 0)
        AND (grupo_cliente IS NULL OR grupo_cliente = v_grupo_cliente)
        AND (id_tipo_venta IS NULL OR id_tipo_venta = v_tipoventa)
        AND (id_deposito IS NULL OR id_deposito = v_id_deposito)
@@ -118,11 +118,11 @@ proc_main: BEGIN
     INSERT INTO item_pedidos_clientes (
         ID_PEDIDO_CLIENTES, IDPRODUCTO, CANTIDAD, PRECVENTA, DESCUENTO,
         IMPUESTO, SUBTOTAL, DEPOSITO, EXENTAS, GRAV5, GRAV10, TSIVA,
-        FECHA, HORA, EXISTE, CONFIRMADO
+        FECHA, HORA, EXISTE, CONFIRMADO, ACT, LA
     ) VALUES (
         p_id_pedido, v_prod_str, 1.00, v_monto_cargo, 0,
         v_iva, v_monto_cargo, v_id_deposito, 0.00, 0.00, v_grav10, 10.00,
-        CURDATE(), NOW(), 1, 1
+        CURDATE(), NOW(), 1, 1, '0', '0'
     );
 
     UPDATE pedidos_clientes
@@ -225,7 +225,7 @@ proc_salon: BEGIN
       FROM im_cargo_reglas
      WHERE activo = 1
        AND canal IN ('ALL', 'SALON')
-       AND (id_cliente IS NULL OR id_cliente = '' OR id_cliente = v_id_cliente)
+       AND (id_cliente IS NULL OR id_cliente = '' OR FIND_IN_SET(v_id_cliente, REPLACE(id_cliente, ' ', '')) > 0)
        AND (grupo_cliente IS NULL OR grupo_cliente = v_grupo_cliente)
        AND (id_tipo_venta IS NULL OR id_tipo_venta = v_tipoventa)
        AND (id_deposito IS NULL OR id_deposito = v_id_deposito)

@@ -28,7 +28,8 @@ class CargoConfigUpdate(BaseModel):
 class CargoReglaIn(BaseModel):
     nombre: str = Field(min_length=1, max_length=120)
     prioridad: int = Field(default=100, ge=1, le=9999)
-    id_cliente: str | None = Field(default=None, max_length=15)
+    id_cliente: str | None = Field(default=None, max_length=1000)
+    clientes_ids: list[str] | None = None
     grupo_cliente: int | None = None
     id_tipo_venta: int | None = Field(default=None, ge=1, le=2)
     id_deposito: int | None = None
@@ -42,6 +43,7 @@ class CargoReglaIn(BaseModel):
 
 class CargoReglaOut(CargoReglaIn):
     id: int
+    clientes_detalle: list[dict] | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
