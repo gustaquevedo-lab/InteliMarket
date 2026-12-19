@@ -309,7 +309,7 @@ export default function CargosColumbiaPage() {
       prioridad: Number(form.prioridad || 100),
       id_cliente: cliIds.length > 0 ? cliIds.join(",") : null,
       clientes_ids: cliIds.length > 0 ? cliIds : null,
-      grupo_cliente: form.grupo_cliente !== "" ? Number(form.grupo_cliente) : null,
+      grupo_cliente: null,
       id_tipo_venta: form.id_tipo_venta ? Number(form.id_tipo_venta) : null,
       id_deposito: form.id_deposito ? Number(form.id_deposito) : null,
       canal: form.canal,
@@ -1032,22 +1032,6 @@ export default function CargosColumbiaPage() {
               </div>
 
               <select
-                value={form.grupo_cliente}
-                onChange={(e) => setForm({ ...form, grupo_cliente: e.target.value })}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-              >
-                <option value="">Lista de Precios (Columbia): Todas</option>
-                {(catalogos.listas_detalle && catalogos.listas_detalle.length > 0
-                  ? catalogos.listas_detalle
-                  : catalogos.listas.map((l) => ({ id: l, nombre: `Lista ${l}` }))
-                ).map((l) => (
-                  <option key={l.id} value={String(l.id)}>
-                    Lista {l.nombre}
-                  </option>
-                ))}
-              </select>
-
-              <select
                 value={form.id_tipo_venta}
                 onChange={(e) => setForm({ ...form, id_tipo_venta: e.target.value })}
                 className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
@@ -1152,7 +1136,6 @@ export default function CargosColumbiaPage() {
                           : r.id_cliente
                           ? `Cli:${r.id_cliente}`
                           : null,
-                        r.grupo_cliente != null ? `Lista Precios:${r.grupo_cliente}` : null,
                         r.id_tipo_venta ? (r.id_tipo_venta === 1 ? "Contado" : "Crédito") : null,
                         r.id_deposito != null ? `Dep:${r.id_deposito}` : null,
                         r.zona_ruta ? `Zona:${r.zona_ruta}` : null,
