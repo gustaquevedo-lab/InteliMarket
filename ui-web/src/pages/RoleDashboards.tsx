@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react"
 import { Loader2, Package, AlertTriangle, Truck, ClipboardCheck, Users, Gift, CreditCard, UserPlus, ShieldCheck, Wrench, Clock } from "lucide-react"
 import { api, COMPANY_ID, type Customer } from "../api"
+import SalesSectionMixWidget from "../components/SalesSectionMixWidget"
 
 // Tres paneles reales, uno por rol operativo nuevo -- cada KPI sale de un
 // endpoint que ya existe y ya se usa en alguna pantalla de gestion (no se
@@ -86,6 +87,8 @@ export function DepositoDashboard() {
           <p className="text-xs text-slate-400">Sin lotes con vencimiento próximo.</p>
         )}
       </div>
+
+      <SalesSectionMixWidget />
     </DashboardShell>
   )
 }
@@ -184,6 +187,8 @@ export function SalonDashboard() {
           <p className="text-xs text-slate-500">{equipment.equipos_activos ?? 0} de {equipment.total_equipos ?? 0} equipos activos · {equipment.alertas_activas ?? 0} alertas sin resolver</p>
         </div>
       </div>
+
+      <SalesSectionMixWidget />
     </DashboardShell>
   )
 }
