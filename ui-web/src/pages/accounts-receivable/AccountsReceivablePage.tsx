@@ -2369,7 +2369,7 @@ export default function AccountsReceivablePage() {
 
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 mt-6 pt-6 border-t border-slate-800/80">
+        <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3 mt-6 pt-6 border-t border-slate-800/80">
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Total Pendiente</span>
@@ -2378,12 +2378,50 @@ export default function AccountsReceivablePage() {
             <p className="text-xl font-black font-mono tracking-tight text-amber-400">
               {formatPYG(summary?.total_pendiente || 0)}
             </p>
-            <p className="text-[11px] text-slate-400">{summary?.pendientes || 0} facturas por cobrar</p>
-            {(summary?.remitidos_empresa || 0) > 0 && (
-              <p className="text-[10px] text-slate-500 font-mono">
-                Directo: {formatPYG(summary?.monto_pendiente_directo || 0)} ({summary?.pendientes_directos || 0}) · Remit.: {formatPYG(summary?.monto_remitido_empresa || 0)} ({summary?.remitidos_empresa || 0})
-              </p>
-            )}
+            <p className="text-[11px] text-slate-400">{summary?.pendientes || 0} docs (Directo + Remit.)</p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => { setFilterStatus("pendiente"); setTab("documentos") }}
+            className="text-left w-full space-y-1 bg-slate-900/60 hover:bg-slate-900/95 p-3.5 rounded-2xl border border-slate-800/80 hover:border-emerald-500/60 transition cursor-pointer group"
+            title="Ver documentos pendientes NO remitidos a empresa"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-400 group-hover:text-emerald-300 uppercase tracking-wider transition">No Remitido</span>
+              <ReceiptText className="w-4 h-4 text-emerald-400" />
+            </div>
+            <p className="text-xl font-black font-mono tracking-tight text-emerald-400">
+              {formatPYG(summary?.monto_pendiente_directo || 0)}
+            </p>
+            <p className="text-[11px] text-slate-400">{summary?.pendientes_directos || 0} docs cobro directo</p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setTab("empresas_vinculadas")}
+            className="text-left w-full space-y-1 bg-slate-900/60 hover:bg-slate-900/95 p-3.5 rounded-2xl border border-slate-800/80 hover:border-indigo-500/60 transition cursor-pointer group"
+            title="Ver lotes remitidos a empresas vinculadas"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-400 group-hover:text-indigo-300 uppercase tracking-wider transition">Remitido a Empresa</span>
+              <Building2 className="w-4 h-4 text-indigo-400" />
+            </div>
+            <p className="text-xl font-black font-mono tracking-tight text-indigo-300">
+              {formatPYG(summary?.monto_remitido_empresa || 0)}
+            </p>
+            <p className="text-[11px] text-slate-400">{summary?.remitidos_empresa || 0} docs en lotes</p>
+          </button>
+
+          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Monto Vencido</span>
+              <AlertTriangle className="w-4 h-4 text-rose-400" />
+            </div>
+            <p className="text-xl font-black font-mono tracking-tight text-rose-400">
+              {formatPYG(summary?.monto_vencido || 0)}
+            </p>
+            <p className="text-[11px] text-rose-400 font-bold">{summary?.vencidos || 0} docs en mora activa</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
@@ -2395,28 +2433,6 @@ export default function AccountsReceivablePage() {
               {summary?.dso != null ? `${summary.dso.toFixed(0)}d` : "—"}
             </p>
             <p className="text-[11px] text-slate-400">Días venta pendientes</p>
-          </div>
-
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Doc. Vencidos</span>
-              <AlertTriangle className="w-4 h-4 text-rose-400" />
-            </div>
-            <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
-              {summary?.vencidos || 0}
-            </p>
-            <p className="text-[11px] text-rose-400 font-bold">En mora activa</p>
-          </div>
-
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Monto Vencido</span>
-              <Clock className="w-4 h-4 text-rose-400" />
-            </div>
-            <p className="text-xl font-black font-mono tracking-tight text-rose-400">
-              {formatPYG(summary?.monto_vencido || 0)}
-            </p>
-            <p className="text-[11px] text-slate-400">Cartera en riesgo</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
