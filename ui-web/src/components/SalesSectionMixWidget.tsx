@@ -1,11 +1,12 @@
 import { useState, useEffect, useMemo, useCallback } from "react"
 import { createPortal } from "react-dom"
 import {
-  PieChart as PieChartIcon, ChevronRight, Loader2, X, ArrowLeft, Search
+  PieChart as PieChartIcon, ChevronRight, Loader2, X, ArrowLeft, Search, Eye
 } from "lucide-react"
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from "recharts"
 import { api } from "../api"
 import { formatPYG } from "../utils/format"
+import Product360Modal from "../pages/products/Product360Modal"
 
 type MixRange = "hoy" | "7d" | "mes" | "30d"
 
@@ -49,12 +50,29 @@ export default function SalesSectionMixWidget() {
   const [sectionCategories, setSectionCategories] = useState<any>(null)
   const [selectedCategory, setSelectedCategory] = useState<{ categoria_id: string; categoria: string } | null>(null)
   const [categoryProducts, setCategoryProducts] = useState<any>(null)
+  const [product360Id, setProduct360Id] = useState<string | null>(null)
+  const [product360Data, setProduct360Data] = useState<any>(null)
+  const [loading360, setLoading360] = useState(false)
+
+  const openProduct360 = async (productId: string) => {
+    setProduct360Id(productId)
+    setLoading360(true)
+    try {
+      const res = await api.products.get360(productId)
+      setProduct360Data(res)
+    } catch {
+      setProduct360Id(null)
+      setProduct360Data(null)
+    } finally {
+      setLoading360(false)
+    }
+  }
 
   const loadMix = useCallback(async (r: MixRange) => {
     setLoading(true)
     try {
       const { fecha_desde, fecha_hasta } = getRangeDates(r)
-      const res = await api.reports.salesByCategory({ fecha_desde, fecha_hasta })
+      const res = await api.reports.salesBySection({ fecha_desde, fecha_hasta })
       setRawData(Array.isArray(res) ? res : [])
     } catch {
       setRawData([])
@@ -122,19 +140,19 @@ export default function SalesSectionMixWidget() {
   }
 
   const filteredCategories = useMemo(() => {
-    const items: any[] = sectionCategories?.categories || sectionCategories?.items || (Array.isArray(sectionCategories) ? sectionCategories : [])
+    const items: any[] = sectionCategories?.categorias || []
     if (!search.trim()) return items
     const q = search.toLowerCase()
     return items.filter(c => String(c.categoria || c.nombre || "").toLowerCase().includes(q))
   }, [sectionCategories, search])
 
   const filteredProducts = useMemo(() => {
-    const items: any[] = categoryProducts?.products || categoryProducts?.items || (Array.isArray(categoryProducts) ? categoryProducts : [])
+    const items: any[] = categoryProducts?.productos || []
     if (!search.trim()) return items
     const q = search.toLowerCase()
     return items.filter(p =>
-      String(p.nombre || p.producto || "").toLowerCase().includes(q) ||
-      String(p.codigo_barras || p.sku || "").toLowerCase().includes(q)
+      String(p.nombre || "").toLowerCase().includes(q) ||
+      String(p.codigo_barra || p.sku || "").toLowerCase().includes(q)
     )
   }, [categoryProducts, search])
 
@@ -310,8 +328,16 @@ export default function SalesSectionMixWidget() {
                     onClick={() => cat.categoria_id && openCategory(cat.categoria_id, cat.categoria || cat.nombre)}
                     className="w-full flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 text-xs transition-colors"
                   >
-                    <span className="font-bold text-slate-700 dark:text-slate-200 truncate">{cat.categoria || cat.nombre || "Sin categoría"}</span>
+                    <div className="min-w-0 text-left pr-3">
+                      <span className="font-bold text-slate-700 dark:text-slate-200 truncate block">{cat.categoria || cat.nombre || "Sin categoría"}</span>
+                      {cat.productos_count !== undefined && (
+                        <span className="text-[11px] text-slate-400">{cat.productos_count} productos</span>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      {cat.porcentaje !== undefined && (
+                        <span className="text-[11px] font-bold text-indigo-500">{cat.porcentaje}%</span>
+                      )}
                       <span className="font-mono font-bold text-slate-900 dark:text-white">{formatPYG(Number(cat.monto || cat.total || 0))}</span>
                       <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
                     </div>
@@ -320,20 +346,35 @@ export default function SalesSectionMixWidget() {
                   <p className="text-xs text-slate-400 text-center py-8">Sin categorías en esta sección para el período.</p>
                 )
               ) : (
-                filteredProducts.length > 0 ? filteredProducts.map((p: any, idx: number) => (
-                  <div
-                    key={p.product_id || idx}
-                    className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs"
-                  >
-                    <div className="min-w-0 pr-3">
-                      <p className="font-bold text-slate-700 dark:text-slate-200 truncate">{p.nombre || p.producto}</p>
-                      <p className="text-[11px] text-slate-400 font-mono">Cant: {Number(p.cantidad || 0).toLocaleString("es-PY")}</p>
-                    </div>
-                    <span className="font-mono font-bold text-slate-900 dark:text-white shrink-0">
-                      {formatPYG(Number(p.monto || p.total || 0))}
-                    </span>
-                  </div>
-                )) : (
+                filteredProducts.length > 0 ? filteredProducts.map((p: any, idx: number) => {
+                  const stk = Number(p.stock_actual ?? 0)
+                  return (
+                    <button
+                      key={p.product_id || idx}
+                      type="button"
+                      onClick={() => p.product_id && openProduct360(p.product_id)}
+                      className="w-full flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/30 text-xs transition-colors group"
+                    >
+                      <div className="min-w-0 text-left pr-3">
+                        <p className="font-bold text-slate-700 dark:text-slate-200 truncate flex items-center gap-1.5 group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                          {p.nombre || p.producto}
+                          <Eye className="w-3.5 h-3.5 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                        </p>
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          Cant: {Number(p.cantidad || 0).toLocaleString("es-PY")} · Stock: {stk.toLocaleString("es-PY")} {p.unidad_medida || "UN"}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {p.porcentaje !== undefined && (
+                          <span className="text-[11px] font-bold text-indigo-500">{p.porcentaje}%</span>
+                        )}
+                        <span className="font-mono font-bold text-slate-900 dark:text-white">
+                          {formatPYG(Number(p.monto || p.total || 0))}
+                        </span>
+                      </div>
+                    </button>
+                  )
+                }) : (
                   <p className="text-xs text-slate-400 text-center py-8">Sin productos vendidos en esta categoría.</p>
                 )
               )}
@@ -351,6 +392,13 @@ export default function SalesSectionMixWidget() {
           </div>
         </div>,
         document.body
+      )}
+
+      {product360Id && product360Data && !loading360 && (
+        <Product360Modal
+          data={product360Data}
+          onClose={() => { setProduct360Id(null); setProduct360Data(null) }}
+        />
       )}
     </div>
   )
