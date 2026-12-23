@@ -7,7 +7,7 @@ from typing import Optional
 from uuid import UUID
 import uuid as uuid_mod
 
-from sqlalchemy import select, and_, or_, func
+from sqlalchemy import select, and_, or_, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.vouchers.models import InstitutionalVoucher
@@ -50,14 +50,23 @@ async def check_voucher(
     barcode_or_number: str,
 ) -> VoucherCheckResponse:
     """Valida si un vale existe, está activo y no ha vencido."""
+    clean = (barcode_or_number or "").strip()
     variants = normalize_barcode(barcode_or_number)
 
-    stmt = select(InstitutionalVoucher).where(
-        InstitutionalVoucher.company_id == company_id,
-        or_(
-            InstitutionalVoucher.codigo_barras.in_(variants),
-            InstitutionalVoucher.numero_vale.in_(variants),
-        ),
+    stmt = (
+        select(InstitutionalVoucher)
+        .where(
+            InstitutionalVoucher.company_id == company_id,
+            or_(
+                InstitutionalVoucher.codigo_barras.in_(variants),
+                InstitutionalVoucher.numero_vale.in_(variants),
+            ),
+        )
+        .order_by(
+            case((InstitutionalVoucher.codigo_barras == clean, 0), else_=1),
+            case((InstitutionalVoucher.estado == "ACTIVO", 0), else_=1),
+            case((InstitutionalVoucher.numero_vale == clean, 0), else_=1),
+        )
     )
     res = await db.execute(stmt)
     voucher = res.scalars().first()
@@ -135,9 +144,10 @@ async def redeem_voucher(
     beneficiario_nombre: Optional[str] = None,
 ) -> VoucherRedeemResponse:
     """Quema de forma atómica y segura el vale de compra para prevenir doble uso."""
+    clean = (barcode_or_number or "").strip()
     variants = normalize_barcode(barcode_or_number)
 
-    # SELECT FOR UPDATE para asegurar bloqueo transaccional
+    # SELECT FOR UPDATE para asegurar bloqueo transaccional, priorizando coincidencia exacta de codigo_barras y estado ACTIVO
     stmt = (
         select(InstitutionalVoucher)
         .where(
@@ -146,6 +156,11 @@ async def redeem_voucher(
                 InstitutionalVoucher.codigo_barras.in_(variants),
                 InstitutionalVoucher.numero_vale.in_(variants),
             ),
+        )
+        .order_by(
+            case((InstitutionalVoucher.codigo_barras == clean, 0), else_=1),
+            case((InstitutionalVoucher.estado == "ACTIVO", 0), else_=1),
+            case((InstitutionalVoucher.numero_vale == clean, 0), else_=1),
         )
         .with_for_update()
     )
