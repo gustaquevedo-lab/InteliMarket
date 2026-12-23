@@ -779,10 +779,11 @@ def _build_recibo_a6_elements(
     elements.append(Spacer(1, 1))
 
     # 4. TOTAL COBRADO, LIQUIDACIÓN Y MONTO EN LETRAS
-    monto_letras = _numero_a_letras(int(monto_total))
     aplica_ret = bool(receipt_data.get("aplica_retencion"))
     monto_ret = Decimal(str(receipt_data.get("monto_retencion") or 0))
     monto_neto = Decimal(str(receipt_data.get("monto_efectivo_recibido") or (monto_total - monto_ret)))
+    monto_destacado = monto_neto if (aplica_ret and monto_ret > 0) else monto_total
+    monto_letras = _numero_a_letras(int(monto_destacado))
     ret_comp = receipt_data.get("retencion_numero_comprobante") or "—"
     ret_fec = receipt_data.get("retencion_fecha")
     ret_fec_str = ret_fec.strftime("%d/%m/%Y") if hasattr(ret_fec, "strftime") else str(ret_fec or "")

@@ -954,12 +954,25 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
     tasa_brl = Decimal(str(getattr(data, "tasa_brl", 1) or 1))
     tasa_usd = Decimal(str(getattr(data, "tasa_usd", 1) or 1))
 
-    if monto_pyg > 0 or monto_brl > 0 or monto_usd > 0:
-        monto_entregado_gs = (monto_pyg + (monto_brl * tasa_brl) + (monto_usd * tasa_usd)).quantize(Decimal("1"))
-    else:
-        monto_entregado_gs = Decimal(str(data.monto_total)).quantize(Decimal("1"))
+    aplica_retencion = bool(getattr(data, "aplica_retencion", False))
+    monto_retencion = Decimal(str(getattr(data, "monto_retencion", 0) or 0)) if aplica_retencion else Decimal("0")
+    retencion_numero_comprobante = getattr(data, "retencion_numero_comprobante", None) if aplica_retencion else None
+    retencion_fecha = getattr(data, "retencion_fecha", None) if aplica_retencion else None
+    retencion_porcentaje = Decimal(str(getattr(data, "retencion_porcentaje", 30.00) or 30.00)) if aplica_retencion else Decimal("30.00")
 
     monto_facturas = Decimal(str(getattr(data, "monto_facturas_canceladas", None) or total_allocado)).quantize(Decimal("1"))
+
+    if monto_pyg > 0 or monto_brl > 0 or monto_usd > 0:
+        total_componentes = (monto_pyg + (monto_brl * tasa_brl) + (monto_usd * tasa_usd)).quantize(Decimal("1"))
+        if aplica_retencion and monto_retencion > Decimal("0") and abs((total_componentes + monto_retencion) - monto_facturas) <= abs(total_componentes - monto_facturas):
+            monto_efectivo_recibido = total_componentes
+            monto_entregado_gs = total_componentes + monto_retencion
+        else:
+            monto_entregado_gs = total_componentes
+            monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
+    else:
+        monto_entregado_gs = Decimal(str(data.monto_total)).quantize(Decimal("1"))
+        monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
 
     if total_allocado != monto_facturas:
         return {"error": f"El reparto a documentos ({total_allocado}) no coincide con el total de facturas a cancelar ({monto_facturas})"}
@@ -1013,12 +1026,7 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
     daily_seq = (seq_res.scalar() or 0) + 1
     numero_recibo = f"REC-{p_date_str}-{daily_seq:04d}"
 
-    aplica_retencion = bool(getattr(data, "aplica_retencion", False))
-    monto_retencion = Decimal(str(getattr(data, "monto_retencion", 0) or 0)) if aplica_retencion else Decimal("0")
-    retencion_numero_comprobante = getattr(data, "retencion_numero_comprobante", None) if aplica_retencion else None
-    retencion_fecha = getattr(data, "retencion_fecha", None) if aplica_retencion else None
-    retencion_porcentaje = Decimal(str(getattr(data, "retencion_porcentaje", 30.00) or 30.00)) if aplica_retencion else Decimal("30.00")
-    monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
+    # Retención ya resuelta arriba (sin doble descuento sobre componentes netos)
 
     bank_account_id = getattr(data, "bank_account_id", None)
     fecha_transferencia = getattr(data, "fecha_transferencia", None)
@@ -1720,6 +1728,12 @@ async def apply_global_payment(
     is_compensacion = getattr(data, "forma_pago", None) == "compensacion_interna"
     categoria_nombre = None
 
+    aplica_retencion = bool(getattr(data, "aplica_retencion", False))
+    monto_retencion = Decimal(str(getattr(data, "monto_retencion", 0) or 0)) if aplica_retencion else Decimal("0")
+    retencion_numero_comprobante = getattr(data, "retencion_numero_comprobante", None) if aplica_retencion else None
+    retencion_fecha = getattr(data, "retencion_fecha", None) if aplica_retencion else None
+    retencion_porcentaje = Decimal(str(getattr(data, "retencion_porcentaje", 30.00) or 30.00)) if aplica_retencion else Decimal("30.00")
+
     if is_compensacion:
         if not getattr(data, "category_id", None):
             return {"error": "Debe seleccionar un rubro/categoría de gasto para la compensación de consumo interno."}
@@ -1732,15 +1746,22 @@ async def apply_global_payment(
             return {"error": "El rubro de gasto seleccionado no existe o no pertenece a la empresa."}
         categoria_nombre = cat_row.nombre
         monto_entregado_gs = monto_facturas
+        monto_efectivo_recibido = monto_facturas
         dif = Decimal("0")
         tipo_diferencia = "exacto"
         diferencia_monto = Decimal("0")
     else:
         usar_saldo_favor = Decimal(str(getattr(data, "usar_saldo_favor_monto", 0) or 0)).quantize(Decimal("1"))
         if total_componentes > 0:
-            monto_entregado_gs = total_componentes
+            if aplica_retencion and monto_retencion > Decimal("0") and abs((total_componentes + monto_retencion) - monto_facturas) <= abs(total_componentes - monto_facturas):
+                monto_efectivo_recibido = total_componentes
+                monto_entregado_gs = total_componentes + monto_retencion
+            else:
+                monto_entregado_gs = total_componentes
+                monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
         else:
             monto_entregado_gs = Decimal(str(data.monto_total)).quantize(Decimal("1"))
+            monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
 
         monto_total_con_saldo_favor = monto_entregado_gs + usar_saldo_favor
         tiene_cheques_pago = bool(
@@ -1788,12 +1809,7 @@ async def apply_global_payment(
     daily_seq = (seq_res.scalar() or 0) + 1
     numero_recibo = f"REC-{p_date_str}-{daily_seq:04d}"
 
-    aplica_retencion = bool(getattr(data, "aplica_retencion", False))
-    monto_retencion = Decimal(str(getattr(data, "monto_retencion", 0) or 0)) if aplica_retencion else Decimal("0")
-    retencion_numero_comprobante = getattr(data, "retencion_numero_comprobante", None) if aplica_retencion else None
-    retencion_fecha = getattr(data, "retencion_fecha", None) if aplica_retencion else None
-    retencion_porcentaje = Decimal(str(getattr(data, "retencion_porcentaje", 30.00) or 30.00)) if aplica_retencion else Decimal("30.00")
-    monto_efectivo_recibido = max(Decimal("0"), monto_entregado_gs - monto_retencion)
+    # Retención ya resuelta arriba (sin doble descuento sobre componentes netos)
 
     desglose_parts = []
     if monto_pyg > 0: desglose_parts.append(f"Efectivo: ₲ {int(monto_pyg):,}")
