@@ -1403,12 +1403,24 @@ async def craft_template_with_ai(
     }
 
 
+@router.get("/webhook")
+async def webhook_meta_alias_get(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    return await verify_meta_webhook(request=request, db=db)
+
+
 @router.post("/webhook")
 async def webhook(
     request: Request,
     x_twilio_signature: str = Header("", alias="X-Twilio-Signature"),
     db: AsyncSession = Depends(get_db),
 ):
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        return await receive_meta_webhook(request=request, db=db)
+
     from api.src.tenants.models import Tenant
 
     body = await request.form()
@@ -2599,6 +2611,41 @@ async def receive_meta_webhook(
         conv.last_message_at = now_utc
         processed_msgs += 1
 
+        # Opt-out automático ES/PT-BR ("BAJA" / "SAIR") aislado en savepoint
+        msg_txt = (m.get("content") or "").strip()
+        if re.match(r"^\s*(baja|sair|stop)\s*[!.]*\s*$", msg_txt, re.IGNORECASE):
+            try:
+                from api.src.customers.models import Customer
+                async with db.begin_nested():
+                    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+                    cust_rows = (
+                        await db.execute(
+                            select(Customer).where(
+                                Customer.tenant_id == target_tenant.id,
+                                Customer.telefono.ilike(f"%{tail}%"),
+                            )
+                        )
+                    ).scalars().all()
+                    for c_row in cust_rows:
+                        c_row.whatsapp_valido = False
+            except Exception as opt_exc:
+                logger.warning(f"No se pudo procesar opt-out para {clean_phone}: {opt_exc}")
+
     await db.commit()
+
+    # Reenvío fan-out asíncrono hacia el Inbox de IntelliZapp sin bloquear respuesta a Meta
+    fwd_url = (getattr(settings, "intellizapp_webhook_forward_url", "") or "").strip()
+    if fwd_url and (parsed["messages"] or parsed["statuses"]):
+        import asyncio
+
+        async def _forward_to_intellizapp(body_dict: dict, target_url: str) -> None:
+            try:
+                async with httpx.AsyncClient(timeout=8.0) as client:
+                    await client.post(target_url, json=body_dict)
+            except Exception as fwd_exc:
+                logger.warning(f"Reenvío Meta webhook a IntelliZapp falló: {fwd_exc}")
+
+        asyncio.create_task(_forward_to_intellizapp(payload, fwd_url))
+
     return {"status": "ok", "messages": processed_msgs, "statuses": processed_statuses}
 

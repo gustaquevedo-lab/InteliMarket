@@ -96,6 +96,7 @@ class Settings(BaseSettings):
     meta_wa_verify_token: str = "extra_supermercado_meta_verify"
     meta_wa_app_secret: str = ""
     meta_wa_api_version: str = "v21.0"
+    intellizapp_webhook_forward_url: str = "https://intelizapp.intellihouse.lat/api/whatsapp/webhook"
 
     # Ollama Local LLM (Servidor IntelliZapp dev-server)
     ollama_base_url: str = "http://100.72.38.119:11434/v1"
