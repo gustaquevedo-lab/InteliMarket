@@ -180,7 +180,9 @@ async def _enrich_with_supplier_names(db: AsyncSession, cheques: list[Cheque]) -
             "fecha_pago": c.fecha_pago, "diferido": c.diferido, "estado": c.estado,
             "tipo": tipo_val,
             "invoice_payment_id": c.invoice_payment_id, "concepto": c.concepto,
-            "notas": c.notas, "dias_para_vencer": dias,
+            "notas": c.notas,
+            "clasificacion_pasivo": getattr(c, "clasificacion_pasivo", "comercial") or "comercial",
+            "dias_para_vencer": dias,
             "created_at": c.created_at, "updated_at": c.updated_at,
         })
     return out
