@@ -5646,6 +5646,25 @@ async def confirm_session_cash_reception(
 
     # ── Asegurar ingreso formal e inmediato en Bóveda Central (VaultEntry) ──
     entrega_key = f"entrega_cajero:{sid}"
+    consumed_pyg_res = await db.execute(
+        select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0)).where(
+            VaultEntry.company_id == cid,
+            (
+                (VaultEntry.session_entry_key == entrega_key)
+                | (VaultEntry.handoff_id == handoff.id)
+                | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%"))
+            ),
+            VaultEntry.origen == "entrega_cajero",
+            VaultEntry.estado.in_(["depositado", "egreso_gasto", "pagado_proveedor"]),
+        )
+    )
+    already_consumed_pyg = Decimal(str(consumed_pyg_res.scalar() or 0))
+    if already_consumed_pyg > Decimal("0"):
+        raise ValueError(
+            f"Esta entrega de caja ya tuvo efectivo procesado/depositado en Bóveda (₲ {int(already_consumed_pyg):,}). "
+            "No se puede volver a recepcionar ni modificar su monto en Guaraníes para evitar duplicaciones."
+        )
+
     ve_res = await db.execute(
         select(VaultEntry).where(
             VaultEntry.company_id == cid,
@@ -6935,7 +6954,20 @@ async def incorporate_session_to_vault_and_banks(
     if existing_ve_obj:
         if not existing_ve_obj.session_entry_key:
             existing_ve_obj.session_entry_key = entrega_key
-        if existing_ve_obj.estado == "en_boveda":
+        consumed_res = await db.execute(
+            select(func.coalesce(func.sum(VaultEntry.monto_pyg), 0)).where(
+                VaultEntry.company_id == cid,
+                (
+                    (VaultEntry.session_entry_key == entrega_key)
+                    | (VaultEntry.handoff_id == handoff_obj.id if handoff_obj else False)
+                    | (VaultEntry.observaciones.ilike(f"%{str(sid)[:8]}%"))
+                ),
+                VaultEntry.origen == "entrega_cajero",
+                VaultEntry.estado.in_(["depositado", "egreso_gasto", "pagado_proveedor"]),
+            )
+        )
+        already_consumed_pyg = Decimal(str(consumed_res.scalar() or 0))
+        if existing_ve_obj.estado == "en_boveda" and already_consumed_pyg <= Decimal("0"):
             existing_ve_obj.monto_pyg = m_ef_pyg
             existing_ve_obj.monto_brl = m_ef_brl
             existing_ve_obj.monto_usd = m_ef_usd
