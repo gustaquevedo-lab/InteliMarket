@@ -98,6 +98,7 @@ export default function KitsPage() {
 
   const handleCopyBarcode = (barcode: string) => {
     if (!barcode) return
+    if (!navigator.clipboard) return
     navigator.clipboard.writeText(barcode)
     setCopiedBarcode(barcode)
     setTimeout(() => setCopiedBarcode(null), 2000)

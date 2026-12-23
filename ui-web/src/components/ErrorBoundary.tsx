@@ -52,7 +52,7 @@ export class ErrorBoundary extends Component<Props, State> {
       }
     }
 
-    try { captureException(error, { componentStack: (errorInfo.componentStack || "").slice(0, 1500), modulo: this.props.moduleName || "raiz" }, "fatal") } catch { /* nada */ }
+    try { captureException(error, { componentStack: (errorInfo.componentStack || "").slice(0, 1500), modulo: this.props.moduleName || "raiz" }, esVersionVieja ? "warning" : "fatal") } catch { /* nada */ }
     console.error("🚨 [InteliMarket ErrorBoundary Caught]:", error, errorInfo)
   }
 

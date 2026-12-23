@@ -152,6 +152,8 @@ function errText(e: unknown): { kind: string; message: string; stack?: string } 
 
 export function captureException(e: unknown, extra?: Record<string, unknown>, level: Level = "error") {
   const { kind, message, stack } = errText(e)
+  // Fallas de extensiones del navegador (chrome-extension://...) no son del sistema
+  if (/(chrome|moz|safari-web)-extension:\/\//.test(stack || "")) return
   enqueue({ source: isElectron() ? "electron" : "frontend", level, kind, message, stack, extra })
 }
 
