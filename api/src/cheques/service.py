@@ -10,10 +10,17 @@ from api.src.cheques.schemas import ChequeCreate, ChequeUpdate, TRANSICIONES_VAL
 
 
 async def create_cheque(db: AsyncSession, company_id: str, data: ChequeCreate, user_id: str | None, user_nombre: str | None) -> Cheque:
+    banco_emisor = data.banco_emisor
+    if data.bank_account_id:
+        from api.src.financial.models import BankAccount
+        bank_acc = await db.get(BankAccount, data.bank_account_id)
+        if bank_acc and bank_acc.banco:
+            banco_emisor = bank_acc.banco
+
     cheque = Cheque(
         company_id=uuid.UUID(company_id),
         numero=data.numero,
-        banco_emisor=data.banco_emisor,
+        banco_emisor=banco_emisor,
         bank_account_id=data.bank_account_id,
         beneficiario=data.beneficiario,
         supplier_id=data.supplier_id,
@@ -27,6 +34,7 @@ async def create_cheque(db: AsyncSession, company_id: str, data: ChequeCreate, u
         invoice_payment_id=data.invoice_payment_id,
         concepto=data.concepto,
         notas=data.notas,
+        clasificacion_pasivo=data.clasificacion_pasivo or "comercial",
         created_by=uuid.UUID(user_id) if user_id else None,
     )
     db.add(cheque)
@@ -357,6 +365,9 @@ async def update_cheque(
         cheque.concepto = data.concepto
     if data.notas is not None and data.notas != cheque.notas:
         cheque.notas = data.notas
+    if data.clasificacion_pasivo is not None and data.clasificacion_pasivo != cheque.clasificacion_pasivo:
+        cambios.append(f"Clasificación: {cheque.clasificacion_pasivo} -> {data.clasificacion_pasivo}")
+        cheque.clasificacion_pasivo = data.clasificacion_pasivo
 
     # Si cambia el estado
     if data.estado is not None and data.estado != cheque.estado:

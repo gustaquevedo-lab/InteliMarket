@@ -71,6 +71,7 @@ export default function ChequesPage() {
     cruzado: true,
     no_a_la_orden: false,
     observaciones: "",
+    clasificacion_pasivo: "comercial",
   })
 
   // Modal Historial
@@ -124,6 +125,7 @@ export default function ChequesPage() {
     estado: "pendiente",
     concepto: "",
     notas: "",
+    clasificacion_pasivo: "comercial",
   })
 
   // Modal Reversión Rápida de Compensación (Cheques cobrados que aún no compensaron)
@@ -510,10 +512,12 @@ export default function ChequesPage() {
     if (!form.beneficiario.trim()) { toast.error("Ingresá el beneficiario o cliente librador", ""); return }
     if (!form.monto || parseFloat(form.monto) <= 0) { toast.error("Ingresá un monto válido", ""); return }
     if (form.tipo === "emitido" && !form.bank_account_id) { toast.error("Seleccioná la cuenta bancaria emisora", ""); return }
+    const selectedAccount = bankAccounts.find((ba: any) => ba.id === form.bank_account_id)
     setSaving(true)
     try {
       await api.cheques.create({
         ...form,
+        banco_emisor: form.tipo === "emitido" && selectedAccount?.banco ? selectedAccount.banco : form.banco_emisor,
         numero: form.numero.trim(),
         beneficiario: form.beneficiario.trim(),
         monto: parseFloat(form.monto),
@@ -522,15 +526,16 @@ export default function ChequesPage() {
         fecha_entrega: form.fecha_entrega ? form.fecha_entrega : undefined,
         fecha_pago: form.diferido ? (form.fecha_pago || undefined) : form.fecha_emision,
         concepto: form.observaciones?.trim() || undefined,
+        clasificacion_pasivo: form.clasificacion_pasivo || "comercial",
         estado: form.tipo === "emitido" ? "entregado" : "en_cartera",
       })
       toast.success("Cheque Registrado", `El cheque N° ${form.numero} fue guardado correctamente.`)
       setShowModal(false)
       setForm({
-        numero: "", banco_emisor: BANCOS_PARAGUAY[0], bank_account_id: bankAccounts.length > 0 ? bankAccounts[0].id : "", beneficiario: "",
-        supplier_id: "", monto: "", moneda: "PYG", fecha_emision: getTodayAsuncion(),
+        numero: "", banco_emisor: bankAccounts[0]?.banco || BANCOS_PARAGUAY[0], bank_account_id: bankAccounts.length > 0 ? bankAccounts[0].id : "", beneficiario: "",
+        supplier_id: "", monto: "", moneda: bankAccounts[0]?.moneda || "PYG", fecha_emision: getTodayAsuncion(),
         fecha_pago: getTodayAsuncion(), fecha_entrega: "", tipo: "emitido",
-        diferido: false, cruzado: true, no_a_la_orden: false, observaciones: ""
+        diferido: false, cruzado: true, no_a_la_orden: false, observaciones: "", clasificacion_pasivo: "comercial"
       })
       loadData()
     } catch (err: any) {
@@ -560,6 +565,7 @@ export default function ChequesPage() {
       estado: c.estado || "pendiente",
       concepto: c.observaciones || c.concepto || "",
       notas: "",
+      clasificacion_pasivo: c.clasificacion_pasivo || "comercial",
     })
   }
 
@@ -592,6 +598,7 @@ export default function ChequesPage() {
         estado: editForm.estado,
         concepto: editForm.concepto?.trim() || undefined,
         notas: editForm.notas?.trim() || undefined,
+        clasificacion_pasivo: editForm.clasificacion_pasivo || "comercial",
       }
 
       await api.cheques.update(chequeAEditar.id, payload)
@@ -720,12 +727,12 @@ export default function ChequesPage() {
               onClick={() => {
                 setForm({
                   numero: "",
-                  banco_emisor: BANCOS_PARAGUAY[0],
+                  banco_emisor: bankAccounts[0]?.banco || BANCOS_PARAGUAY[0],
                   bank_account_id: bankAccounts.length > 0 ? bankAccounts[0].id : "",
                   beneficiario: "",
                   supplier_id: "",
                   monto: "",
-                  moneda: "PYG",
+                  moneda: bankAccounts[0]?.moneda || "PYG",
                   fecha_emision: getTodayAsuncion(),
                   fecha_pago: getTodayAsuncion(),
                   fecha_entrega: "",
@@ -734,6 +741,7 @@ export default function ChequesPage() {
                   cruzado: true,
                   no_a_la_orden: false,
                   observaciones: "",
+                  clasificacion_pasivo: "comercial",
                 })
                 setShowModal(true)
               }}
@@ -1670,6 +1678,19 @@ export default function ChequesPage() {
                           onChange={e => setForm(f => ({ ...f, observaciones: e.target.value }))}
                         />
                       </div>
+                      {form.tipo === "emitido" && (
+                        <div>
+                          <label className="label-field mb-1">Clasificación de Obligación / Pasivo</label>
+                          <select
+                            className="input-field text-xs font-semibold"
+                            value={form.clasificacion_pasivo}
+                            onChange={e => setForm(f => ({ ...f, clasificacion_pasivo: e.target.value }))}
+                          >
+                            <option value="comercial">Comercial (Pago a Proveedor de Mercadería / Servicio)</option>
+                            <option value="financiera">Financiera (Descuento de Cheques / Préstamo Financiero)</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -2461,6 +2482,20 @@ export default function ChequesPage() {
                           {!esEmitido && <option value="depositado">Depositado</option>}
                         </select>
                       </div>
+
+                      {esEmitido && (
+                        <div className="sm:col-span-2">
+                          <label className="label-field mb-1">Clasificación de Obligación / Pasivo</label>
+                          <select
+                            className="input-field text-xs font-semibold"
+                            value={editForm.clasificacion_pasivo}
+                            onChange={e => setEditForm(f => ({ ...f, clasificacion_pasivo: e.target.value }))}
+                          >
+                            <option value="comercial">Comercial (Pago a Proveedor de Mercadería / Servicio)</option>
+                            <option value="financiera">Financiera (Descuento de Cheques / Préstamo Financiero)</option>
+                          </select>
+                        </div>
+                      )}
 
                       <div className="text-[11px] p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/70 dark:bg-slate-900/60">
                         {editForm.estado === "cobrado" ? (

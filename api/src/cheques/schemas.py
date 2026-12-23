@@ -34,6 +34,7 @@ class ChequeCreate(BaseModel):
     invoice_payment_id: Optional[UUID] = None
     concepto: Optional[str] = None
     notas: Optional[str] = None
+    clasificacion_pasivo: str = "comercial"
 
     @field_validator("fecha_entrega", "fecha_pago", mode="before")
     @classmethod
@@ -89,6 +90,7 @@ class ChequeUpdate(BaseModel):
     estado: Optional[str] = None
     concepto: Optional[str] = None
     notas: Optional[str] = None
+    clasificacion_pasivo: Optional[str] = None
 
     @field_validator("fecha_entrega", "fecha_pago", "fecha_emision", mode="before")
     @classmethod
@@ -138,6 +140,7 @@ class ChequeResponse(BaseModel):
     invoice_payment_id: Optional[UUID] = None
     concepto: Optional[str] = None
     notas: Optional[str] = None
+    clasificacion_pasivo: Optional[str] = "comercial"
     dias_para_vencer: Optional[int] = None
     created_at: datetime
     updated_at: datetime

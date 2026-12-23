@@ -44,6 +44,7 @@ class Cheque(Base):
     invoice_payment_id = Column(UUID(as_uuid=True), ForeignKey("supplier_invoice_payments.id"))
     concepto = Column(String(300))
     notas = Column(Text)
+    clasificacion_pasivo = Column(String(30), nullable=False, default="comercial", server_default="comercial")
     created_by = Column(UUID(as_uuid=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     estado_updated_by = Column(UUID(as_uuid=True))

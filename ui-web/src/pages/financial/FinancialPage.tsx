@@ -426,7 +426,7 @@ export default function FinancialPage() {
 
   // Modal KPI: Deuda Total Compuesta (Facturas + Cheques Diferidos en Tránsito)
   const [showDeudaCompuestaModal, setShowDeudaCompuestaModal] = useState(false)
-  const [deudaCompuestaTab, setDeudaCompuestaTab] = useState<"cheques" | "facturas">("cheques")
+  const [deudaCompuestaTab, setDeudaCompuestaTab] = useState<"cheques" | "financiera" | "facturas">("cheques")
   const [deudaCompuestaSearch, setDeudaCompuestaSearch] = useState("")
 
   // Filtros pestaña NC
@@ -939,6 +939,22 @@ export default function FinancialPage() {
     return chequesDiferidosTransito.reduce((sum, c) => sum + Number(c.monto || 0), 0)
   }, [chequesDiferidosTransito])
 
+  const chequesDiferidosComerciales = useMemo(() => {
+    return chequesDiferidosTransito.filter(c => (c.clasificacion_pasivo || "comercial") === "comercial")
+  }, [chequesDiferidosTransito])
+
+  const chequesDiferidosFinancieros = useMemo(() => {
+    return chequesDiferidosTransito.filter(c => c.clasificacion_pasivo === "financiera" || c.clasificacion_pasivo === "prestamo")
+  }, [chequesDiferidosTransito])
+
+  const totalChequesDiferidosComerciales = useMemo(() => {
+    return chequesDiferidosComerciales.reduce((sum, c) => sum + Number(c.monto || 0), 0)
+  }, [chequesDiferidosComerciales])
+
+  const totalChequesDiferidosFinancieros = useMemo(() => {
+    return chequesDiferidosFinancieros.reduce((sum, c) => sum + Number(c.monto || 0), 0)
+  }, [chequesDiferidosFinancieros])
+
   const deudaTotalCompuesta = useMemo(() => {
     return totalDeudaAP + totalChequesDiferidosTransito
   }, [totalDeudaAP, totalChequesDiferidosTransito])
@@ -1295,11 +1311,12 @@ export default function FinancialPage() {
     const todayStr = getTodayAsuncion()
     const today = fechaHasta && fechaHasta < todayStr ? fechaHasta : todayStr
 
-    // 0. Pre-indexar cheques diferidos en tránsito (respetando snapshot al corte) por supplier_id y por nombre beneficiario
+    // 0. Pre-indexar cheques diferidos comerciales en tránsito (respetando snapshot al corte) por supplier_id y por nombre beneficiario.
+    // Los cheques clasificados como 'financiera'/'prestamo' (ej. descuento de cheques) NO se mezclan con deuda comercial de proveedores.
     const chequesBySupplierId = new Map<string, any[]>()
     const chequesByNormalizedName = new Map<string, any[]>()
 
-    chequesDiferidosTransito.forEach(c => {
+    chequesDiferidosComerciales.forEach(c => {
       if (c.supplier_id) {
         const sid = String(c.supplier_id)
         if (!chequesBySupplierId.has(sid)) chequesBySupplierId.set(sid, [])
@@ -1619,7 +1636,7 @@ export default function FinancialPage() {
       }
       return 0
     })
-  }, [allSuppliers, invoices, creditNotes, supplierReturns, supermerReturns, supplierNcRequests, chequesDiferidosTransito, fechaHasta, apSupplierSearch, apSupplierFilter, apSupplierSort])
+  }, [allSuppliers, invoices, creditNotes, supplierReturns, supermerReturns, supplierNcRequests, chequesDiferidosComerciales, fechaHasta, apSupplierSearch, apSupplierFilter, apSupplierSort])
 
   // Proveedor actualmente seleccionado para ver detalle y armar lote de pago / OP
   const currentSelectedSupplier = useMemo(() => {
@@ -2260,9 +2277,15 @@ export default function FinancialPage() {
                 <span className="font-mono font-bold text-slate-200 whitespace-nowrap">{formatPYG(totalDeudaAP)}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-400 truncate">Cheques Dif. en Tránsito ({chequesDiferidosTransito.length})</span>
-                <span className="font-mono font-bold text-violet-300 whitespace-nowrap">{formatPYG(totalChequesDiferidosTransito)}</span>
+                <span className="text-slate-400 truncate">Cheques Dif. Proveedores ({chequesDiferidosComerciales.length})</span>
+                <span className="font-mono font-bold text-violet-300 whitespace-nowrap">{formatPYG(totalChequesDiferidosComerciales)}</span>
               </div>
+              {chequesDiferidosFinancieros.length > 0 && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-purple-300 truncate">Deuda Financiera / Desc. ({chequesDiferidosFinancieros.length})</span>
+                  <span className="font-mono font-bold text-purple-300 whitespace-nowrap">{formatPYG(totalChequesDiferidosFinancieros)}</span>
+                </div>
+              )}
             </div>
           </button>
 
@@ -3908,10 +3931,18 @@ export default function FinancialPage() {
                         <span className="text-[10px] font-bold uppercase text-slate-400 block">Proveedores Comerciales</span>
                         <span className="font-mono font-black text-slate-900 dark:text-white">{formatPYG(pasivosResumen.comercial)}</span>
                       </div>
-                      <div className="p-2.5 rounded-xl bg-purple-50/70 dark:bg-purple-950/30 border border-purple-200/70 dark:border-purple-800/50">
-                        <span className="text-[10px] font-bold uppercase text-purple-600 dark:text-purple-400 block">Préstamo Gonzalito</span>
-                        <span className="font-mono font-black text-purple-700 dark:text-purple-300">{formatPYG(pasivosResumen.prestamo)}</span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => { setDeudaCompuestaSearch(""); setDeudaCompuestaTab("financiera"); setShowDeudaCompuestaModal(true) }}
+                        className="text-left p-2.5 rounded-xl bg-purple-50/70 hover:bg-purple-100/80 dark:bg-purple-950/30 dark:hover:bg-purple-950/50 border border-purple-200/70 dark:border-purple-800/50 transition cursor-pointer"
+                        title="Haz clic para ver el cronograma de Deuda Financiera / Préstamo Gonzalito"
+                      >
+                        <span className="text-[10px] font-bold uppercase text-purple-600 dark:text-purple-400 block">Deuda Financiera / Gonzalito</span>
+                        <span className="font-mono font-black text-purple-700 dark:text-purple-300">{formatPYG(pasivosResumen.prestamo + totalChequesDiferidosFinancieros)}</span>
+                        {chequesDiferidosFinancieros.length > 0 && (
+                          <span className="text-[10px] text-purple-500 dark:text-purple-400 block">{chequesDiferidosFinancieros.length} cheques desc. →</span>
+                        )}
+                      </button>
                       <div className="p-2.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-800/50">
                         <span className="text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 block">Inversión (Chacomer)</span>
                         <span className="font-mono font-black text-indigo-700 dark:text-indigo-300">{formatPYG(pasivosResumen.inversion)}</span>
@@ -6834,7 +6865,7 @@ export default function FinancialPage() {
             {/* Cuerpo scrolleable */}
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Tarjetas de desglose */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="p-3.5 rounded-xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/60">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
                     Deuda Total Compuesta
@@ -6877,13 +6908,33 @@ export default function FinancialPage() {
                   }`}
                 >
                   <span className="text-[10px] font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 block">
-                    Cheques Diferidos en Tránsito
+                    Cheques Dif. Proveedores
                   </span>
                   <span className="text-xl font-black font-mono text-violet-700 dark:text-violet-300 whitespace-nowrap">
-                    {formatPYG(totalChequesDiferidosTransito)}
+                    {formatPYG(totalChequesDiferidosComerciales)}
                   </span>
                   <span className="text-[11px] text-violet-600 dark:text-violet-400 font-bold block mt-0.5">
-                    {chequesDiferidosTransito.length} cheques pendientes/entregados →
+                    {chequesDiferidosComerciales.length} cheques comerciales →
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDeudaCompuestaTab("financiera")}
+                  className={`text-left p-3.5 rounded-xl border transition cursor-pointer ${
+                    deudaCompuestaTab === "financiera"
+                      ? "bg-purple-50 dark:bg-purple-950/40 border-purple-400 dark:border-purple-600 ring-1 ring-purple-400/40"
+                      : "bg-slate-50 dark:bg-slate-800/70 border-slate-200 dark:border-slate-700 hover:border-purple-300"
+                  }`}
+                >
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-purple-600 dark:text-purple-400 block">
+                    Deuda Financiera (Desc.)
+                  </span>
+                  <span className="text-xl font-black font-mono text-purple-700 dark:text-purple-300 whitespace-nowrap">
+                    {formatPYG(totalChequesDiferidosFinancieros)}
+                  </span>
+                  <span className="text-[11px] text-purple-600 dark:text-purple-400 font-bold block mt-0.5">
+                    {chequesDiferidosFinancieros.length} cheques financieros →
                   </span>
                 </button>
               </div>
@@ -6894,9 +6945,9 @@ export default function FinancialPage() {
                 <input
                   type="text"
                   placeholder={
-                    deudaCompuestaTab === "cheques"
-                      ? "Buscar por beneficiario, N° cheque, banco o estado..."
-                      : "Buscar por proveedor o N° de factura..."
+                    deudaCompuestaTab === "facturas"
+                      ? "Buscar por proveedor o N° de factura..."
+                      : "Buscar por beneficiario, N° cheque, banco o estado..."
                   }
                   value={deudaCompuestaSearch}
                   onChange={e => setDeudaCompuestaSearch(e.target.value)}
@@ -6905,13 +6956,16 @@ export default function FinancialPage() {
               </div>
 
               {/* Tabla según tab */}
-              {deudaCompuestaTab === "cheques" ? (
+              {deudaCompuestaTab === "cheques" || deudaCompuestaTab === "financiera" ? (
                 (() => {
                   const q = deudaCompuestaSearch.trim().toLowerCase()
-                  const list = chequesDiferidosTransito.filter(c =>
+                  const sourceList = deudaCompuestaTab === "financiera" ? chequesDiferidosFinancieros : chequesDiferidosComerciales
+                  const list = sourceList.filter(c =>
                     !q ||
                     c.beneficiario?.toLowerCase().includes(q) ||
                     c.numero_cheque?.toLowerCase().includes(q) ||
+                    c.numero?.toLowerCase().includes(q) ||
+                    c.banco_emisor?.toLowerCase().includes(q) ||
                     c.banco?.toLowerCase().includes(q) ||
                     c.estado?.toLowerCase().includes(q)
                   )
