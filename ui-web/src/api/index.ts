@@ -4563,6 +4563,8 @@ export const api = {
       client.post<{ id: string; payment_id: string; numero_recibo: string; monto_total: number; documentos_afectados: number; allocations: any[]; treasury?: any; saldo_a_favor_generado?: number; saldo_a_favor_estado?: string | null }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/apply-global`, data),
     customerCreditBalance: (customerId: string) =>
       client.get<{ customer_id: string; disponible: number; retenido_por_cheque: number; items: any[] }>(`/v1/accounts-receivable/customers/${customerId}/credit-balance`, { company_id: COMPANY_ID }),
+    creditBalances: (params?: { estado?: string; search?: string }) =>
+      client.get<{ total_disponible: number; total_retenido: number; clientes_con_saldo: number; items: any[] }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/credit-balances`, params as any),
     voidPayment: (paymentId: string, motivo: string) =>
       client.post<{ success: boolean; payment_id: string; numero_recibo: string; documentos_reabiertos: number; monto_restaurado: number; cheques_anulados: number }>(
         `/v1/companies/${COMPANY_ID}/accounts-receivable/payments/${paymentId}/void`,

@@ -836,6 +836,18 @@ async def get_customer_credit_balance(
     return await service.get_customer_credit_balance(db, company_id, customer_id)
 
 
+@router.get("/companies/{company_id}/accounts-receivable/credit-balances")
+async def list_credit_balances(
+    company_id: str,
+    estado: Optional[str] = Query(None),
+    search: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Lista consolidada de todos los saldos a favor de clientes."""
+    return await service.list_credit_balances(db, company_id, estado=estado, search=search)
+
+
 @router.post("/companies/{company_id}/accounts-receivable/payments/{payment_id}/void")
 async def void_receivable_payment_endpoint(
     company_id: str,

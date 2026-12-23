@@ -4356,6 +4356,76 @@ async def get_customer_credit_balance(db: AsyncSession, company_id: str, custome
     }
 
 
+async def list_credit_balances(
+    db: AsyncSession,
+    company_id: str,
+    estado: str | None = None,
+    search: str | None = None,
+) -> dict:
+    """Lista consolidada de saldos a favor de clientes (disponibles, retenidos por cheque y aplicados)."""
+    where_clauses = ["cb.company_id = :cid"]
+    params: dict = {"cid": company_id}
+    if estado and estado != "todos":
+        where_clauses.append("cb.estado = :estado")
+        params["estado"] = estado
+    if search and search.strip():
+        where_clauses.append(
+            "(c.razon_social ILIKE :q OR c.ruc ILIKE :q OR cb.numero_recibo ILIKE :q)"
+        )
+        params["q"] = f"%{search.strip()}%"
+
+    rows = (
+        await db.execute(
+            text(f"""
+                SELECT cb.id, cb.customer_id, c.razon_social AS customer_nombre, c.ruc AS customer_ruc,
+                       cb.payment_id, cb.numero_recibo, cb.monto_original, cb.monto_disponible,
+                       cb.estado, cb.notas, cb.created_at, cb.updated_at
+                FROM customer_credit_balances cb
+                JOIN customers c ON c.id = cb.customer_id
+                WHERE {' AND '.join(where_clauses)}
+                ORDER BY
+                    CASE cb.estado WHEN 'disponible' THEN 0 WHEN 'retenido_por_cheque' THEN 1 ELSE 2 END,
+                    cb.created_at DESC
+            """),
+            params,
+        )
+    ).mappings().all()
+
+    total_disponible = Decimal("0")
+    total_retenido = Decimal("0")
+    clientes_activos: set[str] = set()
+    items = []
+    for r in rows:
+        disp = Decimal(str(r["monto_disponible"] or 0))
+        if r["estado"] == "disponible" and disp > 0:
+            total_disponible += disp
+            clientes_activos.add(str(r["customer_id"]))
+        elif r["estado"] == "retenido_por_cheque" and disp > 0:
+            total_retenido += disp
+            clientes_activos.add(str(r["customer_id"]))
+        items.append({
+            "id": str(r["id"]),
+            "customer_id": str(r["customer_id"]),
+            "customer_nombre": r["customer_nombre"],
+            "customer_ruc": r["customer_ruc"],
+            "payment_id": str(r["payment_id"]) if r["payment_id"] else None,
+            "numero_recibo": r["numero_recibo"],
+            "monto_original": float(r["monto_original"] or 0),
+            "monto_disponible": float(disp),
+            "estado": r["estado"],
+            "notas": r["notas"],
+            "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            "updated_at": r["updated_at"].isoformat() if r["updated_at"] else None,
+        })
+
+    return {
+        "total_disponible": float(total_disponible),
+        "total_retenido": float(total_retenido),
+        "clientes_con_saldo": len(clientes_activos),
+        "items": items,
+    }
+
+
 async def void_receivable_payment(
     db: AsyncSession,
     company_id: str,
