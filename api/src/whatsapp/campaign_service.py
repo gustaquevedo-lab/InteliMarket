@@ -18,6 +18,7 @@ from api.src.whatsapp.models import (
     MessageDirection, MessageStatus,
 )
 from api.src.whatsapp.service import make_twilio_call, format_wa_template, get_wa_template
+from api.src.whatsapp.meta_cloud_client import meta_cloud_client, is_meta_configured
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -249,14 +250,25 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
         await db.commit()
         return {"sent": 0, "errors": 0, "done": True}
 
+    seg_filters = campaign.segment_filters if isinstance(campaign.segment_filters, dict) else {}
+    use_meta_channel = seg_filters.get("provider") == "meta_cloud" or bool(seg_filters.get("meta_template_name"))
+    meta_cfg = {}
+    if use_meta_channel:
+        from api.src.tenants.models import Tenant
+        tenant_obj = await db.get(Tenant, campaign.tenant_id)
+        if tenant_obj and isinstance(tenant_obj.config, dict):
+            meta_cfg = dict(tenant_obj.config.get("meta_whatsapp") or {})
+        use_meta_channel = is_meta_configured(meta_cfg)
+
     sent = 0
     errors = 0
     consecutive_errors = 0
     for rec in pending:
-        allowed, guard_reason = evolution_client.check_campaign_guardrails()
-        if not allowed:
-            campaign.error_message = guard_reason
-            break
+        if not use_meta_channel:
+            allowed, guard_reason = evolution_client.check_campaign_guardrails()
+            if not allowed:
+                campaign.error_message = guard_reason
+                break
 
         try:
             # Replace variables and spintax in template
@@ -267,17 +279,35 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
                 content = content.replace("{cliente_id}", str(rec.customer_id))
             content = apply_spintax(content)
 
-            evo_resp = await evolution_client.send_text_message(rec.contact_phone, content)
-            if not evo_resp.get("success"):
-                if evo_resp.get("status") == "sin_whatsapp_activo":
-                    rec.status = CampaignRecipientStatus.failed.value
-                    rec.error_message = "Número sin WhatsApp activo (omitido)"
-                    errors += 1
-                    await db.flush()
-                    continue
-                raise RuntimeError(evo_resp.get("detail", "Error enviando vía Evolution API"))
+            if use_meta_channel:
+                meta_tpl = seg_filters.get("meta_template_name")
+                meta_lang = seg_filters.get("meta_template_language") or "es"
+                if meta_tpl:
+                    evo_resp = await meta_cloud_client.send_template_message(
+                        rec.contact_phone,
+                        meta_tpl,
+                        language_code=meta_lang,
+                        body_params=[rec.contact_name or "Cliente", content],
+                        cfg_override=meta_cfg,
+                    )
+                else:
+                    evo_resp = await meta_cloud_client.send_text_message(
+                        rec.contact_phone, content, cfg_override=meta_cfg
+                    )
+                if not evo_resp.get("success"):
+                    raise RuntimeError(evo_resp.get("detail", "Error enviando vía Meta Cloud API"))
+            else:
+                evo_resp = await evolution_client.send_text_message(rec.contact_phone, content)
+                if not evo_resp.get("success"):
+                    if evo_resp.get("status") == "sin_whatsapp_activo":
+                        rec.status = CampaignRecipientStatus.failed.value
+                        rec.error_message = "Número sin WhatsApp activo (omitido)"
+                        errors += 1
+                        await db.flush()
+                        continue
+                    raise RuntimeError(evo_resp.get("detail", "Error enviando vía Evolution API"))
 
-            evolution_client.record_campaign_send()
+                evolution_client.record_campaign_send()
             consecutive_errors = 0
             rec.status = CampaignRecipientStatus.sent.value
             rec.sent_at = datetime.now(timezone.utc)

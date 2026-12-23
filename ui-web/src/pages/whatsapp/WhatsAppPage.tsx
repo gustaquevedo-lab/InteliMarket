@@ -237,6 +237,18 @@ export default function WhatsAppPage() {
   )
   const [sendingTest, setSendingTest] = useState<boolean>(false)
 
+  // ── Meta Cloud API (Canal Oficial Híbrido) ──
+  const [metaStatus, setMetaStatus] = useState<any>(null)
+  const [metaForm, setMetaForm] = useState({
+    phone_number_id: "",
+    waba_id: "",
+    verify_token: "extra_supermercado_meta_verify",
+    access_token: "",
+    app_secret: "",
+  })
+  const [savingMeta, setSavingMeta] = useState(false)
+  const [metaTemplates, setMetaTemplates] = useState<any[]>([])
+
   // ── 2. Conversations & Live Chat State ──
   const [conversations, setConversations] = useState<WhatsAppConversation[]>([])
   const [conversationsLoading, setConversationsLoading] = useState<boolean>(false)
@@ -388,6 +400,45 @@ export default function WhatsAppPage() {
     api.cupones.getConfig().then((cfg) => setCuponWaActive(Boolean(cfg?.disparo_whatsapp_activo))).catch(() => {})
   }, [])
 
+  const fetchMetaStatus = async () => {
+    try {
+      const res = await api.whatsapp.getMetaStatus()
+      setMetaStatus(res)
+      setMetaForm((prev) => ({
+        ...prev,
+        phone_number_id: res?.phone_number_id || prev.phone_number_id,
+        waba_id: res?.waba_id || prev.waba_id,
+        verify_token: res?.verify_token || prev.verify_token,
+      }))
+      if (res?.configured && res?.waba_id) {
+        const tplRes = await api.whatsapp.getMetaTemplates().catch(() => null)
+        if (tplRes?.items) setMetaTemplates(tplRes.items)
+      }
+    } catch (e) {
+      console.error("Error cargando estado Meta Cloud API:", e)
+    }
+  }
+
+  const handleSaveMetaConfig = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingMeta(true)
+    try {
+      const res = await api.whatsapp.saveMetaConfig(metaForm)
+      toast.success(
+        res?.connected ? "Canal Oficial Meta conectado" : "Credenciales Meta guardadas",
+        res?.connected
+          ? `Número verificado: ${res.display_phone_number || res.verified_name || "Activo"}`
+          : (res?.detail || "Verificá el Phone Number ID y Token para activar.")
+      )
+      setMetaForm((prev) => ({ ...prev, access_token: "", app_secret: "" }))
+      await fetchMetaStatus()
+    } catch (err: any) {
+      toast.error("Error guardando credenciales Meta", err?.message || "")
+    } finally {
+      setSavingMeta(false)
+    }
+  }
+
   const handleToggleCuponWhatsApp = async (next: boolean) => {
     setTogglingCuponWa(true)
     try {
@@ -419,6 +470,7 @@ export default function WhatsAppPage() {
     } else if (tab === "connection") {
       fetchGatewayStatus()
       fetchStats()
+      fetchMetaStatus()
     }
   }, [tab])
 
@@ -3015,6 +3067,144 @@ export default function WhatsAppPage() {
               <p className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 truncate">/api/v1/whatsapp/webhook/evolution</p>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* ── CANAL OFICIAL META CLOUD API (MODO HÍBRIDO) ── */}
+      {tab === "connection" && (
+        <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm space-y-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 flex items-center justify-center">
+                <ShieldCheck className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Canal Oficial Meta Cloud API (Modo Híbrido)
+                </h2>
+                <p className="text-xs text-slate-500">
+                  Para campañas masivas y "Te Extrañamos" sin riesgo de baneo; las respuestas entran a este mismo Chat en Vivo.
+                </p>
+              </div>
+            </div>
+            <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
+              metaStatus?.connected
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                : metaStatus?.configured
+                  ? "bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800"
+                  : "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700"
+            }`}>
+              {metaStatus?.connected
+                ? `Conectado (${metaStatus.display_phone_number || metaStatus.verified_name || "Oficial"})`
+                : metaStatus?.configured
+                  ? "Con error de credenciales"
+                  : "Pendiente de credenciales Meta"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800 space-y-1">
+              <span className="text-[11px] text-slate-400 font-bold uppercase">Webhook URL para Meta Developers</span>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {`${window.location.origin}/api/v1/whatsapp/webhook/meta`}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(`${window.location.origin}/api/v1/whatsapp/webhook/meta`)
+                    toast.success("Webhook URL copiada")
+                  }}
+                  className="text-[11px] font-bold text-blue-600 hover:underline shrink-0"
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/60 dark:border-slate-800 space-y-1">
+              <span className="text-[11px] text-slate-400 font-bold uppercase">Verify Token (Meta Webhook)</span>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
+                  {metaForm.verify_token || "extra_supermercado_meta_verify"}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(metaForm.verify_token || "extra_supermercado_meta_verify")
+                    toast.success("Verify Token copiado")
+                  }}
+                  className="text-[11px] font-bold text-blue-600 hover:underline shrink-0"
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveMetaConfig} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Phone Number ID</label>
+              <input
+                type="text"
+                value={metaForm.phone_number_id}
+                onChange={(e) => setMetaForm({ ...metaForm, phone_number_id: e.target.value })}
+                placeholder="Ej: 492817263540192"
+                className="input text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">WABA ID (WhatsApp Business Account)</label>
+              <input
+                type="text"
+                value={metaForm.waba_id}
+                onChange={(e) => setMetaForm({ ...metaForm, waba_id: e.target.value })}
+                placeholder="Ej: 391827364551029"
+                className="input text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Token Permanente {metaStatus?.has_access_token ? `(actual: ${metaStatus.access_token_masked})` : ""}
+              </label>
+              <input
+                type="password"
+                value={metaForm.access_token}
+                onChange={(e) => setMetaForm({ ...metaForm, access_token: e.target.value })}
+                placeholder="EAAG... (dejar vacío para conservar el actual)"
+                className="input text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                App Secret {metaStatus?.has_app_secret ? "(configurado)" : "(opcional para firma HMAC)"}
+              </label>
+              <input
+                type="password"
+                value={metaForm.app_secret}
+                onChange={(e) => setMetaForm({ ...metaForm, app_secret: e.target.value })}
+                placeholder="App Secret de Meta Developers"
+                className="input text-xs font-mono"
+              />
+            </div>
+            <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="text-xs text-slate-500">
+                {metaTemplates.length > 0 && (
+                  <span>
+                    Plantillas sincronizadas en Meta: <strong>{metaTemplates.length}</strong> (
+                    {metaTemplates.filter((t: any) => t.status === "APPROVED").length} aprobadas)
+                  </span>
+                )}
+              </div>
+              <button
+                type="submit"
+                disabled={savingMeta}
+                className="btn-primary py-2 px-5 text-xs bg-blue-600 hover:bg-blue-700 flex items-center gap-1.5"
+              >
+                {savingMeta ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                Guardar Credenciales Oficiales
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

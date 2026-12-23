@@ -7,6 +7,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Header, UploadFile, File, Form
+from fastapi.responses import PlainTextResponse
 from sqlalchemy import select, delete, func, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +43,13 @@ from api.src.whatsapp.evolution_client import (
     normalize_phone_e164,
     save_media_file_to_uploads,
     _UPLOADS_DIR,
+)
+from api.src.whatsapp.meta_cloud_client import (
+    meta_cloud_client,
+    resolve_meta_credentials,
+    is_meta_configured,
+    verify_meta_signature,
+    parse_meta_webhook_payload,
 )
 from api.src.whatsapp.watchdog import get_watchdog_status, trigger_watchdog_check
 
@@ -404,10 +412,31 @@ async def test_send_message(
     phone = body.get("phone")
     message = body.get("message") or "Mensaje de prueba desde Extra Supermercado (InteliMarket)"
     media_url = body.get("media_url")
+    provider = str(body.get("provider") or "evolution").strip().lower()
+    template_name = body.get("template_name")
+    template_language = str(body.get("template_language") or "es").strip()
+    template_params = body.get("template_params")
     if not phone:
         raise HTTPException(status_code=400, detail="El campo 'phone' es obligatorio")
 
-    if media_url:
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    use_meta = (
+        provider == "meta_cloud"
+        or (provider == "auto" and is_meta_configured(meta_cfg) and bool(template_name))
+    )
+
+    if use_meta:
+        if template_name:
+            result = await meta_cloud_client.send_template_message(
+                phone,
+                template_name,
+                language_code=template_language,
+                body_params=template_params if isinstance(template_params, list) else None,
+                cfg_override=meta_cfg,
+            )
+        else:
+            result = await meta_cloud_client.send_text_message(phone, message, cfg_override=meta_cfg)
+    elif media_url:
         result = await evolution_client.send_media_message(
             phone,
             media_url,
@@ -2294,4 +2323,282 @@ async def harden_gateway_settings(
         "settings": res_settings,
         "webhook": res_webhook,
     }
+
+
+# =========================================================================
+# WHATSAPP API OFICIAL (META CLOUD API — MODO HÍBRIDO)
+# =========================================================================
+
+def _mask_secret(val: str) -> str:
+    if not val:
+        return ""
+    if len(val) <= 8:
+        return "••••"
+    return f"{val[:4]}••••{val[-4:]}"
+
+
+async def _get_tenant_meta_cfg(db: AsyncSession, tenant_id: UUID) -> dict:
+    from api.src.tenants.models import Tenant
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant or not isinstance(tenant.config, dict):
+        return {}
+    return dict(tenant.config.get("meta_whatsapp") or {})
+
+
+@router.get("/meta/status")
+async def get_meta_cloud_status(
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Estado del canal oficial Meta Cloud API y configuración híbrida."""
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    creds = resolve_meta_credentials(meta_cfg)
+    live_status = await meta_cloud_client.get_status(meta_cfg)
+    return {
+        "hybrid_mode": settings.whatsapp_hybrid_mode,
+        "webhook_path": "/api/v1/whatsapp/webhook/meta",
+        "verify_token": creds["verify_token"],
+        "phone_number_id": creds["phone_number_id"],
+        "waba_id": creds["waba_id"],
+        "api_version": creds["api_version"],
+        "has_access_token": bool(creds["access_token"]),
+        "access_token_masked": _mask_secret(creds["access_token"]),
+        "has_app_secret": bool(creds["app_secret"]),
+        **live_status,
+    }
+
+
+@router.post("/meta/config")
+async def save_meta_cloud_config(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Guarda credenciales de Meta Cloud API en Tenant.config['meta_whatsapp']."""
+    from api.src.tenants.models import Tenant
+    from sqlalchemy.orm.attributes import flag_modified
+
+    tenant_id = UUID(user["tenant_id"])
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant no encontrado")
+
+    t_cfg = dict(tenant.config or {})
+    meta_cfg = dict(t_cfg.get("meta_whatsapp") or {})
+
+    for field in ("phone_number_id", "waba_id", "verify_token", "api_version"):
+        if field in body and body[field] is not None:
+            meta_cfg[field] = str(body[field]).strip()
+    for secret_field in ("access_token", "app_secret"):
+        if secret_field in body and str(body[secret_field] or "").strip():
+            meta_cfg[secret_field] = str(body[secret_field]).strip()
+
+    t_cfg["meta_whatsapp"] = meta_cfg
+    tenant.config = t_cfg
+    flag_modified(tenant, "config")
+    await db.commit()
+
+    live_status = await meta_cloud_client.get_status(meta_cfg)
+    return {"success": True, **live_status}
+
+
+@router.get("/meta/templates")
+async def list_meta_cloud_templates(
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Lista las plantillas oficiales aprobadas/pendientes en Meta WABA."""
+    meta_cfg = await _get_tenant_meta_cfg(db, UUID(user["tenant_id"]))
+    return await meta_cloud_client.list_templates(meta_cfg)
+
+
+@router.post("/meta/templates")
+async def create_meta_cloud_template(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Envía una plantilla nueva a aprobación en Meta WhatsApp Business."""
+    name = str(body.get("name") or "").strip()
+    body_text = str(body.get("body_text") or "").strip()
+    category = str(body.get("category") or "MARKETING").strip().upper()
+    language = str(body.get("language") or "es").strip()
+    examples = body.get("examples")
+    if not name or not body_text:
+        raise HTTPException(status_code=400, detail="Los campos 'name' y 'body_text' son obligatorios")
+
+    meta_cfg = await _get_tenant_meta_cfg(db, UUID(user["tenant_id"]))
+    res = await meta_cloud_client.create_template(
+        name=name,
+        category=category,
+        language=language,
+        body_text=body_text,
+        examples=examples if isinstance(examples, list) else None,
+        cfg_override=meta_cfg,
+    )
+    if not res.get("success"):
+        raise HTTPException(status_code=400, detail=res.get("detail", "No se pudo crear plantilla en Meta"))
+    return res
+
+
+@router.post("/meta/test")
+async def test_meta_cloud_send(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Envía un mensaje o plantilla de prueba a través de Meta Cloud API."""
+    body_with_provider = {**body, "provider": "meta_cloud"}
+    return await test_send_message(body_with_provider, user=user, db=db)
+
+
+@router.get("/webhook/meta")
+async def verify_meta_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Handshaking de verificación requerido por Meta Developers al registrar el Webhook."""
+    from api.src.tenants.models import Tenant
+
+    mode = request.query_params.get("hub.mode")
+    token = request.query_params.get("hub.verify_token")
+    challenge = request.query_params.get("hub.challenge") or ""
+
+    valid_tokens = {settings.meta_wa_verify_token}
+    t_rows = (await db.execute(select(Tenant))).scalars().all()
+    for t in t_rows:
+        if isinstance(t.config, dict):
+            tok = (t.config.get("meta_whatsapp") or {}).get("verify_token")
+            if tok:
+                valid_tokens.add(str(tok).strip())
+
+    if mode == "subscribe" and token in valid_tokens:
+        return PlainTextResponse(content=challenge, status_code=200)
+    raise HTTPException(status_code=403, detail="Invalid Meta verify token")
+
+
+@router.post("/webhook/meta")
+async def receive_meta_webhook(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Recibe mensajes, reacciones y estados de entrega desde Meta Cloud API e integra en Chat en Vivo."""
+    from datetime import timedelta
+    from api.src.tenants.models import Tenant
+    from sqlalchemy.orm.attributes import flag_modified
+
+    raw_body = await request.body()
+    try:
+        payload = await request.json()
+    except Exception:
+        return {"status": "ignored", "detail": "Invalid JSON"}
+
+    parsed = parse_meta_webhook_payload(payload)
+
+    # Resolver tenant dueño del phone_number_id (o primer tenant activo)
+    tenants = (await db.execute(select(Tenant).limit(20))).scalars().all()
+    target_tenant = tenants[0] if tenants else None
+    incoming_pn_ids = {
+        str(x.get("phone_number_id") or "")
+        for x in (parsed["messages"] + parsed["reactions"] + parsed["statuses"])
+        if x.get("phone_number_id")
+    }
+    for t in tenants:
+        if isinstance(t.config, dict):
+            pn = str((t.config.get("meta_whatsapp") or {}).get("phone_number_id") or "")
+            if pn and pn in incoming_pn_ids:
+                target_tenant = t
+                break
+
+    meta_cfg = (target_tenant.config or {}).get("meta_whatsapp", {}) if target_tenant and isinstance(target_tenant.config, dict) else {}
+    creds = resolve_meta_credentials(meta_cfg)
+    sig_header = request.headers.get("X-Hub-Signature-256")
+    if creds["app_secret"] and not verify_meta_signature(raw_body, sig_header, creds["app_secret"]):
+        raise HTTPException(status_code=403, detail="Invalid Meta webhook signature")
+
+    if not target_tenant:
+        return {"status": "ignored", "detail": "No tenant"}
+
+    now_utc = datetime.now(timezone.utc)
+    processed_msgs = 0
+    processed_statuses = 0
+
+    for st in parsed["statuses"]:
+        mid = st.get("message_id")
+        st_name = str(st.get("status") or "").lower()
+        if not mid:
+            continue
+        msg_obj = (await db.execute(select(WhatsAppMessage).where(WhatsAppMessage.message_id == mid).limit(1))).scalar_one_or_none()
+        if msg_obj:
+            if st_name in ("sent", "delivered", "read", "failed"):
+                msg_obj.status = st_name
+                processed_statuses += 1
+        rec_obj = (await db.execute(select(WhatsAppCampaignRecipient).where(WhatsAppCampaignRecipient.message_id == mid).limit(1))).scalar_one_or_none() if hasattr(WhatsAppCampaignRecipient, "message_id") else None
+        if rec_obj:
+            if st_name == "delivered" and not rec_obj.delivered_at:
+                rec_obj.delivered_at = now_utc
+            elif st_name == "read" and not rec_obj.read_at:
+                rec_obj.read_at = now_utc
+            elif st_name == "failed" and st.get("error"):
+                rec_obj.error_message = st["error"]
+
+    for react in parsed["reactions"]:
+        target_id = react.get("target_message_id")
+        if not target_id:
+            continue
+        target_msg = (await db.execute(select(WhatsAppMessage).where(WhatsAppMessage.message_id == target_id).limit(1))).scalar_one_or_none()
+        if target_msg:
+            curr_reacts = dict(target_msg.reactions or {})
+            reactor_key = react.get("from_phone") or "customer"
+            emoji = react.get("emoji") or ""
+            if emoji:
+                curr_reacts[reactor_key] = emoji
+            else:
+                curr_reacts.pop(reactor_key, None)
+            target_msg.reactions = curr_reacts
+            flag_modified(target_msg, "reactions")
+
+    for m in parsed["messages"]:
+        clean_phone = m.get("from_phone")
+        if not clean_phone:
+            continue
+        conv = await whatsapp_service.get_or_create_conversation(
+            db, target_tenant.id, clean_phone, name=m.get("push_name") or clean_phone
+        )
+        sess = dict(conv.session_data or {})
+        sess["channel"] = "meta_cloud"
+        sess["meta_window_until"] = (now_utc + timedelta(hours=24)).isoformat()
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        if conv.handling_mode in ("human_pending", "human_active") or sess.get("human_takeover"):
+            conv.unread_agent_count = (conv.unread_agent_count or 0) + 1
+
+        reply_to_id = m.get("reply_to_message_id")
+        reply_to_content = None
+        if reply_to_id:
+            quoted = (await db.execute(select(WhatsAppMessage.content).where(WhatsAppMessage.message_id == reply_to_id).limit(1))).scalar_one_or_none()
+            if quoted:
+                reply_to_content = quoted[:217] + "..." if len(quoted) > 220 else quoted
+
+        inbound_msg = WhatsAppMessage(
+            tenant_id=target_tenant.id,
+            conversation_id=conv.id,
+            direction=MessageDirection.inbound,
+            content=m.get("content") or "",
+            message_id=m.get("message_id"),
+            media_type=m.get("media_type"),
+            status=MessageStatus.delivered,
+            sender_type="customer",
+            sender_name=m.get("push_name") or clean_phone,
+            reply_to_message_id=reply_to_id,
+            reply_to_content=reply_to_content,
+        )
+        db.add(inbound_msg)
+        conv.last_message_at = now_utc
+        processed_msgs += 1
+
+    await db.commit()
+    return {"status": "ok", "messages": processed_msgs, "statuses": processed_statuses}
 
