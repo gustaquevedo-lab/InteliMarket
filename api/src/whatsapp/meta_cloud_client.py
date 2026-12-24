@@ -342,7 +342,7 @@ class MetaCloudClient:
         elif header_text:
             interactive["header"] = {"type": "text", "text": header_text[:60]}
         if footer_text:
-            interactive["footer"] = {"type": "text", "text": footer_text[:60]}
+            interactive["footer"] = {"text": footer_text[:60]}
 
         payload = {
             "messaging_product": "whatsapp",
