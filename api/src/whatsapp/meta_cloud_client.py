@@ -106,16 +106,25 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
 
                 content = ""
                 media_type = None
+                button_id = None
+                order_items = None
+                referral = m.get("referral") if isinstance(m.get("referral"), dict) else None
                 if m_type == "text":
                     content = str((m.get("text") or {}).get("body") or "")
                 elif m_type == "button":
                     btn = m.get("button") or {}
                     content = str(btn.get("text") or btn.get("payload") or "")
+                    button_id = str(btn.get("payload") or btn.get("text") or "").strip()
                 elif m_type == "interactive":
                     inter = m.get("interactive") or {}
                     b_rep = inter.get("button_reply") or {}
                     l_rep = inter.get("list_reply") or {}
                     content = str(b_rep.get("title") or l_rep.get("title") or b_rep.get("id") or l_rep.get("id") or "")
+                    button_id = str(b_rep.get("id") or l_rep.get("id") or content).strip()
+                elif m_type == "order":
+                    ord_obj = m.get("order") or {}
+                    order_items = ord_obj.get("product_items") or []
+                    content = f"🛒 Pedido de Catálogo WhatsApp ({len(order_items)} ítem(s))"
                 elif m_type in ("image", "video", "audio", "document", "sticker"):
                     media_obj = m.get(m_type) or {}
                     media_type = m_type
@@ -134,6 +143,10 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                     "from_phone": from_phone,
                     "push_name": push_name,
                     "content": content,
+                    "message_type": m_type,
+                    "button_id": button_id,
+                    "referral": referral,
+                    "order_items": order_items,
                     "media_type": media_type,
                     "reply_to_message_id": reply_to_id,
                     "phone_number_id": phone_number_id,
@@ -247,6 +260,75 @@ class MetaCloudClient:
         }
         if components:
             payload["template"]["components"] = components
+        return await self._post_message(creds, payload)
+
+    async def send_interactive_buttons(
+        self,
+        phone: str,
+        body_text: str,
+        buttons: List[Dict[str, str]],
+        header_text: Optional[str] = None,
+        footer_text: Optional[str] = None,
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Envía mensaje interactivo con hasta 3 botones de respuesta rápida (1 toque)."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "status": "unconfigured", "detail": "Meta Cloud API no configurado"}
+        to_phone = _digits_phone(phone)
+        if len(to_phone) < 8:
+            return {"success": False, "status": "invalid_phone", "detail": "Teléfono inválido"}
+
+        action_buttons = []
+        for idx, b in enumerate((buttons or [])[:3]):
+            btn_id = str(b.get("id") or f"btn_{idx + 1}")[:256]
+            btn_title = str(b.get("title") or "Opción")[:20]
+            action_buttons.append({
+                "type": "reply",
+                "reply": {"id": btn_id, "title": btn_title},
+            })
+
+        interactive: Dict[str, Any] = {
+            "type": "button",
+            "body": {"text": body_text[:1024]},
+            "action": {"buttons": action_buttons},
+        }
+        if header_text:
+            interactive["header"] = {"type": "text", "text": header_text[:60]}
+        if footer_text:
+            interactive["footer"] = {"type": "text", "text": footer_text[:60]}
+
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "interactive",
+            "interactive": interactive,
+        }
+        return await self._post_message(creds, payload)
+
+    async def send_location_request(
+        self,
+        phone: str,
+        body_text: str,
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Solicita al cliente su ubicación GPS con el botón nativo de WhatsApp."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "status": "unconfigured", "detail": "Meta Cloud API no configurado"}
+        to_phone = _digits_phone(phone)
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "interactive",
+            "interactive": {
+                "type": "location_request_message",
+                "body": {"text": body_text[:1024]},
+                "action": {"name": "send_location"},
+            },
+        }
         return await self._post_message(creds, payload)
 
     async def _post_message(self, creds: Dict[str, str], payload: Dict[str, Any]) -> Dict[str, Any]:

@@ -2465,6 +2465,439 @@ async def test_meta_cloud_send(
     return await test_send_message(body_with_provider, user=user, db=db)
 
 
+def _fmt_pyg_wa(amount: float | int) -> str:
+    val = int(round(float(amount or 0)))
+    return "₲\u00A0" + f"{val:,}".replace(",", ".")
+
+
+async def _build_customer_offers_reply(
+    db: AsyncSession,
+    tenant_id: UUID,
+    clean_phone: str,
+    push_name: str,
+    is_pt: bool,
+) -> str:
+    """Construye el despliegue rico de ofertas 1-a-1 vigentes (Opción 2 Pura) o top ofertas activas de salón."""
+    from api.src.customers.models import Customer
+    from api.src.companies.models import Company
+    from api.src.marketing.models import CustomerOffer
+    from api.src.products.models import Product
+
+    now_utc = datetime.now(timezone.utc)
+    asu_tz = ZoneInfo("America/Asuncion")
+    first_name = (push_name or "Cliente").split(",")[0].split(" ")[0].strip() or "Cliente"
+
+    comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none()
+    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+
+    cust = None
+    if tail:
+        q_cust = select(Customer).where(Customer.telefono.ilike(f"%{tail}%"))
+        if comp_id:
+            q_cust = q_cust.where(Customer.company_id == comp_id)
+        cust = (await db.execute(q_cust.limit(1))).scalar_one_or_none()
+
+    if cust and cust.nombre:
+        first_name = cust.nombre.split(",")[0].split(" ")[0].strip().title() or first_name
+
+    offers_lines: list[str] = []
+    if cust:
+        off_rows = (
+            await db.execute(
+                select(CustomerOffer, Product)
+                .join(Product, CustomerOffer.product_id == Product.id)
+                .where(
+                    CustomerOffer.customer_id == cust.id,
+                    CustomerOffer.usado.is_(False),
+                    or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+                )
+                .order_by(CustomerOffer.created_at.desc())
+                .limit(10)
+            )
+        ).all()
+        for off, prod in off_rows:
+            p_norm = float(prod.precio_venta or 0)
+            v = float(off.valor or 0)
+            if off.tipo == "descuento_porcentaje" and p_norm > 0:
+                p_final = p_norm * (1.0 - v / 100.0)
+            elif v > 0:
+                p_final = v
+            else:
+                p_final = p_norm
+            exp_txt = ""
+            if off.valido_hasta:
+                exp_local = off.valido_hasta.astimezone(asu_tz).strftime("%d/%m")
+                exp_txt = f" _(até {exp_local})_" if is_pt else f" _(hasta {exp_local})_"
+            if p_norm > p_final > 0:
+                offers_lines.append(f"🎁 *{prod.nombre}*\n   ~{_fmt_pyg_wa(p_norm)}~ → *{_fmt_pyg_wa(p_final)}*{exp_txt}")
+            else:
+                offers_lines.append(f"🎁 *{prod.nombre}* → *{_fmt_pyg_wa(p_final)}*{exp_txt}")
+
+    if offers_lines:
+        items_block = "\n".join(offers_lines)
+        if is_pt:
+            return (
+                f"🎉 *Seus preços exclusivos no Extra Supermercado, {first_name}!*\n\n"
+                f"{items_block}\n\n"
+                f"✅ *Como usar:* apresente seu documento/CPF no caixa e o desconto entra automaticamente.\n"
+                f"🕒 Todos os dias das 07:30 às 21:00."
+            )
+        return (
+            f"🎉 *¡Tus precios exclusivos en Extra Supermercado, {first_name}!*\n\n"
+            f"{items_block}\n\n"
+            f"✅ *Cómo usarlos:* presentá tu cédula o RUC en caja y el descuento se aplica automáticamente.\n"
+            f"🕒 Todos los días de 07:30 a 21:00 hs."
+        )
+
+    # Si no tiene ofertas 1-a-1 individuales activas, mostrar top promociones vigentes del salón
+    promo_q = select(Product).where(
+        Product.activo.is_(True),
+        Product.precio_regular.is_not(None),
+        Product.precio_regular > Product.precio_venta,
+    )
+    if comp_id:
+        promo_q = promo_q.where(Product.company_id == comp_id)
+    promo_prods = (await db.execute(promo_q.limit(6))).scalars().all()
+    if promo_prods:
+        p_lines = [
+            f"🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*"
+            for p in promo_prods
+        ]
+        block = "\n".join(p_lines)
+        if is_pt:
+            return (
+                f"🛒 *Ofertas em destaque hoje no Extra Supermercado, {first_name}:*\n\n"
+                f"{block}\n\n"
+                f"💳 Cadastre-se grátis no *Extra Club* em https://club.superextra.com.py para receber descontos exclusivos no seu CPF/documento!"
+            )
+        return (
+            f"🛒 *Ofertas destacadas hoy en Extra Supermercado, {first_name}:*\n\n"
+            f"{block}\n\n"
+            f"💳 Registrate gratis en *Extra Club* en https://club.superextra.com.py para activar descuentos exclusivos con tu cédula."
+        )
+
+    if is_pt:
+        return f"Olá *{first_name}*! No momento estamos atualizando suas ofertas personalizadas. Toque em *Consultar preço* para buscar qualquer produto em tempo real!"
+    return f"¡Hola *{first_name}*! Estamos actualizando tus ofertas personalizadas. Tocá *Consultar precio* abajo para buscar cualquier producto en tiempo real."
+
+
+async def _handle_meta_extrabot_inbound(
+    db: AsyncSession,
+    tenant_id: UUID,
+    conv: WhatsAppConversation,
+    m: dict,
+    meta_cfg: dict,
+) -> None:
+    """Atiende automáticamente en Cloud API con botones interactivos, ES/PT automático, anuncios IG/FB y Opción 2 Pura."""
+    from sqlalchemy.orm.attributes import flag_modified
+    from api.src.companies.models import Company
+    from api.src.products.models import Product
+
+    clean_phone = str(m.get("from_phone") or "")
+    push_name = str(m.get("push_name") or clean_phone)
+    msg_txt = str(m.get("content") or "").strip()
+    btn_id = str(m.get("button_id") or "").strip().lower()
+    referral = m.get("referral") if isinstance(m.get("referral"), dict) else None
+
+    if not clean_phone or not msg_txt:
+        return
+    if re.match(r"^\s*(baja|sair|stop)\s*[!.]*\s*$", msg_txt, re.IGNORECASE):
+        return
+
+    sess = dict(conv.session_data or {})
+    is_pt = (
+        clean_phone.startswith("55")
+        or sess.get("lang") == "pt"
+        or bool(re.search(r"\b(ol[aá]|bom dia|boa tarde|boa noite|meus pre[cç]os|atendente|pre[cç]o|obrigad|hor[aá]rio)\b", msg_txt, re.I))
+    )
+    if re.search(r"\b(hola|buenas|mis precios|asesor|precio|gracias|horario)\b", msg_txt, re.I) and not clean_phone.startswith("55"):
+        is_pt = False
+    sess["lang"] = "pt" if is_pt else "es"
+
+    if referral:
+        sess["ctwa_referral"] = referral
+        sess["free_entry_until"] = (datetime.now(timezone.utc) + __import__("datetime").timedelta(hours=72)).isoformat()
+
+    low = msg_txt.lower()
+    wants_bot = low in ("bot", "menu", "menú", "inicio", "início")
+    if wants_bot:
+        sess["human_takeover"] = False
+        conv.handling_mode = "bot"
+
+    wants_human = (
+        btn_id in ("btn_human", "hablar con asesor", "falar com atendente")
+        or low in ("hablar con asesor", "falar com atendente", "asesor", "atendente", "humano", "2")
+    )
+
+    menu_buttons = (
+        [
+            {"id": "btn_my_offers", "title": "🎁 Minhas ofertas"},
+            {"id": "btn_search_price", "title": "🔎 Consultar preço"},
+            {"id": "btn_human", "title": "👤 Falar c/ humano"},
+        ]
+        if is_pt
+        else [
+            {"id": "btn_my_offers", "title": "🎁 Mis ofertas"},
+            {"id": "btn_search_price", "title": "🔎 Consultar precio"},
+            {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
+        ]
+    )
+
+    async def _send_and_record(text_out: str, buttons: list[dict] | None = None, header: str | None = None):
+        if buttons:
+            res = await meta_cloud_client.send_interactive_buttons(
+                clean_phone,
+                body_text=text_out,
+                buttons=buttons,
+                header_text=header,
+                footer_text="Extra Supermercado · 07:30 a 21:00",
+                cfg_override=meta_cfg,
+            )
+        else:
+            res = await meta_cloud_client.send_text_message(clean_phone, text_out, cfg_override=meta_cfg)
+        if res.get("success"):
+            db.add(
+                WhatsAppMessage(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    direction=MessageDirection.outbound,
+                    content=text_out,
+                    message_id=res.get("message_id"),
+                    status=MessageStatus.sent,
+                    sender_type="bot",
+                    sender_name="ExtraBot Oficial",
+                )
+            )
+            conv.last_message_at = datetime.now(timezone.utc)
+
+    # 1. Solicitud de asesor humano
+    if wants_human:
+        sess["human_takeover"] = True
+        sess["awaiting_price_query"] = False
+        conv.handling_mode = "human_pending"
+        conv.unread_agent_count = (conv.unread_agent_count or 0) + 1
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        txt = (
+            "👤 *Atendimento Humano ativado!*\n\nUm consultor do *Extra Supermercado Mayorista* já recebeu sua mensagem e responderá em instantes.\n\n_Para voltar ao menu automático a qualquer momento, digite *bot*._"
+            if is_pt
+            else "👤 *¡Atención Humana activada!*\n\nUn asesor de *Extra Supermercado Mayorista* ya recibió tu mensaje y te atenderá en breve.\n\n_Para volver al menú automático en cualquier momento, escribí *bot*._"
+        )
+        await _send_and_record(txt)
+        return
+
+    # Si está en pausa por atención humana, no interrumpir
+    if sess.get("human_takeover"):
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        return
+
+    # 2. Opción 2 Pura: Clic en "Ver mis precios" / "Ver meus preços" / btn_my_offers
+    if (
+        btn_id in ("btn_my_offers", "ver mis precios", "ver meus preços", "ver meus precos")
+        or low in ("ver mis precios", "ver meus preços", "ver meus precos", "mis ofertas", "minhas ofertas")
+    ):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        offers_txt = await _build_customer_offers_reply(db, tenant_id, clean_phone, push_name, is_pt)
+        follow_btns = (
+            [
+                {"id": "btn_search_price", "title": "🔎 Consultar preço"},
+                {"id": "btn_store_info", "title": "📍 Horário e mapa"},
+                {"id": "btn_human", "title": "👤 Falar c/ humano"},
+            ]
+            if is_pt
+            else [
+                {"id": "btn_search_price", "title": "🔎 Consultar precio"},
+                {"id": "btn_store_info", "title": "📍 Horario y mapa"},
+                {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
+            ]
+        )
+        await _send_and_record(offers_txt, buttons=follow_btns)
+        return
+
+    # 3. Ubicación, horarios y medios de pago
+    if btn_id == "btn_store_info" or low in ("ubicacion", "ubicación", "horario", "horarios", "horário", "mapa", "direccion", "dirección"):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        info_txt = (
+            "📍 *Extra Supermercado Mayorista*\n"
+            "Rua Carlos Antonio López c/ Alejo García, Pedro Juan Caballero (fronteira c/ Ponta Porã).\n\n"
+            "🕒 *Horário:* Segunda a Domingo, das 07:30 às 21:00.\n"
+            "💳 *Pagamentos:* Guaranis, Reais (R$), Dólares (US$), PIX, QR e Cartões.\n"
+            "🗺️ *Mapa:* https://maps.google.com/?q=-22.5498209,-55.7267811"
+            if is_pt
+            else "📍 *Extra Supermercado Mayorista*\n"
+            "Calle Carlos Antonio López c/ Alejo García, Pedro Juan Caballero.\n\n"
+            "🕒 *Horario:* Todos los días de 07:30 a 21:00 hs.\n"
+            "💳 *Medios de pago:* Guaraníes, Reales (R$), Dólares (US$), PIX, QR Bancard y Tarjetas.\n"
+            "🗺️ *Mapa:* https://maps.google.com/?q=-22.5498209,-55.7267811"
+        )
+        await _send_and_record(info_txt, buttons=menu_buttons)
+        return
+
+    # 4. Activar buscador de precios
+    if btn_id == "btn_search_price":
+        sess["awaiting_price_query"] = True
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        ask_txt = (
+            "🔎 Digite o *nome do produto* que deseja consultar (ex.: _picanha, cerveja brahma, arroz, erva-mate_) e envio o preço na hora:"
+            if is_pt
+            else "🔎 Escribí el *nombre del producto* que querés consultar (ej.: _costilla, cerveza brahma, yerba, arroz_) y te paso el precio al instante:"
+        )
+        await _send_and_record(ask_txt)
+        return
+
+    # 5. Entrada desde Anuncio de Instagram / Facebook (Click-to-WhatsApp Ad)
+    if referral and (referral.get("headline") or referral.get("source_type")):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        ad_title = str(referral.get("headline") or "Extra Supermercado").strip()
+        first = push_name.split(" ")[0]
+        ad_welcome = (
+            f"Olá *{first}*! 👋 Que bom receber você pelo nosso anúncio *{ad_title}*.\n\n"
+            f"Como podemos ajudar você hoje no *Extra Supermercado Mayorista*?"
+            if is_pt
+            else f"¡Hola *{first}*! 👋 Qué gusto recibirte desde nuestra publicación *{ad_title}*.\n\n"
+            f"¿Cómo te gustaría continuar en *Extra Supermercado Mayorista*?"
+        )
+        await _send_and_record(ad_welcome, buttons=menu_buttons, header="Extra Supermercado Mayorista")
+        return
+
+    # 6. Saludo inicial -> Menú interactivo con botones reales
+    is_greeting = bool(
+        re.match(r"^\s*(hola|buenas|buen d[ií]a|buenas tardes|buenas noches|ol[aá]|oi|bom dia|boa tarde|boa noite|menu|men[uú]|bot|1|quiero recibir ofertas.*)\s*[!?.]*\s*$", low)
+    )
+    if is_greeting and not sess.get("awaiting_price_query"):
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        first = push_name.split(" ")[0]
+        welcome = (
+            f"Olá *{first}*! 👋 Bem-vindo ao canal oficial do *Extra Supermercado Mayorista* (Pedro Juan Caballero).\n\n"
+            f"Escolha uma opção abaixo com 1 toque ou digite o nome de um produto para consultar o preço:"
+            if is_pt
+            else f"¡Hola *{first}*! 👋 Bienvenido al canal oficial de *Extra Supermercado Mayorista* (Pedro Juan Caballero).\n\n"
+            f"Elegí una opción abajo con 1 toque o escribí directamente el nombre de un producto para consultar su precio:"
+        )
+        await _send_and_record(welcome, buttons=menu_buttons, header="Extra Supermercado Mayorista")
+        return
+
+    # 7. Consulta directa de precio en catálogo (sin exponer stock interno)
+    if len(msg_txt) >= 3 and not msg_txt.startswith("["):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none()
+        terms = [t for t in re.split(r"\s+", msg_txt) if len(t) >= 2][:4]
+        if terms:
+            pq = select(Product).where(Product.activo.is_(True), Product.precio_venta > 0)
+            if comp_id:
+                pq = pq.where(Product.company_id == comp_id)
+            for term in terms:
+                pq = pq.where(Product.nombre.ilike(f"%{term}%"))
+            prods = (await db.execute(pq.order_by(Product.precio_venta.asc()).limit(6))).scalars().all()
+            if prods:
+                lines = []
+                for p in prods:
+                    if p.precio_regular and float(p.precio_regular) > float(p.precio_venta):
+                        lines.append(f"🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*")
+                    else:
+                        lines.append(f"• *{p.nombre}*: *{_fmt_pyg_wa(p.precio_venta)}*")
+                res_txt = (
+                    f"🛒 *Preços encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + "\n\n_Digite outro produto ou escolha uma opção abaixo:_"
+                    if is_pt
+                    else f"🛒 *Precios encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + "\n\n_Escribí otro producto o elegí una opción abajo:_"
+                )
+                await _send_and_record(res_txt, buttons=menu_buttons)
+                return
+
+    conv.session_data = sess
+    flag_modified(conv, "session_data")
+    fallback_txt = (
+        "Não encontrei esse item exato no catálogo rápido. Escolha uma opção abaixo ou fale direto com um atendente:"
+        if is_pt
+        else "No encontré ese producto exacto en la búsqueda rápida. Elegí una opción abajo o hablá con un asesor:"
+    )
+    await _send_and_record(fallback_txt, buttons=menu_buttons)
+
+
+@router.post("/meta/te-extranamos")
+async def send_meta_te_extranamos(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Dispara la plantilla oficial 'te_extranamos_extra' (Opción 2 Pura) en ES o PT según el cliente."""
+    from api.src.customers.models import Customer
+    from api.src.marketing.models import CustomerOffer
+
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    customer_ids = body.get("customer_ids") or ([body["customer_id"]] if body.get("customer_id") else [])
+    dias_validez = int(body.get("dias_validez") or 7)
+    if not customer_ids:
+        raise HTTPException(status_code=400, detail="Debe indicar customer_id o customer_ids")
+
+    now_utc = datetime.now(timezone.utc)
+    sent_items = []
+    failed_items = []
+
+    for cid_raw in customer_ids:
+        cust = await db.get(Customer, UUID(str(cid_raw)))
+        if not cust or not cust.telefono or cust.whatsapp_valido is False:
+            failed_items.append({"customer_id": str(cid_raw), "reason": "Sin teléfono o dado de baja"})
+            continue
+
+        digits = re.sub(r"\D", "", cust.telefono)
+        if digits.startswith("09") and len(digits) == 10:
+            digits = "595" + digits[1:]
+        lang_code = "pt_BR" if digits.startswith("55") else str(body.get("language") or "es")
+        first_name = (cust.nombre or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
+
+        offers_cnt = (
+            await db.execute(
+                select(func.count(CustomerOffer.id)).where(
+                    CustomerOffer.customer_id == cust.id,
+                    CustomerOffer.usado.is_(False),
+                    or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+                )
+            )
+        ).scalar() or 0
+        count_param = str(max(1, int(offers_cnt)))
+
+        res = await meta_cloud_client.send_template_message(
+            phone=digits,
+            template_name="te_extranamos_extra",
+            language_code=lang_code,
+            body_params=[first_name, count_param, str(dias_validez)],
+            cfg_override=meta_cfg,
+        )
+        if res.get("success"):
+            conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust.nombre)
+            db.add(
+                WhatsAppMessage(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    direction=MessageDirection.outbound,
+                    content=f"[Plantilla te_extranamos_extra ({lang_code})] {first_name} · {count_param} ofertas por {dias_validez} días",
+                    message_id=res.get("message_id"),
+                    status=MessageStatus.sent,
+                    sender_type="bot",
+                    sender_name="Campaña Te Extrañamos",
+                )
+            )
+            sent_items.append({"customer_id": str(cust.id), "phone": digits, "language": lang_code, "message_id": res.get("message_id")})
+        else:
+            failed_items.append({"customer_id": str(cust.id), "phone": digits, "reason": res.get("detail")})
+
+    await db.commit()
+    return {"sent": len(sent_items), "failed": len(failed_items), "items": sent_items, "errors": failed_items}
+
+
 @router.get("/webhook/meta")
 async def verify_meta_webhook(
     request: Request,
@@ -2630,6 +3063,13 @@ async def receive_meta_webhook(
                         c_row.whatsapp_valido = False
             except Exception as opt_exc:
                 logger.warning(f"No se pudo procesar opt-out para {clean_phone}: {opt_exc}")
+
+        # Respuesta interactiva de ExtraBot Oficial (Opción 2 Pura, Anuncios IG/FB, ES/PT y buscador de precios)
+        try:
+            async with db.begin_nested():
+                await _handle_meta_extrabot_inbound(db, target_tenant.id, conv, m, meta_cfg)
+        except Exception as bot_exc:
+            logger.error(f"Error en ExtraBot Oficial Meta para {clean_phone}: {bot_exc}")
 
     await db.commit()
 
