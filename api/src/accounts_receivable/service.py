@@ -2237,7 +2237,7 @@ async def compensate_internal_consumption(
     return await apply_global_payment(db, company_id, global_data, registrado_por)
 
 
-# ── Datos para Reporte Detallado de Deuda y Recibo A6 ─────────────────
+# ── Datos para Reporte Detallado de Deuda y Recibo A5 ─────────────────
 
 async def get_deuda_detallada_data(
     db: AsyncSession,
@@ -3689,7 +3689,7 @@ async def get_corporate_remission_individual_receipts_data(db: AsyncSession, com
 
 
 async def get_corporate_remission_receipt_data(db: AsyncSession, company_id: str, remission_id: str) -> dict | None:
-    """Obtiene los datos estructurados del Recibo Oficial de Cobranza (A6 Horizontal) para una remisión corporativa cobrada.
+    """Obtiene los datos estructurados del Recibo Oficial de Cobranza (A5 Vertical) para una remisión corporativa cobrada.
     Si la remisión ya tiene un pago formal en receivable_payments, lo estira.
     Si fue cobrada previamente antes de registrar receivable_payments, sintetiza fielmente el recibo a partir de la remisión."""
     await ensure_individual_receipts_for_remission(db, company_id, remission_id)

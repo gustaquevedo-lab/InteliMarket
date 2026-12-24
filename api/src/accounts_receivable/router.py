@@ -329,7 +329,7 @@ async def compensate_internal_consumption_endpoint(
     return result
 
 
-# ── Recibo de Cobro en Formato A6 Horizontal con QR ───────────────────
+# ── Recibo de Cobro en Formato A5 Vertical (Parado) con QR ─────────────
 
 @router.get("/companies/{company_id}/accounts-receivable/payments/{payment_id}/receipt.pdf")
 async def export_payment_receipt_pdf(
@@ -339,7 +339,7 @@ async def export_payment_receipt_pdf(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Genera el Recibo de Cobranza Oficial en A6 horizontal (148mm x 105mm) con logo,
+    """Genera el Recibo de Cobranza Oficial en A5 vertical / parado (148mm x 210mm) con logo,
     imputación de facturas, monto en letras y números, firmas y código QR."""
     receipt_data = await service.get_payment_receipt_data(db, payment_id)
     if not receipt_data:
@@ -355,7 +355,7 @@ async def export_payment_receipt_pdf(
     else:
         base_url = os.getenv("PUBLIC_APP_URL", "https://intelimarket.superextra.com.py")
 
-    pdf_bytes = ar_pdf_reports.generate_recibo_a6_pdf(company, receipt_data, verification_base_url=base_url)
+    pdf_bytes = ar_pdf_reports.generate_recibo_a5_pdf(company, receipt_data, verification_base_url=base_url)
 
     return StreamingResponse(
         iter([pdf_bytes]),
@@ -374,7 +374,7 @@ async def verify_payment_receipt(
     payment_id: str,
     db: AsyncSession = Depends(get_db),
 ):
-    """Endpoint PÚBLICO para escanear el QR del recibo físico A6. No requiere autenticación.
+    """Endpoint PÚBLICO para escanear el QR del recibo físico A5. No requiere autenticación.
     Devuelve los datos de validación oficial del cobro, cliente, importes e imputaciones."""
     data = await service.get_payment_receipt_data(db, payment_id)
     if not data:
@@ -665,7 +665,7 @@ async def export_corporate_remission_receipt_pdf(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Genera el Recibo Oficial de Cobranza en A6 horizontal con QR para una remisión cobrada a empresa vinculada."""
+    """Genera el Recibo Oficial de Cobranza en A5 vertical (parado) con QR para una remisión cobrada a empresa vinculada."""
     receipt_data = await service.get_corporate_remission_receipt_data(db, company_id, remission_id)
     if not receipt_data:
         raise HTTPException(status_code=404, detail="Recibo de remisión corporativa no encontrado")
@@ -679,7 +679,7 @@ async def export_corporate_remission_receipt_pdf(
     else:
         base_url = os.getenv("PUBLIC_APP_URL", "https://intelimarket.superextra.com.py")
 
-    pdf_bytes = ar_pdf_reports.generate_recibo_a6_pdf(company, receipt_data, verification_base_url=base_url)
+    pdf_bytes = ar_pdf_reports.generate_recibo_a5_pdf(company, receipt_data, verification_base_url=base_url)
 
     safe_num = (receipt_data.get("numero_recibo") or remission_id[:8]).replace("/", "_")
     return StreamingResponse(
@@ -724,7 +724,7 @@ async def export_corporate_remission_individual_receipts_pdf(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Genera un PDF multipágina A6 Horizontal con todos los recibos individuales de finiquito de los funcionarios."""
+    """Genera un PDF multipágina A5 Vertical (Parado) con todos los recibos individuales de finiquito de los funcionarios."""
     receipts = await service.get_corporate_remission_individual_receipts_data(db, company_id, remission_id)
     if not receipts:
         raise HTTPException(status_code=404, detail="No hay recibos individuales emitidos para esta remisión")

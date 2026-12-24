@@ -1115,7 +1115,7 @@ export default function AccountsReceivablePage() {
       fetchAgreements()
       fetchData()
 
-      // Descarga automática del Recibo Oficial de Cobranza (A6) y apertura del modal de confirmación
+      // Descarga automática del Recibo Oficial de Cobranza (A5 Vertical) y apertura del modal de confirmación
       if (remId) {
         api.accountsReceivable.downloadRemisionReciboPdf(remId, remNum)
       }
@@ -3219,9 +3219,9 @@ export default function AccountsReceivablePage() {
                             <td className="p-3.5 text-right whitespace-nowrap">
                               <div className="flex items-center justify-end gap-1.5">
                                 <button
-                                  onClick={() => api.accountsReceivable.downloadReceiptA6Pdf(p.id)}
+                                  onClick={() => api.accountsReceivable.downloadReceiptA5Pdf(p.id)}
                                   className="btn-outline py-1 px-2.5 text-xs flex items-center gap-1"
-                                  title="Reimprimir Recibo A6 PDF con QR"
+                                  title="Reimprimir Recibo A5 PDF con QR"
                                 >
                                   <Printer className="w-3.5 h-3.5 text-indigo-600" /> Reimprimir
                                 </button>
@@ -8355,7 +8355,7 @@ export default function AccountsReceivablePage() {
         </div>
       )}
 
-      {/* MODAL: Cobro Exitoso & Recibo A6 con QR */}
+      {/* MODAL: Cobro Exitoso & Recibo A5 con QR */}
       {completedReceipt && (
         <div className="modal-overlay" onClick={() => setCompletedReceipt(null)}>
           <div className="modal-content max-w-md text-center p-6 space-y-4" onClick={e => e.stopPropagation()}>
@@ -8377,11 +8377,11 @@ export default function AccountsReceivablePage() {
 
             <div className="space-y-2 pt-2">
               <button
-                onClick={() => api.accountsReceivable.downloadReceiptA6Pdf(completedReceipt.id)}
+                onClick={() => api.accountsReceivable.downloadReceiptA5Pdf(completedReceipt.id)}
                 className="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition flex items-center justify-center gap-2 shadow-sm"
               >
                 <Printer className="w-4 h-4" />
-                <span>Descargar Recibo A6 con QR (PDF)</span>
+                <span>Descargar Recibo A5 con QR (PDF)</span>
               </button>
 
               <button
@@ -8660,9 +8660,9 @@ export default function AccountsReceivablePage() {
                         <div className="flex items-center gap-2">
                           <span className="font-mono font-bold">{formatPYG(p.monto)}</span>
                           <button
-                            onClick={() => api.accountsReceivable.downloadReceiptA6Pdf(p.id)}
+                            onClick={() => api.accountsReceivable.downloadReceiptA5Pdf(p.id)}
                             className="p-1 rounded hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 transition"
-                            title="Descargar Recibo de Cobro A6 con QR (PDF)"
+                            title="Descargar Recibo de Cobro A5 con QR (PDF)"
                           >
                             <Printer className="w-3.5 h-3.5" />
                           </button>
