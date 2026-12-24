@@ -95,6 +95,68 @@ export default function PromocionesPage() {
   const [syncingNemuha, setSyncingNemuha] = useState(false)
   const [editingPromo, setEditingPromo] = useState<Promotion | null>(null)
 
+  // ── DIFUSIÓN WHATSAPP LTO (RELOJ REGRESIVO) ─────────────────────────────
+  const [waPromoModal, setWaPromoModal] = useState<Promotion | null>(null)
+  const [waAudienceData, setWaAudienceData] = useState<{
+    promo_id: string
+    promo_nombre: string
+    is_corto_vencimiento: boolean
+    expires_at_asuncion: string
+    expiration_time_ms: number
+    summary_es: string
+    summary_pt: string
+    segments: Array<{
+      key: string
+      label: string
+      description: string
+      total: number
+      py_count: number
+      br_count: number
+      estimated_cost_usd: number
+    }>
+  } | null>(null)
+  const [waLoadingAudience, setWaLoadingAudience] = useState(false)
+  const [waSelectedSegment, setWaSelectedSegment] = useState<string>("exact_buyers")
+  const [waMaxRecipients, setWaMaxRecipients] = useState<number>(100)
+  const [waSending, setWaSending] = useState(false)
+
+  const handleOpenWhatsAppPromo = async (promo: Promotion) => {
+    setWaPromoModal(promo)
+    setWaAudienceData(null)
+    setWaLoadingAudience(true)
+    try {
+      const data = await api.promotions.whatsappAudience(promo.id)
+      setWaAudienceData(data)
+      const firstNonEmpty = data.segments.find((s) => s.total > 0)
+      setWaSelectedSegment(firstNonEmpty ? firstNonEmpty.key : "exact_buyers")
+    } catch (err: any) {
+      console.error("Error consultando audiencia WhatsApp LTO:", err)
+      toast.error(err?.message || "No se pudo calcular la audiencia de WhatsApp")
+    } finally {
+      setWaLoadingAudience(false)
+    }
+  }
+
+  const handleSendWhatsAppPromo = async () => {
+    if (!waPromoModal || !waAudienceData) return
+    setWaSending(true)
+    try {
+      const res = await api.promotions.whatsappBroadcast(waPromoModal.id, {
+        segment: waSelectedSegment,
+        max_recipients: waMaxRecipients,
+      })
+      toast.success(
+        `Oferta Relámpago enviada a ${res.sent} cliente${res.sent === 1 ? "" : "s"} (reloj vence ${res.expires_at_asuncion})`
+      )
+      setWaPromoModal(null)
+    } catch (err: any) {
+      console.error("Error enviando difusión WhatsApp LTO:", err)
+      toast.error(err?.message || "No se pudo enviar la difusión por WhatsApp")
+    } finally {
+      setWaSending(false)
+    }
+  }
+
   // ── FORMULARIO MULTIPRODUCTO & CAMPAÑA MASIVA ───────────────────────────
   const [newNombre, setNewNombre] = useState("")
   const [newDesc, setNewDesc] = useState("")
@@ -1572,6 +1634,20 @@ export default function PromocionesPage() {
                               </button>
                             )}
 
+                            {promo.activo && !esPendiente && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleOpenWhatsAppPromo(promo)
+                                }}
+                                title="Difundir Oferta con Reloj Regresivo por WhatsApp Oficial"
+                                className="px-2.5 py-1.5 rounded-xl border border-emerald-300 dark:border-emerald-700/80 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 flex items-center gap-1.5 font-black text-[10px] shadow-sm transition cursor-pointer"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                                <span>WhatsApp LTO</span>
+                              </button>
+                            )}
+
                             <button
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -1935,16 +2011,32 @@ export default function PromocionesPage() {
 
             {/* Footer Drawer */}
             <div className="p-5 border-t border-gray-100 dark:border-slate-800 flex items-center justify-between gap-2 bg-gray-50/50 dark:bg-slate-900/30 flex-wrap">
-              <button
-                onClick={() => {
-                  setPromo360Id(viewingPromo.id)
-                  setViewingPromo(null)
-                }}
-                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>Visión 360° & Informe Oficial</span>
-              </button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  onClick={() => {
+                    setPromo360Id(viewingPromo.id)
+                    setViewingPromo(null)
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 shadow cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>Visión 360° & Informe Oficial</span>
+                </button>
+
+                {viewingPromo.activo && (
+                  <button
+                    onClick={() => {
+                      const targetPromo = viewingPromo
+                      setViewingPromo(null)
+                      handleOpenWhatsAppPromo(targetPromo)
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5 shadow cursor-pointer"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>WhatsApp Reloj LTO</span>
+                  </button>
+                )}
+              </div>
 
               <div className="flex items-center gap-2">
                 <button
@@ -3820,6 +3912,205 @@ export default function PromocionesPage() {
               >
                 Cerrar Simulador
               </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* ── 🌟 MODAL DIFUSIÓN WHATSAPP OFICIAL CON RELOJ REGRESIVO (LTO) ── */}
+      {waPromoModal && createPortal(
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl">
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 bg-emerald-600/5 dark:bg-emerald-500/10">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow">
+                  <MessageCircle className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base font-black text-slate-900 dark:text-white truncate">
+                      Oferta Relámpago WhatsApp (Reloj Regresivo)
+                    </h3>
+                    {waAudienceData?.is_corto_vencimiento && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                        Corto Vencimiento
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {waPromoModal.nombre}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => !waSending && setWaPromoModal(null)}
+                className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Cuerpo central scrolleable */}
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {waLoadingAudience ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-3 text-slate-500">
+                  <Loader2 className="w-8 h-8 animate-spin text-emerald-600" />
+                  <span className="text-xs font-bold">Calculando audiencia quirúrgica e historial de tickets…</span>
+                </div>
+              ) : waAudienceData ? (
+                <>
+                  {/* Banner Reloj Regresivo America/Asuncion */}
+                  <div className="p-4 rounded-2xl bg-slate-900 text-white flex items-center justify-between gap-4 flex-wrap">
+                    <div className="flex items-center gap-3">
+                      <Clock className="w-6 h-6 text-amber-400 shrink-0" />
+                      <div>
+                        <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+                          Cierre Automático del Cronómetro en WhatsApp (Hora Paraguay)
+                        </div>
+                        <div className="text-sm font-black text-amber-300">
+                          ⏳ Finaliza el {waAudienceData.expires_at_asuncion} hs
+                        </div>
+                      </div>
+                    </div>
+                    <span className="text-[11px] text-slate-300 bg-slate-800 px-3 py-1 rounded-lg font-semibold">
+                      Al llegar a 00:00, Meta bloquea la oferta en el chat
+                    </span>
+                  </div>
+
+                  {/* Vista previa ES / PT */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-900/50">
+                      <div className="text-[10px] font-black uppercase text-emerald-700 dark:text-emerald-400 mb-1">
+                        Vista Previa (+595 Español)
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {waAudienceData.summary_es}
+                      </p>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50">
+                      <div className="text-[10px] font-black uppercase text-blue-700 dark:text-blue-400 mb-1">
+                        Vista Previa (+55 Português)
+                      </div>
+                      <p className="text-xs text-slate-700 dark:text-slate-200 leading-relaxed">
+                        {waAudienceData.summary_pt}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Selección de Segmento Quirúrgico */}
+                  <div className="space-y-2.5">
+                    <div className="text-xs font-black uppercase tracking-wider text-slate-500">
+                      1. Elegí el segmento quirúrgico (máximo retorno, mínimo gasto)
+                    </div>
+                    {waAudienceData.segments.map((seg) => {
+                      const active = waSelectedSegment === seg.key
+                      const effectiveCount = Math.min(seg.total, waMaxRecipients)
+                      const ratio = seg.total > 0 ? effectiveCount / seg.total : 0
+                      const effectiveUsd = seg.estimated_cost_usd * ratio
+                      return (
+                        <button
+                          key={seg.key}
+                          type="button"
+                          onClick={() => setWaSelectedSegment(seg.key)}
+                          className={`w-full text-left p-4 rounded-2xl border transition cursor-pointer flex items-start justify-between gap-4 ${
+                            active
+                              ? "border-emerald-500 bg-emerald-50/60 dark:bg-emerald-950/30 ring-2 ring-emerald-500/20"
+                              : "border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
+                          }`}
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-black text-slate-900 dark:text-white">
+                                {seg.label}
+                              </span>
+                              {seg.key === "exact_buyers" && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-600 text-white">
+                                  Recomendado
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
+                              {seg.description}
+                            </p>
+                            <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 pt-0.5">
+                              Disponibles: <strong>{seg.total}</strong> ({seg.py_count} PY · {seg.br_count} BR)
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="text-xs text-slate-400 font-bold">Costo Meta</div>
+                            <div className="text-base font-black text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                              US$ {effectiveUsd.toFixed(2).replace(".", ",")}
+                            </div>
+                            <div className="text-[10px] text-slate-500 whitespace-nowrap">
+                              {effectiveCount} mensaje{effectiveCount === 1 ? "" : "s"}
+                            </div>
+                          </div>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {/* Tope de mensajes a enviar */}
+                  <div className="space-y-2">
+                    <div className="text-xs font-black uppercase tracking-wider text-slate-500">
+                      2. Límite máximo de destinatarios en este envío
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {[25, 50, 100, 150, 200, 300].map((cap) => (
+                        <button
+                          key={cap}
+                          type="button"
+                          onClick={() => setWaMaxRecipients(cap)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-black transition cursor-pointer ${
+                            waMaxRecipients === cap
+                              ? "bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow"
+                              : "bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800"
+                          }`}
+                        >
+                          Hasta {cap} clientes
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="py-8 text-center text-xs text-rose-600 font-bold">
+                  No se pudo cargar la audiencia de esta promoción.
+                </div>
+              )}
+            </div>
+
+            {/* Pie de acciones fijo */}
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-3">
+              <div className="text-[11px] text-slate-500">
+                Plantilla oficial: <code className="font-mono font-bold">promo_relampago_extra</code> (ES / PT-BR)
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWaPromoModal(null)}
+                  disabled={waSending}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendWhatsAppPromo}
+                  disabled={
+                    waSending ||
+                    waLoadingAudience ||
+                    !waAudienceData ||
+                    (waAudienceData.segments.find((s) => s.key === waSelectedSegment)?.total || 0) === 0
+                  }
+                  className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black flex items-center gap-2 shadow cursor-pointer"
+                >
+                  {waSending ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}
+                  <span>{waSending ? "Enviando…" : "Enviar Oferta con Reloj Regresivo"}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>,

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from "react"
-import { CreditCard, Search, Printer, Loader2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Hash, Settings } from "lucide-react"
+import { CreditCard, Search, Printer, Loader2, CheckCircle2, AlertCircle, AlertTriangle, RefreshCw, Hash, Settings, MessageCircle } from "lucide-react"
 import { api } from "../../api"
 import { renderTarjeta, renderAnverso, girar180, imprimirConNavegador, canvasABase64, OPCIONES_DEFAULT, TARJETA_MM, type OpcionesTarjeta } from "../../utils/cardCanvas"
 import { printImageViaQz, listarImpresoras, qzErrorLegible } from "../../utils/qzTray"
@@ -69,6 +69,7 @@ export default function TarjetasSocioPage() {
   const [impresorasDetectadas, setImpresorasDetectadas] = useState<string[]>([])
   const [mostrarConfig, setMostrarConfig] = useState(false)
   const [imprimiendo, setImprimiendo] = useState<string | null>(null)
+  const [enviandoWa, setEnviandoWa] = useState(false)
   const [aviso, setAviso] = useState<{ tipo: "ok" | "error"; texto: string } | null>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const frenteRef = useRef<HTMLCanvasElement>(null)
@@ -576,10 +577,41 @@ export default function TarjetasSocioPage() {
                 </div>
               )}
 
-              <button onClick={() => imprimir([activo])} disabled={!!imprimiendo}
-                className="w-full py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer">
-                <Printer className="w-4 h-4" /> Imprimir dorso de esta tarjeta
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button onClick={() => imprimir([activo])} disabled={!!imprimiendo || enviandoWa}
+                  className="w-full py-3 rounded-2xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-black flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer">
+                  <Printer className="w-4 h-4" /> Imprimir dorso físico
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!activo.telefono) {
+                      mostrar("error", "Este socio no tiene número de WhatsApp cargado en su ficha.")
+                      return
+                    }
+                    setEnviandoWa(true)
+                    try {
+                      const res = await api.whatsapp.sendMetaVirtualCard({ customer_id: activo.customer_id })
+                      if (res.extra_club_numero && activo.extra_club_numero !== res.extra_club_numero) {
+                        setActivo({ ...activo, extra_club_numero: res.extra_club_numero })
+                        setSocios((prev) =>
+                          prev.map((x) => (x.customer_id === activo.customer_id ? { ...x, extra_club_numero: res.extra_club_numero } : x))
+                        )
+                      }
+                      mostrar("ok", `Tarjeta Virtual Extra Club enviada por WhatsApp a ${activo.nombre} (${activo.telefono}).`)
+                    } catch (err: any) {
+                      console.error("Error enviando Tarjeta Virtual WhatsApp:", err)
+                      mostrar("error", err?.message || "No se pudo enviar la Tarjeta Virtual por WhatsApp.")
+                    } finally {
+                      setEnviandoWa(false)
+                    }
+                  }}
+                  disabled={enviandoWa || !!imprimiendo}
+                  className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-black flex items-center justify-center gap-2 disabled:opacity-40 cursor-pointer"
+                >
+                  {enviandoWa ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageCircle className="w-4 h-4" />}
+                  {enviandoWa ? "Enviando WhatsApp…" : "Enviar Tarjeta Virtual WhatsApp"}
+                </button>
+              </div>
             </>
           )}
         </div>

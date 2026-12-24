@@ -3178,6 +3178,10 @@ export const api = {
     getMetaTemplates: () => client.get<{ configured: boolean; items: any[]; error?: string }>("/v1/whatsapp/meta/templates"),
     createMetaTemplate: (data: { name: string; category: string; language: string; body_text: string; examples?: string[] }) => client.post<any>("/v1/whatsapp/meta/templates", data),
     sendMetaTest: (data: { phone: string; message?: string; template_name?: string; template_language?: string; template_params?: string[] }) => client.post<any>("/v1/whatsapp/meta/test", data),
+    sendMetaTeExtranamos: (data: { customer_id?: string; customer_ids?: string[]; dias_validez?: number; language?: string }) =>
+      client.post<{ sent: number; failed: number; items: any[]; errors: any[] }>("/v1/whatsapp/meta/te-extranamos", data),
+    sendMetaVirtualCard: (data: { customer_id?: string; phone?: string; documento?: string; nombre?: string; ciudad?: string; language?: string }) =>
+      client.post<{ success: boolean; customer_id: string; razon_social: string; extra_club_numero: string; tsje_verified: boolean; message_id?: string }>("/v1/whatsapp/meta/send-virtual-card", data),
     getConfig: () => client.get<WhatsAppConfig>("/v1/whatsapp/config"),
     saveConfig: (data: Partial<WhatsAppConfig>) => client.put<WhatsAppConfig>("/v1/whatsapp/config", data),
     testMessage: (data: { to: string; message: string }) => client.post<{ message: string }>("/v1/whatsapp/config/test", data),
@@ -5253,6 +5257,30 @@ export const api = {
       if (!res.ok) throw new Error("Error al obtener PDF de productos");
       return await res.blob();
     },
+    whatsappAudience: (id: string) =>
+      client.get<{
+        promo_id: string;
+        promo_nombre: string;
+        is_corto_vencimiento: boolean;
+        expires_at_asuncion: string;
+        expiration_time_ms: number;
+        summary_es: string;
+        summary_pt: string;
+        segments: Array<{
+          key: string;
+          label: string;
+          description: string;
+          total: number;
+          py_count: number;
+          br_count: number;
+          estimated_cost_usd: number;
+        }>;
+      }>(`/v1/promotions/${id}/whatsapp-audience`),
+    whatsappBroadcast: (id: string, data: { segment: string; max_recipients: number }) =>
+      client.post<{ sent: number; failed: number; expires_at_asuncion: string; first_error?: string }>(
+        `/v1/promotions/${id}/whatsapp-broadcast`,
+        data
+      ),
   },
   nemuhaConnector: {
     sync: (data: { company_id: string; since?: string; modules?: string[] }) =>

@@ -2631,25 +2631,31 @@ async def _handle_meta_extrabot_inbound(
 
     menu_buttons = (
         [
+            {"id": "btn_extraclub_card", "title": "💳 Cartão Extra Club"},
             {"id": "btn_my_offers", "title": "🎁 Minhas ofertas"},
             {"id": "btn_search_price", "title": "🔎 Consultar preço"},
-            {"id": "btn_human", "title": "👤 Falar c/ humano"},
         ]
         if is_pt
         else [
+            {"id": "btn_extraclub_card", "title": "💳 Tarjeta Extra Club"},
             {"id": "btn_my_offers", "title": "🎁 Mis ofertas"},
             {"id": "btn_search_price", "title": "🔎 Consultar precio"},
-            {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
         ]
     )
 
-    async def _send_and_record(text_out: str, buttons: list[dict] | None = None, header: str | None = None):
+    async def _send_and_record(
+        text_out: str,
+        buttons: list[dict] | None = None,
+        header: str | None = None,
+        header_image_media_id: str | None = None,
+    ):
         if buttons:
             res = await meta_cloud_client.send_interactive_buttons(
                 clean_phone,
                 body_text=text_out,
                 buttons=buttons,
                 header_text=header,
+                header_image_media_id=header_image_media_id,
                 footer_text="Extra Supermercado · 07:30 a 21:00",
                 cfg_override=meta_cfg,
             )
@@ -2663,12 +2669,115 @@ async def _handle_meta_extrabot_inbound(
                     direction=MessageDirection.outbound,
                     content=text_out,
                     message_id=res.get("message_id"),
+                    media_type="image" if header_image_media_id else None,
                     status=MessageStatus.sent,
                     sender_type="bot",
                     sender_name="ExtraBot Oficial",
                 )
             )
             conv.last_message_at = datetime.now(timezone.utc)
+        return res
+
+    async def _deliver_option_c_card(doc_raw: str | None = None, name_in: str | None = None, city_in: str | None = None) -> bool:
+        from api.src.whatsapp.virtual_card import register_or_get_extraclub_member
+
+        reg = await register_or_get_extraclub_member(
+            db=db,
+            tenant_id=tenant_id,
+            phone_digits=clean_phone,
+            documento_raw=doc_raw,
+            nombre_input=name_in or (push_name if push_name != clean_phone else None),
+            ciudad_input=city_in,
+            is_pt=is_pt,
+        )
+        if reg.get("needs_document"):
+            # Intentar abrir primero el WhatsApp Flow nativo (si ya está publicado tras verificación)
+            flow_id = "29519653271037597" if is_pt else "1171408355752549"
+            screen_id = "CADASTRO_SOCIO" if is_pt else "ALTA_SOCIO"
+            flow_body = (
+                "💳 *Cartão Virtual Extra Club (100% Grátis)*\n\nToque no botão abaixo para preencher seu documento em 10 segundos e receber seu Passe QR oficial neste chat:"
+                if is_pt
+                else "💳 *Tarjeta Virtual Extra Club (100% Gratis)*\n\nTocá el botón abajo para completar tu Cédula en 10 segundos y recibir tu Pase QR oficial en este mismo chat:"
+            )
+            flow_cta = "Criar meu Cartão" if is_pt else "Crear mi Tarjeta"
+            flow_res = await meta_cloud_client.send_flow_message(
+                clean_phone,
+                flow_id=flow_id,
+                body_text=flow_body,
+                cta_text=flow_cta,
+                screen_id=screen_id,
+                header_text="Extra Club Oficial",
+                mode="published",
+                cfg_override=meta_cfg,
+            )
+            sess["awaiting_extraclub_doc"] = True
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+            if flow_res.get("success"):
+                db.add(
+                    WhatsAppMessage(
+                        tenant_id=tenant_id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=flow_body,
+                        message_id=flow_res.get("message_id"),
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot Oficial",
+                    )
+                )
+                return True
+
+            # Fallback inmediato en chat mientras el Flow está en DRAFT
+            ask_doc = (
+                "💳 *Cadastro Rápido Extra Club (100% Grátis)*\n\nDigite seu *CPF / RG ou Cédula* (apenas números) e seu *Nome Completo* (ex.: `12345678900 João Silva`) para gerar seu *Cartão Virtual QR* na hora:"
+                if is_pt
+                else "💳 *Alta Rápida Extra Club (100% Gratis)*\n\nEscribí tu número de *Cédula de Identidad* (solo números, ej.: `3456789`) y validamos tus datos automáticamente para enviarte tu *Tarjeta Virtual QR* al instante:"
+            )
+            await _send_and_record(ask_doc)
+            return True
+
+        sess["awaiting_extraclub_doc"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        cust_obj = reg["customer"]
+        first_n = (cust_obj.razon_social or "Socio").split(",")[0].split(" ")[0].title()
+        up = await meta_cloud_client.upload_media(
+            reg["png_bytes"],
+            mime_type="image/png",
+            filename=f"extraclub_{cust_obj.ci or 'socio'}.png",
+            cfg_override=meta_cfg,
+        )
+        media_id = up.get("media_id") if up.get("success") else None
+
+        pts = reg["points"]
+        gs_val = _fmt_pyg_wa(reg["guarani_value"])
+        if is_pt:
+            caption = (
+                f"🎉 *Bem-vindo(a) {first_n} ao EXTRA CLUB!*\n"
+                f"Titular: *{cust_obj.razon_social}*\n"
+                f"Saldo atual: *{pts:,} pontos* ({gs_val})\n\n"
+                f"Apresente este QR no caixa para ativar preços de sócio e acumular pontos. Consulte seu saldo vivo abaixo:"
+            ).replace(",", ".")
+            card_btns = [
+                {"id": "btn_my_points", "title": "⭐ Meus Pontos Extra"},
+                {"id": "btn_my_offers", "title": "🎁 Minhas Ofertas"},
+            ]
+        else:
+            caption = (
+                f"🎉 *¡Bienvenido/a {first_n} a EXTRA CLUB!*\n"
+                f"Titular: *{cust_obj.razon_social}*\n"
+                f"Saldo actual: *{pts:,} puntos* ({gs_val})\n\n"
+                f"Presentá este QR en caja para precios de socio y sumar puntos. Consultá tu saldo vivo abajo:"
+            ).replace(",", ".")
+            card_btns = [
+                {"id": "btn_my_points", "title": "⭐ Mis Puntos y Vales"},
+                {"id": "btn_my_offers", "title": "🎁 Mis Ofertas Hoy"},
+            ]
+
+        await _send_and_record(caption, buttons=card_btns, header_image_media_id=media_id)
+        return True
 
     # 1. Solicitud de asesor humano
     if wants_human:
@@ -2690,6 +2799,88 @@ async def _handle_meta_extrabot_inbound(
     if sess.get("human_takeover"):
         conv.session_data = sess
         flag_modified(conv, "session_data")
+        return
+
+    # 1.b Respuesta a Formulario Nativo WhatsApp Flow (Opción C automática)
+    flow_data = m.get("flow_data") if isinstance(m.get("flow_data"), dict) else None
+    if btn_id == "nfm_extraclub_submit" and flow_data:
+        sess["awaiting_price_query"] = False
+        await _deliver_option_c_card(
+            doc_raw=str(flow_data.get("documento") or ""),
+            name_in=str(flow_data.get("nombre") or ""),
+            city_in=str(flow_data.get("ciudad") or ""),
+        )
+        return
+
+    # 1.c Botón "Tarjeta Extra Club" o ingreso de documento durante alta rápida
+    if btn_id == "btn_extraclub_card" or low in ("tarjeta", "tarjeta extra club", "cartao", "cartão", "cartão extra club", "extra club", "extraclub", "pedir extra club"):
+        sess["awaiting_price_query"] = False
+        await _deliver_option_c_card()
+        return
+
+    if sess.get("awaiting_extraclub_doc"):
+        doc_match = re.search(r"\d[\d.\-]{4,14}", msg_txt)
+        if doc_match:
+            raw_doc = doc_match.group(0)
+            rem_name = msg_txt.replace(raw_doc, "").strip(" ,.-")
+            await _deliver_option_c_card(doc_raw=raw_doc, name_in=rem_name or None)
+            return
+
+    # 1.d Botón vivo Opción C: "⭐ Mis Puntos y Vales" / "⭐ Meus Pontos Extra"
+    if btn_id == "btn_my_points" or low in ("puntos", "mis puntos", "meus pontos", "saldo puntos"):
+        from api.src.customers.models import Customer
+        from api.src.whatsapp.virtual_card import get_customer_loyalty_summary
+
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        tail_p = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+        cust_p = (
+            await db.execute(
+                select(Customer)
+                .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_p}%"))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if not cust_p or not cust_p.extra_club_numero:
+            await _deliver_option_c_card()
+            return
+
+        loy = await get_customer_loyalty_summary(db, comp_id, cust_p.id)
+        pts_fmt = f"{loy['points']:,}".replace(",", ".")
+        val_fmt = _fmt_pyg_wa(loy["guarani_value"])
+        if is_pt:
+            pts_txt = (
+                f"⭐ *Saldo Vivo Extra Club*\n\n"
+                f"👤 Titular: *{cust_p.razon_social}*\n"
+                f"🪪 Documento: *{cust_p.ci or cust_p.ruc or '—'}*\n"
+                f"🪙 Pontos acumulados: *{pts_fmt} pts*\n"
+                f"💰 Equivalente p/ resgate no caixa: *{val_fmt}*\n\n"
+                f"_Apresente seu QR Extra Club em todas as compras para somar mais pontos!_"
+            )
+            pts_btns = [
+                {"id": "btn_extraclub_card", "title": "💳 Ver meu Cartão QR"},
+                {"id": "btn_my_offers", "title": "🎁 Minhas Ofertas"},
+                {"id": "btn_human", "title": "👤 Falar c/ humano"},
+            ]
+        else:
+            pts_txt = (
+                f"⭐ *Saldo Vivo Extra Club*\n\n"
+                f"👤 Titular: *{cust_p.razon_social}*\n"
+                f"🪪 Cédula / RUC: *{cust_p.ci or cust_p.ruc or '—'}*\n"
+                f"🪙 Puntos acumulados: *{pts_fmt} pts*\n"
+                f"💰 Equivalente para canje en caja: *{val_fmt}*\n\n"
+                f"_¡Presentá tu QR Extra Club en cada compra para seguir sumando!_"
+            )
+            pts_btns = [
+                {"id": "btn_extraclub_card", "title": "💳 Ver mi Tarjeta QR"},
+                {"id": "btn_my_offers", "title": "🎁 Mis Ofertas Hoy"},
+                {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
+            ]
+        await _send_and_record(pts_txt, buttons=pts_btns)
         return
 
     # 2. Opción 2 Pura: Clic en "Ver mis precios" / "Ver meus preços" / btn_my_offers
@@ -2856,7 +3047,7 @@ async def send_meta_te_extranamos(
         if digits.startswith("09") and len(digits) == 10:
             digits = "595" + digits[1:]
         lang_code = "pt_BR" if digits.startswith("55") else str(body.get("language") or "es")
-        first_name = (cust.nombre or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
+        first_name = (cust.razon_social or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
 
         offers_cnt = (
             await db.execute(
@@ -2877,7 +3068,7 @@ async def send_meta_te_extranamos(
             cfg_override=meta_cfg,
         )
         if res.get("success"):
-            conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust.nombre)
+            conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust.razon_social)
             db.add(
                 WhatsAppMessage(
                     tenant_id=tenant_id,
@@ -2896,6 +3087,124 @@ async def send_meta_te_extranamos(
 
     await db.commit()
     return {"sent": len(sent_items), "failed": len(failed_items), "items": sent_items, "errors": failed_items}
+
+
+@router.post("/meta/send-virtual-card")
+async def send_meta_virtual_card_endpoint(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Genera y envía en 1 clic la Tarjeta Virtual Extra Club (Opción C con QR UUID + Botones Vivos) por Cloud API."""
+    from api.src.customers.models import Customer
+    from api.src.whatsapp.virtual_card import register_or_get_extraclub_member
+
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+
+    phone = str(body.get("phone") or "").strip()
+    documento = str(body.get("documento") or "").strip()
+    nombre = str(body.get("nombre") or "").strip() or None
+    ciudad = str(body.get("ciudad") or "").strip() or None
+
+    if body.get("customer_id"):
+        cust_db = await db.get(Customer, UUID(str(body["customer_id"])))
+        if not cust_db:
+            raise HTTPException(status_code=404, detail="Cliente no encontrado")
+        phone = phone or (cust_db.telefono or "")
+        documento = documento or (cust_db.ci or cust_db.ruc or "")
+        nombre = nombre or cust_db.razon_social
+        ciudad = ciudad or cust_db.ciudad
+
+    digits = re.sub(r"\D", "", phone)
+    if digits.startswith("09") and len(digits) == 10:
+        digits = "595" + digits[1:]
+    if len(digits) < 8:
+        raise HTTPException(status_code=400, detail="Teléfono de WhatsApp inválido o vacío")
+
+    is_pt = digits.startswith("55") or str(body.get("language") or "").startswith("pt")
+    reg = await register_or_get_extraclub_member(
+        db=db,
+        tenant_id=tenant_id,
+        phone_digits=digits,
+        documento_raw=documento or None,
+        nombre_input=nombre,
+        ciudad_input=ciudad,
+        is_pt=is_pt,
+    )
+    if reg.get("needs_document"):
+        raise HTTPException(status_code=400, detail="Se requiere número de Cédula/Documento para emitir la tarjeta")
+
+    cust_obj = reg["customer"]
+    up = await meta_cloud_client.upload_media(
+        reg["png_bytes"],
+        mime_type="image/png",
+        filename=f"extraclub_{cust_obj.ci or 'socio'}.png",
+        cfg_override=meta_cfg,
+    )
+    if not up.get("success"):
+        raise HTTPException(status_code=502, detail=f"Error subiendo imagen a Meta: {up.get('detail')}")
+
+    first_n = (cust_obj.razon_social or "Socio").split(",")[0].split(" ")[0].title()
+    pts_fmt = f"{reg['points']:,}".replace(",", ".")
+    gs_val = _fmt_pyg_wa(reg["guarani_value"])
+    if is_pt:
+        caption = (
+            f"🎉 *Bem-vindo(a) {first_n} ao EXTRA CLUB!*\n"
+            f"Titular: *{cust_obj.razon_social}*\n"
+            f"Saldo atual: *{pts_fmt} pontos* ({gs_val})\n\n"
+            f"Apresente este QR no caixa para descontos de sócio e pontos. Consulte seu saldo vivo abaixo:"
+        )
+        btns = [
+            {"id": "btn_my_points", "title": "⭐ Meus Pontos Extra"},
+            {"id": "btn_my_offers", "title": "🎁 Minhas Ofertas"},
+        ]
+    else:
+        caption = (
+            f"🎉 *¡Bienvenido/a {first_n} a EXTRA CLUB!*\n"
+            f"Titular: *{cust_obj.razon_social}*\n"
+            f"Saldo actual: *{pts_fmt} puntos* ({gs_val})\n\n"
+            f"Presentá este QR en caja para precios de socio y sumar puntos. Consultá tu saldo vivo abajo:"
+        )
+        btns = [
+            {"id": "btn_my_points", "title": "⭐ Mis Puntos y Vales"},
+            {"id": "btn_my_offers", "title": "🎁 Mis Ofertas Hoy"},
+        ]
+
+    send_res = await meta_cloud_client.send_interactive_buttons(
+        digits,
+        body_text=caption,
+        buttons=btns,
+        header_image_media_id=up["media_id"],
+        footer_text="Extra Supermercado · 07:30 a 21:00",
+        cfg_override=meta_cfg,
+    )
+    if not send_res.get("success"):
+        raise HTTPException(status_code=502, detail=send_res.get("detail", "Error enviando Tarjeta Virtual"))
+
+    conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust_obj.razon_social)
+    db.add(
+        WhatsAppMessage(
+            tenant_id=tenant_id,
+            conversation_id=conv.id,
+            direction=MessageDirection.outbound,
+            content=caption,
+            message_id=send_res.get("message_id"),
+            media_type="image",
+            status=MessageStatus.sent,
+            sender_type="bot",
+            sender_name="Extra Club Digital",
+        )
+    )
+    await db.commit()
+    return {
+        "success": True,
+        "customer_id": str(cust_obj.id),
+        "razon_social": cust_obj.razon_social,
+        "extra_club_numero": cust_obj.extra_club_numero,
+        "tsje_verified": reg["tsje_verified"],
+        "message_id": send_res.get("message_id"),
+    }
 
 
 @router.get("/webhook/meta")

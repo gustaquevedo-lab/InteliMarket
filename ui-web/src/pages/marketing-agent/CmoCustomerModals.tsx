@@ -518,14 +518,33 @@ export function CmoCreateOfferModal({
       }
 
       if (sendWhatsapp && phone) {
-        await api.whatsapp.sendTestMessage({
-          phone,
-          message: customMsg || autoMessage,
-        })
-        toast.success(
-          `✅ Mensaje enviado (${createdCount} nueva(s), ${alreadyInPromoCount} ya en promo)`,
-          `Enviado con precios vigentes a ${phone}`
-        )
+        let sentOfficial = false
+        try {
+          const metaRes = await api.whatsapp.sendMetaTeExtranamos({
+            customer_id: customerId,
+            dias_validez: validityDays || 7,
+            language: lang === "pt" ? "pt_BR" : "es",
+          })
+          if (metaRes.sent > 0) {
+            sentOfficial = true
+            toast.success(
+              `✅ "Te Extrañamos" Oficial enviado (${createdCount} nueva(s))`,
+              `Plantilla con botón interactivo enviada a ${phone}. Al tocar "Ver mis precios" recibe el detalle a $0.`
+            )
+          }
+        } catch (metaErr) {
+          console.warn("Plantilla oficial te_extranamos_extra aún en revisión o no disponible, usando canal híbrido:", metaErr)
+        }
+        if (!sentOfficial) {
+          await api.whatsapp.sendTestMessage({
+            phone,
+            message: customMsg || autoMessage,
+          })
+          toast.success(
+            `✅ Mensaje enviado (${createdCount} nueva(s), ${alreadyInPromoCount} ya en promo)`,
+            `Enviado con precios vigentes a ${phone}`
+          )
+        }
       } else {
         toast.success(
           `✅ ${createdCount} oferta(s) activadas en caja`,

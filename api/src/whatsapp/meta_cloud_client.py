@@ -108,6 +108,7 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                 media_type = None
                 button_id = None
                 order_items = None
+                flow_data = None
                 referral = m.get("referral") if isinstance(m.get("referral"), dict) else None
                 if m_type == "text":
                     content = str((m.get("text") or {}).get("body") or "")
@@ -117,10 +118,22 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                     button_id = str(btn.get("payload") or btn.get("text") or "").strip()
                 elif m_type == "interactive":
                     inter = m.get("interactive") or {}
-                    b_rep = inter.get("button_reply") or {}
-                    l_rep = inter.get("list_reply") or {}
-                    content = str(b_rep.get("title") or l_rep.get("title") or b_rep.get("id") or l_rep.get("id") or "")
-                    button_id = str(b_rep.get("id") or l_rep.get("id") or content).strip()
+                    if inter.get("type") == "nfm_reply" or inter.get("nfm_reply"):
+                        import json as _json
+                        nfm = inter.get("nfm_reply") or {}
+                        raw_resp = nfm.get("response_json") or "{}"
+                        try:
+                            flow_data = _json.loads(raw_resp) if isinstance(raw_resp, str) else raw_resp
+                        except Exception:
+                            flow_data = {}
+                        doc_preview = (flow_data or {}).get("documento") or ""
+                        content = f"💳 Formulario Extra Club completado ({doc_preview})".strip()
+                        button_id = "nfm_extraclub_submit"
+                    else:
+                        b_rep = inter.get("button_reply") or {}
+                        l_rep = inter.get("list_reply") or {}
+                        content = str(b_rep.get("title") or l_rep.get("title") or b_rep.get("id") or l_rep.get("id") or "")
+                        button_id = str(b_rep.get("id") or l_rep.get("id") or content).strip()
                 elif m_type == "order":
                     ord_obj = m.get("order") or {}
                     order_items = ord_obj.get("product_items") or []
@@ -145,6 +158,7 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                     "content": content,
                     "message_type": m_type,
                     "button_id": button_id,
+                    "flow_data": flow_data,
                     "referral": referral,
                     "order_items": order_items,
                     "media_type": media_type,
@@ -262,6 +276,35 @@ class MetaCloudClient:
             payload["template"]["components"] = components
         return await self._post_message(creds, payload)
 
+    async def upload_media(
+        self,
+        file_bytes: bytes,
+        mime_type: str = "image/png",
+        filename: str = "tarjeta_extra_club.png",
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Sube imagen/PDF binario a Meta Cloud Media API y devuelve media_id."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "detail": "Meta Cloud API no configurado"}
+        url = f"{self._base_url(creds)}/{creds['phone_number_id']}/media"
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                resp = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {creds['access_token']}"},
+                    data={"messaging_product": "whatsapp", "type": mime_type},
+                    files={"file": (filename, file_bytes, mime_type)},
+                )
+                data = resp.json()
+                if resp.status_code not in (200, 201) or not data.get("id"):
+                    err = (data.get("error") or {}).get("message") or resp.text
+                    return {"success": False, "detail": err, "data": data}
+                return {"success": True, "media_id": str(data["id"])}
+        except Exception as exc:
+            logger.error(f"Error subiendo media a Meta Cloud API: {exc}")
+            return {"success": False, "detail": str(exc)}
+
     async def send_interactive_buttons(
         self,
         phone: str,
@@ -269,9 +312,10 @@ class MetaCloudClient:
         buttons: List[Dict[str, str]],
         header_text: Optional[str] = None,
         footer_text: Optional[str] = None,
+        header_image_media_id: Optional[str] = None,
         cfg_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        """Envía mensaje interactivo con hasta 3 botones de respuesta rápida (1 toque)."""
+        """Envía mensaje interactivo con hasta 3 botones (soporta imagen HD en cabecera para Opción C)."""
         creds = resolve_meta_credentials(cfg_override)
         if not creds["access_token"] or not creds["phone_number_id"]:
             return {"success": False, "status": "unconfigured", "detail": "Meta Cloud API no configurado"}
@@ -293,7 +337,9 @@ class MetaCloudClient:
             "body": {"text": body_text[:1024]},
             "action": {"buttons": action_buttons},
         }
-        if header_text:
+        if header_image_media_id:
+            interactive["header"] = {"type": "image", "image": {"id": header_image_media_id}}
+        elif header_text:
             interactive["header"] = {"type": "text", "text": header_text[:60]}
         if footer_text:
             interactive["footer"] = {"type": "text", "text": footer_text[:60]}
@@ -304,6 +350,99 @@ class MetaCloudClient:
             "to": to_phone,
             "type": "interactive",
             "interactive": interactive,
+        }
+        return await self._post_message(creds, payload)
+
+    async def send_flow_message(
+        self,
+        phone: str,
+        flow_id: str,
+        body_text: str,
+        cta_text: str,
+        screen_id: str,
+        header_text: Optional[str] = None,
+        mode: str = "published",
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Abre un formulario nativo WhatsApp Flow dentro del chat."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "detail": "Meta Cloud API no configurado"}
+        to_phone = _digits_phone(phone)
+        interactive: Dict[str, Any] = {
+            "type": "flow",
+            "body": {"text": body_text[:1024]},
+            "footer": {"text": "Extra Supermercado · Extra Club"},
+            "action": {
+                "name": "flow",
+                "parameters": {
+                    "flow_message_version": "3",
+                    "flow_token": f"extraclub_{to_phone}",
+                    "flow_id": str(flow_id),
+                    "flow_cta": cta_text[:20],
+                    "flow_action": "navigate",
+                    "mode": mode,
+                    "flow_action_payload": {"screen": screen_id},
+                },
+            },
+        }
+        if header_text:
+            interactive["header"] = {"type": "text", "text": header_text[:60]}
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "interactive",
+            "interactive": interactive,
+        }
+        return await self._post_message(creds, payload)
+
+    async def send_lto_template_message(
+        self,
+        phone: str,
+        template_name: str,
+        language_code: str,
+        body_params: List[str],
+        expiration_time_ms: int,
+        header_image_url: str = "https://superextra.com.py/og_landing.jpg",
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Envía plantilla MARKETING con Reloj Regresivo en Vivo (Limited-Time Offer)."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "status": "unconfigured", "detail": "Meta Cloud API no configurado"}
+        to_phone = _digits_phone(phone)
+        if len(to_phone) < 8:
+            return {"success": False, "status": "invalid_phone", "detail": "Teléfono inválido"}
+
+        components: List[Dict[str, Any]] = [
+            {
+                "type": "header",
+                "parameters": [{"type": "image", "image": {"link": header_image_url}}],
+            },
+            {
+                "type": "limited_time_offer",
+                "parameters": [
+                    {
+                        "type": "limited_time_offer",
+                        "limited_time_offer": {"expiration_time_ms": int(expiration_time_ms)},
+                    }
+                ],
+            },
+            {
+                "type": "body",
+                "parameters": [{"type": "text", "text": str(p)} for p in body_params],
+            },
+        ]
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_phone,
+            "type": "template",
+            "template": {
+                "name": template_name,
+                "language": {"code": language_code},
+                "components": components,
+            },
         }
         return await self._post_message(creds, payload)
 
