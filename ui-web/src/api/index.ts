@@ -2577,14 +2577,14 @@ export const api = {
       client.get<any[]>(`/v1/companies/${COMPANY_ID}/inventory/products/${productId}/lots`),
     createProductLot: (productId: string, data: { warehouse_id?: string; referencia?: string; fecha_vencimiento?: string; cantidad?: number; observaciones?: string }) =>
       client.post<any>(`/v1/companies/${COMPANY_ID}/inventory/products/${productId}/lots`, data),
-    listMovements: (params?: { product_id?: string; warehouse_id?: string; tipo?: string; search?: string; fecha_desde?: string; fecha_hasta?: string; limit?: number; offset?: number }) =>
+    listMovements: (params?: { product_id?: string; product_ids?: string; warehouse_id?: string; tipo?: string; search?: string; fecha_desde?: string; fecha_hasta?: string; limit?: number; offset?: number }) =>
       client.get<InventoryMovementRecord[]>(`/v1/inventory/movements`, { company_id: COMPANY_ID, ...params } as any),
-    getKardexSummary: (params?: { fecha_desde?: string; fecha_hasta?: string }) =>
+    getKardexSummary: (params?: { product_id?: string; product_ids?: string; warehouse_id?: string; tipo?: string; search?: string; fecha_desde?: string; fecha_hasta?: string; all_history?: boolean }) =>
       client.get<any>(`/v1/companies/${COMPANY_ID}/inventory/movements/summary`, params as any),
-    downloadKardexExcel: (params?: { fecha_desde?: string; fecha_hasta?: string; tipo?: string; product_id?: string }) =>
-      downloadAuthenticated(`/v1/companies/${COMPANY_ID}/inventory/movements/export.xlsx`, params, "kardex.xlsx"),
-    downloadKardexPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; tipo?: string; product_id?: string }) =>
-      downloadAuthenticated(`/v1/companies/${COMPANY_ID}/inventory/movements/export.pdf`, params, "kardex.pdf"),
+    downloadKardexExcel: (params?: { fecha_desde?: string; fecha_hasta?: string; tipo?: string; product_id?: string; product_ids?: string; warehouse_id?: string; search?: string; all_history?: boolean }, filename = "kardex.xlsx") =>
+      downloadAuthenticated(`/v1/companies/${COMPANY_ID}/inventory/movements/export.xlsx`, params, filename),
+    downloadKardexPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; tipo?: string; product_id?: string; product_ids?: string; warehouse_id?: string; search?: string; all_history?: boolean }, filename = "kardex.pdf") =>
+      downloadAuthenticated(`/v1/companies/${COMPANY_ID}/inventory/movements/export.pdf`, params, filename),
     getAdjustmentMotivos: () => client.get<AdjustmentMotivo[]>("/v1/inventory/adjustment-motivos"),
     listAdjustments: (params?: { warehouse_id?: string; estado?: string; riesgo?: string; limit?: number; offset?: number }) =>
       client.get<InventoryAdjustmentRecord[]>(`/v1/companies/${COMPANY_ID}/adjustments`, params as any),

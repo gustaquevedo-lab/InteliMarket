@@ -17,7 +17,7 @@ import {
   type PackBarcode,
 } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatPYG, getTodayAsuncion } from "../../utils/format"
 import AjustesTab from "./AjustesTab"
 import TomaFisicaTab from "./TomaFisicaTab"
 import WarehouseModal, { type WarehouseFormData } from "./WarehouseModal"
@@ -25,6 +25,86 @@ import KardexProductoDetalleModal, { type KardexProductoInfo } from "./KardexPro
 import KardexProductPickerModal from "./KardexProductPickerModal"
 import SupplierStockAnalysisModal from "./SupplierStockAnalysisModal"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
+
+type KardexPeriodPreset = "hoy" | "7d" | "mes" | "30d" | "todo" | "custom"
+
+interface KardexSelectedProduct {
+  id: string
+  nombre: string
+  sku: string
+  unidad_medida?: string
+}
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays))
+  return dt.toISOString().slice(0, 10)
+}
+
+function getKardexPresetDates(preset: Exclude<KardexPeriodPreset, "custom">): { desde: string; hasta: string } {
+  const today = getTodayAsuncion()
+  if (preset === "hoy") return { desde: today, hasta: today }
+  if (preset === "7d") return { desde: shiftIsoDate(today, -6), hasta: today }
+  if (preset === "mes") return { desde: `${today.slice(0, 8)}01`, hasta: today }
+  if (preset === "30d") return { desde: shiftIsoDate(today, -30), hasta: today }
+  return { desde: "", hasta: "" }
+}
+
+function formatKardexQty(val: number | string | null | undefined, signed = false): string {
+  if (val === null || val === undefined || val === "") return "—"
+  const num = Math.round(Number(val) * 1000) / 1000
+  if (Number.isNaN(num)) return "—"
+  if (Math.abs(num) < 1e-9) return "0"
+  const absFormatted = Math.abs(num).toLocaleString("es-PY", {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 3,
+  })
+  if (num < 0) return `-${absFormatted}`
+  if (signed && num > 0) return `+${absFormatted}`
+  return absFormatted
+}
+
+const KARDEX_TIPO_UI_META: Record<string, { label: string; badge: string }> = {
+  entrada_compra: { label: "Compra Recibida", badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" },
+  entrada_compra_legacy: { label: "Compra Histórica", badge: "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400" },
+  recepcion_compra: { label: "Recepción Compra", badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" },
+  cancelacion_recepcion: { label: "Anul. Recepción", badge: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300" },
+  devolucion_proveedor: { label: "Dev. a Proveedor", badge: "bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300" },
+  salida_venta: { label: "Venta POS / Fact.", badge: "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300" },
+  salida_venta_legacy: { label: "Venta Histórica", badge: "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300" },
+  salida_venta_kit: { label: "Venta Kit / Combo", badge: "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300" },
+  entrada_cancelacion_venta: { label: "Anulación Venta", badge: "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300" },
+  entrada_devolucion: { label: "Devolución Cliente", badge: "bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300" },
+  salida_picking: { label: "Salida Picking", badge: "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300" },
+  saldo_inicial: { label: "Saldo Inicial", badge: "bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300" },
+  ajuste: { label: "Ajuste Stock", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  ajuste_positivo: { label: "Ajuste (+)", badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" },
+  ajuste_negativo: { label: "Ajuste (-)", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  salida_ajuste: { label: "Ajuste Salida", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  ajuste_conteo: { label: "Toma Física", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  inventario_fisico: { label: "Toma Física", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  correccion_sistema: { label: "Corrección Sist.", badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" },
+  merma: { label: "Merma / Rotura", badge: "bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300" },
+  transferencia_entrada: { label: "Transf. Entrada", badge: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300" },
+  transferencia_salida: { label: "Transf. Salida", badge: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300" },
+  fraccionamiento_entrada: { label: "Fracc. Entrada", badge: "bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300" },
+  fraccionamiento_salida: { label: "Fracc. Salida", badge: "bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300" },
+  entrada_produccion: { label: "Prod. Entrada", badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" },
+  salida_produccion: { label: "Prod. Salida", badge: "bg-orange-100 text-orange-800 dark:bg-orange-950/60 dark:text-orange-300" },
+}
+
+function getKardexTipoUi(tipo: string | null | undefined, cantidad: number) {
+  const key = (tipo || "").trim().toLowerCase()
+  if (KARDEX_TIPO_UI_META[key]) return KARDEX_TIPO_UI_META[key]
+  const fallbackLabel = (tipo || "Movimiento").replace(/_/g, " ")
+  if (cantidad > 0) {
+    return { label: fallbackLabel, badge: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300" }
+  }
+  if (cantidad < 0) {
+    return { label: fallbackLabel, badge: "bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300" }
+  }
+  return { label: fallbackLabel, badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300" }
+}
 
 export default function InventoryPage() {
   const toast = useToast()
@@ -164,17 +244,21 @@ export default function InventoryPage() {
   const [searchStock, setSearchStock] = useState("")
   const [filterStockStatus, setFilterStockStatus] = useState<"todos" | "con_stock" | "quiebre" | "bajo_stock">("todos")
 
-  // Filtros Kardex
+  // Filtros Kardex (Modo General vs. Modo por Producto(s) Seleccionado(s))
+  const initialKardexDates = useMemo(() => getKardexPresetDates("30d"), [])
+  const [kardexPeriodPreset, setKardexPeriodPreset] = useState<KardexPeriodPreset>("30d")
   const [kardexTipo, setKardexTipo] = useState<string>("")
+  const [kardexWarehouse, setKardexWarehouse] = useState<string>("all")
   const [kardexSearch, setKardexSearch] = useState("")
-  const [kardexFechaDesde, setKardexFechaDesde] = useState("")
-  const [kardexFechaHasta, setKardexFechaHasta] = useState("")
-  // Antes el kardex traia siempre limit=100 fijo, sin forma de ver mas --
-  // con miles de movimientos reales eso mostraba una fraccion minima del
-  // historial. Ahora es paginado de verdad (cargar mas por offset) y
-  // ademas se puede hacer clic en un producto para ver SU historial
-  // completo aparte, sin competir con el limite de pagina del listado
-  // general.
+  const [kardexFechaDesde, setKardexFechaDesde] = useState<string>(initialKardexDates.desde)
+  const [kardexFechaHasta, setKardexFechaHasta] = useState<string>(initialKardexDates.hasta)
+  const [kardexSelectedProducts, setKardexSelectedProducts] = useState<KardexSelectedProduct[]>([])
+  const [kardexProductQuery, setKardexProductQuery] = useState("")
+  const [kardexProductResults, setKardexProductResults] = useState<Product[]>([])
+  const [loadingKardexProductSearch, setLoadingKardexProductSearch] = useState(false)
+  const [showKardexProductDropdown, setShowKardexProductDropdown] = useState(false)
+  const kardexProductBoxRef = useRef<HTMLDivElement>(null)
+
   const [kardexOffset, setKardexOffset] = useState(0)
   const [kardexHasMore, setKardexHasMore] = useState(true)
   const [loadingMoreMovements, setLoadingMoreMovements] = useState(false)
@@ -186,27 +270,142 @@ export default function InventoryPage() {
   const [exportingKardex, setExportingKardex] = useState<"xlsx" | "pdf" | null>(null)
   const [showProductKardexPicker, setShowProductKardexPicker] = useState(false)
 
-  const loadKardexSummary = useCallback(async () => {
+  const kardexSelectedProductIdsCsv = useMemo(
+    () => (kardexSelectedProducts.length > 0 ? kardexSelectedProducts.map((p) => p.id).join(",") : undefined),
+    [kardexSelectedProducts]
+  )
+
+  const applyKardexPeriodPreset = (preset: Exclude<KardexPeriodPreset, "custom">) => {
+    setKardexPeriodPreset(preset)
+    const { desde, hasta } = getKardexPresetDates(preset)
+    setKardexFechaDesde(desde)
+    setKardexFechaHasta(hasta)
+  }
+
+  const addProductToKardex = useCallback((prod: { id: string; nombre: string; sku?: string; unidad_medida?: string }) => {
+    setKardexSelectedProducts((prev) => {
+      if (prev.some((x) => x.id === prod.id)) return prev
+      return [
+        ...prev,
+        {
+          id: prod.id,
+          nombre: prod.nombre || "Producto",
+          sku: prod.sku || "",
+          unidad_medida: prod.unidad_medida || "UN",
+        },
+      ]
+    })
+    setKardexProductQuery("")
+    setKardexProductResults([])
+    setShowKardexProductDropdown(false)
+  }, [])
+
+  const removeProductFromKardex = useCallback((productId: string) => {
+    setKardexSelectedProducts((prev) => prev.filter((p) => p.id !== productId))
+  }, [])
+
+  const clearKardexProducts = useCallback(() => {
+    setKardexSelectedProducts([])
+    setKardexProductQuery("")
+    setKardexProductResults([])
+    setShowKardexProductDropdown(false)
+  }, [])
+
+  // Cerrar dropdown de buscador de productos del Kardex al hacer clic afuera
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      if (kardexProductBoxRef.current && !kardexProductBoxRef.current.contains(e.target as Node)) {
+        setShowKardexProductDropdown(false)
+      }
+    }
+    document.addEventListener("mousedown", handleOutside)
+    return () => document.removeEventListener("mousedown", handleOutside)
+  }, [])
+
+  // Búsqueda en vivo en PostgreSQL para el selector integrado de productos del Kardex
+  useEffect(() => {
+    const q = kardexProductQuery.trim()
+    if (!q) {
+      setKardexProductResults([])
+      setLoadingKardexProductSearch(false)
+      return
+    }
+    let cancelled = false
+    setLoadingKardexProductSearch(true)
+    const timer = setTimeout(async () => {
+      try {
+        const res = await api.products.list({ search: q, limit: 15 })
+        if (!cancelled) {
+          setKardexProductResults(res || [])
+          setShowKardexProductDropdown(true)
+        }
+      } catch (err) {
+        console.error("Error buscando producto para Kardex:", err)
+        if (!cancelled) setKardexProductResults([])
+      } finally {
+        if (!cancelled) setLoadingKardexProductSearch(false)
+      }
+    }, 220)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [kardexProductQuery])
+
+  const loadKardexSummary = useCallback(async (customSearch?: string) => {
     setLoadingKardexSummary(true)
     try {
+      const searchVal = customSearch !== undefined ? customSearch : kardexSearch
       const s = await api.inventory.getKardexSummary({
+        product_ids: kardexSelectedProductIdsCsv,
+        warehouse_id: kardexWarehouse === "all" ? undefined : kardexWarehouse,
+        tipo: kardexTipo || undefined,
+        search: searchVal.trim() || undefined,
         fecha_desde: kardexFechaDesde || undefined,
         fecha_hasta: kardexFechaHasta || undefined,
+        all_history: kardexPeriodPreset === "todo" || undefined,
       })
       setKardexSummary(s)
     } catch (e: any) {
-      // El dashboard es un extra visual -- si falla, no tapamos la tabla del kardex con un error
+      console.error("Error al cargar resumen del kardex:", e)
     } finally {
       setLoadingKardexSummary(false)
     }
-  }, [kardexFechaDesde, kardexFechaHasta])
+  }, [
+    kardexSelectedProductIdsCsv,
+    kardexWarehouse,
+    kardexTipo,
+    kardexSearch,
+    kardexFechaDesde,
+    kardexFechaHasta,
+    kardexPeriodPreset,
+  ])
 
   const handleExportKardex = async (formato: "xlsx" | "pdf") => {
     setExportingKardex(formato)
     try {
-      const params = { fecha_desde: kardexFechaDesde || undefined, fecha_hasta: kardexFechaHasta || undefined, tipo: kardexTipo || undefined }
-      if (formato === "xlsx") await api.inventory.downloadKardexExcel(params)
-      else await api.inventory.downloadKardexPdf(params)
+      const params = {
+        product_ids: kardexSelectedProductIdsCsv,
+        warehouse_id: kardexWarehouse === "all" ? undefined : kardexWarehouse,
+        tipo: kardexTipo || undefined,
+        search: kardexSearch.trim() || undefined,
+        fecha_desde: kardexFechaDesde || undefined,
+        fecha_hasta: kardexFechaHasta || undefined,
+        all_history: kardexPeriodPreset === "todo" || undefined,
+      }
+      const periodSuffix =
+        kardexFechaDesde && kardexFechaHasta
+          ? `${kardexFechaDesde}_${kardexFechaHasta}`
+          : kardexFechaDesde || kardexFechaHasta || "historial"
+      const scopeSlug =
+        kardexSelectedProducts.length === 1
+          ? `sku_${kardexSelectedProducts[0].sku || "producto"}`
+          : kardexSelectedProducts.length > 1
+          ? `${kardexSelectedProducts.length}_productos`
+          : "general"
+      const filename = `kardex_${scopeSlug}_${periodSuffix}.${formato}`
+      if (formato === "xlsx") await api.inventory.downloadKardexExcel(params, filename)
+      else await api.inventory.downloadKardexPdf(params, filename)
     } catch (e: any) {
       toast.error("No se pudo exportar", e.message)
     } finally {
@@ -290,30 +489,36 @@ export default function InventoryPage() {
     try {
       const searchVal = customSearch !== undefined ? customSearch : kardexSearch
       const tipoVal = customTipo !== undefined ? customTipo : kardexTipo
+      const pageSize = kardexSelectedProductIdsCsv ? 500 : 200
       const m = await api.inventory.listMovements({
-        limit: 200,
+        limit: pageSize,
         offset: 0,
+        product_ids: kardexSelectedProductIdsCsv,
+        warehouse_id: kardexWarehouse === "all" ? undefined : kardexWarehouse,
         search: searchVal ? searchVal.trim() : undefined,
         tipo: tipoVal || undefined,
         fecha_desde: kardexFechaDesde || undefined,
         fecha_hasta: kardexFechaHasta || undefined,
       })
       setMovements(m as any)
-      setKardexHasMore((m as any[]).length === 200)
+      setKardexHasMore((m as any[]).length === pageSize)
     } catch (e: any) {
       toast.error("Error al cargar kardex", e.message)
     } finally {
       setLoadingMovements(false)
     }
-  }, [kardexFechaDesde, kardexFechaHasta, kardexSearch, kardexTipo])
+  }, [kardexSelectedProductIdsCsv, kardexWarehouse, kardexFechaDesde, kardexFechaHasta, kardexSearch, kardexTipo, toast])
 
   const loadMoreMovements = async () => {
-    const nextOffset = kardexOffset + 200
+    const pageSize = kardexSelectedProductIdsCsv ? 500 : 200
+    const nextOffset = kardexOffset + pageSize
     setLoadingMoreMovements(true)
     try {
       const m = await api.inventory.listMovements({
-        limit: 200,
+        limit: pageSize,
         offset: nextOffset,
+        product_ids: kardexSelectedProductIdsCsv,
+        warehouse_id: kardexWarehouse === "all" ? undefined : kardexWarehouse,
         search: kardexSearch ? kardexSearch.trim() : undefined,
         tipo: kardexTipo || undefined,
         fecha_desde: kardexFechaDesde || undefined,
@@ -321,7 +526,7 @@ export default function InventoryPage() {
       })
       setMovements(prev => [...prev, ...(m as any)])
       setKardexOffset(nextOffset)
-      setKardexHasMore((m as any[]).length === 200)
+      setKardexHasMore((m as any[]).length === pageSize)
     } catch (e: any) {
       toast.error("Error al cargar mas movimientos", e.message)
     } finally {
@@ -455,16 +660,30 @@ export default function InventoryPage() {
     if (activeTab === "stock") loadStockData()
     if (activeTab === "stock_valorizado") loadValuationData()
     if (activeTab === "vencimientos") loadExpiriesData()
-  }, [activeTab, loadStockData, loadValuationData, loadExpiriesData])
+    if (activeTab === "kardex" && warehouses.length === 0) {
+      api.warehouses.list().then(setWarehouses).catch((err) => console.error("Error cargando depósitos:", err))
+    }
+  }, [activeTab, loadStockData, loadValuationData, loadExpiriesData, warehouses.length])
 
   useEffect(() => {
     if (activeTab !== "kardex") return
-    loadKardexSummary()
     const timer = setTimeout(() => {
+      loadKardexSummary(kardexSearch)
       loadMovementsData(kardexSearch, kardexTipo)
-    }, 300)
+    }, 220)
     return () => clearTimeout(timer)
-  }, [activeTab, loadKardexSummary, loadMovementsData, kardexSearch, kardexTipo, kardexFechaDesde, kardexFechaHasta])
+  }, [
+    activeTab,
+    loadKardexSummary,
+    loadMovementsData,
+    kardexSelectedProductIdsCsv,
+    kardexWarehouse,
+    kardexSearch,
+    kardexTipo,
+    kardexFechaDesde,
+    kardexFechaHasta,
+    kardexPeriodPreset,
+  ])
 
 
 
@@ -1610,253 +1829,725 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* ── CONTENIDO PESTAÑA 3: KARDEX ─────────────────────────────────────── */}
-      {activeTab === "kardex" && (
-        <div className="space-y-4">
-          {/* ── DASHBOARD DEL KARDEX: KPIs, Top Productos, movimiento diario ── */}
-          {kardexSummary && !loadingKardexSummary && (
-            <div className="space-y-3">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Movimientos</p>
-                  <p className="text-xl font-black text-gray-900 dark:text-white mt-1">{kardexSummary.total_movimientos?.toLocaleString("es-PY")}</p>
-                  <p className="text-[10px] text-gray-400 mt-0.5">{kardexSummary.productos_con_movimiento?.toLocaleString("es-PY")} productos distintos</p>
+      {/* ── CONTENIDO PESTAÑA 3: KARDEX (GENERAL Y POR PRODUCTO) ─────────────── */}
+      {activeTab === "kardex" && (() => {
+        const isProductMode = kardexSelectedProducts.length > 0
+        const isSingleProduct = kardexSelectedProducts.length === 1
+        const singleProdDetail =
+          isSingleProduct && kardexSummary?.productos_detalle?.length === 1
+            ? kardexSummary.productos_detalle[0]
+            : null
+        const umLabel = singleProdDetail?.unidad_medida || (isSingleProduct ? kardexSelectedProducts[0]?.unidad_medida || "UN" : "")
+        const netoVal = Number(kardexSummary?.neto_periodo ?? ((kardexSummary?.total_entradas || 0) + (kardexSummary?.total_salidas || 0)))
+
+        return (
+          <div className="space-y-4">
+            {/* ── PANEL SUPERIOR: SELECTOR DE PRODUCTO(S) + FILTROS + EXPORTACIÓN ── */}
+            <search
+              aria-label="Filtros y selección de productos del Libro Kardex"
+              className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs space-y-3.5"
+            >
+              {/* Fila 1: Modo activo + Selector de Producto(s) */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-gray-100 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border ${
+                      isProductMode
+                        ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700"
+                    }`}
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    {isSingleProduct
+                      ? "Kardex de Producto Específico"
+                      : isProductMode
+                      ? `Kardex Filtrado (${kardexSelectedProducts.length} productos)`
+                      : "Vista General (Todos los productos)"}
+                  </span>
+
+                  {/* Chips de productos seleccionados */}
+                  {kardexSelectedProducts.map((sp) => (
+                    <span
+                      key={sp.id}
+                      className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-900 dark:text-indigo-200 border border-indigo-200 dark:border-indigo-800 shadow-2xs"
+                    >
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-900/80 text-indigo-700 dark:text-indigo-300">
+                        {sp.sku || "SKU"}
+                      </span>
+                      <span className="truncate max-w-[240px]">{sp.nombre}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeProductFromKardex(sp.id)}
+                        className="p-0.5 rounded-md hover:bg-indigo-200/70 dark:hover:bg-indigo-800 text-indigo-600 dark:text-indigo-300 cursor-pointer transition"
+                        title="Quitar este producto del filtro"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+
+                  {isProductMode && (
+                    <button
+                      type="button"
+                      onClick={clearKardexProducts}
+                      className="text-[11px] font-bold text-rose-600 dark:text-rose-400 hover:underline px-1.5 py-1 cursor-pointer flex items-center gap-1"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Volver a Kardex General
+                    </button>
+                  )}
                 </div>
-                <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Entradas del período</p>
-                  <p className="text-xl font-black text-emerald-600 mt-1">+{Math.abs(kardexSummary.total_entradas || 0).toLocaleString("es-PY")}</p>
-                </div>
-                <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Salidas del período</p>
-                  <p className="text-xl font-black text-red-600 mt-1">-{Math.abs(kardexSummary.total_salidas || 0).toLocaleString("es-PY")}</p>
-                </div>
-                <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                  <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Neto del período</p>
-                  <p className={`text-xl font-black mt-1 ${(kardexSummary.total_entradas + kardexSummary.total_salidas) >= 0 ? "text-emerald-600" : "text-red-600"}`}>
-                    {(kardexSummary.total_entradas + kardexSummary.total_salidas) >= 0 ? "+" : ""}{Math.round(kardexSummary.total_entradas + kardexSummary.total_salidas).toLocaleString("es-PY")}
-                  </p>
+
+                {/* Buscador Autocomplete directo en BD para seleccionar uno o varios productos */}
+                <div className="flex items-center gap-2 w-full lg:w-auto">
+                  <div ref={kardexProductBoxRef} className="relative flex-1 lg:w-96">
+                    <Search className="w-3.5 h-3.5 text-indigo-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      name="kardex_product_selector"
+                      value={kardexProductQuery}
+                      onFocus={() => {
+                        if (kardexProductResults.length > 0) setShowKardexProductDropdown(true)
+                      }}
+                      onChange={(e) => setKardexProductQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing) return
+                        if (e.key === "Enter" && kardexProductResults.length > 0) {
+                          e.preventDefault()
+                          addProductToKardex(kardexProductResults[0])
+                        } else if (e.key === "Escape") {
+                          setShowKardexProductDropdown(false)
+                        }
+                      }}
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      placeholder={
+                        isProductMode
+                          ? "+ Agregar otro producto (nombre, SKU o código)..."
+                          : "Seleccionar producto por nombre, SKU o código de barras..."
+                      }
+                      className="input-field pl-9 pr-8 py-2 text-xs w-full font-semibold border-indigo-200 dark:border-indigo-900/70 focus:border-indigo-500"
+                    />
+                    {loadingKardexProductSearch && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500 absolute right-3 top-1/2 -translate-y-1/2" />
+                    )}
+
+                    {showKardexProductDropdown && kardexProductQuery.trim() !== "" && (
+                      <div className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                        {kardexProductResults.length === 0 && !loadingKardexProductSearch ? (
+                          <div className="p-3.5 text-center text-xs text-slate-400">
+                            Sin productos coincidentes con "{kardexProductQuery}"
+                          </div>
+                        ) : (
+                          kardexProductResults.map((prod) => {
+                            const alreadySelected = kardexSelectedProducts.some((x) => x.id === prod.id)
+                            return (
+                              <button
+                                key={prod.id}
+                                type="button"
+                                disabled={alreadySelected}
+                                onClick={() => addProductToKardex(prod)}
+                                className="w-full text-left px-3.5 py-2.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-950/50 disabled:opacity-50 flex items-center justify-between gap-2 transition cursor-pointer"
+                              >
+                                <div className="min-w-0">
+                                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                                    {prod.nombre}
+                                  </p>
+                                  <p className="text-[10px] font-mono text-slate-400 flex items-center gap-2 mt-0.5">
+                                    <span>SKU: {prod.sku}</span>
+                                    {prod.codigo_barra && <span>CB: {prod.codigo_barra}</span>}
+                                    <span>UM: {prod.unidad_medida || "UN"}</span>
+                                  </p>
+                                </div>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-900/60 text-indigo-700 dark:text-indigo-300 shrink-0">
+                                  {alreadySelected ? "Seleccionado" : "Ver Kardex →"}
+                                </span>
+                              </button>
+                            )
+                          })
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowProductKardexPicker(true)}
+                    className="px-2.5 py-2 rounded-xl text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 cursor-pointer flex items-center gap-1.5 shrink-0"
+                    title="Abrir buscador ampliado de catálogo"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Catálogo BD</span>
+                  </button>
                 </div>
               </div>
 
-              {(kardexSummary.top_productos?.length > 0 || kardexSummary.por_dia?.length > 0) && (
-                <div className="grid grid-cols-1 lg:grid-cols-5 gap-3">
-                  {kardexSummary.top_productos?.length > 0 && (
-                    <div className="lg:col-span-2 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide mb-2">Top Productos por Volumen Movido</p>
-                      <div className="space-y-1.5">
-                        {kardexSummary.top_productos.slice(0, 6).map((p: any, idx: number) => (
-                          <div key={idx} className="flex items-center justify-between gap-2 text-xs">
-                            <span className="truncate text-gray-700 dark:text-gray-300 font-medium">{p.nombre}</span>
-                            <span className="font-mono font-black text-gray-900 dark:text-white shrink-0">{p.volumen.toLocaleString("es-PY")}</span>
-                          </div>
+              {/* Fila 2: Período explícito + Depósito + Tipo + Motivo/Usuario + Exportar PDF/Excel */}
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {/* Botones rápidos de período (evita placeholders engañosos de fecha vacía) */}
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/70 dark:border-slate-700">
+                    {(
+                      [
+                        { id: "hoy", label: "Hoy" },
+                        { id: "7d", label: "7 días" },
+                        { id: "mes", label: "Este mes" },
+                        { id: "30d", label: "30 días" },
+                        { id: "todo", label: "Todo" },
+                      ] as const
+                    ).map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => applyKardexPeriodPreset(p.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                          kardexPeriodPreset === p.id
+                            ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
+                            : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Rango de fechas exacto */}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      name="kardex_fecha_desde"
+                      aria-label="Fecha desde"
+                      value={kardexFechaDesde}
+                      onChange={(e) => {
+                        setKardexFechaDesde(e.target.value)
+                        setKardexPeriodPreset("custom")
+                      }}
+                      className="input-field py-1.5 px-2.5 text-xs font-bold"
+                    />
+                    <span className="text-gray-400 text-xs">–</span>
+                    <input
+                      type="date"
+                      name="kardex_fecha_hasta"
+                      aria-label="Fecha hasta"
+                      value={kardexFechaHasta}
+                      onChange={(e) => {
+                        setKardexFechaHasta(e.target.value)
+                        setKardexPeriodPreset("custom")
+                      }}
+                      className="input-field py-1.5 px-2.5 text-xs font-bold"
+                    />
+                  </div>
+
+                  {/* Selector de Depósito */}
+                  <select
+                    name="kardex_warehouse"
+                    aria-label="Filtrar por depósito"
+                    value={kardexWarehouse}
+                    onChange={(e) => setKardexWarehouse(e.target.value)}
+                    className="input-field py-1.5 text-xs font-bold"
+                  >
+                    <option value="all">Todos los Depósitos</option>
+                    {warehouses.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.nombre}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Selector de Tipo de Movimiento (sincronizado con grupos reales de BD) */}
+                  <select
+                    name="kardex_tipo"
+                    aria-label="Filtrar por tipo de movimiento"
+                    value={kardexTipo}
+                    onChange={(e) => setKardexTipo(e.target.value)}
+                    className="input-field py-1.5 text-xs font-bold"
+                  >
+                    <option value="">Todos los Movimientos</option>
+                    <option value="VENTAS">Ventas POS / Facturación</option>
+                    <option value="COMPRAS">Compras y Recepciones</option>
+                    <option value="ENTRADA">Todas las Entradas (+)</option>
+                    <option value="SALIDA">Todas las Salidas (-)</option>
+                    <option value="AJUSTE">Ajustes, Tomas Físicas y Saldos</option>
+                    <option value="MERMA">Bajas por Merma / Rotura</option>
+                    <option value="TRANSFERENCIA">Transferencias y Fraccionamiento</option>
+                  </select>
+
+                  {/* Filtro secundario de comprobante / motivo / usuario */}
+                  <div className="relative flex-1 min-w-[180px] sm:w-52">
+                    <Filter className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      name="kardex_motivo_filter"
+                      value={kardexSearch}
+                      onChange={(e) => setKardexSearch(e.target.value)}
+                      autoCorrect="off"
+                      spellCheck={false}
+                      placeholder={isProductMode ? "Motivo, comprobante o usuario..." : "Filtrar motivo, ticket o texto..."}
+                      className="input-field pl-8 pr-6 py-1.5 text-xs w-full"
+                    />
+                    {kardexSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setKardexSearch("")}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 cursor-pointer"
+                        title="Limpiar filtro de texto"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Botones de Exportación Simétrica */}
+                <div className="flex items-center justify-end gap-2 shrink-0">
+                  <span className="text-[11px] text-gray-400 font-mono">
+                    {kardexSummary
+                      ? `${Number(kardexSummary.total_movimientos || 0).toLocaleString("es-PY")} mov.`
+                      : `${filteredMovements.length} mov.`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleExportKardex("xlsx")}
+                    disabled={exportingKardex !== null}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                    title="Exportar exactamente la vista y período activos a Excel"
+                  >
+                    {exportingKardex === "xlsx" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                    {isSingleProduct ? "Excel Producto" : isProductMode ? `Excel (${kardexSelectedProducts.length})` : "Excel General"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportKardex("pdf")}
+                    disabled={exportingKardex !== null}
+                    className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                    title="Exportar exactamente la vista y período activos a PDF"
+                  >
+                    {exportingKardex === "pdf" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
+                    {isSingleProduct ? "PDF Producto" : isProductMode ? `PDF (${kardexSelectedProducts.length})` : "PDF General"}
+                  </button>
+                </div>
+              </div>
+            </search>
+
+            {/* ── TOTALIZACIÓN Y DASHBOARD ADAPTATIVO DEL PERÍODO SELECCIONADO ── */}
+            {kardexSummary && (
+              <div className={`space-y-3 transition-opacity ${loadingKardexSummary ? "opacity-60" : "opacity-100"}`}>
+                {isSingleProduct && singleProdDetail ? (
+                  /* MODO PRODUCTO ESPECÍFICO: Ecuación completa Saldo Inicial + Entradas - Salidas = Saldo Final */
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Saldo Inicial</p>
+                      <p className="text-xl font-black text-slate-900 dark:text-white mt-1 font-mono">
+                        {formatKardexQty(singleProdDetail.saldo_inicial)} <span className="text-xs font-bold text-slate-400">{umLabel}</span>
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        {kardexFechaDesde ? `Antes del ${kardexFechaDesde.split("-").reverse().join("/")}` : "Al inicio del historial"}
+                      </p>
+                    </div>
+
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-emerald-200/70 dark:border-emerald-900/50 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-emerald-600/80 uppercase tracking-wide">Entradas del Período</p>
+                      <p className="text-xl font-black text-emerald-600 mt-1 font-mono">
+                        +{formatKardexQty(Math.abs(kardexSummary.total_entradas || 0))} <span className="text-xs font-bold">{umLabel}</span>
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5 whitespace-nowrap">
+                        {Number(kardexSummary.movimientos_entrada || 0).toLocaleString("es-PY")} op. · {formatPYG(kardexSummary.valor_entradas_gs || 0)}
+                      </p>
+                    </div>
+
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-rose-200/70 dark:border-rose-900/50 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-rose-600/80 uppercase tracking-wide">Salidas del Período</p>
+                      <p className="text-xl font-black text-rose-600 mt-1 font-mono">
+                        {kardexSummary.total_salidas < 0 ? formatKardexQty(kardexSummary.total_salidas) : "0"} <span className="text-xs font-bold">{umLabel}</span>
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5 whitespace-nowrap">
+                        {Number(kardexSummary.movimientos_salida || 0).toLocaleString("es-PY")} op. · {formatPYG(kardexSummary.valor_salidas_gs || 0)}
+                      </p>
+                    </div>
+
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Variación Neta</p>
+                      <p className={`text-xl font-black mt-1 font-mono ${netoVal >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                        {formatKardexQty(netoVal, true)} <span className="text-xs font-bold">{umLabel}</span>
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        {Number(kardexSummary.total_movimientos || 0).toLocaleString("es-PY")} movimientos en rango
+                      </p>
+                    </div>
+
+                    <div className="card p-4 bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/80 rounded-2xl shadow-xs col-span-2 lg:col-span-1">
+                      <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wide">Saldo Final Período</p>
+                      <p className="text-xl font-black text-indigo-950 dark:text-white mt-1 font-mono">
+                        {formatKardexQty(singleProdDetail.saldo_final)} <span className="text-xs font-bold text-indigo-500">{umLabel}</span>
+                      </p>
+                      <p className="text-[10px] text-indigo-600/80 dark:text-indigo-300/80 mt-0.5 font-semibold">
+                        Stock actual hoy: {formatKardexQty(singleProdDetail.stock_actual)} {umLabel}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  /* MODO GENERAL O MULTI-PRODUCTO: Totales del período activo */
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Movimientos del Período</p>
+                      <p className="text-xl font-black text-gray-900 dark:text-white mt-1 font-mono">
+                        {Number(kardexSummary.total_movimientos || 0).toLocaleString("es-PY")}
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        {Number(kardexSummary.productos_con_movimiento || 0).toLocaleString("es-PY")} productos con movimiento
+                      </p>
+                    </div>
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Entradas del Período</p>
+                      <p className="text-xl font-black text-emerald-600 mt-1 font-mono">
+                        +{formatKardexQty(Math.abs(kardexSummary.total_entradas || 0))}
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5 whitespace-nowrap">
+                        {Number(kardexSummary.movimientos_entrada || 0).toLocaleString("es-PY")} entradas · {formatPYG(kardexSummary.valor_entradas_gs || 0)}
+                      </p>
+                    </div>
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Salidas del Período</p>
+                      <p className="text-xl font-black text-rose-600 mt-1 font-mono">
+                        {kardexSummary.total_salidas < 0 ? formatKardexQty(kardexSummary.total_salidas) : "0"}
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5 whitespace-nowrap">
+                        {Number(kardexSummary.movimientos_salida || 0).toLocaleString("es-PY")} salidas · {formatPYG(kardexSummary.valor_salidas_gs || 0)}
+                      </p>
+                    </div>
+                    <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">Variación Neta del Período</p>
+                      <p className={`text-xl font-black mt-1 font-mono ${netoVal >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                        {formatKardexQty(netoVal, true)}
+                      </p>
+                      <p className="text-[10px] text-gray-400 mt-0.5">
+                        {isProductMode ? `Sobre ${kardexSelectedProducts.length} productos filtrados` : "Balance físico de unidades/kg"}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Tabla comparativa cuando hay 2+ productos seleccionados */}
+                {kardexSelectedProducts.length > 1 && kardexSummary.productos_detalle?.length > 0 && (
+                  <div className="card p-4 bg-white dark:bg-slate-900 border border-indigo-200/70 dark:border-indigo-900/50 rounded-2xl shadow-xs overflow-x-auto">
+                    <p className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wide mb-2">
+                      Resumen Comparativo por Producto Seleccionado en el Período
+                    </p>
+                    <table className="w-full text-left text-xs min-w-[640px]">
+                      <thead className="text-[10px] uppercase text-gray-400 border-b border-gray-100 dark:border-slate-800">
+                        <tr>
+                          <th className="py-2 pr-3">SKU & Producto</th>
+                          <th className="py-2 px-3 text-right">Saldo Inicial</th>
+                          <th className="py-2 px-3 text-right">Entradas (+)</th>
+                          <th className="py-2 px-3 text-right">Salidas (-)</th>
+                          <th className="py-2 px-3 text-right">Neto Período</th>
+                          <th className="py-2 px-3 text-right">Saldo Final</th>
+                          <th className="py-2 pl-3 text-right">Stock Hoy</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100 dark:divide-slate-800/70 font-mono">
+                        {kardexSummary.productos_detalle.map((pd: any) => (
+                          <tr key={pd.id}>
+                            <td className="py-2 pr-3 font-sans">
+                              <span className="font-bold text-gray-900 dark:text-white">{pd.nombre}</span>
+                              <span className="ml-2 text-[10px] font-mono text-gray-400">
+                                SKU: {pd.sku} ({pd.unidad_medida})
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 text-right text-gray-600 dark:text-gray-300">{formatKardexQty(pd.saldo_inicial)}</td>
+                            <td className="py-2 px-3 text-right text-emerald-600 font-bold">+{formatKardexQty(pd.entradas)}</td>
+                            <td className="py-2 px-3 text-right text-rose-600 font-bold">{formatKardexQty(pd.salidas)}</td>
+                            <td className={`py-2 px-3 text-right font-bold ${pd.neto >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                              {formatKardexQty(pd.neto, true)}
+                            </td>
+                            <td className="py-2 px-3 text-right font-black text-gray-900 dark:text-white">{formatKardexQty(pd.saldo_final)}</td>
+                            <td className="py-2 pl-3 text-right text-indigo-600 dark:text-indigo-400 font-bold">{formatKardexQty(pd.stock_actual)}</td>
+                          </tr>
                         ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* Bloque Analítico: En Modo Producto muestra Desglose por Tipo + Gráfico Diario; en General muestra Top Productos (clicables) + Gráfico Diario */}
+                {((isProductMode ? kardexSummary.por_tipo?.length > 0 : kardexSummary.top_productos?.length > 0) ||
+                  kardexSummary.por_dia?.length > 0) && (
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-3">
+                    {isProductMode ? (
+                      kardexSummary.por_tipo?.length > 0 && (
+                        <div className="lg:col-span-2 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide mb-2">
+                            Desglose por Tipo de Operación en el Período
+                          </p>
+                          <div className="space-y-1.5">
+                            {kardexSummary.por_tipo.slice(0, 7).map((t: any, idx: number) => {
+                              const meta = getKardexTipoUi(t.tipo, t.neto)
+                              return (
+                                <div key={idx} className="flex items-center justify-between gap-2 text-xs">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${meta.badge}`}>
+                                      {meta.label}
+                                    </span>
+                                    <span className="text-[10px] text-gray-400 font-mono shrink-0">
+                                      ({t.movimientos} mov.)
+                                    </span>
+                                  </div>
+                                  <span className={`font-mono font-black shrink-0 ${t.neto >= 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                                    {formatKardexQty(t.neto, true)} {isSingleProduct ? umLabel : ""}
+                                  </span>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )
+                    ) : (
+                      kardexSummary.top_productos?.length > 0 && (
+                        <div className="lg:col-span-2 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                          <div className="flex items-center justify-between mb-2">
+                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">
+                              Top Productos por Volumen Movido
+                            </p>
+                            <span className="text-[10px] text-indigo-500 font-semibold">Clic para auditar SKU</span>
+                          </div>
+                          <div className="space-y-1">
+                            {kardexSummary.top_productos.slice(0, 6).map((p: any, idx: number) => (
+                              <button
+                                key={idx}
+                                type="button"
+                                onClick={() => {
+                                  if (p.product_id) {
+                                    addProductToKardex({
+                                      id: p.product_id,
+                                      nombre: p.nombre,
+                                      sku: p.sku,
+                                      unidad_medida: p.unidad_medida,
+                                    })
+                                  }
+                                }}
+                                className="w-full flex items-center justify-between gap-2 text-xs py-1 px-1.5 -mx-1.5 rounded-lg hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 transition cursor-pointer text-left group"
+                              >
+                                <span className="truncate text-gray-700 dark:text-gray-300 font-medium group-hover:text-indigo-600 dark:group-hover:text-indigo-400">
+                                  {p.nombre}
+                                </span>
+                                <span className="font-mono font-black text-gray-900 dark:text-white shrink-0">
+                                  {formatKardexQty(p.volumen)}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )
+                    )}
+
+                    {kardexSummary.por_dia?.length > 0 && (
+                      <div className="lg:col-span-3 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                        <div className="flex items-center justify-between mb-2">
+                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">
+                            Movimiento Diario {isSingleProduct ? `de ${kardexSelectedProducts[0].nombre}` : "(Entradas vs. Salidas)"}
+                          </p>
+                          <span className="text-[10px] text-gray-400 font-mono">
+                            Últimos {Math.min(21, kardexSummary.por_dia.length)} días con actividad
+                          </span>
+                        </div>
+                        <div className="flex items-end gap-1.5 h-24">
+                          {(() => {
+                            const slice = kardexSummary.por_dia.slice(-21)
+                            const maxVal = Math.max(
+                              0.001,
+                              ...slice.map((d: any) => Math.max(Number(d.entradas || 0), Math.abs(Number(d.salidas || 0))))
+                            )
+                            return slice.map((d: any, idx: number) => (
+                              <div
+                                key={idx}
+                                className="flex-1 flex flex-col items-center justify-end h-full gap-0.5"
+                                title={`${d.dia.split("-").reverse().join("/")}: +${formatKardexQty(d.entradas)} / ${formatKardexQty(d.salidas)} (${d.movimientos || 0} mov.)`}
+                              >
+                                <div
+                                  className="w-full bg-emerald-500/75 hover:bg-emerald-500 rounded-t-sm transition-all"
+                                  style={{ height: `${(Number(d.entradas || 0) / maxVal) * 45}%`, minHeight: d.entradas > 0 ? "3px" : "0" }}
+                                />
+                                <div
+                                  className="w-full bg-rose-500/75 hover:bg-rose-500 rounded-b-sm transition-all"
+                                  style={{ height: `${(Math.abs(Number(d.salidas || 0)) / maxVal) * 45}%`, minHeight: d.salidas < 0 ? "3px" : "0" }}
+                                />
+                              </div>
+                            ))
+                          })()}
+                        </div>
                       </div>
-                    </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Modal Picker ampliado de catálogo (selecciona directo en el Kardex unificado) */}
+            <KardexProductPickerModal
+              isOpen={showProductKardexPicker}
+              onClose={() => setShowProductKardexPicker(false)}
+              onSelectProduct={(p: any) => {
+                setShowProductKardexPicker(false)
+                addProductToKardex({
+                  id: p.id,
+                  nombre: p.nombre,
+                  sku: p.sku,
+                  unidad_medida: p.unidad_medida,
+                })
+              }}
+            />
+
+            {/* ── TABLA CONTABLE DEL KARDEX (ENTRADAS / SALIDAS / SALDO PROGRESIVO) ── */}
+            <div className="card bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
+              {loadingMovements ? (
+                <div className="p-16 text-center">
+                  <Loader2 className="w-8 h-8 animate-spin text-emerald-600 mx-auto mb-2" />
+                  <p className="text-xs text-gray-400 font-bold">Cargando libro kardex...</p>
+                </div>
+              ) : filteredMovements.length === 0 ? (
+                <div className="p-16 text-center text-gray-400 space-y-2.5">
+                  <Layers className="w-10 h-10 mx-auto opacity-30 text-emerald-600" />
+                  <p className="font-bold text-xs text-gray-600 dark:text-gray-300">
+                    No se registraron movimientos para los filtros y período seleccionados
+                  </p>
+                  {kardexPeriodPreset !== "todo" && (
+                    <button
+                      type="button"
+                      onClick={() => applyKardexPeriodPreset("todo")}
+                      className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      Ampliar a Todo el Historial
+                    </button>
                   )}
-                  {kardexSummary.por_dia?.length > 0 && (
-                    <div className="lg:col-span-3 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                      <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide mb-2">Movimiento Diario (Entradas vs. Salidas)</p>
-                      <div className="flex items-end gap-1.5 h-24">
-                        {(() => {
-                          const maxVal = Math.max(1, ...kardexSummary.por_dia.map((d: any) => Math.max(d.entradas, Math.abs(d.salidas))))
-                          return kardexSummary.por_dia.slice(-14).map((d: any, idx: number) => (
-                            <div key={idx} className="flex-1 flex flex-col items-center justify-end h-full gap-0.5" title={`${d.dia}: +${d.entradas} / ${d.salidas}`}>
-                              <div className="w-full bg-emerald-500/70 rounded-t-sm" style={{ height: `${(d.entradas / maxVal) * 45}%`, minHeight: d.entradas > 0 ? "2px" : "0" }} />
-                              <div className="w-full bg-red-500/70 rounded-b-sm" style={{ height: `${(Math.abs(d.salidas) / maxVal) * 45}%`, minHeight: d.salidas < 0 ? "2px" : "0" }} />
-                            </div>
-                          ))
-                        })()}
-                      </div>
-                    </div>
-                  )}
+                </div>
+              ) : (
+                <div
+                  role="region"
+                  aria-label="Tabla de movimientos del libro Kardex"
+                  tabIndex={0}
+                  className="overflow-x-auto focus:outline-none"
+                >
+                  <table className="w-full text-left text-xs min-w-[820px]">
+                    <thead className="bg-gray-50 dark:bg-slate-800/80 text-gray-500 font-bold uppercase text-[10px] border-b border-gray-100 dark:border-slate-800 sticky top-0 z-10">
+                      <tr>
+                        <th className="p-3.5">Fecha & Hora</th>
+                        <th className="p-3.5">Tipo</th>
+                        {!isSingleProduct && <th className="p-3.5">Producto</th>}
+                        <th className="p-3.5">Depósito</th>
+                        <th className="p-3.5 text-right text-emerald-700 dark:text-emerald-400">Entrada (+)</th>
+                        <th className="p-3.5 text-right text-rose-700 dark:text-rose-400">Salida (-)</th>
+                        <th
+                          className="p-3.5 text-right"
+                          title={
+                            isProductMode
+                              ? "Saldo acumulado exacto tras el movimiento"
+                              : "Seleccione un producto para calcular su saldo progresivo"
+                          }
+                        >
+                          Saldo {isSingleProduct && umLabel ? `(${umLabel})` : ""}
+                        </th>
+                        <th className="p-3.5 text-right">Costo Unit.</th>
+                        <th className="p-3.5">Usuario</th>
+                        <th className="p-3.5">Motivo / Comprobante</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 dark:divide-slate-800/80 font-medium">
+                      {filteredMovements.map((m) => {
+                        const qty = Number(m.cantidad ?? 0)
+                        const tipoMeta = getKardexTipoUi(m.tipo, qty)
+                        const hasSaldo = (m as any).saldo_acumulado !== null && (m as any).saldo_acumulado !== undefined
+                        return (
+                          <tr key={m.id} className="hover:bg-gray-50/60 dark:hover:bg-slate-800/40 transition">
+                            <td className="p-3.5 font-mono text-[11px] text-gray-500 whitespace-nowrap">
+                              {new Date(m.created_at).toLocaleString("es-PY", {
+                                timeZone: "America/Asuncion",
+                                dateStyle: "short",
+                                timeStyle: "short",
+                              })}
+                            </td>
+                            <td className="p-3.5 whitespace-nowrap">
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${tipoMeta.badge}`}>
+                                {tipoMeta.label}
+                              </span>
+                            </td>
+                            {!isSingleProduct && (
+                              <td className="p-3.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      addProductToKardex({
+                                        id: m.product_id,
+                                        nombre: m.product_nombre || m.product?.nombre || "Producto",
+                                        sku: m.product_sku || m.product?.sku || "",
+                                        unidad_medida: (m as any).product_unidad || "UN",
+                                      })
+                                    }
+                                    className="text-left hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer group"
+                                    title="Filtrar Kardex exclusivamente por este producto"
+                                  >
+                                    <p className="font-extrabold text-gray-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition">
+                                      {m.product_nombre || m.product?.nombre || "Producto"}
+                                    </p>
+                                    <span className="text-[10px] font-mono text-gray-400">
+                                      SKU: {m.product_sku || m.product?.sku}
+                                      {(m as any).product_unidad ? ` · ${(m as any).product_unidad}` : ""}
+                                    </span>
+                                  </button>
+                                </div>
+                              </td>
+                            )}
+                            <td className="p-3.5 text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                              {m.warehouse_nombre || "Depósito Central"}
+                            </td>
+                            <td className="p-3.5 text-right font-mono font-black text-emerald-600 whitespace-nowrap">
+                              {qty > 0 ? formatKardexQty(qty, true) : "—"}
+                            </td>
+                            <td className="p-3.5 text-right font-mono font-black text-rose-600 whitespace-nowrap">
+                              {qty < 0 ? formatKardexQty(qty) : "—"}
+                            </td>
+                            <td className="p-3.5 text-right font-mono font-black text-gray-900 dark:text-white whitespace-nowrap">
+                              {hasSaldo ? (
+                                formatKardexQty((m as any).saldo_acumulado)
+                              ) : (
+                                <span className="text-gray-300 dark:text-slate-600 font-normal" title="Seleccione un producto para ver su saldo progresivo">
+                                  —
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-3.5 text-right font-mono text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                              {formatPYG(m.costo_unitario || 0)}
+                            </td>
+                            <td className="p-3.5 text-gray-500 text-[11px] whitespace-nowrap">
+                              {(m as any).user_nombre || "—"}
+                            </td>
+                            <td className="p-3.5 text-gray-500 text-[11px] max-w-[260px] truncate" title={m.motivo || "Movimiento operativo"}>
+                              {m.motivo || "Movimiento operativo"}
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {!loadingMovements && kardexHasMore && (
+                <div className="p-4 text-center border-t border-gray-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={loadMoreMovements}
+                    disabled={loadingMoreMovements}
+                    className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-gray-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    {loadingMoreMovements ? "Cargando..." : `Cargar más movimientos (${filteredMovements.length} mostrados)`}
+                  </button>
                 </div>
               )}
             </div>
-          )}
-
-          <div className="card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs flex flex-col sm:flex-row gap-3 items-center justify-between">
-            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-              <div className="relative flex-1 sm:w-64">
-                <Search className="w-3.5 h-3.5 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={kardexSearch}
-                  onChange={(e) => setKardexSearch(e.target.value)}
-                  placeholder="Buscar producto o motivo..."
-                  className="input-field pl-9 py-2 text-xs w-full"
-                />
-              </div>
-
-              <select
-                value={kardexTipo}
-                onChange={(e) => setKardexTipo(e.target.value)}
-                className="input-field py-2 text-xs font-bold"
-              >
-                <option value="">Todos los Tipos de Movimiento</option>
-                <option value="ENTRADA">Entrada / Recepción de Compra</option>
-                <option value="SALIDA">Salida / Venta Facturada</option>
-                <option value="AJUSTE">Ajuste de Inventario</option>
-                <option value="MERMA">Baja por Merma / Rotura</option>
-                <option value="TRANSFERENCIA">Transferencia entre Depósitos</option>
-              </select>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="date"
-                  value={kardexFechaDesde}
-                  onChange={(e) => setKardexFechaDesde(e.target.value)}
-                  className="input-field py-2 text-xs font-bold"
-                  title="Desde"
-                />
-                <span className="text-gray-400 text-xs">–</span>
-                <input
-                  type="date"
-                  value={kardexFechaHasta}
-                  onChange={(e) => setKardexFechaHasta(e.target.value)}
-                  className="input-field py-2 text-xs font-bold"
-                  title="Hasta"
-                />
-                {(kardexFechaDesde || kardexFechaHasta) && (
-                  <button
-                    onClick={() => { setKardexFechaDesde(""); setKardexFechaHasta("") }}
-                    className="text-[10px] font-bold text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 underline"
-                  >
-                    Limpiar
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setShowProductKardexPicker(true)}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 cursor-pointer flex items-center gap-1.5 shadow-xs"
-                title="Buscar cualquier producto en toda la base de datos para ver su Kardex"
-              >
-                <Search className="w-3.5 h-3.5" />
-                Consultar Producto BD
-              </button>
-              <span className="text-xs text-gray-400 font-mono hidden md:inline">{filteredMovements.length} movimientos</span>
-              <button
-                onClick={() => handleExportKardex("xlsx")}
-                disabled={exportingKardex !== null}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-950/70 disabled:opacity-50 cursor-pointer flex items-center gap-1"
-              >
-                {exportingKardex === "xlsx" ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
-                Excel
-              </button>
-              <button
-                onClick={() => handleExportKardex("pdf")}
-                disabled={exportingKardex !== null}
-                className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-950/70 disabled:opacity-50 cursor-pointer flex items-center gap-1"
-              >
-                {exportingKardex === "pdf" ? <Loader2 className="w-3 h-3 animate-spin" /> : <FileText className="w-3 h-3" />}
-                PDF
-              </button>
-            </div>
           </div>
-
-          {/* Modal Picker para consultar Kardex de cualquier producto en la Base de Datos (Regla 14) */}
-          <KardexProductPickerModal
-            isOpen={showProductKardexPicker}
-            onClose={() => setShowProductKardexPicker(false)}
-            onSelectProduct={(p: any) => {
-              setShowProductKardexPicker(false)
-              openKardexProductoDetalle(p.id, p.nombre, p.sku)
-            }}
-          />
-
-          <div className="card bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs overflow-hidden">
-            {loadingMovements ? (
-              <div className="p-16 text-center">
-                <Loader2 className="w-8 h-8 animate-spin text-emerald-600 mx-auto mb-2" />
-                <p className="text-xs text-gray-400 font-bold">Cargando libro kardex...</p>
-              </div>
-            ) : filteredMovements.length === 0 ? (
-              <div className="p-16 text-center text-gray-400 space-y-2">
-                <Layers className="w-10 h-10 mx-auto opacity-30 text-emerald-600" />
-                <p className="font-bold text-xs">No se registraron movimientos en el periodo seleccionado</p>
-              </div>
-            ) : (
-              <table className="w-full text-left text-xs min-w-[700px]">
-                <thead className="bg-gray-50 dark:bg-slate-800/60 text-gray-500 font-bold uppercase text-[10px] border-b border-gray-100 dark:border-slate-800">
-                  <tr>
-                    <th className="p-3.5">Fecha & Hora</th>
-                    <th className="p-3.5">Tipo</th>
-                    <th className="p-3.5">Producto</th>
-                    <th className="p-3.5">Depósito</th>
-                    <th className="p-3.5 text-right">Cantidad</th>
-                    <th className="p-3.5 text-right">Saldo</th>
-                    <th className="p-3.5 text-right">Costo Unit.</th>
-                    <th className="p-3.5">Usuario</th>
-                    <th className="p-3.5">Motivo / Documento</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100 dark:divide-slate-800/80 font-medium">
-                  {filteredMovements.map((m) => {
-                    const isPositive = m.tipo === "ENTRADA" || (m.cantidad ?? 0) > 0
-                    return (
-                      <tr key={m.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-800/40 transition">
-                        <td className="p-3.5 font-mono text-[11px] text-gray-500">
-                          {new Date(m.created_at).toLocaleString("es-PY", { dateStyle: "short", timeStyle: "short" })}
-                        </td>
-                        <td className="p-3.5">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                            m.tipo === "ENTRADA"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
-                              : m.tipo === "SALIDA"
-                              ? "bg-blue-100 text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
-                              : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
-                          }`}>
-                            {m.tipo}
-                          </span>
-                        </td>
-                        <td className="p-3.5">
-                          <button
-                            onClick={() => openKardexProductoDetalle(m.product_id, m.product_nombre || m.product?.nombre || "Producto", m.product_sku || m.product?.sku)}
-                            className="text-left hover:underline cursor-pointer"
-                            title="Ver historial completo de este producto"
-                          >
-                            <p className="font-extrabold text-gray-900 dark:text-white">{m.product_nombre || m.product?.nombre || "Producto"}</p>
-                            <span className="text-[10px] font-mono text-gray-400">SKU: {m.product_sku || m.product?.sku}</span>
-                          </button>
-                        </td>
-                        <td className="p-3.5 text-gray-600 dark:text-gray-300">
-                          {m.warehouse_nombre || "Depósito Central"}
-                        </td>
-                        <td className={`p-3.5 text-right font-mono font-black ${isPositive ? "text-emerald-600" : "text-red-600"}`}>
-                          {isPositive ? `+${Math.abs(m.cantidad ?? 0)}` : `-${Math.abs(m.cantidad ?? 0)}`}
-                        </td>
-                        <td className="p-3.5 text-right font-mono font-black text-gray-900 dark:text-white">
-                          {(m as any).saldo_acumulado ?? "—"}
-                        </td>
-                        <td className="p-3.5 text-right font-mono text-gray-600 dark:text-gray-300">
-                          {formatPYG(m.costo_unitario || 0)}
-                        </td>
-                        <td className="p-3.5 text-gray-500 text-[11px]">
-                          {(m as any).user_nombre || "—"}
-                        </td>
-                        <td className="p-3.5 text-gray-500 text-[11px]">
-                          {m.motivo || "Movimiento operativo"}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            )}
-            {!loadingMovements && kardexHasMore && (
-              <div className="p-4 text-center border-t border-gray-100 dark:border-slate-800">
-                <button
-                  onClick={loadMoreMovements}
-                  disabled={loadingMoreMovements}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-gray-200 disabled:opacity-50 cursor-pointer"
-                >
-                  {loadingMoreMovements ? "Cargando..." : `Cargar ${filteredMovements.length} más`}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+        )
+      })()}
 
       {/* ── MODAL: HISTORIAL COMPLETO DE UN PRODUCTO (Regla 14) ── */}
       <KardexProductoDetalleModal

@@ -94,8 +94,9 @@ export default function KardexProductoDetalleModal({
                   const isPositive = m.tipo === "ENTRADA" || (m.cantidad ?? 0) > 0
                   return (
                     <tr key={m.id} className="hover:bg-gray-50/50 dark:hover:bg-slate-800/40 transition">
-                      <td className="p-3 font-mono text-[11px] text-gray-500">
+                      <td className="p-3 font-mono text-[11px] text-gray-500 whitespace-nowrap">
                         {new Date(m.created_at).toLocaleString("es-PY", {
+                          timeZone: "America/Asuncion",
                           dateStyle: "short",
                           timeStyle: "short",
                         })}

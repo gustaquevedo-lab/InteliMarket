@@ -1010,6 +1010,100 @@ async def approve_adjustment(db: AsyncSession, adjustment_id: str, user_id: uuid
     return adjustment
 
 
+def _parse_kardex_product_ids(product_id: str | None = None, product_ids: str | None = None) -> list:
+    import uuid
+    seen = set()
+    parsed = []
+    raw_items: list[str] = []
+    if product_ids:
+        raw_items.extend([x.strip() for x in product_ids.split(",") if x.strip()])
+    if product_id and product_id.strip():
+        raw_items.append(product_id.strip())
+    for item in raw_items:
+        u = uuid.UUID(item) if isinstance(item, str) else item
+        if u not in seen:
+            seen.add(u)
+            parsed.append(u)
+    return parsed
+
+
+def _parse_kardex_asuncion_bounds(fecha_desde: str | None, fecha_hasta: str | None):
+    """Convierte YYYY-MM-DD a límites timestamptz exactos en America/Asuncion (Regla 5)."""
+    from datetime import date as date_type, datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+
+    py_tz = ZoneInfo("America/Asuncion")
+    start_dt = (
+        datetime.combine(date_type.fromisoformat(fecha_desde), time.min, tzinfo=py_tz)
+        if fecha_desde
+        else None
+    )
+    end_dt = (
+        datetime.combine(date_type.fromisoformat(fecha_hasta) + timedelta(days=1), time.min, tzinfo=py_tz)
+        if fecha_hasta
+        else None
+    )
+    return start_dt, end_dt
+
+
+KARDEX_TIPO_GROUPS: dict[str, tuple[str, ...]] = {
+    "COMPRAS": (
+        "entrada_compra",
+        "entrada_compra_legacy",
+        "recepcion_compra",
+        "cancelacion_recepcion",
+        "devolucion_proveedor",
+    ),
+    "VENTAS": (
+        "salida_venta",
+        "salida_venta_legacy",
+        "salida_venta_kit",
+        "entrada_cancelacion_venta",
+        "entrada_devolucion",
+        "salida_picking",
+    ),
+    "AJUSTE": (
+        "ajuste",
+        "ajuste_positivo",
+        "ajuste_negativo",
+        "salida_ajuste",
+        "ajuste_conteo",
+        "inventario_fisico",
+        "correccion_sistema",
+        "saldo_inicial",
+    ),
+    "MERMA": ("merma",),
+    "TRANSFERENCIA": (
+        "transferencia_entrada",
+        "transferencia_salida",
+        "fraccionamiento_entrada",
+        "fraccionamiento_salida",
+        "entrada_produccion",
+        "salida_produccion",
+    ),
+}
+
+
+def _build_kardex_tipo_clause(tipo: str | None, prefix: str, params: dict) -> str | None:
+    if not tipo or not tipo.strip():
+        return None
+    key = tipo.strip().upper()
+    if key == "ENTRADA":
+        return f"{prefix}.cantidad > 0"
+    if key == "SALIDA":
+        return f"{prefix}.cantidad < 0"
+    if key in KARDEX_TIPO_GROUPS:
+        group = KARDEX_TIPO_GROUPS[key]
+        placeholders = []
+        for idx, val in enumerate(group):
+            pname = f"ktipo_{idx}"
+            params[pname] = val
+            placeholders.append(f":{pname}")
+        return f"{prefix}.tipo IN ({', '.join(placeholders)})"
+    params["tipo_exact"] = tipo.strip()
+    return f"{prefix}.tipo = :tipo_exact"
+
+
 async def list_movements(
     db: AsyncSession,
     company_id: str,
@@ -1021,47 +1115,66 @@ async def list_movements(
     limit: int = 100,
     offset: int = 0,
     search: str | None = None,
+    product_ids: str | None = None,
 ) -> list[dict]:
     from sqlalchemy import text
     import uuid
-    from datetime import date as date_type
 
     comp_uuid = uuid.UUID(company_id) if isinstance(company_id, str) else company_id
     params: dict = {"comp_id": comp_uuid, "limit": limit, "offset": offset}
+    selected_pids = _parse_kardex_product_ids(product_id, product_ids)
+    start_dt, end_dt = _parse_kardex_asuncion_bounds(fecha_desde, fecha_hasta)
 
-    if product_id:
-        # Modo Kardex de Producto: calculo de saldo acumulado particionado para ese SKU
-        inner_where = "im.company_id = :comp_id AND im.product_id = :prod_id AND im.tipo != 'salida_venta_lote'"
-        params["prod_id"] = uuid.UUID(product_id) if isinstance(product_id, str) else product_id
+    if selected_pids:
+        # Modo Kardex por Producto(s): cálculo de saldo acumulado real tras cada operación.
+        # Si se filtra un depósito puntual, el saldo es de ese depósito; si se ven todos
+        # los depósitos, el saldo es el consolidado del producto en toda la empresa.
+        pid_placeholders = []
+        for idx, pid in enumerate(selected_pids):
+            pname = f"pid_{idx}"
+            params[pname] = pid
+            pid_placeholders.append(f":{pname}")
+
+        inner_where = (
+            f"im.company_id = :comp_id "
+            f"AND im.product_id IN ({', '.join(pid_placeholders)}) "
+            f"AND im.tipo != 'salida_venta_lote'"
+        )
+        partition_cols = "im.product_id"
         if warehouse_id:
             inner_where += " AND im.warehouse_id = :wh_id"
             params["wh_id"] = uuid.UUID(warehouse_id) if isinstance(warehouse_id, str) else warehouse_id
+            partition_cols = "im.product_id, im.warehouse_id"
 
-        outer_where = "1=1"
-        if tipo:
-            outer_where += " AND sub.tipo = :tipo"
-            params["tipo"] = tipo
+        outer_clauses = ["1=1"]
+        tipo_clause = _build_kardex_tipo_clause(tipo, "sub", params)
+        if tipo_clause:
+            outer_clauses.append(tipo_clause)
         if search and search.strip():
-            outer_where += " AND (sub.product_nombre ILIKE :search OR sub.product_sku ILIKE :search OR sub.motivo ILIKE :search)"
+            outer_clauses.append(
+                "(sub.product_nombre ILIKE :search OR sub.product_sku ILIKE :search "
+                "OR sub.motivo ILIKE :search OR sub.user_nombre ILIKE :search)"
+            )
             params["search"] = f"%{search.strip()}%"
-        if fecha_desde:
-            outer_where += " AND sub.created_at >= CAST(:fecha_desde AS date)"
-            params["fecha_desde"] = date_type.fromisoformat(fecha_desde)
-        if fecha_hasta:
-            outer_where += " AND sub.created_at < (CAST(:fecha_hasta AS date) + interval '1 day')"
-            params["fecha_hasta"] = date_type.fromisoformat(fecha_hasta)
+        if start_dt is not None:
+            outer_clauses.append("sub.created_at >= :start_dt")
+            params["start_dt"] = start_dt
+        if end_dt is not None:
+            outer_clauses.append("sub.created_at < :end_dt")
+            params["end_dt"] = end_dt
 
+        outer_where = " AND ".join(outer_clauses)
         query = f"""
             SELECT * FROM (
                 SELECT
                     im.id, im.company_id, im.warehouse_id, im.product_id, im.variant_id,
                     im.tipo, im.cantidad, im.costo_unitario, im.referencia_type, im.referencia_id,
                     im.motivo, im.user_id, im.created_at,
-                    p.nombre as product_nombre, p.sku as product_sku,
+                    p.nombre as product_nombre, p.sku as product_sku, p.unidad_medida as product_unidad,
                     w.nombre as warehouse_nombre, w.codigo as warehouse_codigo,
                     u.nombre as user_nombre,
                     SUM(im.cantidad) OVER (
-                        PARTITION BY im.product_id, im.warehouse_id
+                        PARTITION BY {partition_cols}
                         ORDER BY im.created_at, im.id
                     ) AS saldo_acumulado
                 FROM inventory_movements im
@@ -1071,27 +1184,29 @@ async def list_movements(
                 WHERE {inner_where}
             ) sub
             WHERE {outer_where}
-            ORDER BY sub.created_at DESC
+            ORDER BY sub.created_at DESC, sub.id DESC
             LIMIT :limit OFFSET :offset
         """
     else:
-        # Modo Historial General: directo sobre indices (ix_inventory_movements_comp_created / comp_tipo_created)
-        # sin costo de window function global sobre ~1M de filas
+        # Modo Historial General: directo sobre índices sin costo de window function global sobre ~1M de filas
         direct_where = ["im.company_id = :comp_id", "im.tipo != 'salida_venta_lote'"]
         if warehouse_id:
             direct_where.append("im.warehouse_id = :wh_id")
             params["wh_id"] = uuid.UUID(warehouse_id) if isinstance(warehouse_id, str) else warehouse_id
-        if tipo:
-            direct_where.append("im.tipo = :tipo")
-            params["tipo"] = tipo
-        if fecha_desde:
-            direct_where.append("im.created_at >= CAST(:fecha_desde AS date)")
-            params["fecha_desde"] = date_type.fromisoformat(fecha_desde)
-        if fecha_hasta:
-            direct_where.append("im.created_at < (CAST(:fecha_hasta AS date) + interval '1 day')")
-            params["fecha_hasta"] = date_type.fromisoformat(fecha_hasta)
+        tipo_clause = _build_kardex_tipo_clause(tipo, "im", params)
+        if tipo_clause:
+            direct_where.append(tipo_clause)
+        if start_dt is not None:
+            direct_where.append("im.created_at >= :start_dt")
+            params["start_dt"] = start_dt
+        if end_dt is not None:
+            direct_where.append("im.created_at < :end_dt")
+            params["end_dt"] = end_dt
         if search and search.strip():
-            direct_where.append("(p.nombre ILIKE :search OR p.sku ILIKE :search OR im.motivo ILIKE :search)")
+            direct_where.append(
+                "(p.nombre ILIKE :search OR p.sku ILIKE :search "
+                "OR im.motivo ILIKE :search OR u.nombre ILIKE :search)"
+            )
             params["search"] = f"%{search.strip()}%"
 
         where_clause = " AND ".join(direct_where)
@@ -1100,7 +1215,7 @@ async def list_movements(
                 im.id, im.company_id, im.warehouse_id, im.product_id, im.variant_id,
                 im.tipo, im.cantidad, im.costo_unitario, im.referencia_type, im.referencia_id,
                 im.motivo, im.user_id, im.created_at,
-                p.nombre as product_nombre, p.sku as product_sku,
+                p.nombre as product_nombre, p.sku as product_sku, p.unidad_medida as product_unidad,
                 w.nombre as warehouse_nombre, w.codigo as warehouse_codigo,
                 u.nombre as user_nombre,
                 NULL::numeric AS saldo_acumulado
@@ -1109,7 +1224,7 @@ async def list_movements(
             LEFT JOIN warehouses w ON w.id = im.warehouse_id
             LEFT JOIN users u ON u.id = im.user_id
             WHERE {where_clause}
-            ORDER BY im.created_at DESC
+            ORDER BY im.created_at DESC, im.id DESC
             LIMIT :limit OFFSET :offset
         """
     result = await db.execute(text(query), params)
@@ -1572,28 +1687,73 @@ async def get_kardex_summary(
     company_id: str,
     fecha_desde: str | None = None,
     fecha_hasta: str | None = None,
+    product_id: str | None = None,
+    product_ids: str | None = None,
+    warehouse_id: str | None = None,
+    tipo: str | None = None,
+    search: str | None = None,
+    all_history: bool = False,
 ) -> dict:
-    """Estadisticas para el dashboard del Kardex: totales del periodo, top
-    productos por volumen movido, y movimientos por dia para el mini-grafico.
-    Sin fecha_desde/fecha_hasta, se limita a los ultimos 30 dias -- sino,
-    con 780K+ movimientos historicos, agregar "todo" seria carisimo y poco
-    util como resumen."""
+    """Resumen simétrico del Kardex para Vista General o Kardex por Producto(s).
+    Totaliza exactamente el período y los filtros activos en zona America/Asuncion,
+    y cuando hay producto(s) seleccionado(s) calcula Saldo Inicial, Entradas,
+    Salidas, Neto, Saldo Final y Stock Actual."""
     from sqlalchemy import text
     import uuid
-    from datetime import date as date_type
+    from datetime import datetime, time, timedelta
+    from zoneinfo import ZoneInfo
 
+    py_tz = ZoneInfo("America/Asuncion")
     comp_uuid = uuid.UUID(company_id) if isinstance(company_id, str) else company_id
-    where = "im.company_id = :comp_id"
-    params: dict = {"comp_id": comp_uuid}
+    selected_pids = _parse_kardex_product_ids(product_id, product_ids)
+    start_dt, end_dt = _parse_kardex_asuncion_bounds(fecha_desde, fecha_hasta)
 
-    if fecha_desde:
-        where += " AND im.created_at >= :fecha_desde"
-        params["fecha_desde"] = date_type.fromisoformat(fecha_desde)
-    if fecha_hasta:
-        where += " AND im.created_at < (CAST(:fecha_hasta AS date) + interval '1 day')"
-        params["fecha_hasta"] = date_type.fromisoformat(fecha_hasta)
-    if not fecha_desde and not fecha_hasta:
-        where += " AND im.created_at >= NOW() - INTERVAL '30 days'"
+    # Si no se especifican fechas ni all_history y estamos en modo general,
+    # acotamos por defecto a los últimos 30 días locales (evitando escanear ~1M filas sin intención).
+    if start_dt is None and end_dt is None and not selected_pids and not all_history:
+        today_py = datetime.now(py_tz).date()
+        start_dt = datetime.combine(today_py - timedelta(days=30), time.min, tzinfo=py_tz)
+
+    params: dict = {"comp_id": comp_uuid}
+    clauses = ["im.company_id = :comp_id", "im.tipo != 'salida_venta_lote'"]
+
+    pid_placeholders: list[str] = []
+    if selected_pids:
+        for idx, pid in enumerate(selected_pids):
+            pname = f"pid_{idx}"
+            params[pname] = pid
+            pid_placeholders.append(f":{pname}")
+        clauses.append(f"im.product_id IN ({', '.join(pid_placeholders)})")
+
+    if warehouse_id:
+        clauses.append("im.warehouse_id = :wh_id")
+        params["wh_id"] = uuid.UUID(warehouse_id) if isinstance(warehouse_id, str) else warehouse_id
+
+    if start_dt is not None:
+        clauses.append("im.created_at >= :start_dt")
+        params["start_dt"] = start_dt
+    if end_dt is not None:
+        clauses.append("im.created_at < :end_dt")
+        params["end_dt"] = end_dt
+
+    needs_product_or_user_join = False
+    tipo_clause = _build_kardex_tipo_clause(tipo, "im", params)
+    if tipo_clause:
+        clauses.append(tipo_clause)
+    if search and search.strip():
+        clauses.append(
+            "(p.nombre ILIKE :search OR p.sku ILIKE :search "
+            "OR im.motivo ILIKE :search OR u.nombre ILIKE :search)"
+        )
+        params["search"] = f"%{search.strip()}%"
+        needs_product_or_user_join = True
+
+    where = " AND ".join(clauses)
+    extra_joins = (
+        "LEFT JOIN products p ON p.id = im.product_id LEFT JOIN users u ON u.id = im.user_id"
+        if needs_product_or_user_join
+        else ""
+    )
 
     totales_row = await db.execute(
         text(f"""
@@ -1602,38 +1762,94 @@ async def get_kardex_summary(
                 COUNT(DISTINCT im.product_id) AS productos_con_movimiento,
                 COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS total_entradas,
                 COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS total_salidas,
+                COUNT(*) FILTER (WHERE im.cantidad > 0) AS movimientos_entrada,
+                COUNT(*) FILTER (WHERE im.cantidad < 0) AS movimientos_salida,
+                COALESCE(SUM(im.cantidad * COALESCE(im.costo_unitario, 0)) FILTER (WHERE im.cantidad > 0), 0) AS valor_entradas_gs,
+                COALESCE(SUM(ABS(im.cantidad) * COALESCE(im.costo_unitario, 0)) FILTER (WHERE im.cantidad < 0), 0) AS valor_salidas_gs,
                 COUNT(*) FILTER (WHERE im.referencia_type = 'legacy_import') AS total_legacy
             FROM inventory_movements im
+            {extra_joins}
             WHERE {where}
         """),
         params,
     )
     totales = totales_row.first()
 
+    # Desglose por tipo de movimiento dentro del filtro activo
+    por_tipo_res = await db.execute(
+        text(f"""
+            SELECT
+                im.tipo,
+                COUNT(*) AS movimientos,
+                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
+                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas,
+                COALESCE(SUM(im.cantidad), 0) AS neto
+            FROM inventory_movements im
+            {extra_joins}
+            WHERE {where}
+            GROUP BY im.tipo
+            ORDER BY SUM(ABS(im.cantidad)) DESC
+        """),
+        params,
+    )
+    por_tipo = [
+        {
+            "tipo": r[0],
+            "movimientos": int(r[1] or 0),
+            "entradas": float(r[2] or 0),
+            "salidas": float(r[3] or 0),
+            "neto": float(r[4] or 0),
+        }
+        for r in por_tipo_res
+    ]
+
+    top_joins = "LEFT JOIN products p ON p.id = im.product_id" + (
+        " LEFT JOIN users u ON u.id = im.user_id" if needs_product_or_user_join else ""
+    )
     top_result = await db.execute(
         text(f"""
-            SELECT p.nombre, p.sku, SUM(ABS(im.cantidad)) AS volumen, COUNT(*) AS movimientos
+            SELECT
+                im.product_id,
+                p.nombre,
+                p.sku,
+                p.unidad_medida,
+                SUM(ABS(im.cantidad)) AS volumen,
+                COUNT(*) AS movimientos,
+                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
+                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas
             FROM inventory_movements im
-            LEFT JOIN products p ON p.id = im.product_id
+            {top_joins}
             WHERE {where}
-            GROUP BY p.nombre, p.sku
+            GROUP BY im.product_id, p.nombre, p.sku, p.unidad_medida
             ORDER BY volumen DESC
             LIMIT 8
         """),
         params,
     )
     top_productos = [
-        {"nombre": r[0] or "Producto", "sku": r[1], "volumen": float(r[2]), "movimientos": r[3]}
+        {
+            "product_id": str(r[0]) if r[0] else None,
+            "nombre": r[1] or "Producto",
+            "sku": r[2] or "",
+            "unidad_medida": r[3] or "UN",
+            "volumen": float(r[4] or 0),
+            "movimientos": int(r[5] or 0),
+            "entradas": float(r[6] or 0),
+            "salidas": float(r[7] or 0),
+            "neto": float((r[6] or 0) + (r[7] or 0)),
+        }
         for r in top_result
     ]
 
     dias_result = await db.execute(
         text(f"""
             SELECT
-                date_trunc('day', im.created_at)::date AS dia,
+                (im.created_at AT TIME ZONE 'America/Asuncion')::date AS dia,
                 COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
-                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas
+                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas,
+                COUNT(*) AS movimientos
             FROM inventory_movements im
+            {extra_joins}
             WHERE {where}
             GROUP BY 1
             ORDER BY 1
@@ -1641,16 +1857,156 @@ async def get_kardex_summary(
         params,
     )
     por_dia = [
-        {"dia": r[0].isoformat(), "entradas": float(r[1]), "salidas": float(r[2])}
+        {
+            "dia": r[0].isoformat(),
+            "entradas": float(r[1] or 0),
+            "salidas": float(r[2] or 0),
+            "movimientos": int(r[3] or 0),
+        }
         for r in dias_result
     ]
 
+    # Si hay producto(s) seleccionado(s), calculamos Saldo Inicial antes del período,
+    # Saldo Final al cierre del período y Stock Actual real para cada producto y en total.
+    saldo_inicial: float | None = None
+    saldo_final: float | None = None
+    stock_actual: float | None = None
+    productos_detalle: list[dict] = []
+
+    if selected_pids:
+        bal_params: dict = {"comp_id": comp_uuid}
+        for idx, pid in enumerate(selected_pids):
+            bal_params[f"pid_{idx}"] = pid
+
+        wh_mov_filter = ""
+        wh_stock_filter = "w.company_id = :comp_id"
+        if warehouse_id:
+            wh_uuid = uuid.UUID(warehouse_id) if isinstance(warehouse_id, str) else warehouse_id
+            bal_params["wh_id"] = wh_uuid
+            wh_mov_filter = " AND im.warehouse_id = :wh_id"
+            wh_stock_filter += " AND s.warehouse_id = :wh_id"
+
+        if start_dt is not None:
+            bal_params["start_dt"] = start_dt
+            init_expr = "COALESCE(SUM(im.cantidad) FILTER (WHERE im.created_at < :start_dt), 0)"
+        else:
+            init_expr = "0::numeric"
+
+        if end_dt is not None:
+            bal_params["end_dt"] = end_dt
+            close_expr = "COALESCE(SUM(im.cantidad) FILTER (WHERE im.created_at < :end_dt), 0)"
+        else:
+            close_expr = "COALESCE(SUM(im.cantidad), 0)"
+
+        period_conds = []
+        if start_dt is not None:
+            period_conds.append("im.created_at >= :start_dt")
+        if end_dt is not None:
+            period_conds.append("im.created_at < :end_dt")
+        period_filter_sql = ("WHERE " + " AND ".join(period_conds)) if period_conds else ""
+
+        prod_rows = await db.execute(
+            text(f"""
+                WITH mov_balances AS (
+                    SELECT
+                        im.product_id,
+                        {init_expr} AS saldo_inicial,
+                        {close_expr} AS saldo_final,
+                        COALESCE(SUM(im.cantidad) FILTER (
+                            {("WHERE " + " AND ".join(period_conds + ["im.cantidad > 0"])) if period_conds else "WHERE im.cantidad > 0"}
+                        ), 0) AS entradas_periodo_total,
+                        COALESCE(SUM(im.cantidad) FILTER (
+                            {("WHERE " + " AND ".join(period_conds + ["im.cantidad < 0"])) if period_conds else "WHERE im.cantidad < 0"}
+                        ), 0) AS salidas_periodo_total,
+                        COUNT(*) {f"FILTER ({period_filter_sql})" if period_filter_sql else ""} AS movs_periodo_total
+                    FROM inventory_movements im
+                    WHERE im.company_id = :comp_id
+                      AND im.product_id IN ({', '.join(pid_placeholders)})
+                      AND im.tipo != 'salida_venta_lote'
+                      {wh_mov_filter}
+                    GROUP BY im.product_id
+                ),
+                curr_stock AS (
+                    SELECT s.product_id, COALESCE(SUM(s.cantidad), 0) AS stock_actual
+                    FROM stock s
+                    JOIN warehouses w ON w.id = s.warehouse_id
+                    WHERE {wh_stock_filter}
+                      AND s.product_id IN ({', '.join(pid_placeholders)})
+                    GROUP BY s.product_id
+                )
+                SELECT
+                    p.id,
+                    p.sku,
+                    p.nombre,
+                    p.unidad_medida,
+                    COALESCE(p.costo_promedio, p.ultimo_costo, 0) AS costo_ref,
+                    COALESCE(p.precio_venta, 0) AS precio_venta,
+                    COALESCE(mb.saldo_inicial, 0) AS saldo_inicial,
+                    COALESCE(mb.saldo_final, 0) AS saldo_final,
+                    COALESCE(mb.entradas_periodo_total, 0) AS entradas_periodo,
+                    COALESCE(mb.salidas_periodo_total, 0) AS salidas_periodo,
+                    COALESCE(mb.movs_periodo_total, 0) AS movs_periodo,
+                    COALESCE(cs.stock_actual, 0) AS stock_actual
+                FROM products p
+                LEFT JOIN mov_balances mb ON mb.product_id = p.id
+                LEFT JOIN curr_stock cs ON cs.product_id = p.id
+                WHERE p.id IN ({', '.join(pid_placeholders)})
+                ORDER BY p.nombre
+            """),
+            bal_params,
+        )
+        for pr in prod_rows:
+            s_ini = float(pr[6] or 0)
+            s_fin = float(pr[7] or 0)
+            ent_p = float(pr[8] or 0)
+            sal_p = float(pr[9] or 0)
+            st_act = float(pr[11] or 0)
+            productos_detalle.append({
+                "id": str(pr[0]),
+                "sku": pr[1] or "",
+                "nombre": pr[2] or "Producto",
+                "unidad_medida": pr[3] or "UN",
+                "costo_unitario": float(pr[4] or 0),
+                "precio_venta": float(pr[5] or 0),
+                "saldo_inicial": s_ini,
+                "saldo_final": s_fin,
+                "entradas": ent_p,
+                "salidas": sal_p,
+                "neto": ent_p + sal_p,
+                "movimientos": int(pr[10] or 0),
+                "stock_actual": st_act,
+            })
+
+        saldo_inicial = sum(x["saldo_inicial"] for x in productos_detalle)
+        saldo_final = sum(x["saldo_final"] for x in productos_detalle)
+        stock_actual = sum(x["stock_actual"] for x in productos_detalle)
+
+    total_entradas = float(totales.total_entradas) if totales else 0.0
+    total_salidas = float(totales.total_salidas) if totales else 0.0
+    modo = (
+        "producto"
+        if len(selected_pids) == 1
+        else ("multi_producto" if len(selected_pids) > 1 else "general")
+    )
+
     return {
-        "total_movimientos": totales.total_movimientos if totales else 0,
-        "productos_con_movimiento": totales.productos_con_movimiento if totales else 0,
-        "total_entradas": float(totales.total_entradas) if totales else 0.0,
-        "total_salidas": float(totales.total_salidas) if totales else 0.0,
-        "total_legacy": totales.total_legacy if totales else 0,
+        "modo": modo,
+        "tiene_subfiltro": bool((tipo and tipo.strip()) or (search and search.strip())),
+        "total_movimientos": int(totales.total_movimientos) if totales else 0,
+        "productos_con_movimiento": int(totales.productos_con_movimiento) if totales else 0,
+        "total_entradas": total_entradas,
+        "total_salidas": total_salidas,
+        "neto_periodo": total_entradas + total_salidas,
+        "movimientos_entrada": int(totales.movimientos_entrada) if totales else 0,
+        "movimientos_salida": int(totales.movimientos_salida) if totales else 0,
+        "valor_entradas_gs": float(totales.valor_entradas_gs) if totales else 0.0,
+        "valor_salidas_gs": float(totales.valor_salidas_gs) if totales else 0.0,
+        "total_legacy": int(totales.total_legacy) if totales else 0,
+        "saldo_inicial": saldo_inicial,
+        "saldo_final": saldo_final,
+        "stock_actual": stock_actual,
+        "productos_detalle": productos_detalle,
+        "por_tipo": por_tipo,
         "top_productos": top_productos,
         "por_dia": por_dia,
     }

@@ -193,47 +193,130 @@ async def create_product_lot_current_user(
 async def list_movements(
     company_id: str = "00000000-0000-0000-0000-000000000010",
     product_id: str | None = Query(None),
+    product_ids: str | None = Query(None),
     warehouse_id: str | None = Query(None),
     tipo: str | None = Query(None),
     search: str | None = Query(None),
     fecha_desde: str | None = Query(None),
     fecha_hasta: str | None = Query(None),
-    limit: int = Query(100, le=1000),
+    limit: int = Query(100, le=2000),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_movements(db, company_id, product_id, warehouse_id, tipo, fecha_desde, fecha_hasta, limit, offset, search=search)
+    return await service.list_movements(
+        db,
+        company_id,
+        product_id,
+        warehouse_id,
+        tipo,
+        fecha_desde,
+        fecha_hasta,
+        limit,
+        offset,
+        search=search,
+        product_ids=product_ids,
+    )
 
 
 @router.get("/companies/{company_id}/inventory/movements/summary")
 async def get_kardex_summary(
     company_id: str,
+    product_id: str | None = Query(None),
+    product_ids: str | None = Query(None),
+    warehouse_id: str | None = Query(None),
+    tipo: str | None = Query(None),
+    search: str | None = Query(None),
     fecha_desde: str | None = Query(None),
     fecha_hasta: str | None = Query(None),
+    all_history: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.get_kardex_summary(db, company_id, fecha_desde, fecha_hasta)
+    return await service.get_kardex_summary(
+        db,
+        company_id,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        product_id=product_id,
+        product_ids=product_ids,
+        warehouse_id=warehouse_id,
+        tipo=tipo,
+        search=search,
+        all_history=all_history,
+    )
+
+
+async def _resolve_warehouse_nombre(db: AsyncSession, warehouse_id: str | None) -> str | None:
+    if not warehouse_id:
+        return None
+    try:
+        wh_uuid = UUID(warehouse_id)
+        row = await db.execute(text("SELECT nombre FROM warehouses WHERE id = :id"), {"id": wh_uuid})
+        r = row.first()
+        return r[0] if r else None
+    except Exception:
+        return None
 
 
 @router.get("/companies/{company_id}/inventory/movements/export.xlsx")
 async def export_kardex_xlsx(
     company_id: str,
     product_id: str | None = Query(None),
+    product_ids: str | None = Query(None),
     warehouse_id: str | None = Query(None),
     tipo: str | None = Query(None),
+    search: str | None = Query(None),
     fecha_desde: str | None = Query(None),
     fecha_hasta: str | None = Query(None),
+    all_history: bool = Query(False),
     db: AsyncSession = Depends(get_db),
 ):
     from datetime import date as date_type
-    movements = await service.list_movements(db, company_id, product_id, warehouse_id, tipo, fecha_desde, fecha_hasta, limit=20000, offset=0)
+
+    # Si no se enviaron fechas ni all_history ni productos, sincronizar con los últimos 30 días del resumen
+    eff_desde = fecha_desde
+    if not fecha_desde and not fecha_hasta and not all_history and not product_id and not product_ids:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        eff_desde = (datetime.now(ZoneInfo("America/Asuncion")).date() - timedelta(days=30)).isoformat()
+
+    movements = await service.list_movements(
+        db,
+        company_id,
+        product_id,
+        warehouse_id,
+        tipo,
+        eff_desde,
+        fecha_hasta,
+        limit=25000,
+        offset=0,
+        search=search,
+        product_ids=product_ids,
+    )
+    summary = await service.get_kardex_summary(
+        db,
+        company_id,
+        fecha_desde=eff_desde,
+        fecha_hasta=fecha_hasta,
+        product_id=product_id,
+        product_ids=product_ids,
+        warehouse_id=warehouse_id,
+        tipo=tipo,
+        search=search,
+        all_history=all_history,
+    )
+    wh_nombre = await _resolve_warehouse_nombre(db, warehouse_id)
     xlsx = export_service.export_kardex_excel(
         movements,
-        date_type.fromisoformat(fecha_desde) if fecha_desde else None,
+        date_type.fromisoformat(eff_desde) if eff_desde else None,
         date_type.fromisoformat(fecha_hasta) if fecha_hasta else None,
+        summary=summary,
+        warehouse_nombre=wh_nombre,
+        tipo=tipo,
+        search=search,
     )
     return StreamingResponse(
-        iter([xlsx]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        iter([xlsx]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=kardex.xlsx"},
     )
 
@@ -242,25 +325,66 @@ async def export_kardex_xlsx(
 async def export_kardex_pdf(
     company_id: str,
     product_id: str | None = Query(None),
+    product_ids: str | None = Query(None),
     warehouse_id: str | None = Query(None),
     tipo: str | None = Query(None),
+    search: str | None = Query(None),
     fecha_desde: str | None = Query(None),
     fecha_hasta: str | None = Query(None),
+    all_history: bool = Query(False),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     from datetime import date as date_type
-    movements = await service.list_movements(db, company_id, product_id, warehouse_id, tipo, fecha_desde, fecha_hasta, limit=2000, offset=0)
+
+    eff_desde = fecha_desde
+    if not fecha_desde and not fecha_hasta and not all_history and not product_id and not product_ids:
+        from datetime import datetime, timedelta
+        from zoneinfo import ZoneInfo
+        eff_desde = (datetime.now(ZoneInfo("America/Asuncion")).date() - timedelta(days=30)).isoformat()
+
+    movements = await service.list_movements(
+        db,
+        company_id,
+        product_id,
+        warehouse_id,
+        tipo,
+        eff_desde,
+        fecha_hasta,
+        limit=3000,
+        offset=0,
+        search=search,
+        product_ids=product_ids,
+    )
+    summary = await service.get_kardex_summary(
+        db,
+        company_id,
+        fecha_desde=eff_desde,
+        fecha_hasta=fecha_hasta,
+        product_id=product_id,
+        product_ids=product_ids,
+        warehouse_id=warehouse_id,
+        tipo=tipo,
+        search=search,
+        all_history=all_history,
+    )
+    wh_nombre = await _resolve_warehouse_nombre(db, warehouse_id)
     company = await _get_company_info(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
     pdf_bytes = pdf_reports.generate_kardex_pdf(
-        company, movements,
-        date_type.fromisoformat(fecha_desde) if fecha_desde else None,
+        company,
+        movements,
+        date_type.fromisoformat(eff_desde) if eff_desde else None,
         date_type.fromisoformat(fecha_hasta) if fecha_hasta else None,
         generated_by,
+        summary=summary,
+        warehouse_nombre=wh_nombre,
+        tipo=tipo,
+        search=search,
     )
     return StreamingResponse(
-        iter([pdf_bytes]), media_type="application/pdf",
+        iter([pdf_bytes]),
+        media_type="application/pdf",
         headers={"Content-Disposition": "attachment; filename=kardex.pdf", "Content-Length": str(len(pdf_bytes))},
     )
 
