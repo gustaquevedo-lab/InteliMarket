@@ -483,7 +483,7 @@ export default function PayrollDossierView({
           >
             {dossiers.map(d => (
               <option key={d.id} value={d.id}>
-                Período {d.periodo} ({d.estado.toUpperCase()})
+                {d.periodo.endsWith("-13") ? `Aguinaldo ${d.periodo.slice(0, 4)}` : `Período ${d.periodo}`} ({d.estado.toUpperCase()})
               </option>
             ))}
           </select>
@@ -1561,6 +1561,7 @@ export default function PayrollDossierView({
                 onChange={(e) => setPeriodToImport(e.target.value)}
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-sm font-bold text-slate-900 dark:text-white outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
               >
+                <option value={`${new Date().getFullYear()}-13`}>{`Aguinaldo ${new Date().getFullYear()} (${new Date().getFullYear()}-13)`}</option>
                 {getPayrollPeriodsList(18, 2).map(p => (
                   <option key={p.value} value={p.value}>{p.label}</option>
                 ))}

@@ -1622,6 +1622,81 @@ async def sync_payroll_dossier_from_sueldok(
             raise ValueError(f"SueldOK retornó error {resp.status_code}: {resp.text}")
         data = resp.json()
 
+    is_aguinaldo = periodo.endswith("-13")
+    if is_aguinaldo:
+        ag = data.get("approvedAguinaldo")
+        target_year = int(periodo.split("-")[0])
+        if not ag or int(ag.get("year") or 0) != target_year:
+            if existing:
+                return format_dossier(existing)
+            raise ValueError(f"No se encontró planilla de Aguinaldo aprobada en SueldOK para el año {target_year}")
+
+        if existing and existing.estado == "borrador":
+            force = True
+        elif existing and not force:
+            return format_dossier(existing)
+
+        ag_items = ag.get("items", [])
+        lotes_banco: dict[str, BankBatch] = {}
+        lotes_efectivo: dict[str, BankBatch] = {}
+        lote_cheque_entries: list[DisbursementBatchEntry] = []
+        lote_cheque_total = 0.0
+
+        for it in ag_items:
+            net_sal = float(it.get("aguinaldoAmount", 0))
+            if net_sal <= 0:
+                continue
+            banco = (it.get("bank") or "").strip().upper()
+            if "INTARFISA" in banco or banco.isdigit():
+                banco = "INTERFISA"
+            cuenta = (it.get("accountNumber") or "").strip()
+            method = (it.get("paymentMethod") or "Efectivo").strip().lower()
+            entry = DisbursementBatchEntry(
+                employee_id=str(it.get("employeeId") or it.get("id")),
+                name=it.get("nombre", "Funcionario"),
+                ci=str(it.get("ci", "—")),
+                net_salary=net_sal,
+                account_number=cuenta or None,
+                bank_account_type=banco or "SIPAP"
+            )
+            if "cheque" in method:
+                lote_cheque_entries.append(entry)
+                lote_cheque_total += net_sal
+            elif "efectivo" in method or (not banco and not cuenta):
+                key_ef = "General"
+                if key_ef not in lotes_efectivo:
+                    lotes_efectivo[key_ef] = BankBatch(employees=[], total=0.0)
+                lotes_efectivo[key_ef].employees.append(entry)
+                lotes_efectivo[key_ef].total += net_sal
+            else:
+                key_bk = banco if banco else "SIPAP"
+                if key_bk not in lotes_banco:
+                    lotes_banco[key_bk] = BankBatch(employees=[], total=0.0)
+                lotes_banco[key_bk].employees.append(entry)
+                lotes_banco[key_bk].total += net_sal
+
+        lote_cheque = None
+        if lote_cheque_total > 0:
+            from api.src.sueldok.schemas import ChequeeBatch
+            lote_cheque = ChequeeBatch(employees=lote_cheque_entries, total=lote_cheque_total)
+
+        total_ag = float(ag.get("totalAguinaldo", 0))
+        create_payload = PayrollDossierCreate(
+            periodo=periodo,
+            sueldok_run_id=str(ag.get("id")),
+            masa_salarial_bruta=total_ag,
+            total_neto=total_ag,
+            lotes_banco=lotes_banco,
+            lotes_efectivo=lotes_efectivo,
+            lote_cheque=lote_cheque,
+            observaciones=f"Expediente de Aguinaldo {target_year} importado de SueldOK ({len(ag_items)} funcionarios)"
+        )
+        if existing and force:
+            await db.delete(existing)
+            await db.flush()
+        created = await create_payroll_dossier(db, company_id, create_payload, user_id=user_id)
+        return await enrich_dossier_with_payment_orders(db, created)
+
     approved = data.get("approvedPayroll")
     if not approved:
         if existing:
