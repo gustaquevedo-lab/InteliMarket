@@ -2497,8 +2497,8 @@ async def _build_customer_offers_reply(
             q_cust = q_cust.where(Customer.company_id == comp_id)
         cust = (await db.execute(q_cust.limit(1))).scalar_one_or_none()
 
-    if cust and cust.nombre:
-        first_name = cust.nombre.split(",")[0].split(" ")[0].strip().title() or first_name
+    if cust and cust.razon_social:
+        first_name = cust.razon_social.split(",")[0].split(" ")[0].strip().title() or first_name
 
     offers_lines: list[str] = []
     if cust:
@@ -3358,12 +3358,15 @@ async def receive_meta_webhook(
         if re.match(r"^\s*(baja|sair|stop)\s*[!.]*\s*$", msg_txt, re.IGNORECASE):
             try:
                 from api.src.customers.models import Customer
+                from api.src.companies.models import Company
                 async with db.begin_nested():
                     tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
                     cust_rows = (
                         await db.execute(
                             select(Customer).where(
-                                Customer.tenant_id == target_tenant.id,
+                                Customer.company_id.in_(
+                                    select(Company.id).where(Company.tenant_id == target_tenant.id)
+                                ),
                                 Customer.telefono.ilike(f"%{tail}%"),
                             )
                         )
