@@ -13,11 +13,15 @@ class CreditAccountCreate(BaseModel):
     customer_ruc: Optional[str] = None
     limite_credito: float = 0
     dias_plazo: int = 30
+    tipo_credito: str = "N"
+    facturas_permitidas: int = 0
 
 
 class CreditAccountUpdate(BaseModel):
     limite_credito: Optional[float] = None
     dias_plazo: Optional[int] = None
+    tipo_credito: Optional[str] = None
+    facturas_permitidas: Optional[int] = None
     activo: Optional[bool] = None
 
 
@@ -32,6 +36,8 @@ class CreditAccountResponse(BaseModel):
     saldo_disponible: float
     saldo_utilizado: float
     dias_plazo: int
+    tipo_credito: str = "N"
+    facturas_permitidas: int = 0
     activo: bool
     dias_mora_max: Optional[int] = None
     en_mora: Optional[bool] = None

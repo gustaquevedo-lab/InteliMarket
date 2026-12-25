@@ -48,6 +48,8 @@ class CreditAccount(Base):
     saldo_disponible = Column(Numeric(15, 2), nullable=False, default=0)
     saldo_utilizado = Column(Numeric(15, 2), nullable=False, default=0)
     dias_plazo = Column(Integer, nullable=False, default=30)
+    tipo_credito = Column(String(2), nullable=False, default="N", server_default="N")
+    facturas_permitidas = Column(Integer, nullable=False, default=0, server_default="0")
     activo = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

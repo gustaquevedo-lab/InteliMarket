@@ -402,21 +402,24 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
 
     def _process_productos(batch, max_ts, codigos, costos):
         rows = []
+        prod_ids = []
         for row in batch:
             if full:
                 (_pk, codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, cant_caja, cajaunit_raw, peso_raw) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw) = row
             else:
                 (codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, cant_caja, cajaunit_raw, peso_raw) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw) = row
             cod = txt_keep(codigo, 50)
             if not cod:
                 continue
             codigos.add(cod)
             cat_id = cat_map.get(str(id_cat)) if id_cat else None
             supplier_id = sup_map.get(txt_keep(id_prov, 20)) if id_prov else None
-            costo = money(preciocosto) if preciocosto else 0
-            costos[cod] = costo
+            costo_ultimo = money(preciocosto) if preciocosto else 0
+            # Regla 06-02 / 07-08: PRECIOPROMEDIO (entero hacia arriba) -> costo_promedio; PRECIOCOSTO -> ultimo_costo
+            costo_prom = int(gs(preciopromedio)) if (preciopromedio and float(preciopromedio) > 0) else costo_ultimo
+            costos[cod] = costo_prom
             peso_kg = num3(peso_raw) if peso_raw is not None else None
             unidades_por_caja = num3(cant_caja) if cant_caja else None
             cu_dec = Decimal(str(cajaunit_raw)) if cajaunit_raw else Decimal("0")
@@ -425,24 +428,36 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
                 caja_unitaria_factor = (cu_dec / cc_dec).quantize(Decimal("0.000001"))
             else:
                 caja_unitaria_factor = Decimal("1.000000")
+            pid = uuid.uuid5(NS, f"prod:{cod}")
+            prod_ids.append(pid)
             # products.costo_promedio/ultimo_costo, peso_kg, unidades_por_caja, supplier_id y caja_unitaria_factor (08-11)
-            rows.append((uuid.uuid5(NS, f"prod:{cod}"), COMPANY_ID, cat_id, supplier_id, cod,
+            rows.append((pid, COMPANY_ID, cat_id, supplier_id, cod,
                          txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
                          "servicio" if servicio == 1 else "producto",
-                         not bool(inactivo), costo, costo, peso_kg, unidades_por_caja, caja_unitaria_factor))
+                         not bool(inactivo), costo_prom, costo_ultimo, peso_kg, unidades_por_caja, caja_unitaria_factor))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
         n = upsert(pg, "products", ["id", "company_id", "category_id", "supplier_id", "sku", "codigo_barra",
                                      "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo",
                                      "peso_kg", "unidades_por_caja", "caja_unitaria_factor"], rows)
+        if not DRY_RUN and prod_ids:
+            with pg.cursor() as cur:
+                cur.execute(
+                    "UPDATE stock s SET costo_unitario = p.costo_promedio, updated_at = now() "
+                    "FROM products p "
+                    "WHERE s.product_id = p.id AND p.id = ANY(%s) "
+                    "AND s.costo_unitario IS DISTINCT FROM p.costo_promedio",
+                    (prod_ids,),
+                )
+            pg.commit()
         return n, max_ts
 
     codigos, costos, max_ts, total = set(), {}, (None if full else since), 0
     if full:
         sql = (
             f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, CAJAUNIT, {peso_expr} "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr} "
             f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -456,7 +471,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, CAJAUNIT, {peso_expr} "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr} "
             f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
             (since,),
         )
@@ -1258,22 +1273,53 @@ def sync_items_compras(pg, my):
 # ctas_a_cobrar -> sin columna de auditoría, se recalcula el agregado completo
 # ----------------------------------------------------------------------------
 def sync_cuentas(pg, my):
+    """Regla 05-01 / 05-02: saldo_actual = SUM(MONTO - COBRO) sin filtrar CANCELADO,
+    en cero para clientes ya cancelados."""
+    clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     with my.cursor() as cur:
-        cur.execute("SELECT IDCLIENTES, MONTO, COBRO, CANCELADO FROM ctas_a_cobrar")
+        cur.execute(
+            "SELECT IDCLIENTES, SUM(MONTO - COBRO) FROM ctas_a_cobrar "
+            "WHERE MONTO - COBRO <> 0 GROUP BY IDCLIENTES"
+        )
         legacy_rows = cur.fetchall()
-    saldos = {}
-    for (idcli, monto, cobro, cancelado) in legacy_rows:
+    rows = []
+    active_cids = []
+    for (idcli, saldo_raw) in legacy_rows:
         idc = txt_keep(idcli, 15)
-        if not idc or cancelado:
+        if not idc or idc not in clientes_validos:
             continue
-        pend = money(monto) - money(cobro)
-        if pend:
-            saldos[idc] = saldos.get(idc, 0) + pend
-    rows = [(uuid.uuid5(NS, f"cta:{idc}"), uuid.uuid5(NS, f"cli:{idc}"), "PYG", 0, saldo, 30, True)
-            for idc, saldo in saldos.items()]
+        saldo = int(saldo_raw or 0)
+        if not saldo:
+            continue
+        cid = uuid.uuid5(NS, f"cli:{idc}")
+        active_cids.append(cid)
+        rows.append((uuid.uuid5(NS, f"cta:{idc}"), cid, "PYG", 0, saldo, 30, True))
     n = upsert(pg, "customer_accounts", ["id", "customer_id", "moneda", "limite_credito",
-                                          "saldo_actual", "dias_plazo", "activo"], rows)
-    log(f"  cuentas por cobrar: {n} clientes con saldo (recálculo completo, {len(legacy_rows):,} filas legacy escaneadas)")
+                                          "saldo_actual", "dias_plazo", "activo"], rows,
+               update_cols=["saldo_actual", "activo"])
+    cleared = 0
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            if active_cids:
+                cur.execute(
+                    "UPDATE customer_accounts ca SET saldo_actual = 0 "
+                    "FROM customers c "
+                    "WHERE ca.customer_id = c.id AND c.company_id = %s "
+                    "AND ca.saldo_actual <> 0 "
+                    "AND NOT (ca.customer_id = ANY(%s))",
+                    (COMPANY_ID, active_cids),
+                )
+            else:
+                cur.execute(
+                    "UPDATE customer_accounts ca SET saldo_actual = 0 "
+                    "FROM customers c "
+                    "WHERE ca.customer_id = c.id AND c.company_id = %s "
+                    "AND ca.saldo_actual <> 0",
+                    (COMPANY_ID,),
+                )
+            cleared = cur.rowcount
+        pg.commit()
+    log(f"  cuentas por cobrar: {n} clientes con saldo ({cleared} cancelados puestos en 0)")
 
 
 # ----------------------------------------------------------------------------
@@ -1281,81 +1327,236 @@ def sync_cuentas(pg, my):
 #
 # ctas_a_cobrar y ctas_a_pagar en el legacy tienen detalle documento a
 # documento con fecha de vencimiento real (FECHA_VENCIMIENTO / FECHAVEN) —
-# la migracion original solo las uso para armar el saldo agregado por
-# cliente/proveedor (sync_cuentas arriba) y descarto el detalle, dejando
-# accounts_receivable/supplier_invoices vacias pese a que el dato SI existe.
-# Estas dos funciones migran el detalle real; el aging deja de ser "100%
-# al dia" inventado y pasa a ser el vencimiento real del legacy.
+# se recalculan saldos de documentos abiertos y cobros aplicados en cada corrida.
 # ----------------------------------------------------------------------------
-def sync_ctas_a_cobrar_docs(pg, my):
+def _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos):
+    idc = txt_keep(idcli, 15)
+    if not idc or idc not in clientes_validos:
+        return None
+    m = money(monto)
+    cob = money(cobro)
+    # Regla 05-02: saldo real MONTO - COBRO (sin anular por CANCELADO ni recortar negativos).
+    saldo = m - cob
+    estado = "pagado" if saldo == 0 else ("parcial" if cob > 0 else "pendiente")
+    fv_dt = valid_venc_date(safe_dt(fechaven))
+    return (
+        uuid.uuid5(NS, f"ar:{iid}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
+        txt_keep(str(int(numero)) if numero else None, 50),
+        safe_dt(fecha) or datetime.now(), fv_dt.date() if fv_dt else None,
+        "PYG", m, saldo, "factura", estado,
+    )
+
+
+def sync_ctas_a_cobrar_docs(pg, my, full=FULL_RELOAD):
     last_id, _ = get_watermark(pg, "ctas_a_cobrar_docs")
+    clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    cols = ["id", "company_id", "customer_id", "numero_documento",
+            "fecha_emision", "fecha_vencimiento", "moneda",
+            "monto_original", "saldo_pendiente", "tipo", "estado"]
+
+    if full:
+        sql = (
+            "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
+            "CANCELADO, FECHA FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s "
+            "ORDER BY IDCTA_A_COBRAR LIMIT %s"
+        )
+        max_id, total, saltados = 0, 0, 0
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
+            rows = []
+            for (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha) in batch:
+                max_id = max(max_id, iid)
+                row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos)
+                if row is None:
+                    saltados += 1
+                else:
+                    rows.append(row)
+            total += upsert(pg, "accounts_receivable", cols, rows)
+        log(f"  ctas_a_cobrar (FULL): {total} filas (max ID={max_id}"
+            f"{', ' + str(saltados) + ' saltadas sin cliente' if saltados else ''})")
+        if max_id:
+            set_watermark(pg, "ctas_a_cobrar_docs", last_id=max_id)
+        return max_id
+
+    merged = {}
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
             "CANCELADO, FECHA FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s ORDER BY IDCTA_A_COBRAR",
             (last_id,))
-        legacy_rows = cur.fetchall()
-    if not legacy_rows:
-        log("  ctas_a_cobrar (detalle): sin filas nuevas")
-        return last_id
-    clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+        for r in cur.fetchall():
+            merged[r[0]] = r
+        cur.execute(
+            "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
+            "CANCELADO, FECHA FROM ctas_a_cobrar WHERE MONTO - COBRO <> 0"
+        )
+        open_rows = cur.fetchall()
+        for r in open_rows:
+            merged[r[0]] = r
+
+    open_uuids = {uuid.uuid5(NS, f"ar:{r[0]}") for r in open_rows}
     max_id, rows, saltados = last_id, [], 0
-    for (iid, idcli, fechaven, numero, monto, cobro, cancelado, fecha) in legacy_rows:
+    for r in merged.values():
+        (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha) = r
         max_id = max(max_id, iid)
-        idc = txt_keep(idcli, 15)
-        if not idc or idc not in clientes_validos:
+        row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos)
+        if row is None:
             saltados += 1
-            continue
-        m = money(monto)
-        saldo = 0 if cancelado else max(0, m - money(cobro))
-        fv_dt = valid_venc_date(safe_dt(fechaven))
-        rows.append((uuid.uuid5(NS, f"ar:{iid}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
-                     txt_keep(str(int(numero)) if numero else None, 50),
-                     safe_dt(fecha) or datetime.now(), fv_dt.date() if fv_dt else None,
-                     "PYG", m, saldo, "factura", "pagado" if cancelado else "pendiente"))
-    n = upsert(pg, "accounts_receivable", ["id", "company_id", "customer_id", "numero_documento",
-                                            "fecha_emision", "fecha_vencimiento", "moneda",
-                                            "monto_original", "saldo_pendiente", "tipo", "estado"], rows)
-    log(f"  ctas_a_cobrar (detalle): {n} filas nuevas (ID {last_id} -> {max_id}"
+        else:
+            rows.append(row)
+
+    n = upsert(pg, "accounts_receivable", cols, rows)
+
+    reconciled = 0
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            if open_uuids:
+                cur.execute(
+                    "UPDATE accounts_receivable SET saldo_pendiente = 0, estado = 'pagado' "
+                    "WHERE company_id = %s AND sale_id IS NULL AND saldo_pendiente <> 0 "
+                    "AND NOT (id = ANY(%s))",
+                    (COMPANY_ID, list(open_uuids)),
+                )
+            else:
+                cur.execute(
+                    "UPDATE accounts_receivable SET saldo_pendiente = 0, estado = 'pagado' "
+                    "WHERE company_id = %s AND sale_id IS NULL AND saldo_pendiente <> 0",
+                    (COMPANY_ID,),
+                )
+            reconciled = cur.rowcount
+        pg.commit()
+
+    log(f"  ctas_a_cobrar (detalle): {n} upserts, {reconciled} canceladas conciliadas (ID {last_id} -> {max_id}"
         f"{', ' + str(saltados) + ' saltadas sin cliente' if saltados else ''})")
     set_watermark(pg, "ctas_a_cobrar_docs", last_id=max_id)
     return max_id
 
 
-def sync_ctas_a_pagar_docs(pg, my):
+def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
+            sup_code_map, idunique_to_fc, po_pg_ids):
+    cod = txt_keep(idprov, 20)
+    # ctas_a_pagar.IDPROVEEDOR enlaza contra proveedor.CODIGO (337/337 abiertas).
+    sup_id = sup_code_map.get(cod, PLACEHOLDER_SUP_ID) if cod else PLACEHOLDER_SUP_ID
+    m = money(monto)
+    pag = money(pagos)
+    # Regla 07-12: conservar saldo negativo (notas de credito / creditos a favor).
+    saldo = m - pag
+    estado = "pagada" if saldo == 0 else ("parcial" if pag > 0 and saldo > 0 else "pendiente")
+    fc_info = idunique_to_fc.get(int(idunique)) if (idunique and int(idunique) > 0) else None
+    po_id = None
+    fecha_emision_dt = safe_dt(fecha) or datetime.now()
+    if fc_info:
+        cand_po = uuid.uuid5(NS, f"comp:{fc_info[0]}")
+        if po_pg_ids is None or cand_po in po_pg_ids:
+            po_id = cand_po
+        fd = safe_dt(fc_info[1])
+        if fd:
+            fecha_emision_dt = fd
+    fecha_emision = fecha_emision_dt.date()
+    fv_dt = valid_venc_date(safe_dt(fechaven))
+    fecha_vencimiento = fv_dt.date() if fv_dt else fecha_emision
+    return (
+        uuid.uuid5(NS, f"ap:{iid}"), COMPANY_ID, sup_id,
+        txt_keep(numfac, 50) or f"SD-{iid}",
+        fecha_emision, fecha_vencimiento,
+        m, saldo, "PYG", po_id, estado,
+    )
+
+
+def _load_fac_compras_by_idunique(my, full=False):
+    idunique_to_fc = {}
+    if full:
+        sql = (
+            "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC FROM fac_compras "
+            "WHERE IDFACCOMPRAS > %s ORDER BY IDFACCOMPRAS LIMIT %s"
+        )
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
+            for (idfc, idu, fechadoc) in batch:
+                if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc)
+    else:
+        with my.cursor() as cur:
+            cur.execute(
+                "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC FROM fac_compras "
+                "WHERE FECHA >= CURDATE() - INTERVAL 180 DAY AND IDUNIQUE > 0 "
+                "ORDER BY IDFACCOMPRAS"
+            )
+            for (idfc, idu, fechadoc) in cur.fetchall():
+                if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc)
+    return idunique_to_fc
+
+
+def sync_ctas_a_pagar_docs(pg, my, sup_code_map, full=FULL_RELOAD):
     last_id, _ = get_watermark(pg, "ctas_a_pagar_docs")
+    idunique_to_fc = _load_fac_compras_by_idunique(my, full=full)
+    po_pg_ids = pg_id_set(pg, "purchase_orders")
+    cols = ["id", "company_id", "supplier_id", "numero_factura",
+            "fecha_emision", "fecha_vencimiento", "total",
+            "saldo_pendiente", "moneda", "purchase_order_id", "estado"]
+
+    if full:
+        sql = (
+            "SELECT IDCTAS_A_PAGAR, IDPROVEEDOR, ID_FACCOMPRA, NUMFAC, FECHA, FECHAVEN, "
+            "MONTO, PAGOS, CANCELADO, IDUNIQUE FROM ctas_a_pagar "
+            "WHERE IDCTAS_A_PAGAR > %s ORDER BY IDCTAS_A_PAGAR LIMIT %s"
+        )
+        max_id, total = 0, 0
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
+            rows = []
+            for (iid, idprov, idfc, numfac, fecha, fechaven, monto, pagos, _canc, idunique) in batch:
+                max_id = max(max_id, iid)
+                rows.append(_ap_row(iid, idprov, idfc, numfac, fecha, fechaven, monto, pagos,
+                                    idunique, sup_code_map, idunique_to_fc, po_pg_ids))
+            total += upsert(pg, "supplier_invoices", cols, rows)
+        log(f"  ctas_a_pagar (FULL): {total} filas (max ID={max_id}, {len(idunique_to_fc)} IDUNIQUE mapeados)")
+        if max_id:
+            set_watermark(pg, "ctas_a_pagar_docs", last_id=max_id)
+        return max_id
+
+    merged = {}
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCTAS_A_PAGAR, IDPROVEEDOR, ID_FACCOMPRA, NUMFAC, FECHA, FECHAVEN, "
-            "MONTO, PAGOS, CANCELADO FROM ctas_a_pagar WHERE IDCTAS_A_PAGAR > %s "
-            "ORDER BY IDCTAS_A_PAGAR", (last_id,))
-        legacy_rows = cur.fetchall()
-    if not legacy_rows:
-        log("  ctas_a_pagar (detalle): sin filas nuevas")
-        return last_id
-    proveedores_validos = {txt_keep(p, 20) for p in legacy_id_set(my, "proveedor", "IDPROVEEDOR")}
-    compras_validas = legacy_id_set(my, "fac_compras", "IDFACCOMPRAS")
+            "MONTO, PAGOS, CANCELADO, IDUNIQUE FROM ctas_a_pagar "
+            "WHERE IDCTAS_A_PAGAR > %s ORDER BY IDCTAS_A_PAGAR", (last_id,))
+        for r in cur.fetchall():
+            merged[r[0]] = r
+        cur.execute(
+            "SELECT IDCTAS_A_PAGAR, IDPROVEEDOR, ID_FACCOMPRA, NUMFAC, FECHA, FECHAVEN, "
+            "MONTO, PAGOS, CANCELADO, IDUNIQUE FROM ctas_a_pagar WHERE MONTO - PAGOS <> 0"
+        )
+        open_rows = cur.fetchall()
+        for r in open_rows:
+            merged[r[0]] = r
+
+    open_uuids = {uuid.uuid5(NS, f"ap:{r[0]}") for r in open_rows}
     max_id, rows = last_id, []
-    for (iid, idprov, idfc, numfac, fecha, fechaven, monto, pagos, cancelado) in legacy_rows:
+    for (iid, idprov, idfc, numfac, fecha, fechaven, monto, pagos, _canc, idunique) in merged.values():
         max_id = max(max_id, iid)
-        cod = txt_keep(idprov, 20)
-        # Igual que sync_compras: proveedor desconocido -> placeholder, no se
-        # descarta la factura (a diferencia de AR, donde una cuenta por
-        # cobrar sin cliente real no aporta nada).
-        sup_id = uuid.uuid5(NS, f"prov:{cod}") if cod and cod in proveedores_validos else PLACEHOLDER_SUP_ID
-        m = money(monto)
-        saldo = 0 if cancelado else max(0, m - money(pagos))
-        fv_dt = valid_venc_date(safe_dt(fechaven))
-        po_id = uuid.uuid5(NS, f"comp:{idfc}") if idfc and idfc in compras_validas else None
-        rows.append((uuid.uuid5(NS, f"ap:{iid}"), COMPANY_ID, sup_id,
-                     txt_keep(numfac, 50) or f"SD-{iid}",
-                     (safe_dt(fecha) or datetime.now()).date(),
-                     fv_dt.date() if fv_dt else (safe_dt(fecha) or datetime.now()).date(),
-                     m, saldo, "PYG", po_id, "pagada" if cancelado else "pendiente"))
-    n = upsert(pg, "supplier_invoices", ["id", "company_id", "supplier_id", "numero_factura",
-                                          "fecha_emision", "fecha_vencimiento", "total",
-                                          "saldo_pendiente", "moneda", "purchase_order_id", "estado"], rows)
-    log(f"  ctas_a_pagar (detalle): {n} filas nuevas (ID {last_id} -> {max_id})")
+        rows.append(_ap_row(iid, idprov, idfc, numfac, fecha, fechaven, monto, pagos,
+                            idunique, sup_code_map, idunique_to_fc, po_pg_ids))
+    n = upsert(pg, "supplier_invoices", cols, rows)
+
+    reconciled = 0
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            if open_uuids:
+                cur.execute(
+                    "UPDATE supplier_invoices SET saldo_pendiente = 0, estado = 'pagada' "
+                    "WHERE company_id = %s AND saldo_pendiente <> 0 "
+                    "AND NOT (id = ANY(%s))",
+                    (COMPANY_ID, list(open_uuids)),
+                )
+            else:
+                cur.execute(
+                    "UPDATE supplier_invoices SET saldo_pendiente = 0, estado = 'pagada' "
+                    "WHERE company_id = %s AND saldo_pendiente <> 0",
+                    (COMPANY_ID,),
+                )
+            reconciled = cur.rowcount
+        pg.commit()
+
+    log(f"  ctas_a_pagar (detalle): {n} upserts, {reconciled} canceladas conciliadas (ID {last_id} -> {max_id})")
     set_watermark(pg, "ctas_a_pagar_docs", last_id=max_id)
     return max_id
 
@@ -1853,56 +2054,49 @@ def sync_pedidos(pg, my):
 def sync_limite_credito(pg, my, full=FULL_RELOAD):
     """limite_de_credito en el legacy tiene varias filas por cliente (una por
     IDDIVISION: 1-5), pero solo IDDIVISION=4 es el limite de credito real en
-    uso — confirmado leyendo Deudas/Index.asp del codigo fuente legacy, que
-    arma la pantalla de deudas filtrando exactamente por esa division. Las
-    demas divisiones dan siempre 0/vacio en los datos reales, no se usan.
-
-    Escribe a las 3 tablas de limite de credito que hoy existen en Intelimarket
-    (credit_accounts, customer_accounts.limite_credito, customer_credit_limits)
-    y actualiza customers.credito_limite desde credit_accounts."""
-    last_id, _ = get_watermark(pg, "limite_credito")
-    if full:
-        last_id = 0
-        sql = (
-            "SELECT IDLIMITE, IDCLIENTE, LIMITE_CREDITO, PLAZO FROM limite_de_credito "
-            "WHERE IDDIVISION = 4 AND IDLIMITE > %s ORDER BY IDLIMITE LIMIT %s"
-        )
-        legacy_rows = [r for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0) for r in batch]
-    else:
-        with my.cursor() as cur:
-            cur.execute(
-                "SELECT IDLIMITE, IDCLIENTE, LIMITE_CREDITO, PLAZO FROM limite_de_credito "
-                "WHERE IDDIVISION = 4 AND IDLIMITE > %s ORDER BY IDLIMITE", (last_id,))
-            legacy_rows = cur.fetchall()
+    uso. Regla 02-10: recarga completa (solo ~5.969 filas) para capturar cambios
+    de limite, plazo, tipo (L/C/N/S/D) y facturas permitidas sin pisar `activo`."""
+    sql = (
+        "SELECT IDLIMITE, IDCLIENTE, LIMITE_CREDITO, PLAZO, TIPO, PERMITIDO "
+        "FROM limite_de_credito WHERE IDDIVISION = 4 AND IDLIMITE > %s "
+        "ORDER BY IDLIMITE LIMIT %s"
+    )
+    legacy_rows = [r for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05) for r in batch]
     if not legacy_rows:
-        log("  limite_de_credito: sin filas nuevas")
-        return last_id
+        log("  limite_de_credito: sin filas en division 4")
+        return 0
 
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
-    max_id, por_cliente, saltados = last_id, {}, 0
-    for (iid, idcli, limite, plazo) in legacy_rows:
+    max_id, por_cliente, saltados = 0, {}, 0
+    for (iid, idcli, limite, plazo, tipo, permitido) in legacy_rows:
         max_id = max(max_id, iid)
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             saltados += 1
             continue
-        # Filas en orden ascendente de IDLIMITE -> la ultima por cliente pisa
-        # a las anteriores (mismo patron "last write wins" que sales_orders).
-        por_cliente[idc] = (money(limite), int(plazo) if plazo else 0)
+        tipo_norm = (txt_keep(tipo, 2) or "N").upper()
+        permitidas = int(permitido) if permitido and int(permitido) > 0 else 0
+        por_cliente[idc] = (money(limite), int(plazo) if plazo else 0, tipo_norm, permitidas)
 
-    ca_rows = [(uuid.uuid5(NS, f"credit:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
-                lim, lim, 0, True) for idc, (lim, _plazo) in por_cliente.items()]
+    ca_rows = [
+        (uuid.uuid5(NS, f"credit:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
+         lim, lim, 0, plazo, tipo_norm, permitidas, True)
+        for idc, (lim, plazo, tipo_norm, permitidas) in por_cliente.items()
+    ]
     upsert(pg, "credit_accounts",
            ["id", "company_id", "customer_id", "limite_credito", "saldo_disponible",
-            "saldo_utilizado", "activo"], ca_rows,
-           update_cols=["limite_credito", "activo"])
+            "saldo_utilizado", "dias_plazo", "tipo_credito", "facturas_permitidas", "activo"], ca_rows,
+           update_cols=["limite_credito", "dias_plazo", "tipo_credito", "facturas_permitidas"])
 
-    ccl_rows = [(uuid.uuid5(NS, f"ccl:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
-                 lim, lim, 0, plazo) for idc, (lim, plazo) in por_cliente.items()]
+    ccl_rows = [
+        (uuid.uuid5(NS, f"ccl:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
+         lim, lim, 0, plazo)
+        for idc, (lim, plazo, _tipo, _perm) in por_cliente.items()
+    ]
     upsert(pg, "customer_credit_limits",
            ["id", "company_id", "customer_id", "limite_credito", "limite_disponible",
             "saldo_utilizado", "dias_credito"], ccl_rows,
-           update_cols=["limite_credito", "limite_disponible", "dias_credito"])
+           update_cols=["limite_credito", "dias_credito"])
 
     cust_ids = [str(uuid.uuid5(NS, f"cli:{idc}")) for idc in por_cliente]
     if not DRY_RUN and cust_ids:
@@ -1912,11 +2106,6 @@ def sync_limite_credito(pg, my, full=FULL_RELOAD):
                 "FROM credit_accounts lc WHERE lc.customer_id = ca.customer_id "
                 "AND ca.customer_id = ANY(%s::uuid[])", (cust_ids,),
             )
-            # customers.credito_limite (el campo que lee el listado de
-            # clientes del frontend) nunca se sincronizaba desde aca —
-            # quedaba con basura vieja de la migracion original (un "1"
-            # literal en vez del monto real). Encontrado por el usuario:
-            # "en el listado de clientes no veo sus limites de credito".
             cur.execute(
                 "UPDATE customers c SET credito_limite = lc.limite_credito "
                 "FROM credit_accounts lc WHERE lc.customer_id = c.id "
@@ -1924,16 +2113,16 @@ def sync_limite_credito(pg, my, full=FULL_RELOAD):
             )
         pg.commit()
 
-    log(f"  limite_de_credito: {len(por_cliente)} clientes con limite real "
-        f"(ID {last_id} -> {max_id}, {saltados} sin cliente valido)")
+    log(f"  limite_de_credito: {len(por_cliente)} clientes con limite/estado real "
+        f"(max ID {max_id}, {saltados} sin cliente valido)")
     set_watermark(pg, "limite_credito", last_id=max_id)
     return max_id
 
 
 def sync_saldo_credito(pg, my):
     """Deuda del cliente como en el legacy (Deudas/Index.asp): facturas a crédito + pagarés + cheques devueltos
-    + cheques a plazo sin cobrar, más las cuentas por cobrar de ventas hechas en InteliMarket. Recálculo completo
-    cada corrida: la deuda cambia todo el día y credit_accounts.saldo_disponible decide si una venta a crédito pasa."""
+    + cheques a plazo sin cobrar, más las cuentas por cobrar de ventas hechas en InteliMarket.
+    Regla 05-01: crea credit_accounts/customer_credit_limits faltantes para todo deudor y alinea ambas tablas."""
     with my.cursor() as cur:
         cur.execute(
             "SELECT c, SUM(m) FROM ("
@@ -1942,10 +2131,40 @@ def sync_saldo_credito(pg, my):
             " UNION ALL SELECT IDCLIENTES, VALOR-COBRO FROM chequesdevuelta WHERE VALOR-COBRO <> 0"
             " UNION ALL SELECT IDCLIENTES, VALOR-COBRO FROM cheques_recibidos WHERE VALOR-COBRO <> 0"
             ") t GROUP BY c")
-        deuda = {str(uuid.uuid5(NS, f"cli:{txt_keep(c, 15)}")): int(m or 0) for c, m in cur.fetchall() if txt_keep(c, 15)}
+        raw_deuda = [(txt_keep(c, 15), int(m or 0)) for c, m in cur.fetchall() if txt_keep(c, 15)]
+    deuda = {str(uuid.uuid5(NS, f"cli:{idc}")): monto for idc, monto in raw_deuda}
     if DRY_RUN:
         return
     with pg.cursor() as cur:
+        cur.execute("SELECT id FROM customers WHERE company_id = %s", (COMPANY_ID,))
+        valid_cust_ids = {r[0] for r in cur.fetchall()}
+
+        missing_ca = []
+        missing_ccl = []
+        for idc, _monto in raw_deuda:
+            cid = uuid.uuid5(NS, f"cli:{idc}")
+            if cid not in valid_cust_ids:
+                continue
+            missing_ca.append((uuid.uuid5(NS, f"credit:{idc}"), COMPANY_ID, cid, 0, 0, 0, 0, "N", 0, True))
+            missing_ccl.append((uuid.uuid5(NS, f"ccl:{idc}"), COMPANY_ID, cid, 0, 0, 0, 0))
+        if missing_ca:
+            cur.executemany(
+                "INSERT INTO credit_accounts "
+                "(id, company_id, customer_id, limite_credito, saldo_disponible, saldo_utilizado, "
+                "dias_plazo, tipo_credito, facturas_permitidas, activo) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (customer_id) DO NOTHING",
+                missing_ca,
+            )
+        if missing_ccl:
+            cur.executemany(
+                "INSERT INTO customer_credit_limits "
+                "(id, company_id, customer_id, limite_credito, limite_disponible, saldo_utilizado, dias_credito) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+                "ON CONFLICT (id) DO NOTHING",
+                missing_ccl,
+            )
+
         cur.execute("CREATE TEMP TABLE _deuda (customer_id uuid PRIMARY KEY, monto numeric) ON COMMIT DROP")
         cur.executemany("INSERT INTO _deuda VALUES (%s, %s)", list(deuda.items()))
         cur.execute("""
@@ -1961,8 +2180,124 @@ def sync_saldo_credito(pg, my):
             WHERE ca.id = ca2.id AND ca.company_id = %s
         """, (str(COMPANY_ID),))
         n = cur.rowcount
+        cur.execute("""
+            UPDATE customer_credit_limits ccl SET
+              limite_credito = ca.limite_credito,
+              saldo_utilizado = ca.saldo_utilizado,
+              limite_disponible = ca.saldo_disponible
+            FROM credit_accounts ca
+            WHERE ccl.customer_id = ca.customer_id AND ca.company_id = %s
+        """, (str(COMPANY_ID),))
     pg.commit()
     log(f"  saldo de crédito: {n} cuentas recalculadas ({len(deuda)} clientes con deuda en el legacy)")
+
+
+def sync_cheques_deuda(pg, my):
+    """Regla 05-14: sincroniza solo cheques a plazo, cheques devueltos y pagares
+    ABIERTOS (VALOR-COBRO <> 0 / MONTO-COBRO <> 0) desde el legacy.
+    No se ejecuta en la corrida por defecto hasta que se limpie el historico viejo de `checks`."""
+    bancos = {}
+    with my.cursor() as cur:
+        cur.execute("SELECT IDBANCO, NOMBRE FROM bancos")
+        for (bid, bnom) in cur.fetchall():
+            bancos[bid] = txt_keep(bnom, 100) or f"BANCO {bid}"
+
+        cur.execute(
+            "SELECT IDCHEQUESRECIBIDOS, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, FECVEN "
+            "FROM cheques_recibidos WHERE VALOR - COBRO <> 0"
+        )
+        recibidos = cur.fetchall()
+
+        cur.execute(
+            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA "
+            "FROM chequesdevuelta WHERE VALOR - COBRO <> 0"
+        )
+        devueltos = cur.fetchall()
+
+        cur.execute(
+            "SELECT IDPAGARES, IDCLIENTES, NUMERO, MONTO, COBRO, FECHA, FECHA_VENCIMIENTO "
+            "FROM pagares WHERE MONTO - COBRO <> 0"
+        )
+        pagares = cur.fetchall()
+
+    clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    rows = []
+    open_ids = []
+
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, fecven) in recibidos:
+        idc = txt_keep(idcli, 15)
+        if not idc or idc not in clientes_validos:
+            continue
+        rid = uuid.uuid5(NS, f"chk_rec:{iid}")
+        open_ids.append(rid)
+        fe = safe_dt(fecha)
+        fv = valid_venc_date(safe_dt(fecven))
+        rows.append((
+            rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
+            txt_keep(nocheque, 50) or f"CHR-{iid}", bancos.get(idbanco, "SIN BANCO"),
+            money(valor) - money(cobro), "PYG",
+            fe.date() if fe else None, fv.date() if fv else None,
+            "cartera", f"LEGACY:chk_rec:{iid}",
+        ))
+
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha) in devueltos:
+        idc = txt_keep(idcli, 15)
+        if not idc or idc not in clientes_validos:
+            continue
+        rid = uuid.uuid5(NS, f"chk_dev:{iid}")
+        open_ids.append(rid)
+        fe = safe_dt(fecha)
+        rows.append((
+            rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
+            txt_keep(nocheque, 50) or f"CHD-{iid}", bancos.get(idbanco, "SIN BANCO"),
+            money(valor) - money(cobro), "PYG",
+            fe.date() if fe else None, fe.date() if fe else None,
+            "rechazado", f"LEGACY:chk_dev:{iid}",
+        ))
+
+    for (iid, idcli, numero, monto, cobro, fecha, fecven) in pagares:
+        idc = txt_keep(idcli, 15)
+        if not idc or idc not in clientes_validos:
+            continue
+        rid = uuid.uuid5(NS, f"pagare:{iid}")
+        open_ids.append(rid)
+        fe = safe_dt(fecha)
+        fv = valid_venc_date(safe_dt(fecven))
+        rows.append((
+            rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "pagare",
+            txt_keep(numero, 50) or f"PAG-{iid}", None,
+            money(monto) - money(cobro), "PYG",
+            fe.date() if fe else None, fv.date() if fv else None,
+            "cartera", f"LEGACY:pagare:{iid}",
+        ))
+
+    n = upsert(
+        pg, "checks",
+        ["id", "company_id", "customer_id", "tipo", "numero", "banco",
+         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "observaciones"],
+        rows,
+    )
+    closed = 0
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            if open_ids:
+                cur.execute(
+                    "UPDATE checks SET estado = 'acreditado', updated_at = now() "
+                    "WHERE company_id = %s AND observaciones LIKE 'LEGACY:%%' "
+                    "AND estado <> 'acreditado' AND NOT (id = ANY(%s))",
+                    (COMPANY_ID, open_ids),
+                )
+            else:
+                cur.execute(
+                    "UPDATE checks SET estado = 'acreditado', updated_at = now() "
+                    "WHERE company_id = %s AND observaciones LIKE 'LEGACY:%%' "
+                    "AND estado <> 'acreditado'",
+                    (COMPANY_ID,),
+                )
+            closed = cur.rowcount
+        pg.commit()
+    log(f"  cheques_deuda: {n} abiertos ({len(recibidos)} recibidos, {len(devueltos)} devueltos, "
+        f"{len(pagares)} pagares), {closed} acreditados")
 
 
 # ----------------------------------------------------------------------------
@@ -2454,6 +2789,7 @@ def main():
         "pedidos_ruta": lambda: sync_pedidos(pg, my),
         "limite_credito": lambda: sync_limite_credito(pg, my),
         "saldo_credito": lambda: sync_saldo_credito(pg, my),
+        "cheques_deuda": lambda: sync_cheques_deuda(pg, my),
         "reconciliar": None,  # a mano, ver mas abajo
         "borrados": None,  # facturas/notas borradas en el legacy, ultimos 30 dias
     }
@@ -2464,7 +2800,7 @@ def main():
     log("\n[1] Maestros chicos (resync completo)")
     cat_map = sync_categorias(pg, my) if not ONLY or ONLY in ("categorias", "productos") else {}
     valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock") else {DEFAULT_WH_ID}
-    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras", "productos") else {}
+    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras", "productos", "cuentas_docs") else {}
 
     log("\n[2] Entidades mutables (incremental por FECMOD/FECHAMODIFICADO)")
     codigos = clientes = set()
@@ -2508,7 +2844,7 @@ def main():
     log("\n[4b] Cuentas por cobrar/pagar a nivel documento (con vencimiento real)")
     if not ONLY or ONLY == "cuentas_docs":
         sync_ctas_a_cobrar_docs(pg, my)
-        sync_ctas_a_pagar_docs(pg, my)
+        sync_ctas_a_pagar_docs(pg, my, sup_map)
 
     log("\n[4c] Historial de pagos/cobros (detalle de recibos/comprobantes)")
     if not ONLY or ONLY == "pagos_cobros":
@@ -2549,6 +2885,8 @@ def main():
         sync_limite_credito(pg, my)
     if not ONLY or ONLY in ("limite_credito", "saldo_credito"):
         sync_saldo_credito(pg, my)
+    if ONLY == "cheques_deuda":
+        sync_cheques_deuda(pg, my)
 
     log("\n[5] Post-proceso")
     recalcular_iva(pg, sale_ids, set())

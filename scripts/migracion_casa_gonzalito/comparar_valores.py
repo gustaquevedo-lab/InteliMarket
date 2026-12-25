@@ -19,7 +19,7 @@ import time
 import uuid
 from collections import defaultdict
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -110,24 +110,25 @@ def main():
     pg = psycopg.connect(args.pg_dsn, autocommit=True)
     sleep_s = 0.05 if args.mysql_host == "192.168.1.103" else 0.0
 
-    # 1. Cargar productos y ultimo_costo desde PG
+    # 1. Cargar productos (ultimo_costo y costo_promedio) desde PG
     pg_products = {}
     with pg.cursor() as cur:
         cur.execute(
-            "SELECT id, sku, COALESCE(ultimo_costo, 0) FROM products WHERE company_id = %s",
+            "SELECT id, sku, COALESCE(ultimo_costo, 0), COALESCE(costo_promedio, 0) FROM products WHERE company_id = %s",
             (COMPANY_ID,),
         )
-        for pid, sku, ucosto in cur.fetchall():
-            pg_products[pid] = (sku, int(round(float(ucosto or 0))))
+        for pid, sku, ucosto, cprom in cur.fetchall():
+            pg_products[pid] = (sku, int(round(float(ucosto or 0))), int(round(float(cprom or 0))))
 
     valid_wh_by_id = {wh_uuid(d): d for d in range(1, 12)}
 
-    # 2. Comparar ultimo_costo de productos
+    # 2. Comparar ultimo_costo y costo_promedio de productos
     cost_diffs = []
+    avg_cost_diffs = []
     valid_skus = set()
-    for _pk, codigo, preciocosto in fetch_chunked(
+    for _pk, codigo, preciocosto, preciopromedio in fetch_chunked(
         my,
-        "SELECT IDPRODUCTO, CODIGO, PRECIOCOSTO FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s",
+        "SELECT IDPRODUCTO, CODIGO, PRECIOCOSTO, PRECIOPROMEDIO FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s",
         sleep_s=sleep_s,
     ):
         cod = txt_keep(codigo, 50)
@@ -136,12 +137,17 @@ def main():
         valid_skus.add(cod)
         pid = uuid.uuid5(NS, f"prod:{cod}")
         leg_cost = int(round(float(preciocosto or 0))) if preciocosto else 0
+        leg_avg = int(Decimal(str(preciopromedio)).to_integral_value(rounding=ROUND_CEILING)) if (preciopromedio and Decimal(str(preciopromedio)) > 0) else leg_cost
         if pid not in pg_products:
             cost_diffs.append((cod, leg_cost, "MISSING"))
+            avg_cost_diffs.append((cod, leg_avg, "MISSING"))
             continue
         im_cost = pg_products[pid][1]
+        im_avg = pg_products[pid][2]
         if leg_cost != im_cost:
             cost_diffs.append((cod, leg_cost, im_cost))
+        if leg_avg != im_avg:
+            avg_cost_diffs.append((cod, leg_avg, im_avg))
 
     # 3. Comparar stock depósitos 1..11
     pg_stock = {}
@@ -231,6 +237,7 @@ def main():
     total_stock_diff = sum(stock_diffs_by_dep.values()) + sum(stock_missing_by_dep.values())
     total_price_diff = sum(price_diffs_by_list.values())
     total_cost_diff = len(cost_diffs)
+    total_avg_diff = len(avg_cost_diffs)
 
     print(f"Stock revisado (dep 1..11): {stock_checked} | difs={sum(stock_diffs_by_dep.values())} | faltantes={sum(stock_missing_by_dep.values())}")
     if total_stock_diff:
@@ -246,11 +253,15 @@ def main():
     if total_cost_diff:
         print("  Ejemplos costos:", cost_diffs[:10])
 
+    print(f"Costo promedio productos: revisados={len(valid_skus)} | difs={total_avg_diff}")
+    if total_avg_diff:
+        print("  Ejemplos costo_promedio:", avg_cost_diffs[:10])
+
     my.close()
     pg.close()
 
-    if total_stock_diff == 0 and total_price_diff == 0 and total_cost_diff == 0:
-        print("RESULTADO: OK (0 diferencias en stock, precios y ultimo_costo)")
+    if total_stock_diff == 0 and total_price_diff == 0 and total_cost_diff == 0 and total_avg_diff == 0:
+        print("RESULTADO: OK (0 diferencias en stock, precios, ultimo_costo y costo_promedio)")
         return 0
     print("RESULTADO: CON DIFERENCIAS")
     return 2
