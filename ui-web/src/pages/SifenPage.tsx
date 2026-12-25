@@ -80,15 +80,7 @@ export default function SifenPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => toast.success("¡Libro IVA Generado!", "Formulario 120 / Res. 90 listo para descargar en Excel")}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-black text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 rounded-xl shadow-md shadow-emerald-500/25 transition"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Exportar Libro IVA (Res. 90)
-          </button>
-        </div>
+        <div className="flex items-center gap-2" />
       </div>
 
       {/* ── KPI CARDS ESTILIZADAS CON ESTÉTICA OFICIAL ── */}

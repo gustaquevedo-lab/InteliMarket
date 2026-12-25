@@ -52,25 +52,31 @@ export default function ShrinkagePage() {
   }, [loadShrinkageData])
 
   const kpis = dashboardData?.kpis || {
-    merma_total_gs: 179819104,
-    merma_tasa_pct: 1.42,
+    merma_total_gs: 0,
+    merma_tasa_pct: 0,
     tasa_meta_pct: 2.0,
-    total_ventas_gs: 12663317172,
-    total_inventario_costo_gs: 3858414370,
-    ahorro_prevencion_gs: 68331260,
+    total_ventas_gs: 0,
+    total_inventario_costo_gs: 0,
+    ahorro_prevencion_gs: 0,
   }
 
   const descomp = dashboardData?.descomposicion || {
-    caducidad_vencimiento: { monto: 86313170, pct: 48 },
-    rotura_manipulacion: { monto: 43156585, pct: 24 },
-    deshidratacion_frio: { monto: 28771057, pct: 16 },
-    perdida_desconocida: { monto: 21578292, pct: 12 },
+    caducidad_vencimiento: { monto: 0, pct: 0 },
+    rotura_manipulacion: { monto: 0, pct: 0 },
+    deshidratacion_frio: { monto: 0, pct: 0 },
+    perdida_desconocida: { monto: 0, pct: 0 },
   }
 
   const categoriesCrit = dashboardData?.categorias_criticas || []
 
   return (
     <div className="space-y-6 animate-fade-in-up pb-16">
+      {!loading && kpis.merma_total_gs === 0 && alerts.length === 0 && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+          <Info className="w-4 h-4 shrink-0" />
+          <span>No hay registros reales de mermas ni lotes con vencimiento cargados para esta empresa.</span>
+        </div>
+      )}
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-rose-950/90 text-white p-7 border border-rose-500/20 shadow-2xl shadow-rose-950/30">
         <div className="absolute top-0 right-0 -mr-20 -mt-20 w-80 h-80 bg-rose-500/15 rounded-full blur-3xl pointer-events-none" />

@@ -72,43 +72,57 @@ export default function InteliforcePage() {
     loadData()
   }
 
-  // Map reps to mobile terminal devices
+  // Map reps to real tracking telemetry when available (never invent battery/version/GPS)
   const devicesList = useMemo(() => {
-    return salesReps.map((rep, idx) => {
-      const point = trackingPoints[idx % (trackingPoints.length || 1)]
-      const battery = point?.battery ? Math.round(Number(point.battery) * 100) : 85 - (idx * 3) % 45
-      const appVersion = idx % 5 === 0 ? "v2.4.1" : "v2.5.0-prod"
+    const trackingByRep = new Map<string, any>()
+    for (const pt of trackingPoints) {
+      const key = String(pt.employee_convex_id || pt.user_id || "")
+      if (key && !trackingByRep.has(key)) trackingByRep.set(key, pt)
+    }
+    return salesReps.map((rep) => {
+      const point =
+        trackingByRep.get(String(rep.id)) ||
+        (rep.funcionario_codigo ? trackingByRep.get(String(rep.funcionario_codigo)) : undefined)
+      const battery =
+        point?.battery !== undefined && point?.battery !== null
+          ? Math.round(Number(point.battery) * 100)
+          : undefined
       return {
         id: rep.id,
-        funcionario_codigo: rep.funcionario_codigo || `${4000 + idx}`,
+        funcionario_codigo: rep.funcionario_codigo || "—",
         nombre: rep.nombre,
-        rol: rep.rol || (idx % 4 === 0 ? "repartidor" : idx % 7 === 0 ? "promotor" : "vendedor"),
-        rama: rep.rama || (idx % 2 === 0 ? "paresa" : "mix"),
+        rol: rep.rol || "sin_rol",
+        rama: rep.rama || "—",
         activo: rep.activo !== false,
         battery_level: battery,
-        last_sync: point?.recorded_at || new Date().toISOString(),
-        app_version: appVersion,
-        gps_lat: point?.lat || "-22.531994",
-        gps_lng: point?.lng || "-55.747841",
+        last_sync: point?.recorded_at || undefined,
+        app_version: point?.app_version || undefined,
+        gps_lat: point?.lat !== undefined && point?.lat !== null ? String(point.lat) : undefined,
+        gps_lng: point?.lng !== undefined && point?.lng !== null ? String(point.lng) : undefined,
       }
     })
   }, [salesReps, trackingPoints])
 
-  
   const mapMarkers: MapMarkerItem[] = useMemo(() => {
-    return trackingPoints.map((pt, i) => {
-      const lat = parseFloat(pt.lat) || -22.531994 + (i * 0.004 * (i % 2 === 0 ? 1 : -1))
-      const lng = parseFloat(pt.lng) || -55.747841 + (i * 0.004 * (i % 3 === 0 ? 1 : -1))
-      return {
-        id: pt.employee_convex_id || `dev-${i}`,
-        title: `Terminal ${pt.employee_convex_id ? pt.employee_convex_id.slice(0, 10) : `ID ${i}`}`,
-        subtitle: `Batería: ${Math.round(Number(pt.battery || 0.8) * 100)}% • Sync: Online`,
-        lat,
-        lng,
-        color: "#4f46e5",
-        iconType: "user",
-      }
-    })
+    return trackingPoints
+      .filter((pt) => Number.isFinite(parseFloat(pt.lat)) && Number.isFinite(parseFloat(pt.lng)))
+      .map((pt, i) => {
+        const lat = parseFloat(pt.lat)
+        const lng = parseFloat(pt.lng)
+        const bat =
+          pt.battery !== undefined && pt.battery !== null
+            ? `Batería: ${Math.round(Number(pt.battery) * 100)}%`
+            : "Sin dato de batería"
+        return {
+          id: pt.employee_convex_id || `dev-${i}`,
+          title: `Terminal ${pt.employee_convex_id ? String(pt.employee_convex_id).slice(0, 10) : `ID ${i}`}`,
+          subtitle: bat,
+          lat,
+          lng,
+          color: "#4f46e5",
+          iconType: "user",
+        }
+      })
   }, [trackingPoints])
 
   const filteredDevices = useMemo(() => {
@@ -248,12 +262,12 @@ export default function InteliforcePage() {
             </div>
 
             <div className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 p-5 rounded-3xl relative overflow-hidden shadow-sm dark:shadow-xl transition-colors">
-              <span className="text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider">Sincronizaciones Hoy</span>
+              <span className="text-xs font-bold text-gray-500 dark:text-slate-400 uppercase tracking-wider">Registros GPS (30 días)</span>
               <p className="text-3xl font-black text-gray-900 dark:text-white font-mono mt-3">
-                {formatNumber(trackingPoints.length * 8 + 420)} <span className="text-sm font-normal text-gray-500 dark:text-slate-400">syncs</span>
+                {formatNumber(trackingPoints.length)} <span className="text-sm font-normal text-gray-500 dark:text-slate-400">pings</span>
               </p>
-              <p className="text-xs text-emerald-600 dark:text-emerald-400 mt-2 font-semibold">
-                Latencia promedio &lt; 850ms
+              <p className="text-xs text-gray-500 dark:text-slate-400 mt-2 font-semibold">
+                {trackingPoints.length > 0 ? "Telemetría real recibida" : "Sin telemetría registrada"}
               </p>
             </div>
           </div>
@@ -335,21 +349,33 @@ export default function InteliforcePage() {
                         {dev.rama}
                       </td>
                       <td className="py-3.5 px-4 text-center font-mono font-bold text-gray-700 dark:text-slate-300 whitespace-nowrap">
-                        {dev.app_version}
+                        {dev.app_version || "—"}
                       </td>
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1 font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                          <Battery className="w-3.5 h-3.5" />
-                          {dev.battery_level}%
-                        </span>
+                        {dev.battery_level !== undefined ? (
+                          <span className="inline-flex items-center gap-1 font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                            <Battery className="w-3.5 h-3.5" />
+                            {dev.battery_level}%
+                          </span>
+                        ) : (
+                          <span className="text-gray-400 dark:text-slate-500">—</span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4 text-gray-600 dark:text-slate-300 font-mono whitespace-nowrap">
-                        {new Date(dev.last_sync).toLocaleTimeString("es-PY", { hour: "2-digit", minute: "2-digit" })} hs
+                        {dev.last_sync
+                          ? `${new Date(dev.last_sync).toLocaleTimeString("es-PY", { hour: "2-digit", minute: "2-digit" })} hs`
+                          : "Sin telemetría"}
                       </td>
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Online
-                        </span>
+                        {dev.last_sync ? (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-emerald-50 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Con datos
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-gray-100 dark:bg-slate-800 text-gray-500 dark:text-slate-400 border border-gray-200 dark:border-slate-700">
+                            Sin señal
+                          </span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -541,7 +567,7 @@ export default function InteliforcePage() {
                         {Number(pt.lat).toFixed(6)}, {Number(pt.lng).toFixed(6)}
                       </td>
                       <td className="py-3.5 px-4 font-mono text-emerald-600 dark:text-emerald-400 whitespace-nowrap">
-                        {Math.round(Number(pt.battery || 0.8) * 100)}%
+                        {pt.battery !== undefined && pt.battery !== null ? `${Math.round(Number(pt.battery) * 100)}%` : "—"}
                       </td>
                     </tr>
                   ))}

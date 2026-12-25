@@ -3181,7 +3181,7 @@ def main():
         sync_limite_credito(pg, my)
     if not ONLY or ONLY in ("limite_credito", "saldo_credito"):
         sync_saldo_credito(pg, my)
-    if ONLY == "cheques_deuda":
+    if not ONLY or ONLY in ("limite_credito", "saldo_credito", "cheques_deuda"):
         sync_cheques_deuda(pg, my)
 
     log("\n[5] Post-proceso")

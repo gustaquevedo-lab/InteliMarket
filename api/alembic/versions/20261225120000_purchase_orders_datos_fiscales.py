@@ -20,9 +20,11 @@ def upgrade() -> None:
             ADD COLUMN IF NOT EXISTS timbrado VARCHAR(20),
             ADD COLUMN IF NOT EXISTS fecha_documento DATE
     """)
+    op.execute("CREATE INDEX IF NOT EXISTS idx_nc_factura_num ON credit_notes(factura_numero)")
 
 
 def downgrade() -> None:
+    op.execute("DROP INDEX IF EXISTS idx_nc_factura_num")
     op.execute("""
         ALTER TABLE purchase_orders
             DROP COLUMN IF EXISTS fecha_documento,

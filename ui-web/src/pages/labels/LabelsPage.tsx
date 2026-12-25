@@ -496,10 +496,6 @@ export default function LabelsPage() {
     // Precio de lista, no el de la promo vigente: la etiqueta sigue en la
     // gondola mucho despues de que la oferta termino.
     const precio = precioEstandar(p)
-    // Generar escala mayorista estándar sugerida si no trae
-    const defaultScales: PriceScaleTier[] = [
-      { min_qty: 3, precio_unitario: Math.round(precio * 0.9) },
-    ]
 
     setItems((prev) => {
       const existing = prev.find((i) => i.product_id === p.id)
@@ -517,7 +513,7 @@ export default function LabelsPage() {
           costo_unitario: Number((p as any).costo_promedio) || undefined,
           cantidad: qty,
           categoria_nombre: (p as any).categoria?.nombre || "General",
-          escalas: (p as any).escalas || defaultScales,
+          escalas: (p as any).escalas || [],
         },
       ]
     })
