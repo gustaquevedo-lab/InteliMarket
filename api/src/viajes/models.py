@@ -32,18 +32,27 @@ class Trip(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     company_id = Column(UUID(as_uuid=True), nullable=False)
     cobrador_id = Column(UUID(as_uuid=True), nullable=False)
+    chofer_id = Column(UUID(as_uuid=True), nullable=True)
+    chofer_nombre = Column(String(150), nullable=True)
+    ayudante_id = Column(UUID(as_uuid=True), nullable=True)
+    ayudante_nombre = Column(String(150), nullable=True)
+    warehouse_id = Column(UUID(as_uuid=True), nullable=True)
+    punto_emision = Column(String(10), nullable=True)
     patente = Column(String(15), nullable=False)
     fecha = Column(Date, nullable=False)
     estado = Column(String(20), nullable=False, default="armando", server_default="armando")
     km_salida = Column(Integer, nullable=True)
     km_llegada = Column(Integer, nullable=True)
     peso_total_kg = Column(Numeric(10, 2), nullable=True)
+    total_monto = Column(Numeric(15, 0), nullable=True, default=0, server_default="0")
+    orden_carga_impresa = Column(Boolean, nullable=False, default=False, server_default="false")
+    facturado_at = Column(DateTime(timezone=True), nullable=True)
+    observaciones = Column(Text, nullable=True)
     route_session_id = Column(UUID(as_uuid=True), nullable=True)
     despachante_id = Column(UUID(as_uuid=True), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     __table_args__ = (
-        UniqueConstraint("company_id", "cobrador_id", "fecha", name="uq_trip_cobrador_fecha"),
         Index("ix_trips_company_fecha", "company_id", "fecha"),
     )
 

@@ -10,6 +10,7 @@ from api.src.auth.middleware import require_auth
 from api.src.db import get_db
 from api.src.viajes import service
 from api.src.viajes.schemas import (
+    BatchInvoiceRequest,
     KmLlegadaInput,
     KmSalidaInput,
     PendingOrderForDispatch,
@@ -91,6 +92,38 @@ async def update_trip_stops(
     _=Depends(require_auth),
 ):
     return await service.update_trip_stops(db, trip_id, body.stops, company_id)
+
+
+@router.get("/{trip_id}/validate")
+async def validate_trip_batch(
+    trip_id: str,
+    company_id: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
+):
+    return await service.validate_trip_batch(db, trip_id, company_id)
+
+
+@router.get("/{trip_id}/romaneo")
+async def get_trip_romaneo(
+    trip_id: str,
+    company_id: str,
+    mark_printed: bool = False,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
+):
+    return await service.get_trip_romaneo(db, trip_id, company_id, mark_printed=mark_printed)
+
+
+@router.post("/{trip_id}/invoice")
+async def invoice_trip_batch(
+    trip_id: str,
+    body: BatchInvoiceRequest,
+    company_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_auth),
+):
+    return await service.invoice_trip_batch(db, trip_id, company_id, current_user["sub"], body)
 
 
 @router.post("/{trip_id}/confirm", response_model=TripResponse)

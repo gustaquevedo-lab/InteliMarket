@@ -24,6 +24,8 @@ class RouteSession(Base):
     # una sesion por caja/salida (no por cobrador+dia): caja del sistema viejo, viaje y quien la cerro
     legacy_caja_id = Column(Integer, nullable=True)
     trip_id = Column(UUID(as_uuid=True), nullable=True)
+    monto_a_rendir = Column(Numeric(15, 0), nullable=False, default=0, server_default="0")
+    observaciones = Column(Text, nullable=True)
     closed_by = Column(UUID(as_uuid=True), nullable=True)
 
     __table_args__ = (

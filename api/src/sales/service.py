@@ -526,6 +526,9 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         tipo_cambio=data.tipo_cambio,
         estado=getattr(data, "estado", None) or "confirmado",
         observaciones=data.observaciones,
+        trip_id=getattr(data, "trip_id", None),
+        route_session_id=getattr(data, "route_session_id", None),
+        fecha_vencimiento=getattr(data, "fecha_vencimiento", None),
         user_id=data.user_id,
         session_id=effective_session_id,
         recibo_html=data.recibo_html,
@@ -641,7 +644,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
             detalle=getattr(data, "retencion_detalle", None),
         )
 
-    if not is_credito and data.customer_id:
+    if not is_credito and data.customer_id and not getattr(data, "skip_credit_check", False):
         from api.src.credit_accounts.service import (
             evaluate_credit_control,
             get_approval_tiers_config,
@@ -683,6 +686,30 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         monto_credito = sum(
             (p.monto for p in data.payments if p.forma_pago in ("EXTRA_CLUB", "CREDITO")), Decimal("0")
         ) or sale.total
+
+        if getattr(data, "skip_credit_check", False):
+            # Pedido ya aprobado en 1.2 (o liberado): aplicar crédito directo sin volver a retener.
+            credit_result = await process_purchase(
+                db, str(data.company_id), str(data.customer_id), monto_credito, sale.id, bypass_limit=True,
+            )
+            if "error" in credit_result:
+                raise ValueError(f"Error en cuenta de crédito: {credit_result['error']}")
+            sale.estado = "confirmado"
+            sale.total_pagado = sale.total
+            sale.saldo = Decimal("0")
+            from api.src.accounts_receivable.service import create_accounts_receivable_for_sale
+            await create_accounts_receivable_for_sale(
+                db, str(data.company_id), str(data.customer_id), str(sale.id), monto_credito, sale.numero,
+                fecha_vencimiento=getattr(data, "fecha_vencimiento", None),
+                fecha_emision=sale.created_at,
+                dias_plazo=credit_result.get("dias_plazo"),
+            )
+            await _deduct_stock_for_sale(db, sale, data)
+            await _redeem_customer_offers(db, sale, data)
+            await db.flush()
+            await db.refresh(sale)
+            sale.puntos_ganados = 0
+            return sale
 
         check = await evaluate_credit_control(db, str(data.company_id), str(data.customer_id), "credito", monto_credito)
 
@@ -766,10 +793,12 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
     servicios = set((await db.execute(
         select(Product.id).where(Product.id.in_(ids), Product.tipo == "servicio")
     )).scalars().all())
+    import math
     pedido: dict = {}
     for item_data in data.items:
         if item_data.product_id not in servicios:
-            pedido[item_data.product_id] = pedido.get(item_data.product_id, 0) + int(item_data.cantidad)
+            # Regla 03-03: no truncar decimales (2,5 kg -> 3 en stock entero)
+            pedido[item_data.product_id] = pedido.get(item_data.product_id, 0) + int(math.ceil(float(item_data.cantidad)))
 
     # Bloquea las filas en orden fijo (evita deadlocks entre ventas) y valida todo antes de tocar nada.
     filas = {}
@@ -792,7 +821,7 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
     for item_data in data.items:
         if item_data.product_id in servicios:
             continue
-        qty_to_deduct = int(item_data.cantidad)
+        qty_to_deduct = int(math.ceil(float(item_data.cantidad)))
         warehouse_id = None
         stock = filas[item_data.product_id]
         if stock:

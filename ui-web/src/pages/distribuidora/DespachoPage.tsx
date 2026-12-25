@@ -12,10 +12,10 @@ import {
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from "@dnd-kit/sortable"
 import { useDroppable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
-import { Truck, Check, AlertTriangle } from "lucide-react"
+import { Truck, Check, AlertTriangle, Plus, FileText, Receipt, X, Printer } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
 import { api } from "../../api"
-import type { Trip, TripVehicle, PendingOrderForDispatch } from "../../api"
+import type { Trip, TripVehicle, TripRomaneo, PendingOrderForDispatch } from "../../api"
 
 const formatPYG = (n?: number | null) =>
   n != null ? "Gs " + Math.round(n).toLocaleString("es-PY") : "–"
@@ -71,30 +71,69 @@ function DroppableColumn({
   trip,
   vehicle,
   orders,
+  onRomaneo,
+  onInvoice,
+  invoicing,
 }: {
   trip: Trip
   vehicle?: TripVehicle
   orders: PendingOrderForDispatch[]
+  onRomaneo: (trip: Trip) => void
+  onInvoice: (trip: Trip) => void
+  invoicing: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: trip.id })
   const totalWeight = orders.reduce((s, o) => s + (o.peso_kg || 0), 0)
+  const totalMonto = orders.reduce((s, o) => s + (o.total || 0), 0) || (trip.total_monto || 0)
   const maxWeight = vehicle?.max_weight_kg || 0
 
   return (
     <div
       ref={setNodeRef}
-      className={`flex flex-col border-2 rounded-xl p-3 min-w-[220px] max-w-[260px] flex-shrink-0 transition-colors ${
+      className={`flex flex-col border-2 rounded-xl p-3 min-w-[240px] max-w-[280px] flex-shrink-0 transition-colors ${
         isOver ? "border-blue-400 bg-blue-50" : "border-gray-200 bg-gray-50"
       }`}
     >
       <div className="mb-2">
-        <div className="flex items-center gap-2">
-          <Truck className="h-4 w-4 text-gray-600" />
-          <span className="font-semibold text-sm">{trip.patente}</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <Truck className="h-4 w-4 text-gray-600" />
+            <span className="font-semibold text-sm">{trip.patente}</span>
+          </div>
+          {trip.facturado_at ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-green-100 text-green-700 font-semibold">Facturado</span>
+          ) : trip.route_session_id ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 font-semibold">Caja abierta</span>
+          ) : null}
         </div>
-        <p className="text-xs text-gray-500 truncate">Cobrador: {trip.cobrador_id.slice(0, 8)}</p>
+        <p className="text-xs text-gray-500 truncate">
+          {trip.chofer_nombre ? `Chofer: ${trip.chofer_nombre}` : `Cobrador: ${trip.cobrador_id.slice(0, 8)}`}
+        </p>
+        {trip.ayudante_nombre && (
+          <p className="text-[11px] text-gray-400 truncate">Ayudante: {trip.ayudante_nombre}</p>
+        )}
         {maxWeight > 0 && <WeightBar current={totalWeight} max={maxWeight} />}
-        <p className="text-xs text-gray-400 mt-1">{orders.length} pedido(s)</p>
+        <div className="flex justify-between text-xs text-gray-500 mt-1">
+          <span>{orders.length} pedido(s)</span>
+          <span className="font-semibold text-blue-700">{formatPYG(totalMonto)}</span>
+        </div>
+        <div className="flex gap-1.5 mt-2">
+          <button
+            type="button"
+            onClick={() => onRomaneo(trip)}
+            className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-xs border rounded-md bg-white hover:bg-gray-100 text-gray-700"
+          >
+            <FileText className="h-3.5 w-3.5" /> Romaneo
+          </button>
+          <button
+            type="button"
+            onClick={() => onInvoice(trip)}
+            disabled={invoicing || Boolean(trip.facturado_at)}
+            className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-xs rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Receipt className="h-3.5 w-3.5" /> {trip.facturado_at ? "Emitido" : invoicing ? "..." : "Facturar Lote"}
+          </button>
+        </div>
       </div>
       <SortableContext items={orders.map((o) => o.id)} strategy={verticalListSortingStrategy}>
         <div className="flex flex-col gap-2 flex-1 min-h-[80px]">
@@ -146,7 +185,14 @@ export default function DespachoPage() {
   const [tripStops, setTripStops] = useState<Record<string, PendingOrderForDispatch[]>>({})
   const [activeOrder, setActiveOrder] = useState<PendingOrderForDispatch | null>(null)
   const [confirming, setConfirming] = useState(false)
+  const [invoicingTripId, setInvoicingTripId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [showNewTrip, setShowNewTrip] = useState(false)
+  const [showNewVehicle, setShowNewVehicle] = useState(false)
+  const [romaneo, setRomaneo] = useState<TripRomaneo | null>(null)
+  const [tripForm, setTripForm] = useState({ patente: "", cobrador_id: user?.id || "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
+  const [vehicleForm, setVehicleForm] = useState({ patente: "", descripcion: "", max_weight_kg: "3500" })
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
 
@@ -278,6 +324,89 @@ export default function DespachoPage() {
     }
   }
 
+  async function handleCreateTrip(e: React.FormEvent) {
+    e.preventDefault()
+    if (!tripForm.patente || !tripForm.cobrador_id) return
+    setError(null)
+    try {
+      await api.distribuidora.viajes.createTrip({
+        company_id: companyId,
+        cobrador_id: tripForm.cobrador_id,
+        patente: tripForm.patente,
+        fecha,
+        despachante_id: user?.id || tripForm.cobrador_id,
+        chofer_nombre: tripForm.chofer_nombre || undefined,
+        ayudante_nombre: tripForm.ayudante_nombre || undefined,
+        punto_emision: tripForm.punto_emision || "001",
+        observaciones: tripForm.observaciones || undefined,
+      })
+      setShowNewTrip(false)
+      setTripForm({ patente: "", cobrador_id: user?.id || "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
+      await loadAll()
+    } catch (err: any) {
+      setError(err?.message || "No se pudo crear el viaje")
+    }
+  }
+
+  async function handleCreateVehicle(e: React.FormEvent) {
+    e.preventDefault()
+    if (!vehicleForm.patente) return
+    setError(null)
+    try {
+      await api.distribuidora.viajes.createVehicle({
+        company_id: companyId,
+        patente: vehicleForm.patente.trim().toUpperCase(),
+        descripcion: vehicleForm.descripcion || undefined,
+        max_weight_kg: Number(vehicleForm.max_weight_kg) || 3500,
+      })
+      setShowNewVehicle(false)
+      setVehicleForm({ patente: "", descripcion: "", max_weight_kg: "3500" })
+      await loadAll()
+    } catch (err: any) {
+      setError(err?.message || "No se pudo registrar el vehículo")
+    }
+  }
+
+  async function handleOpenRomaneo(trip: Trip) {
+    setError(null)
+    try {
+      const data = await api.distribuidora.viajes.getRomaneo(trip.id, companyId, false)
+      setRomaneo(data)
+    } catch (err: any) {
+      setError(err?.message || "Error al cargar romaneo")
+    }
+  }
+
+  async function handlePrintRomaneo() {
+    if (!romaneo) return
+    try {
+      await api.distribuidora.viajes.getRomaneo(romaneo.trip_id, companyId, true)
+      window.print()
+      await loadAll()
+    } catch (err: any) {
+      setError(err?.message || "No se pudo marcar orden de carga impresa")
+    }
+  }
+
+  async function handleInvoiceTrip(trip: Trip) {
+    setInvoicingTripId(trip.id)
+    setError(null)
+    setNotice(null)
+    try {
+      const res = await api.distribuidora.viajes.invoiceTrip(trip.id, companyId, {
+        punto_emision: trip.punto_emision || "001",
+        emitir_sifen: true,
+        abrir_caja: true,
+      })
+      setNotice(`Lote facturado: ${res.facturas.length} factura(s) · Total ${formatPYG(res.total_facturado)}${res.route_session_id ? " · Caja abierta" : ""}`)
+      await loadAll()
+    } catch (err: any) {
+      setError(err?.message || "Error al facturar el lote")
+    } finally {
+      setInvoicingTripId(null)
+    }
+  }
+
   const overweight = hasOverweight()
 
   return (
@@ -286,13 +415,27 @@ export default function DespachoPage() {
         <h1 className="text-xl font-bold flex items-center gap-2">
           <Truck className="h-5 w-5" /> Armado de Despacho
         </h1>
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap">
           <input
             type="date"
             value={fecha}
             onChange={(e) => setFecha(e.target.value)}
             className="border rounded-lg px-3 py-1.5 text-sm"
           />
+          <button
+            type="button"
+            onClick={() => setShowNewVehicle(true)}
+            className="flex items-center gap-1.5 bg-white border text-gray-700 px-3 py-2 rounded-lg text-sm font-medium hover:bg-gray-50"
+          >
+            <Plus className="h-4 w-4" /> Vehículo
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowNewTrip(true)}
+            className="flex items-center gap-1.5 bg-indigo-600 text-white px-3 py-2 rounded-lg text-sm font-medium hover:bg-indigo-700"
+          >
+            <Plus className="h-4 w-4" /> Nuevo Viaje
+          </button>
           <button
             onClick={confirmDespacho}
             disabled={confirming || overweight || trips.length === 0}
@@ -312,10 +455,13 @@ export default function DespachoPage() {
       {error && (
         <div className="bg-red-50 border border-red-200 text-red-700 rounded-lg p-3 mb-4 text-sm">{error}</div>
       )}
+      {notice && (
+        <div className="bg-green-50 border border-green-200 text-green-700 rounded-lg p-3 mb-4 text-sm">{notice}</div>
+      )}
 
       {trips.length === 0 && (
-        <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg p-4 text-sm">
-          No hay camiones asignados para esta fecha. Cree los viajes primero desde la gestión de rutas.
+        <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg p-4 text-sm mb-4">
+          No hay camiones asignados para esta fecha. Use <strong>+ Nuevo Viaje</strong> para crear una carga.
         </div>
       )}
 
@@ -328,6 +474,9 @@ export default function DespachoPage() {
               trip={trip}
               vehicle={getVehicle(trip)}
               orders={tripStops[trip.id] || []}
+              onRomaneo={handleOpenRomaneo}
+              onInvoice={handleInvoiceTrip}
+              invoicing={invoicingTripId === trip.id}
             />
           ))}
         </div>
@@ -335,6 +484,162 @@ export default function DespachoPage() {
           {activeOrder && <OrderCard order={activeOrder} />}
         </DragOverlay>
       </DndContext>
+
+      {showNewTrip && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <form onSubmit={handleCreateTrip} className="bg-white rounded-xl p-5 w-full max-w-md space-y-3 shadow-xl">
+            <div className="flex justify-between items-center">
+              <h2 className="font-bold text-base">Nuevo Viaje / Carga</h2>
+              <button type="button" onClick={() => setShowNewTrip(false)}><X className="h-4 w-4" /></button>
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Vehículo (patente)</label>
+              <select
+                required
+                value={tripForm.patente}
+                onChange={(e) => setTripForm({ ...tripForm, patente: e.target.value })}
+                className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1"
+              >
+                <option value="">Seleccionar...</option>
+                {vehicles.map((v) => (
+                  <option key={v.id} value={v.patente}>{v.patente} ({v.max_weight_kg} kg)</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Chofer</label>
+              <input type="text" value={tripForm.chofer_nombre} onChange={(e) => setTripForm({ ...tripForm, chofer_nombre: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" placeholder="Nombre del chofer" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Ayudante</label>
+              <input type="text" value={tripForm.ayudante_nombre} onChange={(e) => setTripForm({ ...tripForm, ayudante_nombre: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" placeholder="Nombre del ayudante (opcional)" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Punto de expedición</label>
+              <input type="text" value={tripForm.punto_emision} onChange={(e) => setTripForm({ ...tripForm, punto_emision: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" placeholder="001" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Observaciones</label>
+              <input type="text" value={tripForm.observaciones} onChange={(e) => setTripForm({ ...tripForm, observaciones: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowNewTrip(false)} className="px-3 py-1.5 text-sm border rounded-lg">Cancelar</button>
+              <button type="submit" className="px-4 py-1.5 text-sm bg-indigo-600 text-white rounded-lg hover:bg-indigo-700">Crear Viaje</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showNewVehicle && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <form onSubmit={handleCreateVehicle} className="bg-white rounded-xl p-5 w-full max-w-sm space-y-3 shadow-xl">
+            <div className="flex justify-between items-center">
+              <h2 className="font-bold text-base">Nuevo Vehículo</h2>
+              <button type="button" onClick={() => setShowNewVehicle(false)}><X className="h-4 w-4" /></button>
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Patente / Chapa</label>
+              <input required type="text" value={vehicleForm.patente} onChange={(e) => setVehicleForm({ ...vehicleForm, patente: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Descripción</label>
+              <input type="text" value={vehicleForm.descripcion} onChange={(e) => setVehicleForm({ ...vehicleForm, descripcion: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" />
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Capacidad máxima (kg)</label>
+              <input required type="number" min="1" value={vehicleForm.max_weight_kg} onChange={(e) => setVehicleForm({ ...vehicleForm, max_weight_kg: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1" />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowNewVehicle(false)} className="px-3 py-1.5 text-sm border rounded-lg">Cancelar</button>
+              <button type="submit" className="px-4 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700">Guardar</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {romaneo && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          <div className="bg-white rounded-xl p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl">
+            <div className="flex justify-between items-start mb-4">
+              <div>
+                <h2 className="text-lg font-bold">Orden de Carga / Romaneo — {romaneo.patente}</h2>
+                <p className="text-xs text-gray-500">
+                  Fecha: {romaneo.fecha} · Pedidos: {romaneo.total_pedidos} · Total: {formatPYG(romaneo.total_monto)} · Peso: {formatKg(romaneo.total_peso_kg)}
+                  {romaneo.chofer_nombre ? ` · Chofer: ${romaneo.chofer_nombre}` : ""}
+                  {romaneo.ayudante_nombre ? ` · Ayudante: ${romaneo.ayudante_nombre}` : ""}
+                </p>
+              </div>
+              <div className="flex gap-2 print:hidden">
+                <button type="button" onClick={handlePrintRomaneo} className="flex items-center gap-1 px-3 py-1.5 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700">
+                  <Printer className="h-4 w-4" /> Imprimir
+                </button>
+                <button type="button" onClick={() => setRomaneo(null)} className="px-2 py-1.5 border rounded-lg"><X className="h-4 w-4" /></button>
+              </div>
+            </div>
+
+            <h3 className="font-semibold text-sm mb-2">Consolidado por sector</h3>
+            {romaneo.sectores.length === 0 ? (
+              <p className="text-xs text-gray-400 mb-4">Sin productos asignados.</p>
+            ) : (
+              romaneo.sectores.map((sec) => (
+                <div key={sec.sector} className="mb-4">
+                  <div className="text-xs font-bold uppercase text-gray-600 bg-gray-100 px-2 py-1 rounded">{sec.sector}</div>
+                  <table className="w-full text-xs border mt-1">
+                    <thead className="bg-gray-50">
+                      <tr>
+                        <th className="text-left p-1.5">SKU</th>
+                        <th className="text-left p-1.5">Producto</th>
+                        <th className="text-right p-1.5">Cajas</th>
+                        <th className="text-right p-1.5">Sueltas</th>
+                        <th className="text-right p-1.5">Total u.</th>
+                        <th className="text-right p-1.5">Peso (kg)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sec.productos.map((p) => (
+                        <tr key={p.product_id} className="border-t">
+                          <td className="p-1.5">{p.sku || "–"}</td>
+                          <td className="p-1.5">{p.nombre}</td>
+                          <td className="p-1.5 text-right">{p.cajas}</td>
+                          <td className="p-1.5 text-right">{p.unidades_sueltas}</td>
+                          <td className="p-1.5 text-right font-medium">{p.cantidad_total}</td>
+                          <td className="p-1.5 text-right">{formatKg(p.peso_kg)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ))
+            )}
+
+            <h3 className="font-semibold text-sm mt-4 mb-2">Detalle por cliente</h3>
+            <table className="w-full text-xs border">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th className="text-left p-1.5">#</th>
+                  <th className="text-left p-1.5">Cliente</th>
+                  <th className="text-left p-1.5">Pedido / Factura</th>
+                  <th className="text-left p-1.5">Cond.</th>
+                  <th className="text-right p-1.5">Peso</th>
+                  <th className="text-right p-1.5">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {romaneo.detalle_clientes.map((c) => (
+                  <tr key={c.order_numero} className="border-t">
+                    <td className="p-1.5">{c.orden_visita}</td>
+                    <td className="p-1.5">{c.customer_nombre}</td>
+                    <td className="p-1.5">{c.order_numero}{c.factura_numero ? ` / ${c.factura_numero}` : ""}</td>
+                    <td className="p-1.5 uppercase">{c.condicion || "–"}</td>
+                    <td className="p-1.5 text-right">{formatKg(c.peso_kg)}</td>
+                    <td className="p-1.5 text-right font-semibold">{formatPYG(c.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

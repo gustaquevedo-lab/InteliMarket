@@ -21,18 +21,24 @@ async def open_route_session(
     fecha: date,
     fondo_inicial: Decimal,
     created_by: str,
+    allow_multiple: bool = False,
+    trip_id: Optional[str] = None,
+    monto_a_rendir: Decimal = Decimal("0"),
+    observaciones: Optional[str] = None,
+    auto_commit: bool = True,
 ) -> RouteSession:
-    result = await db.execute(
-        select(RouteSession).where(
-            RouteSession.company_id == company_id,
-            RouteSession.cobrador_id == cobrador_id,
-            RouteSession.fecha == fecha,
-            RouteSession.estado == "abierta",
-        ).limit(1)
-    )
-    existing = result.scalar_one_or_none()
-    if existing:
-        raise HTTPException(status_code=409, detail=f"Sesión abierta del {fecha} pendiente de cierre")
+    if not allow_multiple:
+        result = await db.execute(
+            select(RouteSession).where(
+                RouteSession.company_id == company_id,
+                RouteSession.cobrador_id == cobrador_id,
+                RouteSession.fecha == fecha,
+                RouteSession.estado == "abierta",
+            ).limit(1)
+        )
+        existing = result.scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=409, detail=f"Sesión abierta del {fecha} pendiente de cierre")
 
     session = RouteSession(
         company_id=company_id,
@@ -40,12 +46,16 @@ async def open_route_session(
         route_id=route_id,
         fecha=fecha,
         fondo_inicial=fondo_inicial,
+        trip_id=trip_id,
+        monto_a_rendir=monto_a_rendir,
+        observaciones=observaciones,
         estado="abierta",
         created_by=created_by,
     )
     db.add(session)
     await db.flush()
-    await db.commit()
+    if auto_commit:
+        await db.commit()
     return session
 
 

@@ -29,7 +29,7 @@ log = logging.getLogger("intelimarket.intelifact.emision")
 TZ = ZoneInfo("America/Asuncion")
 TIMEOUT = 45.0
 RUC_GENERICO = "44444401"  # "consumidor final" del legacy: no es un receptor real
-PLAZO_DEFAULT = 30
+PLAZO_DEFAULT = 15
 REINTENTABLES = ("pendiente", "error_envio")
 
 _ESTADOS = {"APPROVED": "aprobado", "REJECTED": "rechazado", "PENDING": "pendiente"}
@@ -114,7 +114,12 @@ def armar_documento(venta: dict, items: list[dict], cliente: dict | None, punto:
     }
     if (venta.get("condicion") or "contado").lower() == "credito":
         doc["operationCondition"] = 2
-        doc["creditTermDays"] = int(plazo_dias or PLAZO_DEFAULT)
+        fvto = venta.get("fecha_vencimiento")
+        if fvto is not None:
+            dias_fvto = (fvto - fecha.date()).days if hasattr(fvto, "year") else None
+            doc["creditTermDays"] = int(dias_fvto) if (dias_fvto and dias_fvto > 0) else int(plazo_dias or PLAZO_DEFAULT)
+        else:
+            doc["creditTermDays"] = int(plazo_dias or PLAZO_DEFAULT)
     else:
         doc["operationCondition"] = 1
         doc["paymentMethod"] = "01"

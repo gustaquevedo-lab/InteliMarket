@@ -75,9 +75,10 @@ def test_documento_credito_con_plazo_del_cliente():
     assert "paymentMethod" not in doc
 
 
-def test_documento_credito_sin_plazo_usa_30():
+def test_documento_credito_sin_plazo_usa_15():
+    # Regla 02-17: vencimiento por defecto legacy es 15 días.
     doc = em.armar_documento({**VENTA, "condicion": "credito"}, ITEMS, None, ("001", "001"), None)
-    assert doc["creditTermDays"] == 30
+    assert doc["creditTermDays"] == 15
 
 
 def test_item_exento_y_descuento_por_unidad():

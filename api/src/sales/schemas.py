@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, Field
 from typing import Optional, Any
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 from decimal import Decimal
 
@@ -53,6 +53,10 @@ class SaleCreate(BaseModel):
     estado: Optional[str] = None
     retencion_motivo: Optional[str] = None
     retencion_detalle: Optional[Any] = None
+    trip_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
+    fecha_vencimiento: Optional[date] = None
+    skip_credit_check: bool = False
 
 
 class SaleResponse(BaseModel):

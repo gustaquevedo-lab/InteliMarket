@@ -193,11 +193,13 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
     if tipo_comprobante in ("ticket", "factura"):
         try:
             from api.src.intelifact import emision
+            import logging
+            _log = logging.getLogger("intelimarket.sales")
             if await emision.config_activa(db, sale.company_id):
                 await emision.emitir_venta(db, str(sale.id))
             else:
-                from api.src.sifen.service import send_sale_to_sifen
-                await send_sale_to_sifen(db, str(sale.id))
+                # Regla 03-12: solo emisión vía Intelifact; no caer al cliente SIFEN legacy.
+                _log.info("Intelifact inactivo para empresa %s; venta %s queda sin emitir", sale.company_id, sale.id)
         except Exception:
             import logging
             logging.getLogger("intelimarket.sales").exception("Fallo la emision electronica de la venta %s", sale.id)

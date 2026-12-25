@@ -31,6 +31,19 @@ class TripCreate(BaseModel):
     patente: str
     fecha: date
     despachante_id: str
+    chofer_id: Optional[str] = None
+    chofer_nombre: Optional[str] = None
+    ayudante_id: Optional[str] = None
+    ayudante_nombre: Optional[str] = None
+    warehouse_id: Optional[str] = None
+    punto_emision: Optional[str] = None
+    observaciones: Optional[str] = None
+
+
+class BatchInvoiceRequest(BaseModel):
+    punto_emision: Optional[str] = None
+    emitir_sifen: bool = True
+    abrir_caja: bool = True
 
 
 class TripStopAssign(BaseModel):
@@ -99,12 +112,22 @@ class TripResponse(BaseModel):
     id: str
     company_id: str
     cobrador_id: str
+    chofer_id: Optional[str] = None
+    chofer_nombre: Optional[str] = None
+    ayudante_id: Optional[str] = None
+    ayudante_nombre: Optional[str] = None
+    warehouse_id: Optional[str] = None
+    punto_emision: Optional[str] = None
     patente: str
     fecha: date
     estado: str
     km_salida: Optional[int] = None
     km_llegada: Optional[int] = None
     peso_total_kg: Optional[Decimal] = None
+    total_monto: Optional[Decimal] = None
+    orden_carga_impresa: bool = False
+    facturado_at: Optional[datetime] = None
+    observaciones: Optional[str] = None
     route_session_id: Optional[str] = None
     despachante_id: str
     created_at: datetime
@@ -122,3 +145,6 @@ class PendingOrderForDispatch(BaseModel):
     total: Decimal
     peso_kg: Decimal
     zona: Optional[str] = None
+    condicion: Optional[str] = None
+    vendedor_codigo: Optional[str] = None
+    warehouse_id: Optional[str] = None

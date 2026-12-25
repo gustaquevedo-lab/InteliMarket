@@ -1217,8 +1217,9 @@ export interface TreasuryDailySummary { fecha: string; rutas: Array<{ liquidatio
 export interface TripVehicle { id: string; company_id: string; patente: string; descripcion?: string; max_weight_kg: number; activo: boolean }
 export interface TripStopItem { id: string; stop_id: string; sales_order_item_id: string; product_id: string; cantidad_asignada: number; cantidad_entregada: number; cantidad_rechazada: number; cantidad_faltante: number; nc_id?: string }
 export interface TripStop { id: string; trip_id: string; sales_order_id: string; customer_id: string; orden_visita: number; estado: 'pendiente' | 'entregado' | 'rechazado_parcial' | 'rechazado_total' | 'faltante'; firmado: boolean; observaciones?: string; visited_at?: string; items?: TripStopItem[] }
-export interface Trip { id: string; company_id: string; cobrador_id: string; patente: string; fecha: string; estado: 'armando' | 'listo' | 'en_ruta' | 'completado' | 'cancelado'; km_salida?: number; km_llegada?: number; peso_total_kg?: number; route_session_id?: string; despachante_id: string; created_at: string; stops?: TripStop[] }
-export interface PendingOrderForDispatch { id: string; customer_id: string; customer_name: string; numero: string; total: number; peso_kg: number; zona?: string }
+export interface Trip { id: string; company_id: string; cobrador_id: string; chofer_id?: string; chofer_nombre?: string; ayudante_id?: string; ayudante_nombre?: string; warehouse_id?: string; punto_emision?: string; patente: string; fecha: string; estado: 'armando' | 'listo' | 'en_ruta' | 'completado' | 'cancelado'; km_salida?: number; km_llegada?: number; peso_total_kg?: number; total_monto?: number; orden_carga_impresa?: boolean; facturado_at?: string; observaciones?: string; route_session_id?: string; despachante_id: string; created_at: string; stops?: TripStop[] }
+export interface TripRomaneo { trip_id: string; fecha: string; patente: string; chofer_nombre?: string; ayudante_nombre?: string; orden_carga_impresa: boolean; total_pedidos: number; total_monto: number; total_peso_kg: number; sectores: Array<{ sector: string; productos: Array<{ product_id: string; sku?: string; nombre: string; unidades_por_caja: number; cantidad_total: number; cajas: number; unidades_sueltas: number; peso_kg: number; monto_total: number }> }>; detalle_clientes: Array<{ orden_visita: number; customer_id: string; customer_nombre: string; ruc?: string; direccion?: string; order_numero: string; factura_numero?: string; condicion?: string; total: number; peso_kg: number; items_count: number }> }
+export interface PendingOrderForDispatch { id: string; customer_id: string; customer_name: string; numero: string; total: number; peso_kg: number; zona?: string; condicion?: string; vendedor_codigo?: string; warehouse_id?: string }
 
 export interface ExpenseCategory { id: string; nombre: string; descripcion?: string; presupuesto_mensual?: number; activo?: boolean; created_at?: string }
 export interface CostCenter { id: string; nombre: string; tipo: "sector" | "global"; peso_prorateo: number; activo?: boolean; created_at?: string }
@@ -4046,8 +4047,14 @@ export const api = {
         client.get<PendingOrderForDispatch[]>('/v1/distribuidora/viajes/pending-orders', { company_id, fecha } as any),
       listTrips: (company_id: string, fecha: string) =>
         client.get<Trip[]>('/v1/distribuidora/viajes/', { company_id, fecha } as any),
-      createTrip: (data: { company_id: string; cobrador_id: string; patente: string; fecha: string; despachante_id: string }) =>
+      createTrip: (data: { company_id: string; cobrador_id: string; patente: string; fecha: string; despachante_id: string; chofer_nombre?: string; ayudante_nombre?: string; punto_emision?: string; observaciones?: string }) =>
         client.post<Trip>('/v1/distribuidora/viajes/', data),
+      validateTrip: (trip_id: string, company_id: string) =>
+        client.get<{ ok: boolean; errores: string[]; faltantes: any[]; total_pedidos: number; total_monto: number; total_peso_kg: number }>(`/v1/distribuidora/viajes/${trip_id}/validate`, { company_id } as any),
+      getRomaneo: (trip_id: string, company_id: string, mark_printed = false) =>
+        client.get<TripRomaneo>(`/v1/distribuidora/viajes/${trip_id}/romaneo`, { company_id, mark_printed: String(mark_printed) } as any),
+      invoiceTrip: (trip_id: string, company_id: string, data: { punto_emision?: string; emitir_sifen?: boolean; abrir_caja?: boolean } = {}) =>
+        client.post<{ idempotent: boolean; trip_id: string; route_session_id?: string; total_facturado: number; facturas: Array<{ sale_id: string; numero: string; total: number }> }>(`/v1/distribuidora/viajes/${trip_id}/invoice?company_id=${encodeURIComponent(company_id)}`, data),
       updateTripStops: (trip_id: string, stops: Array<{ sales_order_id: string; customer_id: string; orden_visita: number }>, company_id: string) =>
         client.patch<Trip>(`/v1/distribuidora/viajes/${trip_id}/stops?company_id=${encodeURIComponent(company_id)}`, { stops }),
       confirmTrip: (trip_id: string, company_id: string) =>

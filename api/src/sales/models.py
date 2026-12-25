@@ -1,6 +1,6 @@
 """Sales models"""
 
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, ForeignKey, text
+from sqlalchemy import Column, String, Boolean, Date, DateTime, Numeric, Integer, Text, ForeignKey, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -56,6 +56,9 @@ class Sale(Base):
     vendedor_nombre = Column(String(150))
 
     observaciones = Column(Text)
+    trip_id = Column(UUID(as_uuid=True), nullable=True)
+    route_session_id = Column(UUID(as_uuid=True), nullable=True)
+    fecha_vencimiento = Column(Date, nullable=True)
     user_id = Column(UUID(as_uuid=True))
     recibo_html = Column(Text)
     recibo_escpos_b64 = Column(Text)
