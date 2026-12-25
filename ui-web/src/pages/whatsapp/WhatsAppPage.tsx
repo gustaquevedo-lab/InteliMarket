@@ -1368,34 +1368,44 @@ export default function WhatsAppPage() {
               <div>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="text-[10px] font-extrabold tracking-widest text-emerald-400 uppercase bg-emerald-500/10 px-2.5 py-0.5 rounded-md border border-emerald-500/20">
-                    CRM & COMUNICACIÓN · PASARELA WHATSAPP & INTELLIZAPP BOT
+                    CRM & COMUNICACIÓN · WHATSAPP OFICIAL META & INTELLIZAPP
                   </span>
-                  {loadingStatus ? (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
-                      <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verificando...
-                    </span>
-                  ) : status?.connected ? (
+                  {metaStatus?.configured ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      Conectado (Evolution API Online)
+                      Meta API Oficial ({metaStatus.display_phone_number || "+595 985 656668"})
+                    </span>
+                  ) : null}
+                  {loadingStatus ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 border border-slate-700">
+                      <Loader2 className="w-2.5 h-2.5 animate-spin" /> Verificando QR...
+                    </span>
+                  ) : status?.connected ? (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800/90 text-slate-300 border border-slate-700">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      Respaldo QR Activo
                     </span>
                   ) : status?.state === "connecting" ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
-                      Esperando Escaneo QR
+                      Respaldo QR Esperando Escaneo
                     </span>
-                  ) : (
+                  ) : !metaStatus?.configured ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
                       Gateway Desconectado
                     </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800/80 text-slate-400 border border-slate-700/70">
+                      Respaldo QR Inactivo
+                    </span>
                   )}
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
-                  WhatsApp & IntelliZapp Hub
+                  WhatsApp Oficial & IntelliZapp Hub
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Motor de mensajería empresarial Evolution API (:8085) integrado con Chatbot IA, fidelidad ExtraClub y automatizaciones
+                  Canal Oficial Meta Cloud API integrado con ExtraBot IA, Tarjeta Virtual Extra Club, campañas y buzón IntelliZapp
                 </p>
               </div>
             </div>
@@ -1443,11 +1453,20 @@ export default function WhatsAppPage() {
               <span>Simulador Bot</span>
             </button>
             <button
-              onClick={() => window.open(DEFAULT_MANAGER_URL, "_blank")}
-              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-emerald-500/25"
+              onClick={() => window.open("https://intelizapp.intellihouse.lat", "_blank")}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-emerald-500/25 cursor-pointer"
+              title="Abrir buzón multi-agente IntelliZapp"
             >
               <ExternalLink className="w-4 h-4" />
-              <span>Evolution Manager (:8085)</span>
+              <span>Abrir IntelliZapp Inbox</span>
+            </button>
+            <button
+              onClick={() => window.open(DEFAULT_MANAGER_URL, "_blank")}
+              className="px-3 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700/80 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+              title="Panel técnico Evolution QR (respaldo)"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Evolution QR</span>
             </button>
           </div>
         </div>
@@ -1456,9 +1475,9 @@ export default function WhatsAppPage() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-6 pt-6 border-t border-slate-800/80">
           {[
             {
-              label: "Estado Pasarela",
-              val: status?.connected ? "Conectado" : (status?.state === "connecting" ? "Esperando QR" : "Offline"),
-              color: status?.connected ? "text-emerald-400" : (status?.state === "connecting" ? "text-amber-400" : "text-rose-400"),
+              label: "Canal Principal",
+              val: metaStatus?.configured ? "Meta Oficial" : (status?.connected ? "QR Activo" : "Offline"),
+              color: metaStatus?.configured ? "text-emerald-400" : (status?.connected ? "text-amber-400" : "text-rose-400"),
               icon: Smartphone
             },
             {

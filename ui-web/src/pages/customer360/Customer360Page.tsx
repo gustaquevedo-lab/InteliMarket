@@ -717,7 +717,7 @@ export default function Customer360Page() {
 
       toast.success(
         `🎉 ¡${createdIds.length} Oferta${createdIds.length > 1 ? "s" : ""} Activa${createdIds.length > 1 ? "s" : ""} en Caja!`,
-        "Precios especiales asignados y mensaje listo en el Hub IntelliZapp."
+        "Precios especiales asignados y mensaje listo para WhatsApp Oficial."
       )
       setShowCreateOfferModal(false)
       setSelectedBasketIds(createdIds)
@@ -1212,17 +1212,17 @@ export default function Customer360Page() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               type="button"
               onClick={() => {
                 setShowMetaTrackingModal(true)
                 loadMetaTracking(metaTrackingDays)
               }}
-              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 whitespace-nowrap cursor-pointer"
               title="Ver registro en vivo de envíos Meta Oficial, clics en botones y canjes en caja"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-3.5 h-3.5" />
               <span>Tracking Clics Meta</span>
             </button>
             <button
@@ -1231,27 +1231,27 @@ export default function Customer360Page() {
                 setShowAuditModal(true)
                 loadOffersAudit("todas", "")
               }}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-1.5 shadow-lg shadow-amber-500/20 whitespace-nowrap cursor-pointer"
               title="Ver auditoría de todas las ofertas 1-a-1 creadas, canjeadas y vencidas"
             >
-              <Receipt className="w-4 h-4" />
+              <Receipt className="w-3.5 h-3.5" />
               <span>Auditoría de Ofertas</span>
             </button>
             <button
               type="button"
               onClick={handleReanalyzeBatch}
               disabled={reanalyzingBatch}
-              className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-60 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-violet-500/25 cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-violet-400/35 disabled:opacity-60 text-violet-200 text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               title="Re-analiza con IA hasta 20 clientes sin arquetipo definido"
             >
-              {reanalyzingBatch ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-              <span>{reanalyzingBatch ? "Analizando lote..." : "Re-analizar sin Arquetipo"}</span>
+              {reanalyzingBatch ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-violet-300" />}
+              <span>{reanalyzingBatch ? "Analizando lote..." : "Re-analizar IA"}</span>
             </button>
             <button 
               type="button"
               onClick={() => { loadCustomers(true); loadDashboard(); }} 
               disabled={loadingList}
-              className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-indigo-500/25"
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-extrabold transition flex items-center gap-1.5 shadow-lg shadow-indigo-500/25 whitespace-nowrap cursor-pointer"
             >
               <RefreshCcw className={`w-4 h-4 ${loadingList ? "animate-spin" : ""}`} />
               <span>Actualizar Base</span>
@@ -2110,10 +2110,10 @@ export default function Customer360Page() {
                     <div>
                       <h3 className="font-black text-sm text-gray-900 dark:text-white uppercase flex items-center gap-2">
                         <MessageCircle className="w-4 h-4 text-emerald-500" /> 
-                        <span>Hub de Comunicación IntelliZapp WhatsApp</span>
+                        <span>Hub de Comunicación WhatsApp Oficial (Meta Cloud)</span>
                       </h3>
                       <p className="text-[11px] text-gray-400 mt-0.5">
-                        Mensajería hiper-personalizada con inyección de precios, tokens dinámicos y simulador en tiempo real.
+                        Envío directo desde +595 985 656668 con descuentos reales en caja, botones interactivos y entrega de QR a $0.
                       </p>
                     </div>
 
@@ -2206,12 +2206,15 @@ export default function Customer360Page() {
                             </button>
                           ))}
                           <input
-                            type="number"
-                            min={1}
-                            max={80}
-                            value={offerDiscountPct}
-                            onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
-                            className="w-9 text-right text-[10px] font-mono font-black bg-transparent text-purple-700 dark:text-purple-300 focus:outline-none"
+                            type="text"
+                            inputMode="numeric"
+                            value={offerDiscountPct === 0 ? "" : String(offerDiscountPct)}
+                            onChange={e => {
+                              const raw = e.target.value.replace(/\D/g, "")
+                              setOfferDiscountPct(raw === "" ? 0 : Math.min(80, Number(raw)))
+                            }}
+                            onBlur={() => setOfferDiscountPct(p => Math.max(2, Math.min(80, p || 10)))}
+                            className="w-10 text-right text-[10px] font-mono font-black bg-transparent text-purple-700 dark:text-purple-300 focus:outline-none"
                             title="Porcentaje personalizado"
                           />
                           <span className="text-[10px] font-bold text-purple-400">%</span>
@@ -2938,7 +2941,7 @@ export default function Customer360Page() {
                       <label className="text-xs font-bold text-gray-700 dark:text-gray-300 block">
                         Porcentaje de Descuento (% OFF con blindaje anti-costo +5%):
                       </label>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         {[10, 15, 20, 25, 30].map(pct => (
                           <button
                             key={pct}
@@ -2954,12 +2957,16 @@ export default function Customer360Page() {
                           </button>
                         ))}
                         <input
-                          type="number"
-                          min={1}
-                          max={80}
-                          value={offerDiscountPct}
-                          onChange={e => setOfferDiscountPct(Math.max(1, Math.min(80, Number(e.target.value) || 0)))}
+                          type="text"
+                          inputMode="numeric"
+                          value={offerDiscountPct === 0 ? "" : String(offerDiscountPct)}
+                          onChange={e => {
+                            const raw = e.target.value.replace(/\D/g, "")
+                            setOfferDiscountPct(raw === "" ? 0 : Math.min(80, Number(raw)))
+                          }}
+                          onBlur={() => setOfferDiscountPct(p => Math.max(2, Math.min(80, p || 10)))}
                           className="input w-20 text-center text-sm font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                          placeholder="10"
                         />
                       </div>
                     </div>

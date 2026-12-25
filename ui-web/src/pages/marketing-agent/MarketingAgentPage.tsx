@@ -2879,12 +2879,16 @@ export default function MarketingAgentPage() {
                       />
                     ) : (
                       <input
-                        type="number"
-                        min={1}
-                        max={80}
-                        value={campaignForm.descuento_pct}
-                        onChange={(e) => setCampaignForm(f => ({ ...f, descuento_pct: Math.max(1, Math.min(80, Number(e.target.value) || 0)) }))}
+                        type="text"
+                        inputMode="numeric"
+                        value={campaignForm.descuento_pct === 0 ? "" : String(campaignForm.descuento_pct)}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(/\D/g, "")
+                          setCampaignForm(f => ({ ...f, descuento_pct: raw === "" ? 0 : Math.min(80, Number(raw)) }))
+                        }}
+                        onBlur={() => setCampaignForm(f => ({ ...f, descuento_pct: Math.max(1, Math.min(80, f.descuento_pct || 10)) }))}
                         className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                        placeholder="10"
                       />
                     )}
                   </div>
@@ -2895,12 +2899,16 @@ export default function MarketingAgentPage() {
                     Vigencia (Días)
                   </label>
                   <input
-                    type="number"
-                    min={1}
-                    max={90}
-                    value={campaignForm.dias_vigencia}
-                    onChange={(e) => setCampaignForm(f => ({ ...f, dias_vigencia: Math.max(1, Math.min(90, Number(e.target.value) || 1)) }))}
+                    type="text"
+                    inputMode="numeric"
+                    value={campaignForm.dias_vigencia === 0 ? "" : String(campaignForm.dias_vigencia)}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/\D/g, "")
+                      setCampaignForm(f => ({ ...f, dias_vigencia: raw === "" ? 0 : Math.min(90, Number(raw)) }))
+                    }}
+                    onBlur={() => setCampaignForm(f => ({ ...f, dias_vigencia: Math.max(1, Math.min(90, f.dias_vigencia || 7)) }))}
                     className="w-full px-3 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
+                    placeholder="7"
                   />
                 </div>
 

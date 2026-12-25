@@ -695,38 +695,60 @@ export function CmoCreateOfferModal({
                   </button>
                 ))}
                 <input
-                  type="number"
-                  min={2}
-                  max={50}
-                  value={discountPct}
-                  onChange={(e) => setDiscountPct(parseInt(e.target.value) || 10)}
+                  type="text"
+                  inputMode="numeric"
+                  value={discountPct === 0 ? "" : String(discountPct)}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/\D/g, "")
+                    setDiscountPct(raw === "" ? 0 : Math.min(50, Number(raw)))
+                  }}
+                  onBlur={() => setDiscountPct(p => Math.max(2, Math.min(50, p || 10)))}
                   className="input w-16 text-xs font-mono font-bold text-center py-1"
+                  placeholder="10"
                 />
               </div>
             </div>
             <div>
               <p className="text-[10px] font-black uppercase text-slate-500 mb-1.5">Validez & Idioma WhatsApp</p>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[3, 7, 15, 30].map(d => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setValidityDays(d)}
+                    className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                      validityDays === d
+                        ? "bg-emerald-600 text-white"
+                        : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                    }`}
+                  >
+                    {d}d
+                  </button>
+                ))}
                 <input
-                  type="number"
-                  min={1}
-                  max={60}
-                  value={validityDays}
-                  onChange={(e) => setValidityDays(parseInt(e.target.value) || 7)}
-                  className="input w-20 text-xs font-mono font-bold text-center py-1"
+                  type="text"
+                  inputMode="numeric"
+                  value={validityDays === 0 ? "" : String(validityDays)}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(/\D/g, "")
+                    setValidityDays(raw === "" ? 0 : Math.min(60, Number(raw)))
+                  }}
+                  onBlur={() => setValidityDays(d => Math.max(1, Math.min(60, d || 7)))}
+                  className="input w-14 text-xs font-mono font-bold text-center py-1"
+                  placeholder="7"
                 />
                 <span className="text-xs text-slate-500">días</span>
                 <button
                   type="button"
                   onClick={() => { setLang("es"); setMsgEdited(false) }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${lang === "es" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${lang === "es" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
                 >
                   🇵🇾 ES
                 </button>
                 <button
                   type="button"
                   onClick={() => { setLang("pt"); setMsgEdited(false) }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-bold ${lang === "pt" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${lang === "pt" ? "bg-emerald-600 text-white" : "bg-slate-100 dark:bg-slate-800"}`}
                 >
                   🇧🇷 PT
                 </button>
