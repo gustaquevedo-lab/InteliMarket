@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from sqlalchemy import select
 from api.src.db import async_session_factory
+from api.src.tenants import models as _tenants_models  # noqa: F401
 from api.src.auth.models import User
 from api.src.rbac.models import Permission, Role, RolePermission, UserRole
 
