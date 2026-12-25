@@ -3036,6 +3036,13 @@ async def send_meta_te_extranamos(
     now_utc = datetime.now(timezone.utc)
     sent_items = []
     failed_items = []
+    requested_tpl = str(body.get("template_name") or "").strip()
+    raw_summary = str(body.get("offer_summary") or "").strip()
+
+    def _clean_tpl_param(txt: str, fallback: str) -> str:
+        cleaned = re.sub(r"[\r\n\t]+", " · ", str(txt or "")).strip()
+        cleaned = re.sub(r"\s{2,}", " ", cleaned)
+        return (cleaned or fallback)[:240]
 
     for cid_raw in customer_ids:
         cust = await db.get(Customer, UUID(str(cid_raw)))
@@ -3060,13 +3067,37 @@ async def send_meta_te_extranamos(
         ).scalar() or 0
         count_param = str(max(1, int(offers_cnt)))
 
-        res = await meta_cloud_client.send_template_message(
-            phone=digits,
-            template_name="te_extranamos_extra",
-            language_code=lang_code,
-            body_params=[first_name, count_param, str(dias_validez)],
-            cfg_override=meta_cfg,
-        )
+        used_template = "te_extranamos_extra"
+        res = {"success": False}
+        if requested_tpl != "ofertas_extra_mayorista":
+            res = await meta_cloud_client.send_template_message(
+                phone=digits,
+                template_name="te_extranamos_extra",
+                language_code=lang_code,
+                body_params=[first_name, count_param, str(dias_validez)],
+                cfg_override=meta_cfg,
+            )
+
+        # Fallback automático a 'ofertas_extra_mayorista' (ya APPROVED en ES y PT-BR) mientras 'te_extranamos_extra' sale de revisión
+        if not res.get("success"):
+            used_template = "ofertas_extra_mayorista"
+            default_summary = (
+                f"{count_param} descontos exclusivos ativados no caixa com seu documento por {dias_validez} dias — responda 'Ver meus preços' para conferir"
+                if lang_code == "pt_BR"
+                else f"{count_param} descuentos exclusivos activados en caja con tu cédula por {dias_validez} días — respondé 'Ver mis precios' para ver el detalle"
+            )
+            summary_param = _clean_tpl_param(
+                raw_summary.replace("{nombre}", first_name).replace("{cliente}", first_name),
+                default_summary,
+            )
+            res = await meta_cloud_client.send_template_message(
+                phone=digits,
+                template_name="ofertas_extra_mayorista",
+                language_code=lang_code,
+                body_params=[first_name, summary_param],
+                cfg_override=meta_cfg,
+            )
+
         if res.get("success"):
             conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust.razon_social)
             db.add(
@@ -3074,14 +3105,20 @@ async def send_meta_te_extranamos(
                     tenant_id=tenant_id,
                     conversation_id=conv.id,
                     direction=MessageDirection.outbound,
-                    content=f"[Plantilla te_extranamos_extra ({lang_code})] {first_name} · {count_param} ofertas por {dias_validez} días",
+                    content=f"[Plantilla {used_template} ({lang_code})] {first_name} · {count_param} ofertas por {dias_validez} días",
                     message_id=res.get("message_id"),
                     status=MessageStatus.sent,
                     sender_type="bot",
                     sender_name="Campaña Te Extrañamos",
                 )
             )
-            sent_items.append({"customer_id": str(cust.id), "phone": digits, "language": lang_code, "message_id": res.get("message_id")})
+            sent_items.append({
+                "customer_id": str(cust.id),
+                "phone": digits,
+                "language": lang_code,
+                "template": used_template,
+                "message_id": res.get("message_id"),
+            })
         else:
             failed_items.append({"customer_id": str(cust.id), "phone": digits, "reason": res.get("detail")})
 

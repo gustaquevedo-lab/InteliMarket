@@ -156,6 +156,7 @@ export default function Customer360Page() {
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
   const [bulkMsg, setBulkMsg] = useState<string>("{Hola|Buenas|¡Qué tal!} {nombre}{, ¿cómo estás?|!} Te {escribimos|contactamos|avisamos} desde Extra Supermercado porque {habilitamos precios especiales para vos|tenés beneficios exclusivos esta semana|preparamos descuentos en tus productos habituales}. {Pasando por caja con tu cédula ya se aplican directo.|Solo mencioná tu cédula al pagar y listo.|Al pasar por caja informá tu documento para aprovecharlos.}")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
+  const [bulkUseMetaOfficial, setBulkUseMetaOfficial] = useState<boolean>(true)
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false)
   const [loadingAudit, setLoadingAudit] = useState<boolean>(false)
@@ -932,9 +933,10 @@ export default function Customer360Page() {
     }
   }
 
-  // Envío Masivo WhatsApp al grupo de clientes marcados (solo activos con WhatsApp válido)
+  // Envío Masivo WhatsApp al grupo de clientes marcados (por API Oficial Meta o Evolution QR)
   const handleSendBulkWhatsApp = async () => {
-    if (bulkSending || !bulkMsg.trim()) return
+    if (bulkSending) return
+    if (!bulkUseMetaOfficial && !bulkMsg.trim()) return
     const selectedCusts = customers.filter(
       c => bulkSelectedIds.includes(c.id) && c.telefono && c.telefono.trim().length >= 6 && (c as any).whatsapp_valido !== false
     )
@@ -942,6 +944,37 @@ export default function Customer360Page() {
       toast.warning("Sin destinatarios válidos", "Ninguno de los clientes marcados tiene WhatsApp activo.")
       return
     }
+
+    // Ruta 1: WhatsApp API Oficial (Meta Cloud) — sin QR, sin pausas de 60s, sin riesgo de baneo
+    if (bulkUseMetaOfficial) {
+      setBulkSending(true)
+      setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
+      try {
+        const res = await api.whatsapp.sendMetaTeExtranamos({
+          customer_ids: selectedCusts.map(c => c.id),
+          dias_validez: 7,
+          offer_summary: bulkMsg.trim() || undefined,
+        })
+        const totalProcessed = res.sent + res.failed || selectedCusts.length
+        setBulkProgress({ sent: res.sent, failed: res.failed, total: totalProcessed })
+        if (res.sent > 0) {
+          toast.success(
+            "Campaña Oficial Meta Enviada",
+            `${res.sent} de ${totalProcessed} clientes enviados por API Oficial${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
+          )
+        } else {
+          toast.error("No se pudo enviar por Meta API", "Verificá los números o revisá el detalle de plantillas aprobadas.")
+        }
+      } catch (err: any) {
+        console.error("Error en envío masivo Meta API:", err)
+        toast.error("Error en envío masivo Meta API", err?.message || "No se pudo completar el lote.")
+      } finally {
+        setBulkSending(false)
+      }
+      return
+    }
+
+    // Ruta 2: WhatsApp QR (Evolution Interno) con protección anti-baneo
     const waStatus = await api.whatsapp.getStatus().catch(() => null)
     if (waStatus && waStatus.connected === false) {
       toast.error("WhatsApp Desconectado", `La sesión está cerrada (${waStatus.state || "close"}). Reconectá en /whatsapp antes de enviar.`)
@@ -995,7 +1028,7 @@ export default function Customer360Page() {
     toast.success("Envío Masivo Finalizado", `${sent} mensajes enviados${failed > 0 ? `, ${failed} omitidos/fallidos` : ""}.`)
   }
 
-  // Acción: Enviar WhatsApp IntelliZapp (garantiza que todos los productos seleccionados queden activos en caja)
+  // Acción: Enviar WhatsApp Oficial (Meta Cloud API) con fallback automático a Evolution QR
   const handleSendIntelliZapp = async () => {
     if (!profile?.customer?.telefono) {
       toast.error("El cliente no posee un número de teléfono registrado.")
@@ -1003,14 +1036,6 @@ export default function Customer360Page() {
     }
     setSendingMsg(true)
     try {
-      const waStatus = await api.whatsapp.getStatus().catch(() => null)
-      if (waStatus && waStatus.connected === false) {
-        toast.error(
-          "WhatsApp Desconectado",
-          `La sesión de WhatsApp está cerrada (${waStatus.state || "close"}). Ingresá al módulo /whatsapp y escaneá nuevamente el código QR antes de enviar.`
-        )
-        return
-      }
       let messageToSend = customMsg
       if (["oferta", "reactivacion", "ofertas_activas"].includes(activeTemplate)) {
         const activeOffers = customerOffers.filter(o => o.is_active)
@@ -1086,17 +1111,52 @@ export default function Customer360Page() {
         }
       }
 
-      await api.whatsapp.sendTestMessage({
-        phone: profile.customer.telefono,
-        message: messageToSend,
-        media_url: attachQr && qrDataUrl ? qrDataUrl : undefined,
-      })
-      toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
-      setSentSuccess(true)
+      // 1) Intentar primero vía WhatsApp API Oficial (Meta Cloud) si no se adjunta imagen QR
+      let sentViaMeta = false
+      if (!(attachQr && qrDataUrl)) {
+        try {
+          const metaRes = await api.whatsapp.sendMetaTeExtranamos({
+            customer_id: profile.customer.id,
+            dias_validez: offerValidityDays || 7,
+            language: msgLanguage === "pt" ? "pt_BR" : "es",
+            offer_summary: messageToSend,
+          })
+          if (metaRes.sent > 0) {
+            sentViaMeta = true
+            const tplUsed = metaRes.items?.[0]?.template || "plantilla oficial"
+            toast.success(
+              "¡Enviado por WhatsApp Oficial (Meta)!",
+              `Plantilla ${tplUsed} enviada a ${profile.customer.telefono}. Sin riesgo de baneo.`
+            )
+            setSentSuccess(true)
+          }
+        } catch (metaErr) {
+          console.warn("Meta API Oficial no disponible, usando canal Evolution QR:", metaErr)
+        }
+      }
+
+      // 2) Fallback a Evolution QR (si pidió QR adjunto o falló Meta API)
+      if (!sentViaMeta) {
+        const waStatus = await api.whatsapp.getStatus().catch(() => null)
+        if (waStatus && waStatus.connected === false) {
+          toast.error(
+            "WhatsApp Desconectado",
+            `La sesión QR está cerrada (${waStatus.state || "close"}) y Meta API no pudo despachar este envío.`
+          )
+          return
+        }
+        await api.whatsapp.sendTestMessage({
+          phone: profile.customer.telefono,
+          message: messageToSend,
+          media_url: attachQr && qrDataUrl ? qrDataUrl : undefined,
+        })
+        toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
+        setSentSuccess(true)
+      }
     } catch (e: any) {
       toast.error(
-        "Error al enviar por IntelliZapp",
-        e?.message || "No se pudo entregar el mensaje vía Evolution API."
+        "Error al enviar por WhatsApp",
+        e?.message || "No se pudo entregar el mensaje."
       )
     } finally {
       setSendingMsg(false)
@@ -2322,12 +2382,12 @@ export default function Customer360Page() {
                             {sendingMsg ? (
                               <>
                                 <Loader2 className="w-4 h-4 animate-spin" />
-                                <span>Enviando por IntelliZapp...</span>
+                                <span>Enviando por WhatsApp Oficial...</span>
                               </>
                             ) : (
                               <>
                                 <Send className="w-4 h-4" />
-                                <span>Enviar Directo vía IntelliZapp</span>
+                                <span>Enviar por WhatsApp Oficial</span>
                               </>
                             )}
                           </button>
@@ -3004,17 +3064,52 @@ export default function Customer360Page() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={bulkSending}
+                  onClick={() => setBulkUseMetaOfficial(true)}
+                  className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
+                    bulkUseMetaOfficial
+                      ? "bg-emerald-50 dark:bg-emerald-950/50 border-emerald-500 text-emerald-900 dark:text-emerald-200"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-gray-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">WhatsApp API Oficial (Meta)</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Envío instantáneo en lote · Sin QR · Sin baneo</div>
+                </button>
+                <button
+                  type="button"
+                  disabled={bulkSending}
+                  onClick={() => setBulkUseMetaOfficial(false)}
+                  className={`px-3 py-2.5 rounded-xl border text-left transition cursor-pointer ${
+                    !bulkUseMetaOfficial
+                      ? "bg-indigo-50 dark:bg-indigo-950/50 border-indigo-500 text-indigo-900 dark:text-indigo-200"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-gray-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  <div className="text-xs font-extrabold">WhatsApp QR (Evolution)</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">Texto libre con pausas anti-baneo (35–65s)</div>
+                </button>
+              </div>
+
               <textarea
                 rows={6}
                 value={bulkMsg}
                 onChange={e => setBulkMsg(e.target.value)}
                 disabled={bulkSending}
                 className="input w-full text-xs leading-relaxed bg-gray-50 dark:bg-slate-800 p-3.5 rounded-xl border border-gray-200 dark:border-slate-700"
-                placeholder="Escribí el mensaje de atracción o invitación..."
+                placeholder={
+                  bulkUseMetaOfficial
+                    ? "Resumen de oferta opcional para la plantilla oficial (si lo dejás vacío, usa el texto por defecto de ofertas activas)..."
+                    : "Escribí el mensaje de atracción o invitación..."
+                }
               />
 
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Protección anti-baneo activa: verifica WhatsApp activo antes de enviar, soporta variación <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{"{Hola|Buenas}"}</code> y aplica pausas aleatorias (16–36s, descanso cada 15 mensajes).
+                {bulkUseMetaOfficial
+                  ? "Usa la plantilla oficial aprobada de Extra Supermercado (+595 985 656668) en Español o Portugués según el cliente. Si el cliente responde o toca el botón, ExtraBot le muestra sus ofertas activas a $0."
+                  : <>Protección anti-baneo activa: verifica WhatsApp activo antes de enviar, soporta variación <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{"{Hola|Buenas}"}</code> y aplica pausas aleatorias (35–65s, descanso cada 10 mensajes).</>}
               </p>
 
               {bulkProgress && (
@@ -3035,12 +3130,12 @@ export default function Customer360Page() {
               </button>
               <button
                 type="button"
-                disabled={bulkSending || !bulkMsg.trim()}
+                disabled={bulkSending || (!bulkUseMetaOfficial && !bulkMsg.trim())}
                 onClick={handleSendBulkWhatsApp}
                 className="px-5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white flex items-center gap-1.5 cursor-pointer"
               >
                 {bulkSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                {bulkSending ? "Enviando..." : "Enviar Campaña Masiva"}
+                {bulkSending ? "Enviando..." : bulkUseMetaOfficial ? "Enviar Lote por API Oficial" : "Enviar Campaña Masiva"}
               </button>
             </div>
           </div>

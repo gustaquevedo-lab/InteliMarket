@@ -524,6 +524,7 @@ export function CmoCreateOfferModal({
             customer_id: customerId,
             dias_validez: validityDays || 7,
             language: lang === "pt" ? "pt_BR" : "es",
+            offer_summary: customMsg || autoMessage,
           })
           if (metaRes.sent > 0) {
             sentOfficial = true

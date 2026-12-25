@@ -365,18 +365,37 @@ export default function MarketingAgentPage() {
     }
   }
 
-  // Acción Individual: Enviar Oferta Personalizada por WhatsApp
-  const handleOpenWhatsApp = (c: any) => {
+  // Acción Individual: Enviar Oferta Personalizada por WhatsApp API Oficial (fallback a wa.me)
+  const handleOpenWhatsApp = async (c: any) => {
     const gen = generatedCoupons[c.id]
     const rawMsg = gen?.message || c.whatsapp_mensaje_sugerido || `¡Hola ${c.nombre}! Te esperamos en Extra Supermercado.`
-    const textMsg = encodeURIComponent(rawMsg)
     const rawPhone = c.telefono ? String(c.telefono).replace(/\D/g, "") : ""
     if (!rawPhone) {
       navigator.clipboard.writeText(rawMsg)
       toast.warning("Sin Teléfono Registrado", `Mensaje copiado al portapapeles para ${c.nombre}.`)
       return
     }
-    const fullPhone = rawPhone.startsWith("595") ? rawPhone : `595${rawPhone.replace(/^0/, "")}`
+    if (c.id) {
+      try {
+        const res = await api.whatsapp.sendMetaTeExtranamos({
+          customer_id: c.id,
+          dias_validez: 7,
+          offer_summary: rawMsg,
+        })
+        if (res.sent > 0) {
+          const tpl = res.items?.[0]?.template || "ofertas_extra_mayorista"
+          toast.success(
+            "Enviado por WhatsApp API Oficial",
+            `Plantilla ${tpl} despachada a ${c.nombre} (${rawPhone}).`
+          )
+          return
+        }
+      } catch (err) {
+        console.warn("Fallback a wa.me manual tras error Meta API:", err)
+      }
+    }
+    const textMsg = encodeURIComponent(rawMsg)
+    const fullPhone = rawPhone.startsWith("595") || rawPhone.startsWith("55") ? rawPhone : `595${rawPhone.replace(/^0/, "")}`
     window.open(`https://wa.me/${fullPhone}?text=${textMsg}`, "_blank")
   }
 
