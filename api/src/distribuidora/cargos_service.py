@@ -7,6 +7,8 @@ from decimal import Decimal, ROUND_HALF_UP
 import pymysql
 import pymysql.cursors
 
+from api.src.common.money import iva_incluido
+
 
 def _mysql_cfg() -> dict:
     """Retorna configuración de conexión hacia Columbia (por defecto apunta al sandbox Minisforum)."""
@@ -277,8 +279,8 @@ def _simular_sync(payload: dict) -> dict:
 
     pct = Decimal(str(regla["porcentaje"])) if regla else Decimal(str(cfg["porcentaje_default"]))
     monto_cargo = int((Decimal(monto_base) * pct / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-    iva_10 = round(monto_cargo / 11.0, 2) if monto_cargo > 0 else 0.0
-    gravada_10 = round(monto_cargo - iva_10, 2) if monto_cargo > 0 else 0.0
+    iva_10 = float(iva_incluido(monto_cargo, 10)) if monto_cargo > 0 else 0.0
+    gravada_10 = float(monto_cargo - iva_10) if monto_cargo > 0 else 0.0
 
     return {
         "activo": True,
@@ -326,7 +328,7 @@ def _resumen_contable_sync(desde: str, hasta: str) -> dict:
         )
         row = cur.fetchone() or {"facturas_count": 0, "total_bruto": 0}
         total_bruto = int(round(float(row["total_bruto"] or 0)))
-        iva_10 = int(round(total_bruto / 11.0)) if total_bruto > 0 else 0
+        iva_10 = int(iva_incluido(total_bruto, 10)) if total_bruto > 0 else 0
         neto_10 = total_bruto - iva_10
 
         return {
@@ -451,11 +453,11 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
                 sub = int(round(qty * unit_price))
                 tasa = int(prow["IMPUESTO"] or 10)
                 if tasa == 10:
-                    iva_it = round(sub / 11.0, 2)
-                    ex_it, g5_it, g10_it = 0.0, 0.0, round(sub - iva_it, 2)
+                    iva_it = float(iva_incluido(sub, 10))
+                    ex_it, g5_it, g10_it = 0.0, 0.0, float(sub - iva_it)
                 elif tasa == 5:
-                    iva_it = round(sub / 21.0, 2)
-                    ex_it, g5_it, g10_it = 0.0, round(sub - iva_it, 2), 0.0
+                    iva_it = float(iva_incluido(sub, 5))
+                    ex_it, g5_it, g10_it = 0.0, float(sub - iva_it), 0.0
                 else:
                     iva_it = 0.0
                     ex_it, g5_it, g10_it = float(sub), 0.0, 0.0
@@ -472,7 +474,7 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
                 })
             monto_base = sum(x["subtotal"] for x in prepared_items)
         else:
-            iva_base = round(monto_base / 11.0, 2)
+            iva_base = float(iva_incluido(monto_base, 10))
             prepared_items.append({
                 "id_producto": "31",
                 "cantidad": 1.0,
@@ -481,7 +483,7 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
                 "iva": iva_base,
                 "exentas": 0.0,
                 "grav5": 0.0,
-                "grav10": round(monto_base - iva_base, 2),
+                "grav10": float(monto_base - iva_base),
                 "tsiva": 10,
             })
 
@@ -571,7 +573,7 @@ def _simular_emision_sandbox_sync(payload: dict) -> dict:
 
         cur.execute("UPDATE pedidos_clientes SET RESUMIDO = 1, FACTURADO = 1, NUMFAC = %s WHERE ID_PEDIDOS = %s", (numfac, id_pedido))
 
-        iva_total = int(round(total_factura / 11.0))
+        iva_total = int(iva_incluido(total_factura, 10))
         neto_total = total_factura - iva_total
         asientos = [
             {"codicuent": 1127, "concepto": "Mercaderias En Transito Ventas", "debe": total_factura, "haber": 0},

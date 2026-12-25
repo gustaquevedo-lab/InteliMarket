@@ -119,3 +119,10 @@ BALANZA_ELECTRON_DIAGNOSTICO.md
 secrets/
 *service-account*.json
 google-services.json
+
+# Confidencial Casa Gonzalito (nunca subir a GitHub)
+PLAN_CASA_GONZALITO.md
+docs/legacy-gonzalito/
+CONTRATO_SAAS_INTELIMARKET_CASA_GONZALITO.docx
+PRESENTACION_SUPERMIX_*
+assets_presentacion/

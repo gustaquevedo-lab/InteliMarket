@@ -27,3 +27,7 @@
   - Depuración estructurada con hipótesis y evidencia antes de parches (`superpowers:systematic-debugging`).
   - Verificación estricta de compilación y pruebas antes de declarar tareas completadas (`superpowers:verification-before-completion`).
 
+
+## Plan vigente de Casa Gonzalito
+
+Antes de trabajar en Distribuidora, leer `PLAN_CASA_GONZALITO.md` (raíz del repo): tareas en orden, reglas, accesos y rutas al análisis del legacy.

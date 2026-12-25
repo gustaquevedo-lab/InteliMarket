@@ -13,3 +13,7 @@
   guardado en la venta, no lo recalcula.
 - Proveedores con decimales: las líneas de compra van enteras y la diferencia con la factura del proveedor
   queda en `purchase_orders.ajuste_redondeo` (el total registrado es el del proveedor).
+
+## Plan vigente de Casa Gonzalito
+
+Antes de trabajar en Distribuidora, leer `PLAN_CASA_GONZALITO.md` (raíz del repo): tareas en orden, reglas, accesos y rutas al análisis del legacy.
