@@ -2,12 +2,12 @@ import logging
 from pathlib import Path
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Header, UploadFile, File, Form
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy import select, delete, func, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -2883,6 +2883,179 @@ async def _handle_meta_extrabot_inbound(
         flag_modified(conv, "session_data")
         return
 
+    # 1.a Carrito recibido desde el Catálogo Oficial de WhatsApp (type == 'order')
+    if m.get("message_type") == "order" and m.get("order_items"):
+        from api.src.whatsapp.catalog_commerce import create_sales_order_from_whatsapp_cart
+
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        ord_res = await create_sales_order_from_whatsapp_cart(
+            db=db,
+            tenant_id=tenant_id,
+            company_id=comp_id,
+            clean_phone=clean_phone,
+            push_name=push_name,
+            order_items=m.get("order_items") or [],
+        )
+        sess["pending_order_id"] = ord_res["order_id"]
+        sess["pending_order_numero"] = ord_res["numero"]
+        sess["pending_order_total"] = ord_res["total"]
+        sess["pending_order_doc"] = ord_res["customer_doc"]
+        sess["pending_order_created_at"] = datetime.now(timezone.utc).isoformat()
+        sess["pending_order_confirmed"] = False
+        sess["pending_order_reminded"] = False
+        sess["awaiting_pix_cpf"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        if is_pt:
+            ord_txt = (
+                f"🛒 *Recebemos seu pedido {ord_res['numero']}!*\n\n"
+                f"{ord_res['items_summary']}\n\n"
+                f"💰 *Total estimado:* {_fmt_pyg_wa(ord_res['total'])}\n\n"
+                f"Como você prefere pagar para agilizar a separação no *Extra Supermercado Mayorista*? 👇"
+            )
+            pay_btns = [
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada"},
+            ]
+        else:
+            ord_txt = (
+                f"🛒 *¡Recibimos tu pedido {ord_res['numero']}!*\n\n"
+                f"{ord_res['items_summary']}\n\n"
+                f"💰 *Total estimado:* {_fmt_pyg_wa(ord_res['total'])}\n\n"
+                f"¿Cómo preferís pagar para empezar a prepararlo en *Extra Supermercado Mayorista*? 👇"
+            )
+            pay_btns = [
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Pagar Bancard QR"},
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar al retirar"},
+            ]
+        await _send_and_record(ord_txt, buttons=pay_btns)
+        return
+
+    # 1.a.2 Procesar pago de carrito WhatsApp (Bancard QR / PlugPay PIX / Efectivo al retirar)
+    async def _handle_order_payment(method: str, cpf_override: str | None = None):
+        from api.src.whatsapp.catalog_commerce import generate_payment_qr_for_order
+
+        p_oid = sess.get("pending_order_id")
+        p_num = sess.get("pending_order_numero")
+        p_tot = int(sess.get("pending_order_total") or 0)
+        if not p_oid or not p_num or p_tot <= 0:
+            await _send_and_record(
+                "No encontramos un pedido pendiente en este chat. Tocá el catálogo para armar tu carrito 🛒"
+                if not is_pt
+                else "Não encontramos um pedido pendente neste chat. Toque no catálogo para montar seu carrinho 🛒"
+            )
+            return
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        pay_res = await generate_payment_qr_for_order(
+            db=db,
+            company_id=comp_id,
+            order_id=str(p_oid),
+            order_numero=str(p_num),
+            total_pyg=p_tot,
+            method=method,
+            customer_doc=cpf_override or sess.get("pending_order_doc"),
+            is_pt=is_pt,
+        )
+        if pay_res.get("needs_cpf"):
+            sess["awaiting_pix_cpf"] = True
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+            await _send_and_record(
+                "🇧🇷 Para gerar seu *PIX PlugPay*, por favor informe seu *CPF* (apenas os 11 números):"
+                if is_pt
+                else "🇧🇷 Para generar tu *PIX PlugPay*, escribí tu número de *CPF* (11 dígitos):"
+            )
+            return
+        if not pay_res.get("success"):
+            await _send_and_record(
+                f"⚠️ No pudimos generar el QR en este momento ({pay_res.get('detail') or 'pasarela temporalmente no disponible'}). Podés elegir *Pagar al retirar* o hablar con un asesor."
+                if not is_pt
+                else f"⚠️ Não conseguimos gerar o QR agora ({pay_res.get('detail') or 'sistema indisponível'}). Você pode escolher *Pagar na retirada* ou falar com um atendente.",
+                buttons=[
+                    {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada" if is_pt else "💵 Pagar al retirar"},
+                    {"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"},
+                ],
+            )
+            return
+
+        sess["pending_order_confirmed"] = True
+        sess["awaiting_pix_cpf"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        media_id = None
+        if pay_res.get("png_bytes"):
+            up = await meta_cloud_client.upload_media(
+                pay_res["png_bytes"],
+                mime_type="image/png",
+                filename=f"pago_{p_num}.png",
+                cfg_override=meta_cfg,
+            )
+            media_id = up.get("media_id") if up.get("success") else None
+
+        await _send_and_record(
+            pay_res["caption"],
+            buttons=[{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}],
+            header_image_media_id=media_id,
+        )
+        if pay_res.get("pix_emv"):
+            await _send_and_record(str(pay_res["pix_emv"]))
+
+    if btn_id == "btn_pay_bancard_qr":
+        await _handle_order_payment("bancard_qr")
+        return
+    if btn_id == "btn_pay_plugpay_pix":
+        await _handle_order_payment("plugpay_pix")
+        return
+    if btn_id == "btn_pay_cash_pickup":
+        await _handle_order_payment("efectivo_retiro")
+        return
+    if sess.get("awaiting_pix_cpf"):
+        cpf_digits = re.sub(r"\D", "", msg_txt)
+        if len(cpf_digits) >= 11:
+            await _handle_order_payment("plugpay_pix", cpf_override=cpf_digits[:11])
+            return
+
+    # 1.a.3 Botón / palabra clave "Ver Catálogo" -> envía Catálogo nativo WhatsApp a $0
+    if btn_id == "btn_view_catalog" or low in ("catalogo", "catálogo", "ver catalogo", "ver catálogo", "tienda", "loja", "comprar"):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        cat_body = (
+            "🛍️ *Catálogo Oficial Extra Supermercado Mayorista*\n\n"
+            "Tocá *Ver catálogo* abajo para explorar nuestras ofertas vigentes y productos destacados con precios en Guaraníes. Podés armar tu carrito acá mismo y pagar con Bancard QR, PIX o al retirar 🛒"
+            if not is_pt
+            else "🛍️ *Catálogo Oficial Extra Supermercado Mayorista*\n\n"
+            "Toque em *Ver catálogo* abaixo para conferir nossas ofertas vigentes e produtos em destaque. Você pode montar seu carrinho aqui mesmo e pagar com PIX, Bancard QR ou na retirada 🛒"
+        )
+        cat_res = await meta_cloud_client.send_catalog_message(
+            phone=clean_phone,
+            body_text=cat_body,
+            footer_text="Extra Supermercado · PJC",
+            cfg_override=meta_cfg,
+        )
+        if cat_res.get("success"):
+            db.add(
+                WhatsAppMessage(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    direction=MessageDirection.outbound,
+                    content=f"[Catálogo Oficial enviado] {cat_body}",
+                    message_id=cat_res.get("message_id"),
+                    status=MessageStatus.sent,
+                    sender_type="bot",
+                    sender_name="ExtraBot Oficial",
+                )
+            )
+            return
+        # Si todavía no se vinculó el catálogo en Commerce Manager, mostrar ofertas vigentes sin error
+        offers_txt = await _build_customer_offers_reply(db, tenant_id, clean_phone, push_name, is_pt)
+        await _send_and_record(offers_txt)
+        return
+
     # 1.b Respuesta a Formulario Nativo WhatsApp Flow (Opción C automática)
     flow_data = m.get("flow_data") if isinstance(m.get("flow_data"), dict) else None
     if btn_id == "nfm_extraclub_submit" and flow_data:
@@ -3432,6 +3605,10 @@ async def get_meta_campaigns_analytics(
                 if redeemed_offers > 0:
                     redeemed_cust_cnt += 1
 
+        sess_c = conv.session_data or {}
+        pending_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and not sess_c.get("pending_order_confirmed") else None
+        confirmed_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and sess_c.get("pending_order_confirmed") else None
+
         items.append({
             "id": str(msg.id),
             "sent_at_py": msg.created_at.astimezone(asu_tz).strftime("%d/%m/%Y %H:%M") if msg.created_at else "",
@@ -3446,6 +3623,8 @@ async def get_meta_campaigns_analytics(
             "clicked_at_py": clicked_at_py,
             "active_offers": active_offers,
             "redeemed_offers": redeemed_offers,
+            "pending_cart_numero": pending_cart_num,
+            "confirmed_cart_numero": confirmed_cart_num,
             "summary": msg.content,
         })
 
@@ -3582,6 +3761,120 @@ async def send_meta_virtual_card_endpoint(
         "tsje_verified": reg["tsje_verified"],
         "message_id": send_res.get("message_id"),
     }
+
+
+@router.get("/catalog-feed.csv")
+async def get_meta_catalog_feed_csv(
+    request: Request,
+    limit: int = Query(1500, ge=10, le=5000),
+    db: AsyncSession = Depends(get_db),
+):
+    """Feed CSV público en formato Meta Commerce Manager para sincronización automática horaria de Catálogo WhatsApp."""
+    from api.src.whatsapp.catalog_commerce import build_meta_catalog_csv
+
+    base_url = "https://intelimarket.superextra.com.py"
+    csv_text = await build_meta_catalog_csv(db, base_url=base_url, limit=limit)
+    return Response(
+        content=csv_text,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'inline; filename="extra_supermercado_catalog.csv"'},
+    )
+
+
+@router.post("/meta/remind-abandoned-carts")
+async def remind_abandoned_whatsapp_carts(
+    min_minutes: int = Query(35, ge=5, le=1200),
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Envía recordatorio automático a $0 (ventana 24h) a carritos de catálogo WhatsApp sin confirmar/pagar."""
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    now_utc = datetime.now(timezone.utc)
+
+    convs = (
+        await db.execute(
+            select(WhatsAppConversation)
+            .where(
+                WhatsAppConversation.tenant_id == tenant_id,
+                WhatsAppConversation.last_message_at >= now_utc - timedelta(hours=22),
+            )
+            .limit(200)
+        )
+    ).scalars().all()
+
+    reminded = []
+    for conv in convs:
+        sess = dict(conv.session_data or {})
+        if not sess.get("pending_order_id") or sess.get("pending_order_confirmed") or sess.get("pending_order_reminded"):
+            continue
+        created_raw = sess.get("pending_order_created_at")
+        if not created_raw:
+            continue
+        try:
+            created_dt = datetime.fromisoformat(str(created_raw))
+        except Exception:
+            continue
+        age_min = (now_utc - created_dt).total_seconds() / 60.0
+        if age_min < min_minutes or age_min > 1320:
+            continue
+
+        phone = re.sub(r"\D", "", conv.contact_phone or "")
+        if len(phone) < 8:
+            continue
+        is_pt = phone.startswith("55")
+        p_num = sess.get("pending_order_numero")
+        p_tot = int(sess.get("pending_order_total") or 0)
+
+        txt = (
+            f"🛒 *Guardamos seu carrinho {p_num} no Extra Supermercado!*\n"
+            f"Total: *{_fmt_pyg_wa(p_tot)}*\n\n"
+            f"Quer finalizar agora com PIX, Bancard QR ou pagamento na retirada?"
+            if is_pt
+            else f"🛒 *¡Te guardamos tu carrito {p_num} en Extra Supermercado!*\n"
+            f"Total: *{_fmt_pyg_wa(p_tot)}*\n\n"
+            f"¿Querés finalizarlo ahora con Bancard QR, PIX o pago al retirar?"
+        )
+        btns = (
+            [
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada"},
+            ]
+            if is_pt
+            else [
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Pagar Bancard QR"},
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar al retirar"},
+            ]
+        )
+        res = await meta_cloud_client.send_interactive_buttons(
+            phone=phone,
+            body_text=txt,
+            buttons=btns,
+            cfg_override=meta_cfg,
+        )
+        if res.get("success"):
+            sess["pending_order_reminded"] = True
+            conv.session_data = sess
+            from sqlalchemy.orm.attributes import flag_modified
+            flag_modified(conv, "session_data")
+            db.add(
+                WhatsAppMessage(
+                    tenant_id=tenant_id,
+                    conversation_id=conv.id,
+                    direction=MessageDirection.outbound,
+                    content=txt,
+                    message_id=res.get("message_id"),
+                    status=MessageStatus.sent,
+                    sender_type="bot",
+                    sender_name="ExtraBot Carrito",
+                )
+            )
+            reminded.append({"phone": conv.contact_phone, "order_numero": p_num, "total": p_tot})
+
+    await db.commit()
+    return {"reminded_count": len(reminded), "items": reminded}
 
 
 @router.get("/webhook/meta")

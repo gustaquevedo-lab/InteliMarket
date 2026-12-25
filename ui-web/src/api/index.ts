@@ -3217,9 +3217,16 @@ export const api = {
           clicked_at_py: string | null
           active_offers: number
           redeemed_offers: number
+          pending_cart_numero?: string | null
+          confirmed_cart_numero?: string | null
           summary: string
         }>
       }>(`/v1/whatsapp/meta/campaigns-analytics?days=${days}`),
+    remindAbandonedCarts: (minMinutes: number = 35) =>
+      client.post<{ reminded_count: number; items: Array<{ phone: string; order_numero: string; total: number }> }>(
+        `/v1/whatsapp/meta/remind-abandoned-carts?min_minutes=${minMinutes}`,
+        {}
+      ),
     sendMetaVirtualCard: (data: { customer_id?: string; phone?: string; documento?: string; nombre?: string; ciudad?: string; language?: string }) =>
       client.post<{ success: boolean; customer_id: string; razon_social: string; extra_club_numero: string; tsje_verified: boolean; message_id?: string }>("/v1/whatsapp/meta/send-virtual-card", data),
     getConfig: () => client.get<WhatsAppConfig>("/v1/whatsapp/config"),

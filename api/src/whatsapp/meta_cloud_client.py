@@ -328,6 +328,40 @@ class MetaCloudClient:
             logger.error(f"Error subiendo media a Meta Cloud API: {exc}")
             return {"success": False, "detail": str(exc)}
 
+    async def send_catalog_message(
+        self,
+        phone: str,
+        body_text: str,
+        footer_text: Optional[str] = None,
+        thumbnail_product_retailer_id: Optional[str] = None,
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Envía mensaje interactivo nativo de Catálogo WhatsApp (a $0 dentro de ventana de 24h)."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "status": "unconfigured", "detail": "Meta Cloud API no configurado aún"}
+        to_phone = _digits_phone(phone)
+        if len(to_phone) < 8:
+            return {"success": False, "status": "invalid_phone", "detail": "Teléfono inválido"}
+        action: Dict[str, Any] = {"name": "catalog_message"}
+        if thumbnail_product_retailer_id:
+            action["parameters"] = {"thumbnail_product_retailer_id": str(thumbnail_product_retailer_id)}
+        interactive: Dict[str, Any] = {
+            "type": "catalog_message",
+            "body": {"text": body_text[:1024]},
+            "action": action,
+        }
+        if footer_text:
+            interactive["footer"] = {"text": footer_text[:60]}
+        payload: Dict[str, Any] = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "interactive",
+            "interactive": interactive,
+        }
+        return await self._post_message(creds, payload)
+
     async def send_interactive_buttons(
         self,
         phone: str,

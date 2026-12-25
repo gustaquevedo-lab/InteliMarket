@@ -3497,17 +3497,29 @@ export default function Customer360Page() {
                                 )}
                               </td>
                               <td className="px-3 py-2.5 text-center whitespace-nowrap">
-                                {it.redeemed_offers > 0 ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200 font-bold text-[10px]">
-                                    Canjeado ({it.redeemed_offers})
-                                  </span>
-                                ) : it.active_offers > 0 ? (
-                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200 font-bold text-[10px]">
-                                    {it.active_offers} activa(s)
-                                  </span>
-                                ) : (
-                                  <span className="text-[10px] text-slate-400">—</span>
-                                )}
+                                <div className="flex flex-col items-center gap-1">
+                                  {it.redeemed_offers > 0 ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200 font-bold text-[10px]">
+                                      Canjeado ({it.redeemed_offers})
+                                    </span>
+                                  ) : it.active_offers > 0 ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200 font-bold text-[10px]">
+                                      {it.active_offers} activa(s)
+                                    </span>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-400">—</span>
+                                  )}
+                                  {it.confirmed_cart_numero && (
+                                    <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200 font-bold text-[9px]">
+                                      Pedido {it.confirmed_cart_numero}
+                                    </span>
+                                  )}
+                                  {it.pending_cart_numero && (
+                                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200 font-bold text-[9px]">
+                                      Carrito pendiente {it.pending_cart_numero}
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -3523,14 +3535,35 @@ export default function Customer360Page() {
               ) : null}
             </div>
 
-            <div className="shrink-0 px-6 py-3.5 border-t border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => loadMetaTracking(metaTrackingDays)}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-              >
-                Actualizar datos
-              </button>
+            <div className="shrink-0 px-6 py-3.5 border-t border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => loadMetaTracking(metaTrackingDays)}
+                  className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                >
+                  Actualizar datos
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const r = await api.whatsapp.remindAbandonedCarts(35)
+                      if (r.reminded_count > 0) {
+                        toast.success("Recordatorios enviados a $0", `Se recordaron ${r.reminded_count} carrito(s) pendiente(s) dentro de las 24h.`)
+                      } else {
+                        toast.info("Sin carritos pendientes", "No hay carritos de WhatsApp sin confirmar mayores a 35 min.")
+                      }
+                    } catch (err: any) {
+                      toast.error("Error enviando recordatorios", err?.message || "No se pudo ejecutar.")
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                  title="Envía recordatorio gratuito ($0) a carritos de catálogo WhatsApp sin confirmar pago/entrega"
+                >
+                  Recordar Carritos Pendientes ($0)
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowMetaTrackingModal(false)}
