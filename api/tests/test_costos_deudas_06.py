@@ -110,11 +110,12 @@ def test_ap_row_preserves_credit_note_and_links_by_idunique():
         -622200, 0, 290592, sup_map, idunique_map, {po_uuid}
     )
     assert row[2] == sup_uuid
-    assert row[4] == date(2026, 10, 29)  # fecha_emision desde FECHADOC
-    assert row[6] == -622200
-    assert row[7] == -622200  # saldo negativo conservado (07-12)
-    assert row[9] == po_uuid  # enlazado por IDUNIQUE (07-10)
-    assert row[10] == "pendiente"
+    assert row[4] is None  # timbrado sin info en tupla legacy de 2 elementos
+    assert row[5] == date(2026, 10, 29)  # fecha_emision desde FECHADOC
+    assert row[7] == -622200
+    assert row[8] == -622200  # saldo negativo conservado (07-12)
+    assert row[10] == po_uuid  # enlazado por IDUNIQUE (07-10)
+    assert row[11] == "pendiente"
 
 
 def test_sync_limite_credito_preserves_activo_and_loads_tipo_permitidas(monkeypatch):

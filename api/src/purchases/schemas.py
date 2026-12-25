@@ -217,6 +217,9 @@ class POResponse(BaseModel):
     company_id: UUID
     supplier_id: UUID
     numero: str
+    numero_factura: Optional[str] = None
+    timbrado: Optional[str] = None
+    fecha_documento: Optional[date] = None
     fecha: datetime
     fecha_entrega_estimada: Optional[date] = None
     estado: str

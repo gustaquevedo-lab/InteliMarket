@@ -935,16 +935,19 @@ def sync_ventas(pg, my):
         idc = txt_keep(idcli, 15)
         cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
         total = money(monto)
-        obs = f"NUMFAC={money(numfac)} TIMB={txt_keep(timbrado) or ''}".strip()
+        nf_int = money(numfac)
+        timb_txt = txt_keep(timbrado, 20)
+        obs = f"NUMFAC={nf_int} TIMB={timb_txt or ''}".strip()
         rows.append((uuid.uuid5(NS, f"fac:{idfac}"), COMPANY_ID, cust, str(idfac)[:20],
                      fecha_con_hora(fecha, hora) or datetime.now(), "factura",
                      condicion_venta(tipo_venta), "PYG", "completado",
                      total, total, total if rendido else 0, 0 if rendido else total, obs[:500],
-                     txt_keep(idvend, 10)))
+                     txt_keep(idvend, 10), str(nf_int) if nf_int > 0 else None, timb_txt))
         max_id = max(max_id, idfac)
     n = upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha",
                               "tipo_comprobante", "condicion", "moneda", "estado", "subtotal",
-                              "total", "total_pagado", "saldo", "observaciones", "vendedor_codigo"], rows)
+                              "total", "total_pagado", "saldo", "observaciones", "vendedor_codigo",
+                              "factura_numero", "timbrado"], rows)
     log(f"  ventas: {n} filas nuevas (IDFACVENTAS {last_id} -> {max_id})")
     set_watermark(pg, "ventas", last_id=max_id)
     return {idfac for (idfac, *_r) in legacy_rows}, max_id
@@ -1048,11 +1051,14 @@ def reconciliar_ventas(pg, my, desde, hasta):
             idc = txt_keep(idcli, 15)
             cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
             total = money(monto)
-            obs = f"NUMFAC={money(numfac)} TIMB={txt_keep(timbrado) or ''}".strip()
+            nf_int = money(numfac)
+            timb_txt = txt_keep(timbrado, 20)
+            obs = f"NUMFAC={nf_int} TIMB={timb_txt or ''}".strip()
             ventas.append((uuid.uuid5(NS, f"fac:{idfac}"), COMPANY_ID, cust, str(idfac)[:20],
                            fecha_con_hora(fecha, hora) or datetime.now(), "factura", condicion_venta(tipo_venta),
                            "PYG", "completado", total, total, total if rendido else 0,
-                           0 if rendido else total, obs[:500], txt_keep(idvend, 10)))
+                           0 if rendido else total, obs[:500], txt_keep(idvend, 10),
+                           str(nf_int) if nf_int > 0 else None, timb_txt))
         for (iid, idv, idprod, cant, precv, subt, costo, g10, g5, ex) in lineas:
             cod = txt_keep(idprod, 50)
             pid = uuid.uuid5(NS, f"prod:{cod}") if cod else PLACEHOLDER_PROD_ID
@@ -1067,7 +1073,7 @@ def reconciliar_ventas(pg, my, desde, hasta):
                 f.write("\t".join("" if c is None else str(c) for c in r) + "\n")
         upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha", "tipo_comprobante",
                              "condicion", "moneda", "estado", "subtotal", "total", "total_pagado",
-                             "saldo", "observaciones", "vendedor_codigo"], ventas)
+                             "saldo", "observaciones", "vendedor_codigo", "factura_numero", "timbrado"], ventas)
         upsert(pg, "sale_items", ["id", "sale_id", "product_id", "cantidad", "precio_unitario",
                                   "descuento_monto", "iva_tasa", "iva_monto", "total", "costo_unitario"], items)
         with pg.cursor() as cur:
@@ -1144,29 +1150,35 @@ def sync_notas(pg, my):
     last_id, _ = get_watermark(pg, "notas")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO, HORA "
-            "FROM notacredito WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO", (last_id,))
+            "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO, HORA, "
+            "IDVENDEDOR, IDFACVENTA, NUMFAC FROM notacredito WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO",
+            (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
         log("  notas de crédito: sin filas nuevas")
-        return last_id
+        return set(), last_id
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
-    max_id, rows = last_id, []
-    for (idnc, idcli, numnc, monto, fecha, concepto, hora) in legacy_rows:
+    max_id, rows, ids = last_id, [], set()
+    for (idnc, idcli, numnc, monto, fecha, concepto, hora, idvend, idfacventa, numfac) in legacy_rows:
         max_id = max(max_id, idnc)
+        ids.add(idnc)
         idc = txt_keep(idcli, 15)
         cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
         total = -abs(money(monto))
-        obs = f"NC {money(numnc)} {txt_keep(concepto) or ''}".strip()
+        nc_int = money(numnc)
+        fac_ref = money(numfac)
+        obs = f"NC {nc_int} REF_FAC={fac_ref} IDFAC={idfacventa or 0} {txt_keep(concepto) or ''}".strip()
         rows.append((uuid.uuid5(NS, f"nc:{idnc}"), COMPANY_ID, cust, f"NC{idnc}"[:20],
                      fecha_con_hora(fecha, hora) or datetime.now(), "notacredito", "contado", "PYG",
-                     "completado", total, total, 0, 0, obs[:500]))
+                     "completado", total, total, 0, 0, obs[:500],
+                     str(nc_int) if nc_int > 0 else None, txt_keep(idvend, 10)))
     n = upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha",
                               "tipo_comprobante", "condicion", "moneda", "estado", "subtotal",
-                              "total", "total_pagado", "saldo", "observaciones"], rows)
+                              "total", "total_pagado", "saldo", "observaciones",
+                              "factura_numero", "vendedor_codigo"], rows)
     log(f"  notas de crédito: {n} filas nuevas (IDNOTACREDITO {last_id} -> {max_id})")
     set_watermark(pg, "notas", last_id=max_id)
-    return max_id
+    return ids, max_id
 
 
 def sync_items_notas(pg, my):
@@ -1202,11 +1214,62 @@ def sync_items_notas(pg, my):
     return max_id
 
 
-def sync_compras(pg, my, sup_code_map):
+def sync_compras(pg, my, sup_code_map, full=FULL_RELOAD):
     last_id, _ = get_watermark(pg, "compras")
+    cols = ["id", "company_id", "supplier_id", "numero", "numero_factura", "timbrado",
+            "fecha_documento", "fecha", "estado", "moneda", "observaciones", "total", "subtotal",
+            "base_gravada_10", "base_gravada_5", "base_exenta", "iva_10", "iva_5"]
+
+    def _compra_row(row):
+        (_pk_opt, idfc, idprov, numfac, fecha, fechadoc, timbrado, tot, subt, ex, g5, g10) = row
+        cod = txt_keep(idprov, 20)
+        sid = sup_code_map.get(cod, PLACEHOLDER_SUP_ID) if cod else PLACEHOLDER_SUP_ID
+        nf_txt = txt_keep(numfac, 50)
+        timb_txt = txt_keep(timbrado, 20)
+        fdoc_dt = safe_dt(fechadoc) or safe_dt(fecha)
+        obs = f"FACT={nf_txt or ''} TIMB={timb_txt or ''}".strip()
+        d = desglose_iva_incluido(ex, g5, g10) or dict.fromkeys(
+            ("base_exenta", "base_gravada_5", "iva_5", "base_gravada_10", "iva_10"))
+        return (uuid.uuid5(NS, f"comp:{idfc}"), COMPANY_ID, sid, f"C{idfc}"[:20],
+                nf_txt, timb_txt, fdoc_dt.date() if fdoc_dt else None,
+                safe_dt(fecha) or datetime.now(), "recibido", "PYG", obs[:500],
+                money(tot), money(subt), d["base_gravada_10"], d["base_gravada_5"],
+                d["base_exenta"], d["iva_10"], d["iva_5"])
+
+    if full:
+        with my.cursor() as cur:
+            cur.execute("SELECT MIN(IDFACCOMPRAS) FROM fac_compras WHERE FECHA >= '2026-01-01'")
+            min_fc = cur.fetchone()[0] or 1
+        sql = (
+            "SELECT IDFACCOMPRAS, IDFACCOMPRAS, IDCODPROV, NUMFAC, FECHA, FECHADOC, TIMBRADO, "
+            "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0) + COALESCE(IVA, 0)) as tot, "
+            "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0)) as subt, "
+            "COALESCE(DEXENT, 0), GRAB5IC, GRAB10IC "
+            "FROM fac_compras WHERE IDFACCOMPRAS >= %s AND IDFACCOMPRAS > %s ORDER BY IDFACCOMPRAS LIMIT %s"
+        )
+        max_id, total, last_pk = last_id, 0, max(0, min_fc - 1)
+        while True:
+            with my.cursor() as cur:
+                cur.execute(sql, (min_fc, last_pk, 2000))
+                batch = cur.fetchall()
+            if not batch:
+                break
+            rows = []
+            for r in batch:
+                max_id = max(max_id, r[0])
+                rows.append(_compra_row(r))
+            total += upsert(pg, "purchase_orders", cols, rows)
+            last_pk = int(batch[-1][0])
+            if len(batch) < 2000:
+                break
+            time.sleep(0.05)
+        log(f"  compras (FULL 2026+): {total} filas actualizadas (max IDFACCOMPRAS={max_id})")
+        set_watermark(pg, "compras", last_id=max_id)
+        return max_id
+
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDFACCOMPRAS, IDCODPROV, NUMFAC, FECHA, TIMBRADO, "
+            "SELECT IDFACCOMPRAS, IDFACCOMPRAS, IDCODPROV, NUMFAC, FECHA, FECHADOC, TIMBRADO, "
             "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0) + COALESCE(IVA, 0)) as tot, "
             "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0)) as subt, "
             "COALESCE(DEXENT, 0), GRAB5IC, GRAB10IC "
@@ -1217,23 +1280,10 @@ def sync_compras(pg, my, sup_code_map):
         log("  compras: sin filas nuevas")
         return last_id
     max_id, rows = last_id, []
-    for (idfc, idprov, numfac, fecha, timbrado, tot, subt, ex, g5, g10) in legacy_rows:
-        max_id = max(max_id, idfc)
-        cod = txt_keep(idprov, 20)
-        sid = sup_code_map.get(cod, PLACEHOLDER_SUP_ID) if cod else PLACEHOLDER_SUP_ID
-        obs = f"FACT={txt_keep(numfac) or ''} TIMB={txt_keep(timbrado) or ''}".strip()
-        # Libro IVA de compras: desglose de la cabecera (GRAB5IC/GRAB10IC = gravadas IVA incluido).
-        # Antes de 2016 vienen NULL: sin desglose (NULL), nunca se supone gravado 10%.
-        d = desglose_iva_incluido(ex, g5, g10) or dict.fromkeys(
-            ("base_exenta", "base_gravada_5", "iva_5", "base_gravada_10", "iva_10"))
-        rows.append((uuid.uuid5(NS, f"comp:{idfc}"), COMPANY_ID, sid, f"C{idfc}"[:20],
-                     safe_dt(fecha) or datetime.now(), "recibido", "PYG", obs[:500],
-                     money(tot), money(subt), d["base_gravada_10"], d["base_gravada_5"],
-                     d["base_exenta"], d["iva_10"], d["iva_5"]))
-    n = upsert(pg, "purchase_orders", ["id", "company_id", "supplier_id", "numero", "fecha",
-                                        "estado", "moneda", "observaciones", "total", "subtotal",
-                                        "base_gravada_10", "base_gravada_5", "base_exenta",
-                                        "iva_10", "iva_5"], rows)
+    for r in legacy_rows:
+        max_id = max(max_id, r[0])
+        rows.append(_compra_row(r))
+    n = upsert(pg, "purchase_orders", cols, rows)
     log(f"  compras: {n} filas nuevas (IDFACCOMPRAS {last_id} -> {max_id})")
     set_watermark(pg, "compras", last_id=max_id)
     return max_id
@@ -1443,6 +1493,7 @@ def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
     estado = "pagada" if saldo == 0 else ("parcial" if pag > 0 and saldo > 0 else "pendiente")
     fc_info = idunique_to_fc.get(int(idunique)) if (idunique and int(idunique) > 0) else None
     po_id = None
+    timb_txt = None
     fecha_emision_dt = safe_dt(fecha) or datetime.now()
     if fc_info:
         cand_po = uuid.uuid5(NS, f"comp:{fc_info[0]}")
@@ -1451,13 +1502,15 @@ def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
         fd = safe_dt(fc_info[1])
         if fd:
             fecha_emision_dt = fd
+        if len(fc_info) > 2:
+            timb_txt = txt_keep(fc_info[2], 20)
     fecha_emision = fecha_emision_dt.date()
     fv_dt = valid_venc_date(safe_dt(fechaven))
     fecha_vencimiento = fv_dt.date() if fv_dt else fecha_emision
     return (
         uuid.uuid5(NS, f"ap:{iid}"), COMPANY_ID, sup_id,
         txt_keep(numfac, 50) or f"SD-{iid}",
-        fecha_emision, fecha_vencimiento,
+        timb_txt, fecha_emision, fecha_vencimiento,
         m, saldo, "PYG", po_id, estado,
     )
 
@@ -1466,23 +1519,23 @@ def _load_fac_compras_by_idunique(my, full=False):
     idunique_to_fc = {}
     if full:
         sql = (
-            "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC FROM fac_compras "
+            "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO FROM fac_compras "
             "WHERE IDFACCOMPRAS > %s ORDER BY IDFACCOMPRAS LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
-            for (idfc, idu, fechadoc) in batch:
+            for (idfc, idu, fechadoc, timbrado) in batch:
                 if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
-                    idunique_to_fc[int(idu)] = (idfc, fechadoc)
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado)
     else:
         with my.cursor() as cur:
             cur.execute(
-                "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC FROM fac_compras "
+                "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO FROM fac_compras "
                 "WHERE FECHA >= CURDATE() - INTERVAL 180 DAY AND IDUNIQUE > 0 "
                 "ORDER BY IDFACCOMPRAS"
             )
-            for (idfc, idu, fechadoc) in cur.fetchall():
+            for (idfc, idu, fechadoc, timbrado) in cur.fetchall():
                 if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
-                    idunique_to_fc[int(idu)] = (idfc, fechadoc)
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado)
     return idunique_to_fc
 
 
@@ -1490,7 +1543,7 @@ def sync_ctas_a_pagar_docs(pg, my, sup_code_map, full=FULL_RELOAD):
     last_id, _ = get_watermark(pg, "ctas_a_pagar_docs")
     idunique_to_fc = _load_fac_compras_by_idunique(my, full=full)
     po_pg_ids = pg_id_set(pg, "purchase_orders")
-    cols = ["id", "company_id", "supplier_id", "numero_factura",
+    cols = ["id", "company_id", "supplier_id", "numero_factura", "timbrado",
             "fecha_emision", "fecha_vencimiento", "total",
             "saldo_pendiente", "moneda", "purchase_order_id", "estado"]
 
@@ -2303,16 +2356,256 @@ def sync_cheques_deuda(pg, my):
 # ----------------------------------------------------------------------------
 # Post-proceso: recalcular IVA solo de las ventas/notas/compras tocadas esta corrida
 # ----------------------------------------------------------------------------
-def recalcular_iva(pg, sale_ids, purchase_ids):
-    if not sale_ids and not purchase_ids:
+def _sifen_estado_from_fe(estado, cdc):
+    """Mapea estado de feenvios a sales.sifen_estado.
+    IMPORTANTE: nunca devolver 'pendiente'/'error_envio'/'rechazado' para documentos
+    legacy, para que scheduler.reintentar_pendientes nunca intente reemitirlos en Intelifact."""
+    c = txt_keep(cdc, 50)
+    if not c or c == "0":
+        return None
+    if estado == 6:
+        return "rechazado_legacy"
+    return "aprobado"
+
+
+def _parse_fechafirma(val):
+    s = txt_keep(val, 50)
+    if not s or s == "0":
+        return None
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=ASUNCION_TZ)
+        return dt
+    except ValueError:
+        return None
+
+
+def _apply_feenvios_batch(pg, rows):
+    fac_updates = []
+    nc_sales_updates = []
+    nc_cn_updates = []
+    max_id = 0
+    for (fid, numfac, timb, cdc, tipo, estado, qr, cod_hash, fechafirma) in rows:
+        max_id = max(max_id, fid)
+        c = txt_keep(cdc, 50)
+        if not c or c == "0":
+            continue
+        nf = txt_keep(numfac, 30)
+        if not nf:
+            continue
+        est = _sifen_estado_from_fe(estado, c)
+        timb_txt = txt_keep(timb, 20)
+        qr_txt = txt_keep(qr, 1000)
+        hash_txt = txt_keep(cod_hash, 100)
+        ff = _parse_fechafirma(fechafirma)
+        if tipo == 1 or nf.upper().startswith("NC"):
+            nc_num = nf[2:].strip() if nf.upper().startswith("NC") else nf
+            nc_sales_updates.append((c, timb_txt, qr_txt, hash_txt, est, ff, COMPANY_ID, nc_num))
+            nc_cn_updates.append((c, timb_txt, qr_txt, hash_txt, est, ff, COMPANY_ID, nc_num, f"{nc_num}.0"))
+        else:
+            fac_updates.append((c, timb_txt, qr_txt, hash_txt, est, ff, COMPANY_ID, nf))
+
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            if fac_updates:
+                cur.executemany(
+                    "UPDATE sales SET "
+                    "cdc = %s, timbrado = COALESCE(%s, timbrado), link_qr = %s, "
+                    "codigo_hash = %s, sifen_estado = %s, sifen_fecha_respuesta = %s "
+                    "WHERE company_id = %s AND tipo_comprobante = 'factura' AND factura_numero = %s",
+                    fac_updates,
+                )
+            if nc_sales_updates:
+                cur.executemany(
+                    "UPDATE sales SET "
+                    "cdc = %s, timbrado = COALESCE(%s, timbrado), link_qr = %s, "
+                    "codigo_hash = %s, sifen_estado = %s, sifen_fecha_respuesta = %s "
+                    "WHERE company_id = %s AND tipo_comprobante = 'notacredito' AND factura_numero = %s",
+                    nc_sales_updates,
+                )
+            if nc_cn_updates:
+                cur.executemany(
+                    "UPDATE credit_notes SET "
+                    "cdc = %s, timbrado = COALESCE(%s, timbrado), link_qr = %s, "
+                    "codigo_hash = %s, sifen_estado = %s, sifen_fecha_respuesta = %s "
+                    "WHERE company_id = %s AND factura_numero IN (%s, %s)",
+                    nc_cn_updates,
+                )
+        pg.commit()
+    return max_id, len(fac_updates), len(nc_sales_updates)
+
+
+def sync_sifen_datos(pg, my, full=FULL_RELOAD):
+    """Regla 03-15: completa factura_numero, timbrado, cdc, link_qr, codigo_hash,
+    sifen_estado y vendedor/IVA de notas de credito desde fac_ventas, notacredito y feenvios."""
+    if full:
+        # Paso A: factura_numero y timbrado en fac_ventas desde 2026-07-01
+        with my.cursor() as cur:
+            cur.execute("SELECT MIN(IDFACVENTAS) FROM fac_ventas WHERE FECHA >= '2026-07-01'")
+            min_fv = cur.fetchone()[0] or 1
+        fv_count, last_pk = 0, max(0, min_fv - 1)
+        while True:
+            with my.cursor() as cur:
+                cur.execute(
+                    "SELECT IDFACVENTAS, NUMFAC, TIMBRADO FROM fac_ventas "
+                    "WHERE IDFACVENTAS > %s ORDER BY IDFACVENTAS LIMIT 2000", (last_pk,))
+                batch = cur.fetchall()
+            if not batch:
+                break
+            upd = []
+            for (idfac, numfac, timb) in batch:
+                nf_int = money(numfac)
+                upd.append((str(nf_int) if nf_int > 0 else None, txt_keep(timb, 20), uuid.uuid5(NS, f"fac:{idfac}")))
+            if not DRY_RUN and upd:
+                with pg.cursor() as cur:
+                    cur.executemany(
+                        "UPDATE sales SET factura_numero = %s, timbrado = COALESCE(%s, timbrado) "
+                        "WHERE id = %s AND (factura_numero IS DISTINCT FROM %s OR timbrado IS DISTINCT FROM COALESCE(%s, timbrado))",
+                        [(nf, t, sid, nf, t) for (nf, t, sid) in upd],
+                    )
+                pg.commit()
+            fv_count += len(batch)
+            last_pk = int(batch[-1][0])
+            if len(batch) < 2000:
+                break
+            time.sleep(0.05)
+        log(f"  sifen (A fac_ventas): {fv_count} facturas verificadas desde 2026-07-01")
+
+        # Paso B: notacredito desde 2026-07-01 -> sales (factura_numero, vendedor_codigo, IVA cabecera) + credit_notes nuevas
+        with pg.cursor() as cur:
+            cur.execute("SELECT COALESCE(MAX(numero::bigint), 0) FROM credit_notes WHERE numero ~ '^[0-9]+$'")
+            max_cn_num = cur.fetchone()[0] or 0
+        with my.cursor() as cur:
+            cur.execute("SELECT MIN(IDNOTACREDITO) FROM notacredito WHERE FECHA >= '2026-07-01'")
+            min_nc = cur.fetchone()[0] or 1
+        nc_count, nc_ids_all, cn_new, last_pk = 0, [], 0, max(0, min_nc - 1)
+        clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+        while True:
+            with my.cursor() as cur:
+                cur.execute(
+                    "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO, HORA, "
+                    "IDVENDEDOR, IDFACVENTA, NUMFAC FROM notacredito "
+                    "WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO LIMIT 2000", (last_pk,))
+                batch = cur.fetchall()
+            if not batch:
+                break
+            sales_upd = []
+            cn_candidates = []
+            batch_nc_uuids = []
+            for (idnc, idcli, numnc, monto, fecha, concepto, hora, idvend, idfacventa, numfac) in batch:
+                nc_int = money(numnc)
+                nf_str = str(nc_int) if nc_int > 0 else None
+                fac_ref = money(numfac)
+                vend = txt_keep(idvend, 10)
+                sid = uuid.uuid5(NS, f"nc:{idnc}")
+                batch_nc_uuids.append(sid)
+                nc_ids_all.append(idnc)
+                obs = f"NC {nc_int} REF_FAC={fac_ref} IDFAC={idfacventa or 0} {txt_keep(concepto) or ''}".strip()[:500]
+                sales_upd.append((nf_str, vend, obs, sid))
+                if idnc > max_cn_num:
+                    idc = txt_keep(idcli, 15)
+                    cust_id = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
+                    sale_ref_id = uuid.uuid5(NS, f"fac:{idfacventa}") if idfacventa else None
+                    fdt = fecha_con_hora(fecha, hora) or datetime.now()
+                    cn_candidates.append((
+                        idnc, uuid.uuid5(NS, f"cn:{idnc}"), COMPANY_ID, cust_id, sale_ref_id,
+                        str(idnc), nf_str, str(fac_ref) if fac_ref > 0 else None,
+                        fdt, (txt_keep(concepto, 255) or "Nota de Crédito SIFEN"),
+                        money(monto), vend,
+                    ))
+            if not DRY_RUN:
+                with pg.cursor() as cur:
+                    cur.executemany(
+                        "UPDATE sales SET factura_numero = %s, vendedor_codigo = %s, observaciones = %s WHERE id = %s",
+                        sales_upd,
+                    )
+                    if cn_candidates:
+                        cur.execute(
+                            "SELECT sale_id, "
+                            "ABS(SUM(CASE WHEN iva_tasa=10 THEN iva_monto ELSE 0 END)), "
+                            "ABS(SUM(CASE WHEN iva_tasa=5 THEN iva_monto ELSE 0 END)), "
+                            "ABS(SUM(CASE WHEN iva_tasa=0 THEN total ELSE 0 END)) "
+                            "FROM sale_items WHERE sale_id = ANY(%s) GROUP BY sale_id",
+                            ([uuid.uuid5(NS, f"nc:{c[0]}") for c in cn_candidates],),
+                        )
+                        iva_by_nc = {r[0]: (r[1], r[2], r[3]) for r in cur.fetchall()}
+                        cn_rows = []
+                        for (idnc, cid, comp, cust_id, sale_ref_id, num_s, nf_str, ref_str, fdt, conc, mnt, vend) in cn_candidates:
+                            i10, i5, ex = iva_by_nc.get(uuid.uuid5(NS, f"nc:{idnc}"), (0, 0, 0))
+                            cn_rows.append((
+                                cid, comp, cust_id, sale_ref_id, num_s, nf_str, ref_str,
+                                fdt, conc, mnt, i10, i5, ex, "17090459", "emitido", vend,
+                            ))
+                        cur.executemany(
+                            "INSERT INTO credit_notes "
+                            "(id, company_id, customer_id, sale_id, numero, factura_numero, factura_referencia, "
+                            "fecha, concepto, monto, iva_10, iva_5, exentas, timbrado, sifen_estado, vendedor_codigo) "
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                            "ON CONFLICT (id) DO NOTHING",
+                            cn_rows,
+                        )
+                        cn_new += len(cn_rows)
+                pg.commit()
+            nc_count += len(batch)
+            last_pk = int(batch[-1][0])
+            if len(batch) < 2000:
+                break
+            time.sleep(0.05)
+        recalcular_iva(pg, set(), set(nc_ids_all), set())
+        log(f"  sifen (B notacredito): {nc_count} NCs actualizadas + IVA cabecera, {cn_new} filas nuevas en credit_notes")
+
+        # Paso C: feenvios desde 2026-07-01
+        with my.cursor() as cur:
+            cur.execute("SELECT MIN(IdFEENVIOS) FROM feenvios WHERE FECHA >= '2026-07-01'")
+            min_fe = cur.fetchone()[0] or 1
+        max_id, tot_f, tot_nc, last_pk = 0, 0, 0, max(0, min_fe - 1)
+        while True:
+            with my.cursor() as cur:
+                cur.execute(
+                    "SELECT IdFEENVIOS, NUMFAC, NUMEROTIMBRADO, CDC, TIPO, ESTADO, LINKQR, CODIGOHASH, FECHAFIRMA "
+                    "FROM feenvios WHERE IdFEENVIOS > %s ORDER BY IdFEENVIOS LIMIT 2000", (last_pk,))
+                batch = cur.fetchall()
+            if not batch:
+                break
+            b_max, nf_cnt, nnc_cnt = _apply_feenvios_batch(pg, batch)
+            max_id = max(max_id, b_max)
+            tot_f += nf_cnt
+            tot_nc += nnc_cnt
+            last_pk = int(batch[-1][0])
+            if len(batch) < 2000:
+                break
+            time.sleep(0.05)
+        log(f"  sifen (C feenvios FULL): {tot_f} facturas, {tot_nc} NCs (max IdFEENVIOS={max_id})")
+        if max_id:
+            set_watermark(pg, "sifen_feenvios", last_id=max_id)
+        return max_id
+
+    last_id, _ = get_watermark(pg, "sifen_feenvios")
+    with my.cursor() as cur:
+        cur.execute(
+            "SELECT IdFEENVIOS, NUMFAC, NUMEROTIMBRADO, CDC, TIPO, ESTADO, LINKQR, CODIGOHASH, FECHAFIRMA "
+            "FROM feenvios WHERE IdFEENVIOS > %s ORDER BY IdFEENVIOS", (last_id,))
+        legacy_rows = cur.fetchall()
+    if not legacy_rows:
+        log("  sifen (feenvios): sin filas nuevas")
+        return last_id
+    max_id, tot_f, tot_nc = _apply_feenvios_batch(pg, legacy_rows)
+    log(f"  sifen (feenvios): {tot_f} facturas, {tot_nc} NCs (ID {last_id} -> {max_id})")
+    set_watermark(pg, "sifen_feenvios", last_id=max_id)
+    return max_id
+
+
+def recalcular_iva(pg, sale_ids, nota_ids=None, purchase_ids=None):
+    if not sale_ids and not nota_ids and not purchase_ids:
         return
     if DRY_RUN:
         log("  [dry-run] saltando recálculo de IVA")
         return
     with pg.cursor() as cur:
-        if sale_ids:
-            ids = [uuid.uuid5(NS, f"fac:{i}") for i in sale_ids] + \
-                  [uuid.uuid5(NS, f"nc:{i}") for i in sale_ids]
+        ids = [uuid.uuid5(NS, f"fac:{i}") for i in (sale_ids or set())] + \
+              [uuid.uuid5(NS, f"nc:{i}") for i in (nota_ids or set())]
+        for ch in _chunks(ids, 5000):
             cur.execute("""
                 WITH a AS (
                   SELECT sale_id,
@@ -2327,7 +2620,7 @@ def recalcular_iva(pg, sale_ids, purchase_ids):
                   base_gravada_5  = a.t5  - a.i5,  iva_5  = a.i5,
                   base_exenta     = a.tex
                 FROM a WHERE s.id = a.sale_id
-            """, (ids,))
+            """, (ch,))
         # Compras: el IVA sale de la cabecera del legacy (sync_compras), no de las lineas
         # (~16% de item_compras no marca GRAV10/GRAV5/EXENTAS).
     pg.commit()
@@ -2790,6 +3083,7 @@ def main():
         "limite_credito": lambda: sync_limite_credito(pg, my),
         "saldo_credito": lambda: sync_saldo_credito(pg, my),
         "cheques_deuda": lambda: sync_cheques_deuda(pg, my),
+        "sifen": lambda: sync_sifen_datos(pg, my),
         "reconciliar": None,  # a mano, ver mas abajo
         "borrados": None,  # facturas/notas borradas en el legacy, ultimos 30 dias
     }
@@ -2816,7 +3110,7 @@ def main():
         sync_stock(pg, my, valid_wh)
 
     log("\n[3] Documentos (incremental por ID autoincrement)")
-    sale_ids, purchase_ids = set(), set()
+    sale_ids, notas_ids, purchase_ids = set(), set(), set()
     if not ONLY or ONLY == "ventas":
         facturas, _ = sync_ventas(pg, my)
         sale_ids |= facturas
@@ -2828,9 +3122,11 @@ def main():
         arg = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in sys.argv if a.startswith("--") and "=" in a}
         reconciliar_ventas(pg, my, arg["--desde"], arg["--hasta"])
     if not ONLY or ONLY == "notas":
-        notas_ids = set()
-        max_id = sync_notas(pg, my)
+        n_ids, _max_id = sync_notas(pg, my)
+        notas_ids |= n_ids
         sync_items_notas(pg, my)
+    if not ONLY or ONLY == "sifen":
+        sync_sifen_datos(pg, my)
     if not ONLY or ONLY == "borrados":
         purgar_borrados(pg, my)
     if not ONLY or ONLY == "compras":
@@ -2889,7 +3185,7 @@ def main():
         sync_cheques_deuda(pg, my)
 
     log("\n[5] Post-proceso")
-    recalcular_iva(pg, sale_ids, set())
+    recalcular_iva(pg, sale_ids, notas_ids, set())
 
     my.close()
     pg.close()
