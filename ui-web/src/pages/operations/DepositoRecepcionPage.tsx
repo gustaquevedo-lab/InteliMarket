@@ -200,6 +200,8 @@ export default function DepositoRecepcionPage() {
   const [extraVencimiento, setExtraVencimiento] = useState("")
   const [extraAutorizadoPor, setExtraAutorizadoPor] = useState("")
   const [extraMotivo, setExtraMotivo] = useState("Mercadería entregada por el proveedor sin OC previa pero de alta rotación")
+  const [unmatchedScanCode, setUnmatchedScanCode] = useState<string | null>(null)
+  const extraQtyInputRef = useRef<HTMLInputElement | null>(null)
 
   // Modal para pausar o descartar la recepción activa y volver a órdenes
   const [showExitModal, setShowExitModal] = useState(false)
@@ -644,6 +646,12 @@ export default function DepositoRecepcionPage() {
       if (!cleanCode) return
       setLastScannedBarcode(cleanCode)
 
+      // Si el modal "Fuera de Orden" está abierto, el escaneo busca/auto-selecciona en catálogo
+      if (showExtraordinaryModal) {
+        handleSearchExtraProducts(cleanCode, true)
+        return
+      }
+
       // Vista 1: Si estamos en la lista de órdenes y se escanea el código de una OC
       if (viewState === "orders") {
         const foundPO = orders.find(
@@ -671,6 +679,7 @@ export default function DepositoRecepcionPage() {
         })
 
         if (matchIdx !== -1) {
+          setUnmatchedScanCode(null)
           soundAlerts.playScanSuccess()
           setItemsDraft((prev) => {
             const next = [...prev]
@@ -686,6 +695,7 @@ export default function DepositoRecepcionPage() {
             element.scrollIntoView({ behavior: "smooth", block: "center" })
           }
         } else {
+          setUnmatchedScanCode(cleanCode)
           soundAlerts.playPriceMismatchAlert()
           toast.warning(
             "Producto No Incluido en esta OC",
@@ -694,7 +704,7 @@ export default function DepositoRecepcionPage() {
         }
       }
     },
-    [viewState, orders, itemsDraft, toast]
+    [viewState, orders, itemsDraft, showExtraordinaryModal, toast]
   )
 
   // Listener para pistola láser USB/Bluetooth (Hardware Scan)
@@ -835,17 +845,35 @@ export default function DepositoRecepcionPage() {
   // ---------------------------------------------------------------------------
   // 6. BÚSQUEDA DE PRODUCTO EXTRAORDINARIO
   // ---------------------------------------------------------------------------
-  const handleSearchExtraProducts = async (term: string) => {
+  const handleSearchExtraProducts = async (term: string, autoSelectExact = false) => {
     setExtraSearch(term)
-    if (!term || term.length < 2) {
+    const clean = term.trim()
+    if (!clean || clean.length < 2) {
       setExtraSearchResults([])
       return
     }
     setSearchingExtra(true)
     try {
-      const res = await api.products.list({ search: term, limit: 8 })
-      const list = Array.isArray(res) ? res : (res as any)?.items || []
-      setExtraSearchResults(list)
+      const res = await api.products.list({ search: clean, limit: 8 })
+      const list: Product[] = Array.isArray(res) ? res : (res as any)?.items || []
+      const cleanNoZero = clean.replace(/^0+/, "").toLowerCase()
+      const exact = list.find((p) => {
+        const bc = (p.codigo_barra || "").trim().replace(/^0+/, "").toLowerCase()
+        const sku = (p.sku || "").trim().toLowerCase()
+        return (bc && bc === cleanNoZero) || (sku && sku === clean.toLowerCase())
+      })
+      if (exact && (autoSelectExact || list.length === 1)) {
+        setSelectedExtraProduct(exact)
+        setExtraSearchResults([])
+        soundAlerts.playScanSuccess()
+        setTimeout(() => extraQtyInputRef.current?.focus(), 60)
+      } else {
+        setExtraSearchResults(list)
+        if (autoSelectExact && list.length === 0) {
+          soundAlerts.playPriceMismatchAlert()
+          toast.warning("No encontrado", `Ningún producto coincide con "${clean}" en el catálogo.`)
+        }
+      }
     } catch {
       setExtraSearchResults([])
     } finally {
@@ -1419,7 +1447,7 @@ export default function DepositoRecepcionPage() {
         )}
 
         {/* Visor de Cámara Flotante con ZXing & Selector de Cámara */}
-        {cameraActive && (
+        {cameraActive && !showExtraordinaryModal && (
 
           <div className="mt-3 max-w-2xl mx-auto relative rounded-3xl overflow-hidden border-2 border-amber-500 bg-black aspect-video max-h-60 shadow-2xl">
             <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
@@ -1905,6 +1933,33 @@ export default function DepositoRecepcionPage() {
                 </button>
               )}
             </div>
+
+            {unmatchedScanCode && (
+              <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <span className="font-bold text-indigo-900 dark:text-indigo-200 block truncate">
+                    Código {unmatchedScanCode} no está en la OC
+                  </span>
+                  <span className="text-indigo-700/80 dark:text-indigo-300/80">
+                    ¿Llegó mercadería sin pedido? Cargalo directo como Extraordinario.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const code = unmatchedScanCode
+                    setUnmatchedScanCode(null)
+                    if (cameraActive) stopCamera()
+                    setSelectedExtraProduct(null)
+                    setShowExtraordinaryModal(true)
+                    handleSearchExtraProducts(code, true)
+                  }}
+                  className="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-black whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  + Agregar ({unmatchedScanCode})
+                </button>
+              </div>
+            )}
 
             {/* Barra de Herramientas Masivas para Listas Largas de Supermercado */}
             <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm space-y-2.5">
@@ -2671,8 +2726,8 @@ export default function DepositoRecepcionPage() {
       {/* ── MODAL: INGRESO DE MERCADERÍA EXTRAORDINARIA (FUERA DE OC) ─────────── */}
       {showExtraordinaryModal && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-black/70 backdrop-blur-sm animate-fadeIn">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full p-6 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 max-h-[85vh] overflow-y-auto shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-3xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="shrink-0 flex items-center justify-between border-b border-slate-100 dark:border-slate-800 px-6 py-4">
               <div className="flex items-center gap-2.5">
                 <div className="p-2.5 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
                   <ShieldAlert className="w-6 h-6" />
@@ -2682,30 +2737,64 @@ export default function DepositoRecepcionPage() {
                     Mercadería Fuera de Orden
                   </h3>
                   <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                    Excepción de muelle con auditoría obligatoria
+                    Escaneá barcode o buscá para ingresar cantidad
                   </p>
                 </div>
               </div>
               <button
-                onClick={() => setShowExtraordinaryModal(false)}
+                type="button"
+                onClick={() => {
+                  if (cameraActive) stopCamera()
+                  setShowExtraordinaryModal(false)
+                }}
                 className="p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            {/* Buscador de Producto */}
+            <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+            {/* Buscador + Pistola/Cámara */}
             <div>
               <label className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400 block mb-1.5">
-                Buscar en Catálogo de Productos
+                Escanear Barcode o Buscar en Catálogo
               </label>
-              <input
-                type="text"
-                value={extraSearch}
-                onChange={(e) => handleSearchExtraProducts(e.target.value)}
-                placeholder="Nombre, código de barras o SKU..."
-                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-amber-500 font-medium"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={extraSearch}
+                  onChange={(e) => handleSearchExtraProducts(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && extraSearch.trim()) {
+                      e.preventDefault()
+                      handleSearchExtraProducts(extraSearch, true)
+                    }
+                  }}
+                  placeholder="Escaneá barcode, SKU o nombre..."
+                  className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:border-amber-500 font-medium"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (cameraActive) stopCamera()
+                    else startCamera()
+                  }}
+                  className={`px-3 rounded-xl border text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer transition-all ${
+                    cameraActive
+                      ? "bg-rose-500/15 border-rose-500 text-rose-600 dark:text-rose-400"
+                      : "bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500"
+                  }`}
+                  title="Escanear código de barras con cámara"
+                >
+                  <Scan className="w-4 h-4" />
+                  <span>{cameraActive ? "Cerrar" : "Cámara"}</span>
+                </button>
+              </div>
+              {cameraActive && (
+                <div className="mt-2 relative rounded-2xl overflow-hidden border-2 border-amber-500 bg-black aspect-video max-h-44">
+                  <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                </div>
+              )}
             </div>
 
             {/* Resultados de Búsqueda */}
@@ -2773,6 +2862,7 @@ export default function DepositoRecepcionPage() {
                   Cantidad (Unidades) *
                 </label>
                 <input
+                  ref={extraQtyInputRef}
                   type="number"
                   min="1"
                   value={extraCantidad}
@@ -2832,14 +2922,17 @@ export default function DepositoRecepcionPage() {
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl p-2.5 text-xs sm:text-sm text-slate-900 dark:text-white font-medium"
               />
             </div>
+            </div>
 
-            <button
-              type="button"
-              onClick={handleAddExtraordinaryItem}
-              className="w-full py-3.5 rounded-2xl font-black text-sm text-white bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all shadow-lg shadow-indigo-600/25 cursor-pointer"
-            >
-              Agregar a la Descarga de Muelle
-            </button>
+            <div className="shrink-0 px-6 py-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={handleAddExtraordinaryItem}
+                className="w-full py-3.5 rounded-2xl font-black text-sm text-white bg-indigo-600 hover:bg-indigo-500 active:scale-95 transition-all shadow-lg shadow-indigo-600/25 cursor-pointer"
+              >
+                Agregar a la Descarga de Muelle
+              </button>
+            </div>
           </div>
         </div>
       )}

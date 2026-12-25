@@ -3548,6 +3548,14 @@ export const api = {
         numero_factura?: string;
         timbrado?: string;
         fecha_emision?: string;
+        items_override?: Array<{
+          product_id: string;
+          cantidad?: number;
+          precio_unitario?: number;
+          precio_venta?: number;
+          precio_mayorista?: number;
+        }>;
+        propagate_costs?: boolean;
       },
       companyId?: string
     ) => {
@@ -3566,6 +3574,12 @@ export const api = {
       if (data.numero_factura) formData.append("numero_factura", data.numero_factura)
       if (data.timbrado) formData.append("timbrado", data.timbrado)
       if (data.fecha_emision) formData.append("fecha_emision", data.fecha_emision)
+      if (data.items_override && data.items_override.length > 0) {
+        formData.append("items_override_json", JSON.stringify(data.items_override))
+      }
+      if (data.propagate_costs !== undefined) {
+        formData.append("propagate_costs", data.propagate_costs ? "true" : "false")
+      }
       return requestMultipart<any>(`/v1/companies/${companyId || COMPANY_ID}/purchase-orders/${orderId}/receive-invoice`, formData)
     },
     attachScannedFileToInvoice: (invoiceId: string, fileOrFiles: File | File[]) => {

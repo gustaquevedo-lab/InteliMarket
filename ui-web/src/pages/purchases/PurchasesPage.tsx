@@ -419,6 +419,9 @@ export default function PurchasesPage() {
   const [receivingInvoiceTotalImpreso, setReceivingInvoiceTotalImpreso] = useState<string>("")
   const [processingInvoiceReceipt, setProcessingInvoiceReceipt] = useState(false)
   const [receiptMatchingResult, setReceiptMatchingResult] = useState<any | null>(null)
+  const [receivingStage4Items, setReceivingStage4Items] = useState<any[]>([])
+  const [loadingStage4Items, setLoadingStage4Items] = useState(false)
+  const [propagateStage4Costs, setPropagateStage4Costs] = useState(true)
   const [dragOverOrderXml, setDragOverOrderXml] = useState(false)
   const [showAssociatePoModal, setShowAssociatePoModal] = useState(false)
   const [invoiceToAssociatePo, setInvoiceToAssociatePo] = useState<any | null>(null)
@@ -2173,7 +2176,7 @@ export default function PurchasesPage() {
     }
   }
 
-  const handleOpenReceiveInvoiceModal = (po: PurchaseOrder) => {
+  const handleOpenReceiveInvoiceModal = async (po: PurchaseOrder) => {
     setSelectedPoForInvoiceReceipt(po)
     setReceivingInvoiceMode("xml")
     setReceivingInvoiceFile(null)
@@ -2184,7 +2187,42 @@ export default function PurchasesPage() {
     setSelectedExistingInvoiceId("")
     setReceivingInvoiceTotalImpreso("")
     setReceiptMatchingResult(null)
+    setPropagateStage4Costs(true)
+    setReceivingStage4Items([])
     setShowReceiveInvoiceModal(true)
+    if (po.id) {
+      setLoadingStage4Items(true)
+      try {
+        const items = await api.purchases.getOrderItems(po.id)
+        setReceivingStage4Items((items || []).map((it: any) => {
+          const basePvp = Number(it.precio_regular && Number(it.precio_regular) > 0 ? it.precio_regular : (it.precio_venta || 0))
+          const baseMay = Number(it.precio_mayorista || 0)
+          const qtyRec = Number(it.cantidad_recibida || 0)
+          const qtyOrd = Number(it.cantidad || 0)
+          const costo = Math.round(Number(it.precio_unitario || 0))
+          return {
+            product_id: it.product_id,
+            descripcion: it.descripcion || "Producto",
+            sku: it.sku || "—",
+            codigo_barra: it.codigo_barra || "—",
+            cantidad_oc: qtyOrd,
+            cantidad_recibida: qtyRec,
+            cantidad: qtyRec > 0 ? qtyRec : qtyOrd,
+            costo_original: costo,
+            precio_unitario: costo,
+            pvp_salon_original: Math.round(basePvp),
+            precio_venta: Math.round(basePvp),
+            pvp_may_original: Math.round(baseMay),
+            precio_mayorista: Math.round(baseMay),
+            has_promo: Boolean(it.precio_regular && Number(it.precio_regular) > 0),
+          }
+        }))
+      } catch (err) {
+        console.error("Error cargando ítems para consolidación Etapa 4:", err)
+      } finally {
+        setLoadingStage4Items(false)
+      }
+    }
   }
 
   const handleProcessReceiveInvoice = async (e: React.FormEvent) => {
@@ -2203,6 +2241,21 @@ export default function PurchasesPage() {
       return
     }
 
+    const itemsToSend = receivingStage4Items
+      .filter((it) =>
+        receivingInvoiceMode === "manual" ||
+        it.precio_unitario !== it.costo_original ||
+        it.precio_venta !== it.pvp_salon_original ||
+        it.precio_mayorista !== it.pvp_may_original
+      )
+      .map((it) => ({
+        product_id: it.product_id,
+        cantidad: it.cantidad,
+        precio_unitario: it.precio_unitario,
+        precio_venta: it.precio_venta > 0 ? it.precio_venta : undefined,
+        precio_mayorista: it.precio_mayorista > 0 ? it.precio_mayorista : undefined,
+      }))
+
     setProcessingInvoiceReceipt(true)
     try {
       const res = await api.purchases.receiveInvoiceForOrder(
@@ -2216,11 +2269,19 @@ export default function PurchasesPage() {
           numero_factura: receivingInvoiceMode === "manual" ? receivingManualNumero.trim() : undefined,
           timbrado: receivingInvoiceMode === "manual" ? receivingManualTimbrado.trim() : undefined,
           fecha_emision: receivingInvoiceMode === "manual" ? receivingManualFecha : undefined,
+          items_override: itemsToSend.length > 0 ? itemsToSend : undefined,
+          propagate_costs: propagateStage4Costs,
         }
       )
 
       if (res.success) {
         setReceiptMatchingResult(res.matching)
+        if (Array.isArray(res.stage4_updates) && res.stage4_updates.length > 0) {
+          toast.info(
+            "Costos/PVP Propagados y Notificados",
+            `Se actualizaron ${res.stage4_updates.length} producto(s) en OC/Muelle/Stock y se notificó al creador y a Jorge.`
+          )
+        }
         if (res.matching?.estado_matching === "match_perfecto") {
           toast.success("¡Match Exacto con el Pedido!", res.matching.mensaje || "Los valores y precios coinciden 100%.")
         } else {
@@ -5536,7 +5597,7 @@ export default function PurchasesPage() {
                                 </button>
                               )}
 
-                              {["confirmado", "enviada", "enviado", "parcial"].includes(po.estado || "") && (
+                              {["confirmado", "enviada", "enviado", "parcial", "completado"].includes(po.estado || "") && (
                                 <button
                                   onClick={() => handleOpenReceiveInvoiceModal(po)}
                                   className="p-1.5 rounded-lg bg-teal-50 text-teal-600 dark:bg-teal-950/50 dark:text-teal-400 hover:bg-teal-100 transition-colors font-bold text-[10px] flex items-center gap-1"
@@ -8218,6 +8279,18 @@ export default function PurchasesPage() {
                         <Send className="w-4 h-4" /> Enviar a Proveedor
                       </button>
                     )}
+                    {["confirmado", "enviada", "enviado", "parcial", "completado"].includes(selectedPO.estado || "") && (
+                      <button
+                        onClick={() => {
+                          const target = selectedPO
+                          setSelectedPO(null)
+                          handleOpenReceiveInvoiceModal(target)
+                        }}
+                        className="px-3.5 py-2 rounded-xl text-xs font-bold bg-teal-50 dark:bg-teal-950/50 text-teal-700 dark:text-teal-300 hover:bg-teal-100 flex items-center gap-1.5 border border-teal-200 dark:border-teal-800"
+                      >
+                        <Receipt className="w-4 h-4" /> Consolidar Factura (Etapa 4)
+                      </button>
+                    )}
                     {["confirmado", "enviada", "enviado", "parcial"].includes(selectedPO.estado || "") && (
                       <>
                         {selectedPO.id && (
@@ -10457,6 +10530,136 @@ export default function PurchasesPage() {
                           </span>
                         </div>
                       </label>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold text-gray-800 dark:text-gray-200 flex items-center gap-1.5">
+                        <Calculator className="w-4 h-4 text-indigo-500" />
+                        Ajuste de Costos de Factura & Fijación de PVP en Góndola
+                      </span>
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                        Si cambió algún precio de compra, ajustá el costo real y su PVP Salón / Mayorista aquí. Notifica al creador de la OC y a Jorge.
+                      </p>
+                    </div>
+                    <label className="flex items-center gap-1.5 text-[11px] font-bold text-indigo-700 dark:text-indigo-300 cursor-pointer bg-indigo-50 dark:bg-indigo-950/40 px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-800">
+                      <input
+                        type="checkbox"
+                        checked={propagateStage4Costs}
+                        onChange={(e) => setPropagateStage4Costs(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded accent-indigo-600"
+                      />
+                      <span>Propagar costos a OC, Muelle, Lotes y PPP</span>
+                    </label>
+                  </div>
+
+                  {loadingStage4Items ? (
+                    <div className="py-4 text-center text-xs text-gray-400">
+                      <Loader2 className="w-4 h-4 animate-spin inline mr-1.5" /> Cargando productos y precios vigentes...
+                    </div>
+                  ) : receivingStage4Items.length > 0 && (
+                    <div className="overflow-x-auto border border-slate-200 dark:border-slate-700 rounded-xl bg-white dark:bg-slate-800">
+                      <table className="w-full text-left text-[11px]">
+                        <thead className="bg-slate-100 dark:bg-slate-900 text-gray-500 font-bold uppercase text-[10px]">
+                          <tr>
+                            <th className="p-2">Producto</th>
+                            <th className="p-2 w-20 text-right">Cant.</th>
+                            <th className="p-2 w-32 text-right">Costo Unit.</th>
+                            <th className="p-2 w-20 text-center">Margen</th>
+                            <th className="p-2 w-32 text-right">PVP Salón</th>
+                            <th className="p-2 w-32 text-right">PVP May.</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 dark:divide-slate-700/60">
+                          {receivingStage4Items.map((it, idx) => {
+                            const costo = Number(it.precio_unitario || 0)
+                            const pvp = Number(it.precio_venta || 0)
+                            const margenPct = pvp > 0 ? ((pvp - costo) / pvp) * 100 : 0
+                            const isLoss = pvp > 0 && costo >= pvp
+                            const isLowMargin = pvp > 0 && !isLoss && margenPct < 15
+                            const costDirty = it.precio_unitario !== it.costo_original
+                            return (
+                              <tr key={it.product_id || idx} className={isLoss ? "bg-rose-50/60 dark:bg-rose-950/20" : costDirty ? "bg-amber-50/40 dark:bg-amber-950/10" : ""}>
+                                <td className="p-2">
+                                  <div className="font-bold text-gray-900 dark:text-white leading-tight">{it.descripcion}</div>
+                                  <div className="text-[10px] text-gray-400 font-mono">
+                                    OC: {formatPYG(it.costo_original)} · Rec: {it.cantidad_recibida}/{it.cantidad_oc}
+                                    {it.has_promo && <span className="ml-1 text-amber-600 font-bold">(En Promo)</span>}
+                                  </div>
+                                </td>
+                                <td className="p-2 text-right">
+                                  <input
+                                    type="number"
+                                    step="0.001"
+                                    min="0"
+                                    value={it.cantidad}
+                                    onChange={(e) => {
+                                      const val = Math.max(0, Number(e.target.value || 0))
+                                      setReceivingStage4Items((prev) => prev.map((row, i) => i === idx ? { ...row, cantidad: val } : row))
+                                    }}
+                                    className="input-field text-[11px] font-mono text-right w-full py-1 px-1.5"
+                                  />
+                                </td>
+                                <td className="p-2 text-right">
+                                  <CurrencyInput
+                                    currency="PYG"
+                                    value={it.precio_unitario}
+                                    onChangeValue={(val) => {
+                                      const num = Math.round(Number(val || 0))
+                                      setReceivingStage4Items((prev) => prev.map((row, i) => i === idx ? { ...row, precio_unitario: num } : row))
+                                    }}
+                                    className="input-field text-[11px] font-mono font-bold text-right w-full py-1 px-1.5"
+                                  />
+                                </td>
+                                <td className="p-2 text-center">
+                                  <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-black ${
+                                    pvp <= 0
+                                      ? "bg-slate-100 text-slate-500"
+                                      : isLoss
+                                      ? "bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300"
+                                      : isLowMargin
+                                      ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+                                      : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                                  }`}>
+                                    {pvp > 0 ? `${margenPct.toFixed(1)}%` : "—"}
+                                  </span>
+                                </td>
+                                <td className="p-2 text-right">
+                                  <CurrencyInput
+                                    currency="PYG"
+                                    value={it.precio_venta}
+                                    onChangeValue={(val) => {
+                                      const num = Math.round(Number(val || 0))
+                                      setReceivingStage4Items((prev) => prev.map((row, i) => i === idx ? { ...row, precio_venta: num } : row))
+                                    }}
+                                    className="input-field text-[11px] font-mono font-bold text-right w-full py-1 px-1.5"
+                                  />
+                                </td>
+                                <td className="p-2 text-right">
+                                  <CurrencyInput
+                                    currency="PYG"
+                                    value={it.precio_mayorista}
+                                    onChangeValue={(val) => {
+                                      const num = Math.round(Number(val || 0))
+                                      setReceivingStage4Items((prev) => prev.map((row, i) => i === idx ? { ...row, precio_mayorista: num } : row))
+                                    }}
+                                    className="input-field text-[11px] font-mono font-bold text-right w-full py-1 px-1.5"
+                                  />
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                      <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-xs">
+                        <span className="text-gray-500 font-semibold">Subtotal estimado con ajustes:</span>
+                        <span className="font-mono font-black text-indigo-600 dark:text-indigo-400">
+                          {formatPYG(receivingStage4Items.reduce((acc, it) => acc + Math.round(Number(it.cantidad || 0) * Number(it.precio_unitario || 0)), 0))}
+                        </span>
+                      </div>
                     </div>
                   )}
                 </div>

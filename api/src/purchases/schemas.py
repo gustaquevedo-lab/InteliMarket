@@ -277,6 +277,12 @@ class POItemResponse(BaseModel):
     sku: Optional[str] = None
     codigo_barra: Optional[str] = None
     unidad_medida: Optional[str] = "UN"
+    precio_venta: Optional[Decimal] = None
+    precio_regular: Optional[Decimal] = None
+    costo_promedio: Optional[Decimal] = None
+    ultimo_costo: Optional[Decimal] = None
+    precio_mayorista: Optional[Decimal] = None
+    precio_mayorista_min_qty: Optional[int] = None
 
     model_config = ConfigDict(from_attributes=True)
 

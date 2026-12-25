@@ -960,14 +960,37 @@ async def get_po_items(db: AsyncSession, po_id: str) -> list[dict]:
             Product.sku,
             Product.codigo_barra,
             Product.unidad_medida,
+            Product.precio_venta,
+            Product.precio_regular,
+            Product.costo_promedio,
+            Product.ultimo_costo,
         )
         .outerjoin(Product, Product.id == PurchaseOrderItem.product_id)
         .where(PurchaseOrderItem.purchase_order_id == uuid.UUID(po_id))
         .order_by(PurchaseOrderItem.created_at.asc())
     )
     result = await db.execute(stmt)
+    rows = result.all()
+
+    p_ids = list({poi.product_id for poi, *_ in rows if poi.product_id})
+    tier_map: dict[uuid.UUID, tuple[int, Decimal]] = {}
+    if p_ids:
+        tier_res = await db.execute(
+            text("""
+                SELECT DISTINCT ON (product_id)
+                    product_id, min_qty, precio_unitario
+                FROM sp_tiered_prices
+                WHERE product_id = ANY(:p_ids) AND activo = true
+                ORDER BY product_id, min_qty ASC
+            """),
+            {"p_ids": p_ids},
+        )
+        for tr in tier_res.all():
+            tier_map[tr.product_id] = (int(tr.min_qty), Decimal(str(tr.precio_unitario)))
+
     items = []
-    for poi, sku, barcode, unidad in result.all():
+    for poi, sku, barcode, unidad, p_venta, p_regular, c_prom, u_costo in rows:
+        t_info = tier_map.get(poi.product_id) if poi.product_id else None
         items.append({
             "id": poi.id,
             "purchase_order_id": poi.purchase_order_id,
@@ -988,6 +1011,12 @@ async def get_po_items(db: AsyncSession, po_id: str) -> list[dict]:
             "sku": sku or "—",
             "codigo_barra": barcode or "—",
             "unidad_medida": unidad or "UN",
+            "precio_venta": p_venta,
+            "precio_regular": p_regular,
+            "costo_promedio": c_prom,
+            "ultimo_costo": u_costo,
+            "precio_mayorista": t_info[1] if t_info else None,
+            "precio_mayorista_min_qty": t_info[0] if t_info else None,
         })
     return items
 
@@ -999,6 +1028,424 @@ async def get_po_history(db: AsyncSession, po_id: str) -> list[PurchaseOrderHist
         .order_by(PurchaseOrderHistory.created_at.desc())
     )
     return list(result.scalars().all())
+
+
+async def apply_stage4_price_and_pvp_propagation(
+    db: AsyncSession,
+    po: PurchaseOrder,
+    items_override: list[dict],
+    propagate_costs: bool = True,
+    invoice: Optional[SupplierInvoice] = None,
+    user_id: Optional[str] = None,
+    user_name: Optional[str] = None,
+    tenant_id: Optional[str] = None,
+) -> tuple[list[dict], list[tuple[uuid.UUID, dict]]]:
+    """Propaga cambios de costo y/o PVP desde la consolidación contable (Etapa 4).
+
+    - Si propagate_costs=True y cambió el costo unitario: actualiza OC, ítems de recepción
+      activos, StockLot, InventoryMovement, Stock.costo_unitario (PPP), Product.ultimo_costo /
+      costo_promedio y SupplierPriceHistory.
+    - Si cambió PVP Salón (precio_venta) o PVP Mayorista (sp_tiered_prices): actualiza el
+      catálogo respetando promociones activas y registra auditoría en price_variation_logs.
+    - Si hubo cambios de costo o PVP, notifica al creador de la OC y principalmente a Jorge.
+    """
+    if not items_override:
+        return [], []
+
+    override_by_pid: dict[str, dict] = {}
+    for raw in items_override:
+        pid_str = str(raw.get("product_id") or "").strip()
+        if pid_str:
+            override_by_pid[pid_str] = raw
+    if not override_by_pid:
+        return [], []
+
+    po_items = (await db.execute(
+        select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id == po.id)
+    )).scalars().all()
+    po_items_map = {str(it.product_id): it for it in po_items if it.product_id}
+
+    active_recs = (await db.execute(
+        select(PurchaseReceipt)
+        .options(selectinload(PurchaseReceipt.items))
+        .where(
+            PurchaseReceipt.purchase_order_id == po.id,
+            PurchaseReceipt.estado != "cancelado",
+        )
+    )).scalars().all()
+
+    now_utc = datetime.now(timezone.utc)
+    actor_str = (user_name or "Digitación").strip()[:150]
+    inv_label = invoice.numero_factura if invoice else po.numero
+    changes_summary: list[dict] = []
+    rec_items_touched = False
+    po_items_touched = False
+    affected_rec_ids: set[uuid.UUID] = set()
+
+    for pid_str, ov in override_by_pid.items():
+        try:
+            pid_uuid = uuid.UUID(pid_str)
+        except ValueError:
+            continue
+
+        prod = await db.get(Product, pid_uuid)
+        if not prod:
+            continue
+
+        po_item = po_items_map.get(pid_str)
+        old_cost = Decimal(str(po_item.precio_unitario)) if po_item else Decimal(str(prod.ultimo_costo or 0))
+        new_cost_raw = ov.get("precio_unitario")
+        new_cost = Decimal(str(new_cost_raw)).quantize(Decimal("1"), rounding=ROUND_HALF_UP) if new_cost_raw not in (None, "") else None
+        cost_changed = bool(propagate_costs and new_cost is not None and new_cost > 0 and new_cost != old_cost.quantize(Decimal("1")))
+
+        item_log: dict[str, Any] = {
+            "product_id": pid_str,
+            "nombre": prod.nombre,
+            "cost_changed": False,
+            "pvp_changed": False,
+            "mayorista_changed": False,
+        }
+
+        if cost_changed and new_cost is not None:
+            item_log["cost_changed"] = True
+            item_log["old_cost"] = float(old_cost)
+            item_log["new_cost"] = float(new_cost)
+
+            if po_item:
+                po_item.precio_unitario = new_cost
+                taxes = calculate_taxes(
+                    new_cost,
+                    Decimal(str(po_item.cantidad or 0)),
+                    Decimal(str(po_item.descuento_pct or 0)),
+                    Decimal(str(po_item.iva_tasa or 10)),
+                )
+                po_item.total = taxes["total"]
+                po_items_touched = True
+
+            if po.supplier_id:
+                db.add(SupplierPriceHistory(
+                    company_id=po.company_id,
+                    supplier_id=po.supplier_id,
+                    product_id=pid_uuid,
+                    precio=new_cost,
+                    moneda=po.moneda or "PYG",
+                    fecha=now_utc,
+                    purchase_order_id=po.id,
+                    notas=f"Ajuste Etapa 4 {inv_label}"[:200],
+                ))
+
+            # Propagar a recepciones activas, lotes, Kardex y Stock PPP por depósito
+            wh_deltas: dict[uuid.UUID, Decimal] = {}
+            for rec in active_recs:
+                for ri in rec.items:
+                    if str(ri.product_id) != pid_str:
+                        continue
+                    qty_rec = Decimal(str(ri.cantidad_recibida or 0))
+                    old_rec_cost = Decimal(str(ri.costo_unitario or ri.precio_unitario or 0))
+                    if qty_rec > 0 and old_rec_cost != new_cost:
+                        wh_deltas[rec.warehouse_id] = wh_deltas.get(rec.warehouse_id, Decimal("0")) + qty_rec * (new_cost - old_rec_cost)
+                    ri.precio_unitario = new_cost
+                    ri.costo_unitario = new_cost
+                    ri.total = (qty_rec * new_cost).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                    rec_items_touched = True
+                    affected_rec_ids.add(rec.id)
+
+                if rec.id in affected_rec_ids:
+                    lots = (await db.execute(
+                        select(StockLot).where(
+                            StockLot.warehouse_id == rec.warehouse_id,
+                            StockLot.product_id == pid_uuid,
+                            or_(
+                                StockLot.referencia == rec.numero,
+                                StockLot.referencia.ilike(f"% - {rec.numero}"),
+                            ),
+                        )
+                    )).scalars().all()
+                    for lot in lots:
+                        lot.costo_unitario = new_cost
+                        lot.costo_total = (Decimal(str(lot.cantidad or 0)) * new_cost).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+                    movs = (await db.execute(
+                        select(InventoryMovement).where(
+                            InventoryMovement.referencia_type == "purchase_receipt",
+                            InventoryMovement.referencia_id == rec.id,
+                            InventoryMovement.product_id == pid_uuid,
+                        )
+                    )).scalars().all()
+                    for mov in movs:
+                        mov.costo_unitario = new_cost
+
+            for wh_id, delta_val in wh_deltas.items():
+                stocks_wh = (await db.execute(
+                    select(Stock).where(
+                        Stock.warehouse_id == wh_id,
+                        Stock.product_id == pid_uuid,
+                    )
+                )).scalars().all()
+                for st in stocks_wh:
+                    st_qty = Decimal(str(st.cantidad or 0))
+                    if st_qty > Decimal("0"):
+                        new_ppp = ((Decimal(str(st.costo_unitario or 0)) * st_qty) + delta_val) / st_qty
+                        st.costo_unitario = max(Decimal("0"), new_ppp).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                    else:
+                        st.costo_unitario = new_cost
+                    st.updated_at = now_utc
+
+            prod.ultimo_costo = new_cost
+            all_stocks = (await db.execute(
+                select(Stock).where(Stock.product_id == pid_uuid, Stock.cantidad > 0)
+            )).scalars().all()
+            tot_qty_all = sum((Decimal(str(s.cantidad or 0)) for s in all_stocks), Decimal("0"))
+            if tot_qty_all > 0:
+                tot_val_all = sum((Decimal(str(s.cantidad or 0)) * Decimal(str(s.costo_unitario or 0)) for s in all_stocks), Decimal("0"))
+                prod.costo_promedio = (tot_val_all / tot_qty_all).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            else:
+                prod.costo_promedio = new_cost
+            prod.updated_at = now_utc
+
+        # PVP Salón (respetando promo activa según regla de reversión de promociones)
+        new_pvp_raw = ov.get("precio_venta")
+        if new_pvp_raw not in (None, ""):
+            new_pvp = Decimal(str(new_pvp_raw)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            has_promo = bool(prod.precio_regular is not None and Decimal(str(prod.precio_regular)) > 0)
+            curr_pvp = Decimal(str(prod.precio_regular if has_promo else (prod.precio_venta or 0))).quantize(Decimal("1"))
+            if new_pvp > 0 and new_pvp != curr_pvp:
+                if has_promo:
+                    prod.precio_regular = new_pvp
+                else:
+                    prod.precio_venta = new_pvp
+                prod.updated_at = now_utc
+                diff_m = new_pvp - curr_pvp
+                diff_pct = ((diff_m / curr_pvp) * Decimal("100")).quantize(Decimal("0.01")) if curr_pvp > 0 else Decimal("0")
+                await db.execute(
+                    text("""
+                        INSERT INTO price_variation_logs (
+                            id, company_id, product_id, product_nombre, product_sku, product_barcode,
+                            tipo, precio_anterior, precio_nuevo, diferencia_monto, diferencia_pct,
+                            origen, usuario_id, usuario_nombre, motivo, created_at,
+                            precio_minorista_anterior, precio_minorista_nuevo,
+                            precio_escala_anterior, precio_escala_nuevo
+                        ) VALUES (
+                            :id, :company_id, :product_id, :nom, :sku, :bar,
+                            'unitario', :p_ant, :p_nue, :diff_m, :diff_pct,
+                            'consolidacion_etapa4', :uid, :usr, :motivo, :created_at,
+                            :p_ant, :p_nue, 0, 0
+                        )
+                    """),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "company_id": po.company_id,
+                        "product_id": pid_uuid,
+                        "nom": (prod.nombre or "")[:255],
+                        "sku": (prod.sku or "")[:100] if prod.sku else None,
+                        "bar": (prod.codigo_barra or "")[:100] if prod.codigo_barra else None,
+                        "p_ant": curr_pvp,
+                        "p_nue": new_pvp,
+                        "diff_m": diff_m,
+                        "diff_pct": diff_pct,
+                        "uid": uuid.UUID(str(user_id)) if user_id else None,
+                        "usr": actor_str,
+                        "motivo": f"Ajuste PVP en consolidación factura {inv_label}",
+                        "created_at": now_utc,
+                    },
+                )
+                item_log["pvp_changed"] = True
+                item_log["old_pvp"] = float(curr_pvp)
+                item_log["new_pvp"] = float(new_pvp)
+
+        # PVP Mayorista (sp_tiered_prices)
+        new_may_raw = ov.get("precio_mayorista")
+        if new_may_raw not in (None, ""):
+            new_may = Decimal(str(new_may_raw)).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            tier_row = (await db.execute(
+                text("""
+                    SELECT id, min_qty, precio_unitario
+                    FROM sp_tiered_prices
+                    WHERE product_id = :pid AND activo = true
+                    ORDER BY min_qty ASC
+                    LIMIT 1
+                """),
+                {"pid": pid_uuid},
+            )).first()
+            curr_may = Decimal(str(tier_row.precio_unitario)).quantize(Decimal("1")) if tier_row else Decimal("0")
+            if new_may > 0 and new_may != curr_may:
+                if tier_row:
+                    min_q = int(tier_row.min_qty)
+                    await db.execute(
+                        text("UPDATE sp_tiered_prices SET precio_unitario = :p, updated_at = :now WHERE id = :tid"),
+                        {"p": new_may, "now": now_utc, "tid": tier_row.id},
+                    )
+                else:
+                    min_q = 10
+                    await db.execute(
+                        text("""
+                            INSERT INTO sp_tiered_prices (id, company_id, product_id, min_qty, precio_unitario, moneda, activo, created_at, updated_at)
+                            VALUES (:id, :cid, :pid, :min_q, :p, 'PYG', true, :now, :now)
+                        """),
+                        {"id": str(uuid.uuid4()), "cid": po.company_id, "pid": pid_uuid, "min_q": min_q, "p": new_may, "now": now_utc},
+                    )
+                curr_pvp_ref = Decimal(str(prod.precio_venta or 0)).quantize(Decimal("1"))
+                diff_m = new_may - curr_may
+                diff_pct = ((diff_m / curr_may) * Decimal("100")).quantize(Decimal("0.01")) if curr_may > 0 else Decimal("0")
+                await db.execute(
+                    text("""
+                        INSERT INTO price_variation_logs (
+                            id, company_id, product_id, product_nombre, product_sku, product_barcode,
+                            tipo, escala_min_qty, precio_anterior, precio_nuevo, diferencia_monto, diferencia_pct,
+                            origen, usuario_id, usuario_nombre, motivo, created_at,
+                            precio_minorista_anterior, precio_minorista_nuevo,
+                            precio_escala_anterior, precio_escala_nuevo
+                        ) VALUES (
+                            :id, :company_id, :product_id, :nom, :sku, :bar,
+                            'escala', :min_q, :p_ant, :p_nue, :diff_m, :diff_pct,
+                            'consolidacion_etapa4', :uid, :usr, :motivo, :created_at,
+                            :p_min, :p_min, :p_ant, :p_nue
+                        )
+                    """),
+                    {
+                        "id": str(uuid.uuid4()),
+                        "company_id": po.company_id,
+                        "product_id": pid_uuid,
+                        "nom": (prod.nombre or "")[:255],
+                        "sku": (prod.sku or "")[:100] if prod.sku else None,
+                        "bar": (prod.codigo_barra or "")[:100] if prod.codigo_barra else None,
+                        "min_q": min_q,
+                        "p_ant": curr_may,
+                        "p_nue": new_may,
+                        "diff_m": diff_m,
+                        "diff_pct": diff_pct,
+                        "uid": uuid.UUID(str(user_id)) if user_id else None,
+                        "usr": actor_str,
+                        "motivo": f"Ajuste PVP Mayorista en consolidación factura {inv_label}",
+                        "created_at": now_utc,
+                        "p_min": curr_pvp_ref,
+                    },
+                )
+                item_log["mayorista_changed"] = True
+                item_log["old_mayorista"] = float(curr_may)
+                item_log["new_mayorista"] = float(new_may)
+
+        if item_log["cost_changed"] or item_log["pvp_changed"] or item_log["mayorista_changed"]:
+            changes_summary.append(item_log)
+
+    if rec_items_touched:
+        for rec in active_recs:
+            if rec.id in affected_rec_ids:
+                rec.total = sum((Decimal(str(ri.total or 0)) for ri in rec.items), Decimal("0")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+    if po_items_touched:
+        sub = desc_tot = iva10 = iva5 = Decimal("0")
+        for it in po_items:
+            t = calculate_taxes(
+                Decimal(str(it.precio_unitario or 0)),
+                Decimal(str(it.cantidad or 0)),
+                Decimal(str(it.descuento_pct or 0)),
+                Decimal(str(it.iva_tasa or 10)),
+            )
+            sub += t["subtotal_bruto"]
+            desc_tot += t["descuento_monto"]
+            if Decimal(str(it.iva_tasa or 10)) == Decimal("10"):
+                iva10 += t["iva_monto"]
+            elif Decimal(str(it.iva_tasa or 10)) == Decimal("5"):
+                iva5 += t["iva_monto"]
+        shipping = Decimal(str(po.shipping_cost or 0)) + Decimal(str(po.insurance_cost or 0)) + Decimal(str(po.customs_cost or 0)) + Decimal(str(po.otros_costos or 0))
+        po.subtotal = sub.quantize(Decimal("1"))
+        po.descuento_total = desc_tot.quantize(Decimal("1"))
+        po.iva_10 = iva10
+        po.iva_5 = iva5
+        landed = shipping + sub - desc_tot
+        po.costo_landed_total = landed.quantize(Decimal("1"))
+        po.total = landed.quantize(Decimal("1"))
+        po.updated_at = now_utc
+
+    pending_sse: list[tuple[uuid.UUID, dict]] = []
+    if changes_summary:
+        lines_txt = []
+        for ch in changes_summary:
+            parts = []
+            if ch["cost_changed"]:
+                parts.append(f"Costo {ch['old_cost']:,.0f}→{ch['new_cost']:,.0f}")
+            if ch["pvp_changed"]:
+                parts.append(f"PVP Salón {ch['old_pvp']:,.0f}→{ch['new_pvp']:,.0f}")
+            if ch["mayorista_changed"]:
+                parts.append(f"PVP May. {ch['old_mayorista']:,.0f}→{ch['new_mayorista']:,.0f}")
+            lines_txt.append(f"{ch['nombre']}: {', '.join(parts)}")
+
+        detail_str = " | ".join(lines_txt)
+        await add_po_history(
+            db,
+            str(po.id),
+            po.estado,
+            po.estado,
+            cambiado_por=user_id,
+            cambiado_por_nombre=actor_str,
+            observaciones=f"Etapa 4 ({inv_label}) propagó cambios de costo/PVP: {detail_str}",
+        )
+
+        # Notificación al creador de la OC y principalmente a Jorge
+        try:
+            async with db.begin_nested():
+                from api.src.auth.models import User
+                from api.src.companies.models import Company
+                from api.src.notifications.models import Notification
+
+                eff_tenant_id = None
+                if tenant_id:
+                    try:
+                        eff_tenant_id = uuid.UUID(str(tenant_id))
+                    except ValueError:
+                        eff_tenant_id = None
+                if not eff_tenant_id and po.company_id:
+                    eff_tenant_id = (await db.execute(
+                        select(Company.tenant_id).where(Company.id == po.company_id)
+                    )).scalar_one_or_none()
+
+                if eff_tenant_id:
+                    recipient_ids: list[uuid.UUID] = []
+                    if po.user_id:
+                        recipient_ids.append(po.user_id)
+                    jorge_rows = (await db.execute(
+                        select(User.id).where(
+                            User.activo == True,
+                            or_(
+                                User.email == "gerencia@superextra.com.py",
+                                User.nombre.ilike("%JORGE%"),
+                            ),
+                        )
+                    )).scalars().all()
+                    for jid in jorge_rows:
+                        if jid not in recipient_ids:
+                            recipient_ids.append(jid)
+
+                    notif_title = f"Cambio de Costo/PVP en OC {po.numero} ({inv_label})"[:500]
+                    notif_body = (
+                        f"En consolidación contable por {actor_str} se actualizaron {len(changes_summary)} ítem(s): "
+                        + " ; ".join(lines_txt[:6])
+                        + (" ..." if len(lines_txt) > 6 else "")
+                    )
+                    for uid in recipient_ids:
+                        n_obj = Notification(
+                            tenant_id=eff_tenant_id,
+                            user_id=uid,
+                            title=notif_title,
+                            body=notif_body,
+                            tipo="compra_precio_actualizado",
+                            link="/purchases",
+                        )
+                        db.add(n_obj)
+                        await db.flush()
+                        pending_sse.append((uid, {
+                            "id": str(n_obj.id),
+                            "title": notif_title,
+                            "body": notif_body,
+                            "tipo": "compra_precio_actualizado",
+                            "link": "/purchases",
+                        }))
+        except Exception:
+            logger.exception("No se pudo generar notificación de cambio de costo/PVP para OC %s", po.numero)
+
+    await db.flush()
+    return changes_summary, pending_sse
 
 
 # ── Purchase Receipts ─────────────────────────────────────────────────────────

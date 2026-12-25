@@ -1,5 +1,6 @@
 """Purchases API router — suppliers, orders, receipts, requisitions, contracts, forecasting, suggestions, budgets, reports"""
 
+import json
 import logging
 import uuid
 from pathlib import Path
@@ -1250,20 +1251,113 @@ async def receive_invoice_for_order(
     numero_factura: Optional[str] = Form(None),
     timbrado: Optional[str] = Form(None),
     fecha_emision: Optional[str] = Form(None),
+    items_override_json: Optional[str] = Form(None),
+    propagate_costs: bool = Form(True),
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(get_current_user),
 ):
     try:
         from api.src.financial.models import SupplierInvoice, SupplierInvoiceItem
-        from api.src.purchases.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt
+        from api.src.purchases.models import PurchaseOrder, PurchaseOrderItem
         from api.src.purchases.utils import normalize_invoice_number
+        from api.src.products.models import Product
 
         po_uuid = uuid.UUID(order_id)
         eff_user_id = user_id or current_user.get("id")
         eff_user_name = current_user.get("nombre") or current_user.get("email")
         diff_redondeo_aplicado = Decimal("0")
 
-        async def _finalize_3way(inv_id: str, inv_num: str | None):
+        items_override: list[dict] = []
+        if items_override_json and items_override_json.strip():
+            try:
+                parsed_ov = json.loads(items_override_json)
+                if not isinstance(parsed_ov, list):
+                    raise ValueError("items_override_json debe ser una lista")
+                items_override = parsed_ov
+            except Exception as parse_err:
+                raise HTTPException(status_code=400, detail=f"Formato inválido en ajuste de ítems: {parse_err}")
+
+        override_by_pid = {
+            str(it.get("product_id")): it
+            for it in items_override
+            if it.get("product_id")
+        }
+
+        async def _sync_manual_invoice_lines(inv_obj: SupplierInvoice, po_obj: PurchaseOrder, replace_existing: bool):
+            po_items = (await db.execute(
+                select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id == po_obj.id)
+            )).scalars().all()
+            if not po_items:
+                return
+            if replace_existing:
+                await db.execute(delete(SupplierInvoiceItem).where(SupplierInvoiceItem.invoice_id == inv_obj.id))
+
+            prod_ids = [poi.product_id for poi in po_items if poi.product_id]
+            prod_codes: dict = {}
+            if prod_ids:
+                prods_res = await db.execute(select(Product.id, Product.codigo_barra, Product.sku).where(Product.id.in_(prod_ids)))
+                for p_id, p_barcode, p_sku in prods_res.all():
+                    prod_codes[p_id] = p_barcode or p_sku
+
+            sum_total = Decimal("0")
+            sum_iva10 = Decimal("0")
+            sum_iva5 = Decimal("0")
+            for poi in po_items:
+                ov = override_by_pid.get(str(poi.product_id))
+                qty_val = Decimal(str(ov["cantidad"])) if (ov and ov.get("cantidad") not in (None, "")) else Decimal(str(poi.cantidad or 0))
+                price_val = Decimal(str(ov["precio_unitario"])) if (ov and ov.get("precio_unitario") not in (None, "")) else Decimal(str(poi.precio_unitario or 0))
+                desc_pct = Decimal(str(poi.descuento_pct or 0))
+                iva_tasa = Decimal(str(poi.iva_tasa or 10))
+                taxes = service.calculate_taxes(price_val, qty_val, desc_pct, iva_tasa)
+                line_total = taxes["total"]
+                sum_total += line_total
+                if iva_tasa == Decimal("10"):
+                    sum_iva10 += taxes["iva_monto"]
+                elif iva_tasa == Decimal("5"):
+                    sum_iva5 += taxes["iva_monto"]
+
+                db.add(SupplierInvoiceItem(
+                    invoice_id=inv_obj.id,
+                    product_id=poi.product_id,
+                    codigo_proveedor=prod_codes.get(poi.product_id),
+                    descripcion=poi.descripcion or "Item",
+                    cantidad=qty_val,
+                    precio_unitario=price_val,
+                    descuento=desc_pct,
+                    iva_tasa=iva_tasa,
+                    total=line_total,
+                ))
+
+            if override_by_pid:
+                final_tot = (
+                    total_factura_impreso.quantize(Decimal("1"))
+                    if (total_factura_impreso and total_factura_impreso > 0)
+                    else sum_total.quantize(Decimal("1"))
+                )
+                pagado = max(Decimal("0"), (inv_obj.total or Decimal("0")) - (inv_obj.saldo_pendiente or inv_obj.total or Decimal("0"))) if replace_existing else Decimal("0")
+                inv_obj.total = final_tot
+                inv_obj.saldo_pendiente = max(Decimal("0"), final_tot - pagado)
+                inv_obj.iva_10 = sum_iva10.quantize(Decimal("1"))
+                inv_obj.iva_5 = sum_iva5.quantize(Decimal("1"))
+                inv_obj.subtotal = max(Decimal("0"), final_tot - inv_obj.iva_10 - inv_obj.iva_5)
+
+        async def _apply_stage4_and_finalize(inv_obj: SupplierInvoice | None, inv_id: str, inv_num: str | None):
+            stage4_changes: list[dict] = []
+            pending_sse: list = []
+            po_obj = await db.get(PurchaseOrder, po_uuid)
+            if po_obj and items_override:
+                stage4_changes, pending_sse = await service.apply_stage4_price_and_pvp_propagation(
+                    db=db,
+                    po=po_obj,
+                    items_override=items_override,
+                    propagate_costs=propagate_costs,
+                    invoice=inv_obj,
+                    user_id=str(eff_user_id) if eff_user_id else None,
+                    user_name=eff_user_name,
+                    tenant_id=current_user.get("tenant_id"),
+                )
+                await db.commit()
+
             m_res = await matching_service.perform_3way_match(
                 db, inv_id, str(eff_user_id) if eff_user_id else None
             )
@@ -1280,7 +1374,15 @@ async def receive_invoice_for_order(
                     observaciones=f"Consolidación contable factura {inv_num or inv_id} ({est_conc})",
                 )
                 await db.commit()
-            return m_res
+
+            if pending_sse:
+                try:
+                    from api.src.notifications.event_utils import emit_notification
+                    for uid, payload_n in pending_sse:
+                        await emit_notification(uid, payload_n)
+                except Exception:
+                    logger.warning("No se pudo emitir notificación SSE en tiempo real", exc_info=True)
+            return m_res, stage4_changes
 
         # Recolectar todas las hojas escaneadas (sea individual o múltiple)
         all_scans = []
@@ -1327,7 +1429,7 @@ async def receive_invoice_for_order(
                         inv_obj.notas = f"{(inv_obj.notas or '').strip()} [Ajuste de redondeo impreso: {diff_redondeo:+,} ₲]".strip()
                         res["total"] = float(inv_obj.total)
             await db.commit()
-            match_res = await _finalize_3way(res["id"], res.get("numero_factura"))
+            match_res, stage4_changes = await _apply_stage4_and_finalize(inv_obj, res["id"], res.get("numero_factura"))
             if diff_redondeo_aplicado != Decimal("0") and isinstance(match_res, dict):
                 match_res["diferencia_redondeo"] = float(diff_redondeo_aplicado)
             return {
@@ -1336,6 +1438,7 @@ async def receive_invoice_for_order(
                 "numero_factura": res.get("numero_factura"),
                 "total": res.get("total"),
                 "matching": match_res,
+                "stage4_updates": stage4_changes,
                 "comprobante_url": saved_scan_url or (inv_obj.comprobante_url if inv_obj else None)
             }
         elif invoice_id:
@@ -1358,7 +1461,7 @@ async def receive_invoice_for_order(
             if eff_user_id and not invoice.created_by:
                 invoice.created_by = uuid.UUID(str(eff_user_id))
             await db.commit()
-            match_res = await _finalize_3way(invoice_id, invoice.numero_factura)
+            match_res, stage4_changes = await _apply_stage4_and_finalize(invoice, invoice_id, invoice.numero_factura)
             if diff_redondeo_aplicado != Decimal("0") and isinstance(match_res, dict):
                 match_res["diferencia_redondeo"] = float(diff_redondeo_aplicado)
             return {
@@ -1367,6 +1470,7 @@ async def receive_invoice_for_order(
                 "numero_factura": invoice.numero_factura,
                 "total": float(invoice.total),
                 "matching": match_res,
+                "stage4_updates": stage4_changes,
                 "comprobante_url": invoice.comprobante_url
             }
         elif scanned_file or numero_factura:
@@ -1403,34 +1507,7 @@ async def receive_invoice_for_order(
                             invoice.fecha_emision = datetime.strptime(fecha_emision, "%Y-%m-%d").date()
                         except Exception:
                             pass
-
-                    # Sincronizar renglones con los de la Orden de Compra pactada para no mantener costos viejos/estimados
-                    po_items_q = select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id == po.id)
-                    po_items_res = await db.execute(po_items_q)
-                    po_items = po_items_res.scalars().all()
-                    if po_items:
-                        await db.execute(delete(SupplierInvoiceItem).where(SupplierInvoiceItem.invoice_id == invoice.id))
-                        prod_ids = [poi.product_id for poi in po_items if poi.product_id]
-                        prod_codes = {}
-                        if prod_ids:
-                            from api.src.products.models import Product
-                            prods_res = await db.execute(select(Product.id, Product.codigo_barra, Product.sku).where(Product.id.in_(prod_ids)))
-                            for p_id, p_barcode, p_sku in prods_res.all():
-                                prod_codes[p_id] = p_barcode or p_sku
-
-                        for poi in po_items:
-                            inv_item = SupplierInvoiceItem(
-                                invoice_id=invoice.id,
-                                product_id=poi.product_id,
-                                codigo_proveedor=prod_codes.get(poi.product_id),
-                                descripcion=poi.descripcion or "Item",
-                                cantidad=poi.cantidad,
-                                precio_unitario=poi.precio_unitario,
-                                descuento=poi.descuento_pct or Decimal("0"),
-                                iva_tasa=poi.iva_tasa or Decimal("10"),
-                                total=poi.total,
-                            )
-                            db.add(inv_item)
+                    await _sync_manual_invoice_lines(invoice, po, replace_existing=True)
                 else:
                     if total_factura_impreso and total_factura_impreso > 0:
                         diff_redondeo = (total_factura_impreso - (invoice.total or Decimal("0"))).quantize(Decimal("1"))
@@ -1443,13 +1520,14 @@ async def receive_invoice_for_order(
                 if eff_user_id and not invoice.created_by:
                     invoice.created_by = uuid.UUID(str(eff_user_id))
                 await db.commit()
-                match_res = await _finalize_3way(str(invoice.id), invoice.numero_factura)
+                match_res, stage4_changes = await _apply_stage4_and_finalize(invoice, str(invoice.id), invoice.numero_factura)
                 return {
                     "success": True,
                     "factura_id": str(invoice.id),
                     "numero_factura": invoice.numero_factura,
                     "total": float(invoice.total),
                     "matching": match_res,
+                    "stage4_updates": stage4_changes,
                     "comprobante_url": invoice.comprobante_url
                 }
 
@@ -1481,41 +1559,17 @@ async def receive_invoice_for_order(
             )
             db.add(new_inv)
             await db.flush()
-
-            po_items_q = select(PurchaseOrderItem).where(PurchaseOrderItem.purchase_order_id == po.id)
-            po_items_res = await db.execute(po_items_q)
-            po_items = po_items_res.scalars().all()
-
-            prod_ids = [poi.product_id for poi in po_items if poi.product_id]
-            prod_codes = {}
-            if prod_ids:
-                from api.src.products.models import Product
-                prods_res = await db.execute(select(Product.id, Product.codigo_barra, Product.sku).where(Product.id.in_(prod_ids)))
-                for p_id, p_barcode, p_sku in prods_res.all():
-                    prod_codes[p_id] = p_barcode or p_sku
-
-            for poi in po_items:
-                inv_item = SupplierInvoiceItem(
-                    invoice_id=new_inv.id,
-                    product_id=poi.product_id,
-                    codigo_proveedor=prod_codes.get(poi.product_id),
-                    descripcion=poi.descripcion or "Item",
-                    cantidad=poi.cantidad,
-                    precio_unitario=poi.precio_unitario,
-                    descuento=poi.descuento_pct or Decimal("0"),
-                    iva_tasa=poi.iva_tasa or Decimal("10"),
-                    total=poi.total,
-                )
-                db.add(inv_item)
+            await _sync_manual_invoice_lines(new_inv, po, replace_existing=False)
 
             await db.commit()
-            match_res = await _finalize_3way(str(new_inv.id), new_inv.numero_factura)
+            match_res, stage4_changes = await _apply_stage4_and_finalize(new_inv, str(new_inv.id), new_inv.numero_factura)
             return {
                 "success": True,
                 "factura_id": str(new_inv.id),
                 "numero_factura": new_inv.numero_factura,
                 "total": float(new_inv.total),
                 "matching": match_res,
+                "stage4_updates": stage4_changes,
                 "comprobante_url": new_inv.comprobante_url
             }
         else:
