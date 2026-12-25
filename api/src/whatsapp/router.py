@@ -2779,6 +2779,81 @@ async def _handle_meta_extrabot_inbound(
         await _send_and_record(caption, buttons=card_btns, header_image_media_id=media_id)
         return True
 
+    async def _send_customer_qr_for_checkout():
+        """Envía el QR listo para caja a $0: Tarjeta Virtual Extra Club si es socio, o QR estándar + invitación gratis a Extra Club si aún no lo es."""
+        from api.src.customers.models import Customer
+        from api.src.whatsapp.virtual_card import render_checkout_qr_png
+
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        tail_q = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+        cust_q = (
+            await db.execute(
+                select(Customer)
+                .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_q}%"))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        # Caso 1: Ya es socio Extra Club -> entregar Tarjeta Virtual QR oficial con saldo de puntos
+        if cust_q and cust_q.extra_club_numero:
+            await _deliver_option_c_card()
+            return
+
+        # Caso 2: Cliente registrado pero aún NO socio Extra Club -> QR estándar de caja + invitación gratuita a Extra Club
+        if cust_q:
+            qr_payload = (
+                (cust_q.ci or "").strip()
+                or (cust_q.ruc.strip() if cust_q.ruc and cust_q.ruc.strip() != "S/R" else "")
+                or str(cust_q.id)
+            )
+            doc_show = (cust_q.ci or (cust_q.ruc if cust_q.ruc and cust_q.ruc != "S/R" else "") or "—").strip()
+            png_bytes = render_checkout_qr_png(
+                nombre=cust_q.razon_social or push_name or "Cliente",
+                documento=doc_show,
+                qr_payload=qr_payload,
+                is_pt=is_pt,
+            )
+            up = await meta_cloud_client.upload_media(
+                png_bytes,
+                mime_type="image/png",
+                filename=f"qr_caja_{cust_q.ci or 'cliente'}.png",
+                cfg_override=meta_cfg,
+            )
+            media_id = up.get("media_id") if up.get("success") else None
+            if is_pt:
+                caption = (
+                    f"🎟️ *Seu QR de Descontos no Caixa*\n"
+                    f"👤 Titular: *{cust_q.razon_social}*\n"
+                    f"🪪 Doc.: *{doc_show}*\n\n"
+                    f"Apresente este QR no caixa para aplicar seus descontos na hora.\n\n"
+                    f"✨ *Ainda não é sócio Extra Club?*\n"
+                    f"É *100% grátis* e você acumula pontos em cada compra para trocar por prêmios e experiências _(em breve!)_. Toque abaixo para ativar seu cartão grátis 👇"
+                )
+                qr_btns = [
+                    {"id": "btn_extraclub_card", "title": "⭐ Entrar no Extra Club"},
+                    {"id": "btn_store_info", "title": "📍 Horário e mapa"},
+                    {"id": "btn_human", "title": "👤 Falar c/ humano"},
+                ]
+            else:
+                caption = (
+                    f"🎟️ *Tu QR de Descuentos para Caja*\n"
+                    f"👤 Titular: *{cust_q.razon_social}*\n"
+                    f"🪪 Cédula / RUC: *{doc_show}*\n\n"
+                    f"Presentá este QR en caja para que se apliquen tus descuentos exclusivos al instante.\n\n"
+                    f"✨ *¿Todavía no sos socio Extra Club?*\n"
+                    f"¡Unirse es *100% gratis*! Sumás puntos en cada compra para canjear por premios y experiencias _(¡próximamente!)_. Tocá abajo para activar tu tarjeta gratis 👇"
+                )
+                qr_btns = [
+                    {"id": "btn_extraclub_card", "title": "⭐ Unirme a Extra Club"},
+                    {"id": "btn_store_info", "title": "📍 Horario y mapa"},
+                    {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
+                ]
+            await _send_and_record(caption, buttons=qr_btns, header_image_media_id=media_id)
+            return
+
+        # Caso 3: Teléfono aún no registrado -> ofrecer alta rápida Extra Club gratis
+        await _deliver_option_c_card()
+
     # 1. Solicitud de asesor humano
     if wants_human:
         sess["human_takeover"] = True
@@ -2883,6 +2958,17 @@ async def _handle_meta_extrabot_inbound(
         await _send_and_record(pts_txt, buttons=pts_btns)
         return
 
+    # 1.e Botón "Mi QR para caja" / "Meu QR para caixa"
+    if (
+        btn_id in ("btn_checkout_qr", "mi qr para caja", "meu qr para caixa")
+        or low in ("mi qr para caja", "meu qr para caixa", "mi qr", "meu qr", "qr para caja", "qr para caixa")
+    ):
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        await _send_customer_qr_for_checkout()
+        return
+
     # 2. Opción 2 Pura: Clic en "Ver mis precios" / "Ver meus preços" / btn_my_offers
     if (
         btn_id in ("btn_my_offers", "ver mis precios", "ver meus preços", "ver meus precos")
@@ -2892,20 +2978,9 @@ async def _handle_meta_extrabot_inbound(
         conv.session_data = sess
         flag_modified(conv, "session_data")
         offers_txt = await _build_customer_offers_reply(db, tenant_id, clean_phone, push_name, is_pt)
-        follow_btns = (
-            [
-                {"id": "btn_search_price", "title": "🔎 Consultar preço"},
-                {"id": "btn_store_info", "title": "📍 Horário e mapa"},
-                {"id": "btn_human", "title": "👤 Falar c/ humano"},
-            ]
-            if is_pt
-            else [
-                {"id": "btn_search_price", "title": "🔎 Consultar precio"},
-                {"id": "btn_store_info", "title": "📍 Horario y mapa"},
-                {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
-            ]
-        )
-        await _send_and_record(offers_txt, buttons=follow_btns)
+        await _send_and_record(offers_txt)
+        # Inmediatamente a $0 dentro de la ventana de 24h: enviamos su QR listo para caja (Extra Club o estándar + invitación) + menú interactivo con emojis
+        await _send_customer_qr_for_checkout()
         return
 
     # 3. Ubicación, horarios y medios de pago
@@ -3067,9 +3142,26 @@ async def send_meta_te_extranamos(
         ).scalar() or 0
         count_param = str(max(1, int(offers_cnt)))
 
-        used_template = "te_extranamos_extra"
+        used_template = "te_extranamos_vip"
         res = {"success": False}
-        if requested_tpl != "ofertas_extra_mayorista":
+        banner_url = (
+            "https://intelimarket.superextra.com.py/banner_te_extranamos_pt.png"
+            if lang_code == "pt_BR"
+            else "https://intelimarket.superextra.com.py/banner_te_extranamos_es.png"
+        )
+        if requested_tpl not in ("te_extranamos_extra", "ofertas_extra_mayorista"):
+            res = await meta_cloud_client.send_template_message(
+                phone=digits,
+                template_name="te_extranamos_vip",
+                language_code=lang_code,
+                body_params=[first_name, count_param, str(dias_validez)],
+                header_image_url=banner_url,
+                cfg_override=meta_cfg,
+            )
+
+        # Fallback 1: plantilla 'te_extranamos_extra' (ya APPROVED) mientras 'te_extranamos_vip' sale de revisión
+        if not res.get("success") and requested_tpl != "ofertas_extra_mayorista":
+            used_template = "te_extranamos_extra"
             res = await meta_cloud_client.send_template_message(
                 phone=digits,
                 template_name="te_extranamos_extra",
@@ -3078,7 +3170,7 @@ async def send_meta_te_extranamos(
                 cfg_override=meta_cfg,
             )
 
-        # Fallback automático a 'ofertas_extra_mayorista' (ya APPROVED en ES y PT-BR) mientras 'te_extranamos_extra' sale de revisión
+        # Fallback 2: plantilla 'ofertas_extra_mayorista' (ya APPROVED)
         if not res.get("success"):
             used_template = "ofertas_extra_mayorista"
             default_summary = (

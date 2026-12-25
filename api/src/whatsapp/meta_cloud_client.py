@@ -249,6 +249,8 @@ class MetaCloudClient:
         template_name: str,
         language_code: str = "es",
         body_params: Optional[List[str]] = None,
+        header_image_url: Optional[str] = None,
+        header_media_id: Optional[str] = None,
         cfg_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         creds = resolve_meta_credentials(cfg_override)
@@ -258,6 +260,16 @@ class MetaCloudClient:
         if len(to_phone) < 8:
             return {"success": False, "status": "invalid_phone", "detail": "Teléfono inválido"}
         components: List[Dict[str, Any]] = []
+        if header_media_id:
+            components.append({
+                "type": "header",
+                "parameters": [{"type": "image", "image": {"id": str(header_media_id)}}],
+            })
+        elif header_image_url:
+            components.append({
+                "type": "header",
+                "parameters": [{"type": "image", "image": {"link": str(header_image_url)}}],
+            })
         if body_params:
             components.append({
                 "type": "body",

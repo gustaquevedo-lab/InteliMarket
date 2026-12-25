@@ -478,3 +478,64 @@ async def register_or_get_extraclub_member(
         "guarani_value": loyalty["guarani_value"],
         "png_bytes": png_bytes,
     }
+
+
+def render_checkout_qr_png(
+    nombre: str,
+    documento: str,
+    qr_payload: str,
+    is_pt: bool = False,
+) -> bytes:
+    """Genera un pase QR limpio y de alto contraste para clientes aún no socios Extra Club (escaneable en caja)."""
+    W, H = 720, 880
+    img = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    # Header azul marino Extra Supermercado
+    draw.rectangle((0, 0, W, 150), fill=NAVY_BG)
+    draw.rectangle((0, 150, W, 160), fill=ORANGE)
+
+    logo_path = next((p for p in _LOGO_CANDIDATES if p.exists()), None)
+    if logo_path:
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            logo.thumbnail((220, 74), Image.Resampling.LANCZOS)
+            pill_w = logo.width + 36
+            pill_h = logo.height + 20
+            px0 = (W - pill_w) // 2
+            draw.rounded_rectangle((px0, 26, px0 + pill_w, 26 + pill_h), radius=16, fill=WHITE)
+            img.paste(logo, (px0 + 18, 26 + 10), logo)
+        except Exception:
+            pass
+
+    title = "QR DE DESCONTOS NO CAIXA" if is_pt else "QR DE DESCUENTOS EN CAJA"
+    f_title = _fit_text(draw, title, "bold", 26, 18, W - 80)
+    tw = draw.textlength(title, font=f_title)
+    draw.text(((W - tw) / 2, 184), title, font=f_title, fill=NAVY_BG)
+
+    # QR de alto contraste centrado
+    qr_img = _build_qr_pil(qr_payload, target_px=470)
+    qx = (W - qr_img.width) // 2
+    qy = 232
+    draw.rounded_rectangle((qx - 18, qy - 18, qx + qr_img.width + 18, qy + qr_img.height + 18), radius=24, fill=(248, 250, 252, 255), outline=(226, 232, 240, 255), width=3)
+    img.paste(qr_img, (qx, qy))
+
+    # Nombre y documento del cliente
+    clean_name = (nombre or "Cliente Extra").strip().upper()
+    f_name = _fit_text(draw, clean_name, "bold", 28, 18, W - 80)
+    nw = draw.textlength(clean_name, font=f_name)
+    draw.text(((W - nw) / 2, 742), clean_name, font=f_name, fill=NAVY_BG)
+
+    doc_txt = f"{'Doc.' if is_pt else 'CI / RUC'}: {documento or '—'}"
+    f_doc = _fnt("regular", 22)
+    dw = draw.textlength(doc_txt, font=f_doc)
+    draw.text(((W - dw) / 2, 784), doc_txt, font=f_doc, fill=(71, 85, 105, 255))
+
+    foot = "Apresente este QR no caixa • Extra Supermercado" if is_pt else "Presentá este QR en caja • Extra Supermercado"
+    f_foot = _fnt("regular", 18)
+    fw = draw.textlength(foot, font=f_foot)
+    draw.text(((W - fw) / 2, 832), foot, font=f_foot, fill=(100, 116, 139, 255))
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()

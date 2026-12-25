@@ -157,6 +157,7 @@ export default function Customer360Page() {
   const [bulkMsg, setBulkMsg] = useState<string>("{Hola|Buenas|¡Qué tal!} {nombre}{, ¿cómo estás?|!} Te {escribimos|contactamos|avisamos} desde Extra Supermercado porque {habilitamos precios especiales para vos|tenés beneficios exclusivos esta semana|preparamos descuentos en tus productos habituales}. {Pasando por caja con tu cédula ya se aplican directo.|Solo mencioná tu cédula al pagar y listo.|Al pasar por caja informá tu documento para aprovecharlos.}")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkUseMetaOfficial, setBulkUseMetaOfficial] = useState<boolean>(true)
+  const [bulkValidityDays, setBulkValidityDays] = useState<number>(7)
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false)
   const [loadingAudit, setLoadingAudit] = useState<boolean>(false)
@@ -952,7 +953,7 @@ export default function Customer360Page() {
       try {
         const res = await api.whatsapp.sendMetaTeExtranamos({
           customer_ids: selectedCusts.map(c => c.id),
-          dias_validez: 7,
+          dias_validez: bulkValidityDays || 7,
           offer_summary: bulkMsg.trim() || undefined,
         })
         const totalProcessed = res.sent + res.failed || selectedCusts.length
@@ -1111,28 +1112,26 @@ export default function Customer360Page() {
         }
       }
 
-      // 1) Intentar primero vía WhatsApp API Oficial (Meta Cloud) si no se adjunta imagen QR
+      // 1) Enviar siempre primero vía WhatsApp API Oficial (Meta Cloud) — ExtraBot entrega precios + QR (Extra Club o estándar) a $0
       let sentViaMeta = false
-      if (!(attachQr && qrDataUrl)) {
-        try {
-          const metaRes = await api.whatsapp.sendMetaTeExtranamos({
-            customer_id: profile.customer.id,
-            dias_validez: offerValidityDays || 7,
-            language: msgLanguage === "pt" ? "pt_BR" : "es",
-            offer_summary: messageToSend,
-          })
-          if (metaRes.sent > 0) {
-            sentViaMeta = true
-            const tplUsed = metaRes.items?.[0]?.template || "plantilla oficial"
-            toast.success(
-              "¡Enviado por WhatsApp Oficial (Meta)!",
-              `Plantilla ${tplUsed} enviada a ${profile.customer.telefono}. Sin riesgo de baneo.`
-            )
-            setSentSuccess(true)
-          }
-        } catch (metaErr) {
-          console.warn("Meta API Oficial no disponible, usando canal Evolution QR:", metaErr)
+      try {
+        const metaRes = await api.whatsapp.sendMetaTeExtranamos({
+          customer_id: profile.customer.id,
+          dias_validez: offerValidityDays || 7,
+          language: msgLanguage === "pt" ? "pt_BR" : "es",
+          offer_summary: messageToSend,
+        })
+        if (metaRes.sent > 0) {
+          sentViaMeta = true
+          const tplUsed = metaRes.items?.[0]?.template || "plantilla oficial"
+          toast.success(
+            "¡Enviado por WhatsApp Oficial (Meta)!",
+            `Plantilla ${tplUsed} enviada (${offerValidityDays || 7} días de validez). Al tocar el botón recibe sus precios y su QR para caja a $0.`
+          )
+          setSentSuccess(true)
         }
+      } catch (metaErr) {
+        console.warn("Meta API Oficial no disponible, usando canal Evolution QR:", metaErr)
       }
 
       // 2) Fallback a Evolution QR (si pidió QR adjunto o falló Meta API)
@@ -2333,7 +2332,37 @@ export default function Customer360Page() {
                             </span>
                           </div>
                         </div>
-                        <textarea
+                        {bulkUseMetaOfficial && (
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                      Validez de la oferta en la plantilla
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                      {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[3, 5, 7, 10, 15, 30].map(d => (
+                      <button
+                        key={d}
+                        type="button"
+                        disabled={bulkSending}
+                        onClick={() => setBulkValidityDays(d)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          bulkValidityDays === d
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
+                        }`}
+                      >
+                        {d} días
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <textarea
                           rows={7}
                           value={customMsg}
                           onChange={e => setCustomMsg(e.target.value)}
@@ -3092,6 +3121,36 @@ export default function Customer360Page() {
                   <div className="text-[10px] opacity-80 mt-0.5">Texto libre con pausas anti-baneo (35–65s)</div>
                 </button>
               </div>
+
+              {bulkUseMetaOfficial && (
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                      Validez de la oferta en la plantilla
+                    </span>
+                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                      {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[3, 5, 7, 10, 15, 30].map(d => (
+                      <button
+                        key={d}
+                        type="button"
+                        disabled={bulkSending}
+                        onClick={() => setBulkValidityDays(d)}
+                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                          bulkValidityDays === d
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
+                        }`}
+                      >
+                        {d} días
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <textarea
                 rows={6}
