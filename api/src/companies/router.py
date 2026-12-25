@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 from api.src.companies.schemas import CompanyCreate, CompanyUpdate, CompanyResponse
 from api.src.companies import service
 
@@ -12,7 +13,11 @@ router = APIRouter(prefix="/api/v1/companies", tags=["companies"], dependencies=
 
 
 @router.post("", response_model=CompanyResponse, status_code=status.HTTP_201_CREATED)
-async def create_company(body: CompanyCreate, db: AsyncSession = Depends(get_db)):
+async def create_company(
+    body: CompanyCreate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("companies:write")),
+):
     existing = await service.get_company_by_ruc(db, body.ruc)
     if existing:
         raise HTTPException(status_code=400, detail="Ya existe una empresa con ese RUC")
@@ -33,7 +38,12 @@ async def get_company(company_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.patch("/{company_id}", response_model=CompanyResponse)
-async def update_company(company_id: str, body: CompanyUpdate, db: AsyncSession = Depends(get_db)):
+async def update_company(
+    company_id: str,
+    body: CompanyUpdate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("companies:write")),
+):
     company = await service.update_company(db, company_id, body)
     if not company:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")
@@ -49,7 +59,8 @@ from pathlib import Path
 async def upload_company_logo(
     company_id: str,
     file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("companies:write")),
 ):
     """
     Sube cualquier archivo de imagen, realiza auto-crop, redimensionado inteligente
@@ -98,7 +109,11 @@ async def upload_company_logo(
 
 
 @router.delete("/{company_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_company(company_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_company(
+    company_id: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("companies:write")),
+):
     deleted = await service.delete_company(db, company_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Empresa no encontrada")

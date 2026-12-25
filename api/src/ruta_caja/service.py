@@ -232,6 +232,8 @@ async def observe_liquidation(
     liq = await db.get(RouteLiquidation, liquidation_id)
     if not liq:
         raise HTTPException(status_code=404, detail="Liquidación no encontrada")
+    if liq.estado in ("autorizada", "cerrada"):
+        raise HTTPException(status_code=400, detail="No se puede observar una liquidación ya autorizada")
     liq.estado = "observada"
     liq.supervisor_id = supervisor_id
     liq.observaciones = observaciones
@@ -246,6 +248,8 @@ async def reject_liquidation(
     liq = await db.get(RouteLiquidation, liquidation_id)
     if not liq:
         raise HTTPException(status_code=404, detail="Liquidación no encontrada")
+    if liq.estado in ("autorizada", "cerrada"):
+        raise HTTPException(status_code=400, detail="No se puede rechazar una liquidación ya autorizada")
     liq.estado = "rechazada"
     liq.supervisor_id = supervisor_id
     liq.observaciones = observaciones

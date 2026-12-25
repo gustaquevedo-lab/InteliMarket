@@ -102,7 +102,7 @@ async def update_account(
     account_id: str,
     data: CreditAccountUpdate,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_auth),
+    user=Depends(require_permission("customers:credit_limit")),
 ):
     account = await service.update_credit_account(db, account_id, data)
     if not account:

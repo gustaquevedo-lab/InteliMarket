@@ -69,18 +69,32 @@ def fetch_chunked(my, sql, batch_size=5000, sleep_s=0.05):
             time.sleep(sleep_s)
 
 
+def _load_sync_env():
+    env_path = os.path.expanduser("~/.gonzalito_sync.env")
+    if os.path.exists(env_path):
+        with open(env_path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 def main():
+    _load_sync_env()
     parser = argparse.ArgumentParser(description="Compara valores reales legacy vs InteliMarket")
     parser.add_argument("--mysql-host", default=os.getenv("MYSQL_HOST", "192.168.1.103"))
     parser.add_argument("--mysql-port", type=int, default=int(os.getenv("MYSQL_PORT", "3306")))
     parser.add_argument("--mysql-user", default=os.getenv("MYSQL_USER", "im_sync_ro"))
-    parser.add_argument("--mysql-password", default=os.getenv("MYSQL_PASSWORD", "SyncGonzalito2026ro"))
+    parser.add_argument("--mysql-password", default=os.getenv("MYSQL_PASSWORD", ""))
     parser.add_argument("--mysql-db", default=os.getenv("MYSQL_DB", "columbia"))
     parser.add_argument(
         "--pg-dsn",
         default=os.getenv("PG_DSN", "postgresql://intelimarket:intelimarket_dev@localhost:5432/intelimarket"),
     )
     args = parser.parse_args()
+    if not args.mysql_password:
+        raise SystemExit("MYSQL_PASSWORD no configurada (definir en entorno o ~/.gonzalito_sync.env)")
 
     ts = datetime.now(ASUNCION_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
     print(f"=== Comparacion diaria de valores [{ts}] ({args.mysql_host}:{args.mysql_port}/{args.mysql_db}) ===")

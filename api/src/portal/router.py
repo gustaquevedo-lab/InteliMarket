@@ -6,11 +6,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
+from api.src.auth.middleware import require_auth
 from api.src.sales.models import Sale, SaleItem
 from api.src.customers.models import Customer
 from api.src.credit_accounts.service import get_credit_account_by_customer, get_movements
 
-router = APIRouter(prefix="/api/public/portal", tags=["portal"])
+router = APIRouter(prefix="/api/public/portal", tags=["portal"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/customer/{customer_id}/sales")

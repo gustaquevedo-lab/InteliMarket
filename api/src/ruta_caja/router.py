@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 from api.src.db import get_db
 from api.src.ruta_caja import service
 from api.src.ruta_caja.schemas import (
@@ -30,16 +31,16 @@ router = APIRouter(prefix="/api/v1/distribuidora", tags=["ruta-caja"])
 async def open_session(
     body: RouteSessionCreate,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:operate")),
 ):
     return await service.open_route_session(
         db,
-        company_id=body.company_id,
+        company_id=current_user["company_id"],
         cobrador_id=body.cobrador_id,
         route_id=body.route_id,
         fecha=body.fecha,
         fondo_inicial=body.fondo_inicial,
-        created_by=body.created_by,
+        created_by=current_user["id"],
     )
 
 
@@ -83,7 +84,7 @@ async def close_session(
     session_id: str,
     body: CloseSessionRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:operate")),
 ):
     liq = await service.close_session(
         db,
@@ -94,7 +95,7 @@ async def close_session(
         nc_aplicadas=body.nc_aplicadas,
         descuentos_autorizados=body.descuentos_autorizados,
         items=body.items,
-        closed_by=current_user["sub"],
+        closed_by=current_user["id"],
     )
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
@@ -121,9 +122,9 @@ async def get_liquidation(
 async def authorize_liquidation(
     liquidation_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
-    liq = await service.authorize_liquidation(db, liquidation_id, supervisor_id=current_user["sub"])
+    liq = await service.authorize_liquidation(db, liquidation_id, supervisor_id=current_user["id"])
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
         diferencia=service.diferencia_liquidacion(liq),
@@ -135,9 +136,9 @@ async def observe_liquidation(
     liquidation_id: str,
     body: ObserveRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
-    liq = await service.observe_liquidation(db, liquidation_id, current_user["sub"], body.observaciones)
+    liq = await service.observe_liquidation(db, liquidation_id, current_user["id"], body.observaciones)
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
         diferencia=service.diferencia_liquidacion(liq),
@@ -149,9 +150,9 @@ async def reject_liquidation(
     liquidation_id: str,
     body: ObserveRequest,
     db: AsyncSession = Depends(get_db),
-    current_user: dict = Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
-    liq = await service.reject_liquidation(db, liquidation_id, current_user["sub"], body.observaciones)
+    liq = await service.reject_liquidation(db, liquidation_id, current_user["id"], body.observaciones)
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
         diferencia=service.diferencia_liquidacion(liq),
@@ -174,6 +175,7 @@ async def treasury_daily_summary(
 async def create_bank_deposit(
     body: BankDepositCreate,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    current_user: dict = Depends(require_permission("ruta_caja:deposit")),
 ):
-    return await service.create_bank_deposit(db, body)
+    safe_body = body.model_copy(update={"company_id": current_user["company_id"]})
+    return await service.create_bank_deposit(db, safe_body)

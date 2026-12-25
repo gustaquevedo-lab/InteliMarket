@@ -1,15 +1,16 @@
 """Auth middleware"""
 
-from fastapi import Depends, HTTPException, Request
-from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy.ext.asyncio import AsyncSession
+import uuid
 from typing import Optional
 
-from api.src.db import get_db
-from api.src.auth.jwt import get_current_user_from_token
-
+from fastapi import Depends, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.src.auth.jwt import get_current_user_from_token
 from api.src.auth.models import User
+from api.src.db import get_db
 
 security = HTTPBearer(auto_error=False)
 
@@ -22,8 +23,6 @@ async def get_current_user(
     token_str = None
     if credentials and credentials.credentials:
         token_str = credentials.credentials
-    elif request and (request.query_params.get("token") or request.query_params.get("auth_token")):
-        token_str = request.query_params.get("token") or request.query_params.get("auth_token")
 
     if not token_str:
         raise HTTPException(status_code=401, detail="No se proporcionó token de autenticación")
@@ -37,15 +36,26 @@ async def get_current_user(
         if "tenant_id" not in user or not user["tenant_id"]:
             user["tenant_id"] = "00000000-0000-0000-0000-000000000001"
 
-        # ── VALIDACIÓN DE USUARIO ACTIVO ────────────────────────────────────
+        # Validación de usuario activo, sesión única y rol vigente en BD
         user_id = user.get("id")
         if user_id:
-            import uuid
-            uid = uuid.UUID(str(user_id)) if isinstance(user_id, str) else user_id
-            db_res = await db.execute(select(User.activo).where(User.id == uid))
+            try:
+                uid = uuid.UUID(str(user_id)) if isinstance(user_id, str) else user_id
+            except ValueError:
+                raise HTTPException(status_code=401, detail="Token inválido")
+            db_res = await db.execute(
+                select(User.activo, User.current_session_id, User.rol, User.is_superadmin).where(User.id == uid)
+            )
             db_user_row = db_res.first()
-            if db_user_row and not db_user_row[0]:
-                raise HTTPException(status_code=403, detail="Usuario desactivado")
+            if db_user_row:
+                activo, current_sid, rol, is_superadmin = db_user_row
+                if not activo:
+                    raise HTTPException(status_code=403, detail="Usuario desactivado")
+                token_sid = user.get("sid")
+                if token_sid and current_sid and token_sid != current_sid:
+                    raise HTTPException(status_code=401, detail="Sesión reemplazada por otro inicio de sesión")
+                user["rol"] = rol
+                user["is_superadmin"] = bool(is_superadmin or rol == "super_admin")
 
         return user
 

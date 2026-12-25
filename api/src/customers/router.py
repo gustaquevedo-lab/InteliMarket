@@ -1,11 +1,14 @@
 """Customer API router"""
 
+import uuid
 from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
+from api.src.rbac import service as rbac_service
 from api.src.customers.schemas import CustomerCreate, CustomerUpdate, CustomerResponse
 from api.src.customers import service
 
@@ -13,7 +16,11 @@ router = APIRouter(prefix="/api/v1", tags=["customers"], dependencies=[Depends(r
 
 
 @router.post("/customers", response_model=CustomerResponse, status_code=status.HTTP_201_CREATED)
-async def create_customer(body: CustomerCreate, db: AsyncSession = Depends(get_db)):
+async def create_customer(
+    body: CustomerCreate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("customers:write")),
+):
     if body.ruc:
         existing = await service.get_customer_by_ruc(db, str(body.company_id), body.ruc)
         if existing:
@@ -82,7 +89,23 @@ async def get_customer_360(customer_id: str, db: AsyncSession = Depends(get_db))
 
 
 @router.patch("/customers/{customer_id}", response_model=CustomerResponse)
-async def update_customer(customer_id: str, body: CustomerUpdate, db: AsyncSession = Depends(get_db)):
+async def update_customer(
+    customer_id: str,
+    body: CustomerUpdate,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("customers:write")),
+):
+    fields = body.model_dump(exclude_unset=True)
+    if not user.get("is_superadmin", False):
+        uid = uuid.UUID(str(user["id"]))
+        tid = uuid.UUID(str(user["tenant_id"]))
+        credit_fields = {"credito_limite", "limite_credito", "dias_credito", "pago_default"}
+        if credit_fields.intersection(fields):
+            if not await rbac_service.check_permission(db, uid, tid, "customers:credit_limit"):
+                raise HTTPException(status_code=403, detail="No tienes permiso para modificar límite o condición de crédito")
+        if "price_list_id" in fields:
+            if not await rbac_service.check_permission(db, uid, tid, "price_lists:write"):
+                raise HTTPException(status_code=403, detail="No tienes permiso para modificar la lista de precios")
     customer = await service.update_customer(db, customer_id, body)
     if not customer:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
@@ -90,7 +113,11 @@ async def update_customer(customer_id: str, body: CustomerUpdate, db: AsyncSessi
 
 
 @router.delete("/customers/{customer_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_customer(customer_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_customer(
+    customer_id: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("customers:delete")),
+):
     deleted = await service.delete_customer(db, customer_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")

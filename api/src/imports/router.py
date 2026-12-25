@@ -8,7 +8,7 @@ from api.src.auth.middleware import require_auth
 from api.src.imports import service
 from api.src.imports.schemas import ImportResult
 
-router = APIRouter(prefix="/api/v1/imports", tags=["imports"])
+router = APIRouter(prefix="/api/v1/imports", tags=["imports"], dependencies=[Depends(require_auth)])
 
 
 @router.post("/products", response_model=ImportResult)

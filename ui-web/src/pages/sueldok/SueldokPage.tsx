@@ -5,28 +5,13 @@ import {
   UserCheck, UserX, Coffee, Fingerprint, ShieldCheck, Camera, X
 } from "lucide-react"
 
-// ── Configuración de Integración con SueldOK ──────────────────────────
+// ── Configuración de Integración con SueldOK (proxy en servidor, sin claves en el navegador) ──
 const SUELDOK_BASE_URL = "https://sueldok.intellihouse.lat"
-const SUELDOK_OVERVIEW_URL = `${SUELDOK_BASE_URL}/http/api/intelimarket/overview`
-const SUELDOK_SSO_URL = `${SUELDOK_BASE_URL}/http/api/intelimarket/sso-token`
-
-// Llaves de integración por empresa
-const EMPRESAS_DISPONIBLES = [
-  {
-    id: "k177xrnra3m1na7sg640rrm85x8aj62k",
-    nombre: "Grupo Santa Teresa E.A.S.",
-    ruc: "80150377-9",
-    apiKey: "ifk_santateresa_live_api_key_2026",
-    relojInfo: "Dahua Facial (192.168.0.122)",
-  },
-  {
-    id: "k17fz2ntbvprjrngkyysgrmb7589m4w7",
-    nombre: "Casa Gonzalito S.R.L.",
-    ruc: "80005427-0",
-    apiKey: "ifk_m953H3eJeBUZj3ITBHtNlLQPbGg-AO8FLberndVxEdE",
-    relojInfo: "SueldOK App Mobile",
-  },
-]
+const EMPRESA_ACTUAL = {
+  nombre: "Casa Gonzalito S.R.L.",
+  ruc: "80005427-0",
+  relojInfo: "SueldOK App Mobile",
+}
 
 const COLORES_AVATAR = [
   "#6366f1", "#8b5cf6", "#ec4899", "#14b8a6", "#f59e0b",
@@ -59,7 +44,6 @@ function AvatarCircle({ initials, idx, size = 42 }: { initials: string; idx: num
 }
 
 export default function SueldokPage() {
-  const [selectedCompany, setSelectedCompany] = useState(EMPRESAS_DISPONIBLES[0])
   const [tab, setTab] = useState<TabType>("dashboard")
   const [search, setSearch] = useState("")
   const [loading, setLoading] = useState(true)
@@ -80,13 +64,17 @@ export default function SueldokPage() {
     cargo?: string
   } | null>(null)
 
-  // Carga reactiva de datos desde SueldOK
+  // Carga reactiva de datos desde proxy autenticado en el servidor
   const fetchData = useCallback(async (showRefresh = false) => {
     if (showRefresh) setRefreshing(true)
     try {
-      const res = await fetch(`${SUELDOK_OVERVIEW_URL}?apiKey=${selectedCompany.apiKey}`, {
+      const token = localStorage.getItem("access_token")
+      const res = await fetch("/api/v1/sueldok/live-overview", {
         method: "GET",
-        headers: { "Accept": "application/json" }
+        headers: {
+          "Accept": "application/json",
+          ...(token ? { "Authorization": `Bearer ${token}` } : {}),
+        },
       })
       if (res.ok) {
         const json = await res.json()
@@ -101,7 +89,7 @@ export default function SueldokPage() {
       setLoading(false)
       setRefreshing(false)
     }
-  }, [selectedCompany])
+  }, [])
 
   useEffect(() => {
     fetchData()
@@ -112,11 +100,12 @@ export default function SueldokPage() {
   const handleLaunchSso = async () => {
     setSsoLoading(true)
     try {
-      const res = await fetch(SUELDOK_SSO_URL, {
+      const token = localStorage.getItem("access_token")
+      const res = await fetch("/api/v1/sueldok/live-sso", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": `Bearer ${selectedCompany.apiKey}`
+          ...(token ? { "Authorization": `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({ redirect: "/attendance" })
       })
@@ -189,43 +178,17 @@ export default function SueldokPage() {
               <h1 style={{ color: "white", fontWeight: 900, fontSize: 24, letterSpacing: "-0.5px", margin: 0 }}>SueldOK · RRHH</h1>
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(16,185,129,0.15)", color: "#10b981", border: "1px solid rgba(16,185,129,0.3)", borderRadius: 20, padding: "3px 10px", fontSize: 11, fontWeight: 800 }}>
                 <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#10b981" }} />
-                En Vivo: {selectedCompany.relojInfo}
+                En Vivo: {EMPRESA_ACTUAL.relojInfo}
               </span>
             </div>
             <p style={{ color: "#a5b4fc", fontSize: 13, fontWeight: 600, marginTop: 4, margin: 0 }}>
-              Gestión de Nómina & Asistencia Facial Integrada · {data?.company?.name || selectedCompany.nombre}
+              Gestión de Nómina & Asistencia Facial Integrada · {data?.company?.name || EMPRESA_ACTUAL.nombre}
             </p>
           </div>
         </div>
 
         {/* Acciones del Header */}
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          {/* Selector de Empresa */}
-          <select
-            value={selectedCompany.id}
-            onChange={(e) => {
-              const emp = EMPRESAS_DISPONIBLES.find(item => item.id === e.target.value)
-              if (emp) setSelectedCompany(emp)
-            }}
-            style={{
-              background: c.surface,
-              border: `1px solid ${c.border}`,
-              color: "white",
-              padding: "10px 14px",
-              borderRadius: 12,
-              fontWeight: 700,
-              fontSize: 13,
-              cursor: "pointer",
-              outline: "none"
-            }}
-          >
-            {EMPRESAS_DISPONIBLES.map(emp => (
-              <option key={emp.id} value={emp.id} style={{ background: "#0f172a", color: "white" }}>
-                {emp.nombre}
-              </option>
-            ))}
-          </select>
-
           {/* Botón Refrescar */}
           <button
             onClick={() => fetchData(true)}
@@ -290,7 +253,7 @@ export default function SueldokPage() {
               {
                 label: "Funcionarios Activos",
                 value: metrics.activeEmployees,
-                sub: `Empresa: ${selectedCompany.nombre.split(" ")[0]}`,
+                sub: `Empresa: ${EMPRESA_ACTUAL.nombre}`,
                 icon: Users,
                 color: "#6366f1",
                 glow: "rgba(99,102,241,0.15)"

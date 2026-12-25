@@ -6,9 +6,10 @@ from typing import Optional, List, Dict, Any
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.config import settings
 from api.src.sueldok import service
 
-router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"])
+router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/sso-url")
@@ -147,3 +148,45 @@ async def sync_commissions(
 @router.get("/events")
 async def available_events():
     return service.get_available_events()
+
+
+@router.get("/live-overview")
+async def live_overview():
+    """Proxy server-side hacia SueldOK para no exponer apiKey en el navegador."""
+    import httpx
+    api_key = (settings.sueldok_api_key or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Integración SueldOK no configurada en el servidor")
+    base_url = settings.sueldok_base_url.rstrip("/")
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.get(
+            f"{base_url}/http/api/intelimarket/overview",
+            params={"apiKey": api_key},
+            headers={"Accept": "application/json"},
+        )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"SueldOK respondió HTTP {resp.status_code}")
+    return resp.json()
+
+
+@router.post("/live-sso")
+async def live_sso(body: Dict[str, Any] = Body(default={})):
+    """Genera URL SSO en SueldOK usando la clave del servidor."""
+    import httpx
+    api_key = (settings.sueldok_api_key or "").strip()
+    if not api_key:
+        raise HTTPException(status_code=503, detail="Integración SueldOK no configurada en el servidor")
+    base_url = settings.sueldok_base_url.rstrip("/")
+    redirect = body.get("redirect") or "/attendance"
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        resp = await client.post(
+            f"{base_url}/http/api/intelimarket/sso-token",
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
+            json={"redirect": redirect},
+        )
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"SueldOK SSO respondió HTTP {resp.status_code}")
+    return resp.json()

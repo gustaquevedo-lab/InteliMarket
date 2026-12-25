@@ -168,6 +168,8 @@ async def lifespan(app: FastAPI):
     yield
 
 
+_expose_docs = settings.app_debug or settings.app_env.lower() != "production"
+
 app = FastAPI(
     lifespan=lifespan,
     title="InteliMarket API",
@@ -195,9 +197,9 @@ como parámetro en los endpoints correspondientes.
 - Integraciones: InteliCont, InteliAudit, SueldOK
 """,
     version="0.3.0",
-    docs_url="/api/docs",
-    redoc_url="/api/redoc",
-    openapi_url="/api/openapi.json",
+    docs_url="/api/docs" if _expose_docs else None,
+    redoc_url="/api/redoc" if _expose_docs else None,
+    openapi_url="/api/openapi.json" if _expose_docs else None,
     contact={"name": "InteliMarket", "email": "soporte@intelimarket.py"},
     license_info={"name": "Proprietary"},
 )

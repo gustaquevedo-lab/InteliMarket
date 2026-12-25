@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 from api.src.products.schemas import (
     ProductCreate, ProductUpdate, ProductResponse,
     CategoryCreate, CategoryResponse,
@@ -22,7 +23,11 @@ router = APIRouter(prefix="/api/v1", tags=["products"], dependencies=[Depends(re
 
 # Categories
 @router.post("/categories", response_model=CategoryResponse, status_code=status.HTTP_201_CREATED)
-async def create_category(body: CategoryCreate, db: AsyncSession = Depends(get_db)):
+async def create_category(
+    body: CategoryCreate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:write")),
+):
     return await service.create_category(db, body)
 
 
@@ -38,6 +43,7 @@ async def upload_product_image(
     product_id: str | None = Form(None),
     sku: str | None = Form(None),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:write")),
 ):
     """
     Sube una imagen de producto desde el equipo local, la valida, optimiza
@@ -106,7 +112,11 @@ async def get_next_sku(
 
 
 @router.post("/products", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
-async def create_product(body: ProductCreate, db: AsyncSession = Depends(get_db)):
+async def create_product(
+    body: ProductCreate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:write")),
+):
     if body.sku and body.sku.strip().upper() not in ("", "AUTO"):
         existing = await service.get_product_by_sku(db, str(body.company_id), body.sku)
         if existing:
@@ -183,7 +193,12 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.patch("/products/{product_id}", response_model=ProductResponse)
-async def update_product(product_id: str, body: ProductUpdate, db: AsyncSession = Depends(get_db)):
+async def update_product(
+    product_id: str,
+    body: ProductUpdate,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:write")),
+):
     product = await service.update_product(db, product_id, body)
     if not product:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
@@ -197,7 +212,11 @@ async def update_product(product_id: str, body: ProductUpdate, db: AsyncSession 
 
 
 @router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_product(product_id: str, db: AsyncSession = Depends(get_db)):
+async def delete_product(
+    product_id: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:delete")),
+):
     deleted = await service.delete_product(db, product_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
@@ -227,6 +246,7 @@ async def create_variant(
     product_id: str,
     body: dict,
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:write")),
 ):
     try:
         return await service.create_variant(
@@ -243,6 +263,7 @@ async def create_variant(
 async def delete_variant(
     variant_id: str,
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_permission("products:delete")),
 ):
     deleted = await service.delete_variant(db, variant_id)
     if not deleted:

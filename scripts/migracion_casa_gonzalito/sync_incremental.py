@@ -49,11 +49,24 @@ from api.src.common.money import gs, desglose_iva_incluido  # noqa: E402  (redon
 # ----------------------------------------------------------------------------
 # Configuración (default MYSQL_HOST = legacy EN VIVO, no la copia local de dev)
 # ----------------------------------------------------------------------------
+def _load_sync_env():
+    env_path = os.path.expanduser("~/.gonzalito_sync.env")
+    if os.path.exists(env_path):
+        with open(env_path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_sync_env()
+
 MYSQL = dict(
     host=os.getenv("MYSQL_HOST", "192.168.1.103"),
     port=int(os.getenv("MYSQL_PORT", "3306")),
     user=os.getenv("MYSQL_USER", "im_sync_ro"),
-    password=os.getenv("MYSQL_PASSWORD", "SyncGonzalito2026ro"),
+    password=os.getenv("MYSQL_PASSWORD", ""),
     database=os.getenv("MYSQL_DB", "columbia"),
     charset="latin1",
 )
@@ -180,6 +193,8 @@ def iva_monto_incluido(total, tasa):
 
 
 def mysql_conn():
+    if not MYSQL.get("password"):
+        raise SystemExit("MYSQL_PASSWORD no configurada (definir en entorno o ~/.gonzalito_sync.env)")
     return pymysql.connect(**MYSQL)
 
 

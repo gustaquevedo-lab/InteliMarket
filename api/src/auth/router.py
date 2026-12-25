@@ -35,7 +35,13 @@ def _is_tenant_admin(token_data: dict) -> bool:
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register(
+    body: RegisterRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    if not current_user.get("is_superadmin", False):
+        raise HTTPException(status_code=403, detail="Registro público deshabilitado")
     existing = await db.execute(select(User).where(User.email == body.email))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email ya registrado")
@@ -159,7 +165,7 @@ async def refresh_token_endpoint(body: dict, db: AsyncSession = Depends(get_db))
                 tenant_id = str(tenant.id)
                 tenant_slug = tenant.slug
 
-        access_token = create_access_token({
+        token_payload = {
             "sub": str(user.id),
             "user_email": user.email,
             "user_nombre": user.nombre,
@@ -167,7 +173,10 @@ async def refresh_token_endpoint(body: dict, db: AsyncSession = Depends(get_db))
             "is_superadmin": user.is_superadmin or user.rol == "super_admin",
             "tenant_id": tenant_id,
             "tenant_slug": tenant_slug,
-        })
+        }
+        if user.current_session_id:
+            token_payload["sid"] = user.current_session_id
+        access_token = create_access_token(token_payload)
         new_refresh = create_refresh_token({"sub": str(user.id)})
         return TokenResponse(access_token=access_token, refresh_token=new_refresh)
     except HTTPException:
@@ -258,7 +267,10 @@ async def pos_supervisor_pins(
 
 
 @router.get("/pos-staff", response_model=PosStaffListResponse)
-async def list_pos_staff(db: AsyncSession = Depends(get_db)):
+async def list_pos_staff(
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
     """Lista publica (sin login previo) de cajeros/supervisores activos, para
     el selector de la pantalla de login de Electron -- reemplaza tener que
     tipear el usuario. Solo expone id/email/nombre/rol/foto (nunca password
@@ -287,7 +299,10 @@ async def list_pos_staff(db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/pos-supervisors", response_model=PosStaffListResponse)
-async def list_pos_supervisors(db: AsyncSession = Depends(get_db)):
+async def list_pos_supervisors(
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_user),
+):
     """Lista publica (sin login previo) de supervisores activos, para el
     selector de la pantalla de login de la PWA de supervisora -- mismo
     espiritu que /pos-staff pero sin cajeros, para que la supervisora elija
@@ -434,10 +449,12 @@ async def get_me(
 
 @router.get("/me/tenants")
 async def get_my_tenants(
-    email: str,
+    email: str | None = None,
     db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
-    user_result = await db.execute(select(User).where(User.email == email))
+    target_email = email if (email and current_user.get("is_superadmin")) else current_user.get("user_email")
+    user_result = await db.execute(select(User).where(User.email == target_email))
     user = user_result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")

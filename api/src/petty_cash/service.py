@@ -2631,8 +2631,9 @@ async def get_rendicion_pdf_data(db: AsyncSession, company_id: str, rendicion_id
 
 
 # ── Integración exclusiva de Nómina y Anticipos con SueldOK ───────────────
-SUELDOK_BASE_URL = os.environ.get("SUELDOK_URL", "https://sueldok.intellihouse.lat")
-SUELDOK_API_KEY = os.environ.get("SUELDOK_API_KEY", "ifk_santateresa_live_api_key_2026")
+from api.src.config import settings as _cfg
+SUELDOK_BASE_URL = _cfg.sueldok_base_url
+SUELDOK_API_KEY = _cfg.sueldok_api_key
 _SUELDOK_CACHE: dict = {"data": None, "timestamp": 0}
 
 

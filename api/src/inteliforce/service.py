@@ -15,8 +15,10 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-SUELDOK_BASE_URL = os.environ.get("SUELDOK_URL", "https://sueldok.intellihouse.lat")
-SUELDOK_API_KEY = os.environ.get("SUELDOK_API_KEY", "ifk_m953H3eJeBUZj3ITBHtNlLQPbGg-AO8FLberndVxEdE")
+from api.src.config import settings
+
+SUELDOK_BASE_URL = settings.sueldok_base_url
+SUELDOK_API_KEY = settings.sueldok_api_key
 _SUELDOK_CACHE: dict = {"data": None, "timestamp": 0}
 
 from api.src.inteliforce.models import (

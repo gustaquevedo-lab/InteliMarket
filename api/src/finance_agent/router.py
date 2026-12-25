@@ -13,7 +13,7 @@ from api.src.finance_agent.schemas import (
 )
 from typing import Any as FinanceExecutiveSummaryResponse  # schema pendiente
 
-router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"])
+router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"], dependencies=[Depends(require_auth)])
 
 DEFAULT_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 

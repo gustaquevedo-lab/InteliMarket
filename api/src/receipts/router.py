@@ -7,6 +7,7 @@ import io
 import qrcode
 
 from api.src.db import get_db
+from api.src.auth.middleware import require_auth
 from api.src.sifen.client import sifen_client
 
 router = APIRouter(prefix="/api/v1/receipts", tags=["receipts"])
@@ -30,6 +31,7 @@ async def get_generic_qr(data: str = Query(..., min_length=1, max_length=500), s
 async def get_sale_receipt_pdf(
     sale_id: str,
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     try:
         result = await db.execute(text("""

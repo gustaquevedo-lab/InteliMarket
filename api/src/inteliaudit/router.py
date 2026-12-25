@@ -8,7 +8,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.inteliaudit import service
 
-router = APIRouter(prefix="/api/v1/inteliaudit", tags=["inteliaudit"])
+router = APIRouter(prefix="/api/v1/inteliaudit", tags=["inteliaudit"], dependencies=[Depends(require_auth)])
 
 
 @router.get("/sync-config")

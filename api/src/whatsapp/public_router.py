@@ -3,6 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from api.src.db import get_db
+from api.src.auth.middleware import require_auth
 from api.src.whatsapp.schemas import TwilioWebhook
 from api.src.whatsapp.models import WhatsAppConversation
 from api.src.whatsapp import service as whatsapp_service
@@ -17,6 +18,7 @@ async def get_public_chat(
     limit: int = Query(50, le=500),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     result = await db.execute(
         select(WhatsAppConversation)

@@ -49,6 +49,7 @@ async def list_receivables(
     limit: int = Query(50, le=500),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     return await service.get_accounts_receivable(db, company_id, customer_id, estado, search, limit, offset)
 
@@ -59,17 +60,18 @@ async def count_receivables(
     customer_id: str | None = Query(None),
     estado: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     return {"total": await service.count_accounts_receivable(db, company_id, customer_id, estado)}
 
 
 @router.get("/companies/{company_id}/accounts-receivable/aging")
-async def aging_report(company_id: str, db: AsyncSession = Depends(get_db)):
+async def aging_report(company_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     return await service.get_aging_report(db, company_id)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/empresas-vinculadas")
-async def search_empresas_vinculadas(company_id: str, search: str = Query("", min_length=0), db: AsyncSession = Depends(get_db)):
+async def search_empresas_vinculadas(company_id: str, search: str = Query("", min_length=0), db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     """Typeahead de empresas vinculadas (customers.empresa_vinculada_nombre) para
     el filtro del reporte de aging -- sin esto el usuario tiene que adivinar el
     nombre exacto en un campo de texto libre."""
@@ -83,6 +85,7 @@ async def export_aging_xlsx(
     company_id: str, fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None),
     customer_id: str | None = Query(None), empresa_vinculada: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     aging = await service.get_aging_for_report(db, company_id, fecha_desde, fecha_hasta, customer_id, empresa_vinculada)
     xlsx = ar_export_service.export_aging_excel(aging, fecha_desde, fecha_hasta)
@@ -112,6 +115,7 @@ async def export_aging_pdf(
 async def export_cobranzas_xlsx(
     company_id: str, fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     payments = await service.list_payments_period(db, company_id, fecha_desde, fecha_hasta)
     xlsx = ar_export_service.export_cobranzas_excel(payments, fecha_desde, fecha_hasta)
@@ -137,22 +141,22 @@ async def export_cobranzas_pdf(
 
 
 @router.get("/companies/{company_id}/accounts-receivable/summary")
-async def receivable_summary(company_id: str, db: AsyncSession = Depends(get_db)):
+async def receivable_summary(company_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     return await service.get_receivable_summary(db, company_id)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/customers/{customer_id}/pending")
-async def customer_pending_documents(company_id: str, customer_id: str, db: AsyncSession = Depends(get_db)):
+async def customer_pending_documents(company_id: str, customer_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     return await service.list_customer_pending_documents(db, company_id, customer_id)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/customers/{customer_id}/payments")
-async def customer_payment_history(company_id: str, customer_id: str, db: AsyncSession = Depends(get_db)):
+async def customer_payment_history(company_id: str, customer_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     return await service.list_payments_for_customer(db, company_id, customer_id)
 
 
 @router.get("/accounts-receivable/{receivable_id}/payments")
-async def document_payment_history(receivable_id: str, db: AsyncSession = Depends(get_db)):
+async def document_payment_history(receivable_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     return await service.list_payments_for_document(db, receivable_id)
 
 
@@ -367,13 +371,13 @@ async def verify_payment_receipt(
 # ── Convenios de Empresas Vinculadas (Extra Club) y Remisiones Corporativas ────
 
 @router.get("/companies/{company_id}/accounts-receivable/corporate-agreements/summary")
-async def corporate_agreements_summary(company_id: str, db: AsyncSession = Depends(get_db)):
+async def corporate_agreements_summary(company_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     """Resumen consolidado de todas las empresas vinculadas con funcionarios socios Extra Club."""
     return await service.get_corporate_agreements_summary(db, company_id)
 
 
 @router.get("/companies/{company_id}/accounts-receivable/corporate-agreements/{empresa_nombre}/pending-docs")
-async def corporate_agreement_pending_docs(company_id: str, empresa_nombre: str, db: AsyncSession = Depends(get_db)):
+async def corporate_agreement_pending_docs(company_id: str, empresa_nombre: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     """Documentos y funcionarios pendientes de corte mensual para una empresa vinculada."""
     return await service.get_corporate_agreement_pending_docs(db, company_id, empresa_nombre)
 
@@ -477,6 +481,7 @@ async def list_corporate_remissions(
     company_id: str,
     empresa_nombre: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     """Lista las remisiones corporativas emitidas a empresas vinculadas."""
     return await service.get_corporate_remissions_list(db, company_id, empresa_nombre)
@@ -487,6 +492,7 @@ async def get_corporate_remission_detail(
     company_id: str,
     remission_id: str,
     db: AsyncSession = Depends(get_db),
+    _=Depends(require_auth),
 ):
     """Detalle de una remisión corporativa, con desglose de funcionarios y vales incluidos."""
     rem = await service.get_corporate_remission_detail(db, remission_id)

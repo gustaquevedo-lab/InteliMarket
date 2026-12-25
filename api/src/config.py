@@ -139,6 +139,10 @@ class Settings(BaseSettings):
     backup_offsite_target: str = ""
     backup_alert_webhook: str = ""
 
+    # Integración SueldOK (credenciales solo en servidor .env, nunca en frontend)
+    sueldok_base_url: str = "https://sueldok.intellihouse.lat"
+    sueldok_api_key: str = ""
+
     class Config:
         env_file = ".env"
 
