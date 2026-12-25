@@ -1,43 +1,161 @@
+import asyncio
+import json
+import logging
 import os
 import subprocess
-import tempfile
-import gzip
-import shutil
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote, urlsplit
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.backups.models import Backup
+from api.src.config import settings
+
+logger = logging.getLogger("intelimarket.backups")
+ASUNCION_TZ = ZoneInfo("America/Asuncion")
 
 
-BACKUP_DIR = Path(os.getenv("BACKUP_DIR", "/tmp/intelimarket-backups"))
-BACKUP_RETENTION_DAYS = int(os.getenv("BACKUP_RETENTION_DAYS", "30"))
-PG_HOST = os.getenv("PG_HOST", "localhost")
-PG_PORT = os.getenv("PG_PORT", "5432")
-PG_USER = os.getenv("PG_USER", "postgres")
-PG_PASSWORD = os.getenv("PG_PASSWORD", "")
-PG_DB = os.getenv("PG_DB", "intelimarket")
+def get_backup_dir() -> Path:
+    configured = (settings.backup_dir or os.getenv("BACKUP_DIR") or "").strip()
+    if configured:
+        return Path(configured)
+    return Path.home() / "backups-distribuidora"
 
 
-BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+# Compatibilidad con callers que referencian BACKUP_DIR directamente
+BACKUP_DIR = get_backup_dir()
 
 
-def _build_pg_env() -> dict:
+def _parse_database_url(database_url: str) -> dict:
+    """Extrae host, puerto, usuario, clave y base de DATABASE_URL sin exponer la clave en CLI."""
+    if not database_url:
+        raise ValueError("DATABASE_URL inválida para respaldo")
+    normalized = database_url.strip()
+    for prefix in ("postgresql+asyncpg://", "postgresql+psycopg2://", "postgresql+psycopg://"):
+        if normalized.startswith(prefix):
+            normalized = "postgresql://" + normalized[len(prefix):]
+            break
+    parsed = urlsplit(normalized)
+    if parsed.scheme not in ("postgresql", "postgres"):
+        raise ValueError("DATABASE_URL inválida para respaldo")
+    dbname = unquote(parsed.path.lstrip("/"))
+    host = parsed.hostname
+    if not host or not dbname:
+        raise ValueError("DATABASE_URL inválida para respaldo")
+    return {
+        "host": host,
+        "port": str(parsed.port or 5432),
+        "user": unquote(parsed.username or "postgres"),
+        "password": unquote(parsed.password or ""),
+        "dbname": dbname,
+    }
+
+
+def _build_pg_env(pg_cfg: dict) -> dict:
     env = os.environ.copy()
-    env["PGPASSWORD"] = PG_PASSWORD
+    if pg_cfg.get("password"):
+        env["PGPASSWORD"] = pg_cfg["password"]
     return env
 
 
-def _build_pg_args(db_name: str) -> list:
+def _build_pg_dump_args(pg_cfg: dict, schema_name: str, output_path: Path) -> list[str]:
     return [
-        "-h", PG_HOST,
-        "-p", PG_PORT,
-        "-U", PG_USER,
-        "-d", db_name,
+        "pg_dump",
+        "--format=custom",
+        "--compress=6",
+        "--no-owner",
+        "--no-privileges",
+        "--schema", schema_name,
+        "-h", pg_cfg["host"],
+        "-p", pg_cfg["port"],
+        "-U", pg_cfg["user"],
+        "-d", pg_cfg["dbname"],
+        "-f", str(output_path),
     ]
+
+
+def _sanitize_error(msg: str, password: str) -> str:
+    cleaned = msg or ""
+    if password:
+        cleaned = cleaned.replace(password, "***")
+    return cleaned[:2000]
+
+
+def _sync_offsite(filepath: Path) -> Optional[str]:
+    target = (settings.backup_offsite_target or "").strip()
+    if not target:
+        return None
+    try:
+        res = subprocess.run(
+            ["rsync", "-az", "--timeout=60", str(filepath), target],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=600,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or "").strip()[:500]
+            logger.error("Offsite backup rsync failed for %s: %s", filepath.name, err)
+            return f"offsite_error: {err}"
+        logger.info("Offsite backup synced: %s -> %s", filepath.name, target)
+        return None
+    except Exception as exc:
+        logger.error("Offsite backup failed for %s: %s", filepath.name, exc)
+        return f"offsite_error: {exc}"
+
+
+def _notify_backup_failure(schema_name: str, error_msg: str, backup_dir: Path) -> None:
+    ts = datetime.now(ASUNCION_TZ).isoformat()
+    line = f"[{ts}] BACKUP FAILED schema={schema_name}: {error_msg}\n"
+    logger.error(line.strip())
+    try:
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        with (backup_dir / "backup_failures.log").open("a", encoding="utf-8") as fh:
+            fh.write(line)
+    except Exception as log_exc:
+        logger.error("No se pudo escribir backup_failures.log: %s", log_exc)
+
+    webhook = (settings.backup_alert_webhook or "").strip()
+    if webhook:
+        try:
+            payload = json.dumps({
+                "event": "backup_failed",
+                "timestamp": ts,
+                "schema_name": schema_name,
+                "error": error_msg,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                webhook,
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+        except Exception as hook_exc:
+            logger.error("No se pudo enviar alerta webhook de backup: %s", hook_exc)
+
+
+def _run_pg_dump_to_file(pg_cfg: dict, schema_name: str, part_path: Path, timeout: int) -> None:
+    args = _build_pg_dump_args(pg_cfg, schema_name, part_path)
+    env = _build_pg_env(pg_cfg)
+    result = subprocess.run(
+        args,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        timeout=timeout,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"pg_dump failed: {(result.stderr or '').strip()}")
+    if not part_path.exists() or part_path.stat().st_size == 0:
+        raise RuntimeError("pg_dump generó un archivo vacío")
 
 
 async def create_backup(
@@ -48,9 +166,14 @@ async def create_backup(
     backup_type: str = "manual",
     notes: Optional[str] = None,
 ) -> Backup:
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    filename = f"backup_{schema_name}_{timestamp}.sql.gz"
-    filepath = BACKUP_DIR / filename
+    backup_dir = get_backup_dir()
+    backup_dir.mkdir(parents=True, exist_ok=True)
+
+    now_py = datetime.now(ASUNCION_TZ)
+    timestamp = now_py.strftime("%Y%m%d_%H%M%S")
+    filename = f"backup_{schema_name}_{timestamp}.dump"
+    filepath = backup_dir / filename
+    part_path = backup_dir / f"{filename}.part"
 
     backup_record = Backup(
         tenant_id=tenant_id,
@@ -61,50 +184,40 @@ async def create_backup(
         status="pending",
         backup_type=backup_type,
         notes=notes,
-        expires_at=datetime.now() + timedelta(days=BACKUP_RETENTION_DAYS),
+        expires_at=now_py + timedelta(days=settings.backup_retention_days),
     )
     db.add(backup_record)
     await db.commit()
     await db.refresh(backup_record)
 
+    password = ""
     try:
-        with tempfile.NamedTemporaryFile(suffix=".sql", delete=False) as tmp:
-            tmp_path = tmp.name
+        pg_cfg = _parse_database_url(settings.database_url)
+        password = pg_cfg.get("password", "")
+        timeout = int(settings.backup_timeout_seconds or 1800)
 
-        env = _build_pg_env()
-        pg_args = ["pg_dump", "--schema", schema_name] + _build_pg_args(PG_DB)
-
-        result = subprocess.run(
-            pg_args,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=300,
-        )
-
-        if result.returncode != 0:
-            raise Exception(f"pg_dump failed: {result.stderr}")
-
-        with open(tmp_path, "w") as f:
-            f.write(result.stdout)
-
-        with open(tmp_path, "rb") as f_in:
-            with gzip.open(filepath, "wb") as f_out:
-                shutil.copyfileobj(f_in, f_out)
+        await asyncio.to_thread(_run_pg_dump_to_file, pg_cfg, schema_name, part_path, timeout)
+        part_path.replace(filepath)
 
         file_size = filepath.stat().st_size
+        offsite_warn = await asyncio.to_thread(_sync_offsite, filepath)
 
         backup_record.status = "completed"
         backup_record.file_size = file_size
-        backup_record.completed_at = datetime.now()
-
-        os.unlink(tmp_path)
+        backup_record.completed_at = datetime.now(ASUNCION_TZ)
+        if offsite_warn:
+            backup_record.notes = f"{notes or ''} | {offsite_warn}".strip(" |")
+        logger.info("Backup completado: %s (%d bytes)", filepath, file_size)
 
     except Exception as e:
+        safe_err = _sanitize_error(str(e), password)
         backup_record.status = "failed"
-        backup_record.notes = str(e)
+        backup_record.notes = safe_err
+        if part_path.exists():
+            part_path.unlink(missing_ok=True)
         if filepath.exists():
-            filepath.unlink()
+            filepath.unlink(missing_ok=True)
+        _notify_backup_failure(schema_name, safe_err, backup_dir)
 
     await db.commit()
     await db.refresh(backup_record)
@@ -145,7 +258,7 @@ async def delete_backup(db: AsyncSession, backup_id: str) -> bool:
     if not backup:
         return False
 
-    filepath = BACKUP_DIR / backup.filename
+    filepath = get_backup_dir() / backup.filename
     if filepath.exists():
         filepath.unlink()
 
@@ -156,12 +269,13 @@ async def delete_backup(db: AsyncSession, backup_id: str) -> bool:
 
 async def cleanup_expired(db: AsyncSession) -> int:
     result = await db.execute(
-        select(Backup).where(Backup.expires_at < datetime.now())
+        select(Backup).where(Backup.expires_at < datetime.now(ASUNCION_TZ))
     )
     expired = result.scalars().all()
+    backup_dir = get_backup_dir()
     count = 0
     for backup in expired:
-        filepath = BACKUP_DIR / backup.filename
+        filepath = backup_dir / backup.filename
         if filepath.exists():
             filepath.unlink()
         await db.delete(backup)

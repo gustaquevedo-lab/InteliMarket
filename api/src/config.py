@@ -132,6 +132,13 @@ class Settings(BaseSettings):
     columbia_cargo_mysql_password: str = "sandbox_root"
     columbia_cargo_mysql_db: str = "columbia"
 
+    # Respaldos PostgreSQL (fuera de /tmp, sin cargar en memoria)
+    backup_dir: str = ""
+    backup_retention_days: int = 30
+    backup_timeout_seconds: int = 1800
+    backup_offsite_target: str = ""
+    backup_alert_webhook: str = ""
+
     class Config:
         env_file = ".env"
 

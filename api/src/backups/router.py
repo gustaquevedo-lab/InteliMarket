@@ -73,14 +73,15 @@ async def download_backup(
     if backup.status != "completed":
         raise HTTPException(status_code=400, detail="Backup no completado")
 
-    filepath = service.BACKUP_DIR / backup.filename
+    filepath = service.get_backup_dir() / backup.filename
     if not filepath.exists():
         raise HTTPException(status_code=404, detail="Archivo de backup no encontrado")
 
+    media_type = "application/octet-stream" if backup.filename.endswith(".dump") else "application/gzip"
     return FileResponse(
         path=str(filepath),
         filename=backup.filename,
-        media_type="application/gzip",
+        media_type=media_type,
     )
 
 
