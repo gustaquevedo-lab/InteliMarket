@@ -11,10 +11,10 @@ import {
 const GMAPS_KEY = import.meta.env.VITE_GOOGLE_MAPS_KEY as string | undefined
 const POLL_INTERVAL_MS = 15_000
 
-// Pedro Juan Caballero, Amambay — Depósito Casa Gonzalito
-const DEPOT = { lat: -22.5472, lng: -55.7333 }
-const MAP_CENTER = { lat: -22.5472, lng: -55.7333 }
-const DEFAULT_ZOOM = 14
+// Pedro Juan Caballero, Amambay — Depósito Casa Gonzalito S.R.L. (coordenadas exactas SueldOK)
+const DEPOT = { lat: -22.570189, lng: -55.735402 }
+const MAP_CENTER = { lat: -22.555, lng: -55.734 }
+const DEFAULT_ZOOM = 13
 
 const ROUTE_COLORS = [
   "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6",

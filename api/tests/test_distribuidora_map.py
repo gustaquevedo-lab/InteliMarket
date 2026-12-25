@@ -143,8 +143,8 @@ async def test_get_map_routes_returns_correct_shape():
     assert r["color_index"] == 0
     assert r["color"] == "#ef4444"
     assert isinstance(r["waypoints"], list)
-    assert r["depot_lat"] == pytest.approx(-22.5472)
-    assert r["depot_lng"] == pytest.approx(-55.7333)
+    assert r["depot_lat"] == pytest.approx(-22.570189)
+    assert r["depot_lng"] == pytest.approx(-55.735402)
     assert "instance_status" in r
 
 

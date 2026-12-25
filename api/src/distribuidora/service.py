@@ -11,9 +11,9 @@ from fastapi import HTTPException
 from api.src.distribuidora import models as m
 from api.src.config import settings
 
-# Constants for map layers — Depósito Casa Gonzalito (Pedro Juan Caballero, Amambay)
-_DEPOT_LAT = -22.5472
-_DEPOT_LNG = -55.7333
+# Constants for map layers — Depósito Casa Gonzalito S.R.L. (Pedro Juan Caballero, Amambay)
+_DEPOT_LAT = -22.570189
+_DEPOT_LNG = -55.735402
 _ROUTE_COLORS = [
     "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6",
     "#3b82f6", "#8b5cf6", "#ec4899", "#64748b", "#0ea5e9",
