@@ -2526,8 +2526,15 @@ async def _build_customer_offers_reply(
                 p_final = p_norm
             exp_txt = ""
             if off.valido_hasta:
-                exp_local = off.valido_hasta.astimezone(asu_tz).strftime("%d/%m")
-                exp_txt = f" _(até {exp_local})_" if is_pt else f" _(hasta {exp_local})_"
+                exp_local = off.valido_hasta.astimezone(asu_tz)
+                rem_sec = max(0, int((off.valido_hasta - now_utc).total_seconds()))
+                rem_days = rem_sec // 86400
+                rem_hrs = (rem_sec % 86400) // 3600
+                if rem_days > 0:
+                    rem_lbl = f"⏳ Restam {rem_days}d {rem_hrs}h · até {exp_local.strftime('%d/%m')}" if is_pt else f"⏳ Quedan {rem_days}d {rem_hrs}h · vence {exp_local.strftime('%d/%m')}"
+                else:
+                    rem_lbl = f"⏳ Últimas {max(1, rem_hrs)}h · até {exp_local.strftime('%d/%m')}" if is_pt else f"⏳ ¡Últimas {max(1, rem_hrs)}h! · vence {exp_local.strftime('%d/%m')}"
+                exp_txt = f"\n   _{rem_lbl}_"
             if p_norm > p_final > 0:
                 offers_lines.append(f"🎁 *{prod.nombre}*\n   ~{_fmt_pyg_wa(p_norm)}~ → *{_fmt_pyg_wa(p_final)}*{exp_txt}")
             else:
@@ -3113,6 +3120,9 @@ async def send_meta_te_extranamos(
     failed_items = []
     requested_tpl = str(body.get("template_name") or "").strip()
     raw_summary = str(body.get("offer_summary") or "").strip()
+    auto_activate = bool(body.get("auto_activate_offers"))
+    auto_products_count = max(1, min(5, int(body.get("auto_products_count") or 2)))
+    auto_discount_pct = max(2.0, min(40.0, float(body.get("auto_discount_pct") or 10.0)))
 
     def _clean_tpl_param(txt: str, fallback: str) -> str:
         cleaned = re.sub(r"[\r\n\t]+", " · ", str(txt or "")).strip()
@@ -3130,6 +3140,63 @@ async def send_meta_te_extranamos(
             digits = "595" + digits[1:]
         lang_code = "pt_BR" if digits.startswith("55") else str(body.get("language") or "es")
         first_name = (cust.razon_social or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
+
+        # Auto-activación de ofertas personalizadas según canasta habitual (respetando margen mínimo y promos activas)
+        activated_for_cust = 0
+        if auto_activate and cust.company_id:
+            try:
+                from api.src.customer360.service import (
+                    check_product_promo_and_margin,
+                    create_customer_offer,
+                )
+                from api.src.sales.models import Sale, SaleItem
+                from api.src.products.models import Product
+
+                top_rows = (
+                    await db.execute(
+                        select(SaleItem.product_id, Product.nombre, func.count(SaleItem.id).label("freq"))
+                        .join(Sale, Sale.id == SaleItem.sale_id)
+                        .join(Product, Product.id == SaleItem.product_id)
+                        .where(
+                            Sale.customer_id == cust.id,
+                            Sale.estado != "anulada",
+                            Product.activo.is_(True),
+                            Product.precio_venta > 0,
+                        )
+                        .group_by(SaleItem.product_id, Product.nombre)
+                        .order_by(func.count(SaleItem.id).desc())
+                        .limit(auto_products_count * 3)
+                    )
+                ).all()
+
+                for prod_id, prod_name, _freq in top_rows:
+                    if activated_for_cust >= auto_products_count:
+                        break
+                    try:
+                        pcheck = await check_product_promo_and_margin(db, str(cust.company_id), str(prod_id))
+                        if pcheck.get("has_active_promo"):
+                            continue
+                        async with db.begin_nested():
+                            await create_customer_offer(
+                                db=db,
+                                company_id=str(cust.company_id),
+                                customer_id=str(cust.id),
+                                product_id=str(prod_id),
+                                titulo=f"Oferta Especial: {prod_name}" if lang_code == "pt_BR" else f"Promo Exclusiva: {prod_name}",
+                                descripcion=(
+                                    f"Desconto exclusivo de {auto_discount_pct:g}% OFF para {first_name}."
+                                    if lang_code == "pt_BR"
+                                    else f"Descuento exclusivo de {auto_discount_pct:g}% OFF para {first_name}."
+                                ),
+                                tipo="descuento_porcentaje",
+                                valor=auto_discount_pct,
+                                dias_validez=dias_validez,
+                            )
+                        activated_for_cust += 1
+                    except Exception:
+                        continue
+            except Exception as auto_err:
+                logger.warning(f"Auto-activación lote omitida para {cust.id}: {auto_err}")
 
         offers_cnt = (
             await db.execute(
@@ -3149,7 +3216,32 @@ async def send_meta_te_extranamos(
             if lang_code == "pt_BR"
             else "https://intelimarket.superextra.com.py/banner_te_extranamos_es.png"
         )
-        if requested_tpl not in ("te_extranamos_extra", "ofertas_extra_mayorista"):
+
+        # Opción LTO con reloj en vivo (promo_relampago_extra)
+        if requested_tpl == "promo_relampago_extra":
+            used_template = "promo_relampago_extra"
+            lto_exp_ms = int((now_utc + timedelta(days=max(1, dias_validez))).timestamp() * 1000)
+            default_lto = (
+                f"{count_param} descontos exclusivos ativados no caixa por {dias_validez} dias — responda 'Ver meus preços'"
+                if lang_code == "pt_BR"
+                else f"{count_param} descuentos exclusivos activados en caja por {dias_validez} días — respondé 'Ver mis precios'"
+            )
+            lto_summary = _clean_tpl_param(
+                raw_summary.replace("{nombre}", first_name).replace("{cliente}", first_name),
+                default_lto,
+            )
+            res = await meta_cloud_client.send_template_message(
+                phone=digits,
+                template_name="promo_relampago_extra",
+                language_code=lang_code,
+                body_params=[first_name, lto_summary],
+                header_image_url=banner_url,
+                lto_expiration_ms=lto_exp_ms,
+                cfg_override=meta_cfg,
+            )
+
+        if not res.get("success") and requested_tpl not in ("te_extranamos_extra", "ofertas_extra_mayorista"):
+            used_template = "te_extranamos_vip"
             res = await meta_cloud_client.send_template_message(
                 phone=digits,
                 template_name="te_extranamos_vip",
@@ -3210,12 +3302,168 @@ async def send_meta_te_extranamos(
                 "language": lang_code,
                 "template": used_template,
                 "message_id": res.get("message_id"),
+                "activated_offers": activated_for_cust,
             })
         else:
             failed_items.append({"customer_id": str(cust.id), "phone": digits, "reason": res.get("detail")})
 
     await db.commit()
     return {"sent": len(sent_items), "failed": len(failed_items), "items": sent_items, "errors": failed_items}
+
+
+@router.get("/meta/campaigns-analytics")
+async def get_meta_campaigns_analytics(
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(150, ge=1, le=500),
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Retorna analítica completa de envíos Meta Oficial: estado de entrega, clics exactos en botones y canjes en caja."""
+    from api.src.customers.models import Customer
+    from api.src.marketing.models import CustomerOffer
+
+    tenant_id = UUID(user["tenant_id"])
+    asu_tz = ZoneInfo("America/Asuncion")
+    since_utc = datetime.now(timezone.utc) - timedelta(days=days)
+
+    out_rows = (
+        await db.execute(
+            select(WhatsAppMessage, WhatsAppConversation)
+            .join(WhatsAppConversation, WhatsAppConversation.id == WhatsAppMessage.conversation_id)
+            .where(
+                WhatsAppMessage.tenant_id == tenant_id,
+                WhatsAppMessage.direction == MessageDirection.outbound,
+                WhatsAppMessage.created_at >= since_utc,
+                or_(
+                    WhatsAppMessage.sender_name == "Campaña Te Extrañamos",
+                    WhatsAppMessage.content.ilike("[Plantilla %"),
+                ),
+            )
+            .order_by(WhatsAppMessage.created_at.desc())
+            .limit(limit)
+        )
+    ).all()
+
+    conv_ids = list({conv.id for _, conv in out_rows})
+    inbound_by_conv: dict = {}
+    if conv_ids:
+        in_rows = (
+            await db.execute(
+                select(WhatsAppMessage)
+                .where(
+                    WhatsAppMessage.conversation_id.in_(conv_ids),
+                    WhatsAppMessage.direction == MessageDirection.inbound,
+                    WhatsAppMessage.created_at >= since_utc,
+                )
+                .order_by(WhatsAppMessage.created_at.asc())
+            )
+        ).scalars().all()
+        for im in in_rows:
+            inbound_by_conv.setdefault(im.conversation_id, []).append(im)
+
+    tpl_re = re.compile(r"^\[Plantilla\s+([^\s\]]+)")
+    clicks_by_button: dict[str, int] = {}
+    delivered_cnt = 0
+    read_cnt = 0
+    failed_cnt = 0
+    clicked_cnt = 0
+    redeemed_cust_cnt = 0
+    items = []
+
+    for msg, conv in out_rows:
+        st_val = msg.status.value if hasattr(msg.status, "value") else str(msg.status or "sent")
+        if st_val in ("delivered", "read"):
+            delivered_cnt += 1
+        if st_val == "read":
+            read_cnt += 1
+        if st_val == "failed":
+            failed_cnt += 1
+
+        m_tpl = tpl_re.match(msg.content or "")
+        template_name = m_tpl.group(1) if m_tpl else "te_extranamos_extra"
+
+        # Buscar primer clic / respuesta entrante posterior al envío
+        clicked_btn = None
+        clicked_at_py = None
+        for im in inbound_by_conv.get(conv.id, []):
+            if im.created_at and msg.created_at and im.created_at >= msg.created_at:
+                txt = (im.content or "").strip()
+                if txt:
+                    clicked_btn = txt[:60]
+                    clicked_at_py = im.created_at.astimezone(asu_tz).strftime("%d/%m %H:%M")
+                    break
+
+        if clicked_btn:
+            clicked_cnt += 1
+            clicks_by_button[clicked_btn] = clicks_by_button.get(clicked_btn, 0) + 1
+
+        # Vincular cliente y ofertas canjeadas
+        phone_digits = re.sub(r"\D", "", conv.contact_phone or "")
+        tail = phone_digits[-8:] if len(phone_digits) >= 8 else phone_digits
+        cust_id = None
+        cust_name = conv.contact_name or conv.contact_phone
+        is_extra_club = False
+        active_offers = 0
+        redeemed_offers = 0
+
+        if tail:
+            cust = (
+                await db.execute(
+                    select(Customer)
+                    .where(Customer.telefono.ilike(f"%{tail}%"), Customer.activo.is_(True))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if cust:
+                cust_id = str(cust.id)
+                cust_name = cust.razon_social or cust_name
+                is_extra_club = bool(cust.extra_club_numero)
+                off_res = (
+                    await db.execute(
+                        select(CustomerOffer.usado)
+                        .where(
+                            CustomerOffer.customer_id == cust.id,
+                            CustomerOffer.created_at >= since_utc - timedelta(days=15),
+                        )
+                    )
+                ).scalars().all()
+                active_offers = sum(1 for u in off_res if not u)
+                redeemed_offers = sum(1 for u in off_res if u)
+                if redeemed_offers > 0:
+                    redeemed_cust_cnt += 1
+
+        items.append({
+            "id": str(msg.id),
+            "sent_at_py": msg.created_at.astimezone(asu_tz).strftime("%d/%m/%Y %H:%M") if msg.created_at else "",
+            "customer_id": cust_id,
+            "customer_name": cust_name,
+            "phone": conv.contact_phone,
+            "extra_club": is_extra_club,
+            "template": template_name,
+            "status": st_val,
+            "clicked": bool(clicked_btn),
+            "clicked_button": clicked_btn,
+            "clicked_at_py": clicked_at_py,
+            "active_offers": active_offers,
+            "redeemed_offers": redeemed_offers,
+            "summary": msg.content,
+        })
+
+    total_sent = len(items)
+    return {
+        "kpis": {
+            "total_sent": total_sent,
+            "delivered": delivered_cnt,
+            "read": read_cnt,
+            "failed": failed_cnt,
+            "clicked": clicked_cnt,
+            "click_rate_pct": round((clicked_cnt / total_sent) * 100.0, 1) if total_sent > 0 else 0.0,
+            "redeemed_customers": redeemed_cust_cnt,
+            "conversion_rate_pct": round((redeemed_cust_cnt / total_sent) * 100.0, 1) if total_sent > 0 else 0.0,
+            "clicks_by_button": clicks_by_button,
+        },
+        "items": items,
+    }
 
 
 @router.post("/meta/send-virtual-card")

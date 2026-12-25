@@ -158,7 +158,16 @@ export default function Customer360Page() {
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkUseMetaOfficial, setBulkUseMetaOfficial] = useState<boolean>(true)
   const [bulkValidityDays, setBulkValidityDays] = useState<number>(7)
+  const [bulkAutoOffers, setBulkAutoOffers] = useState<boolean>(true)
+  const [bulkAutoProductsCount, setBulkAutoProductsCount] = useState<number>(2)
+  const [bulkAutoDiscountPct, setBulkAutoDiscountPct] = useState<number>(10)
+  const [bulkTemplateMode, setBulkTemplateMode] = useState<"vip" | "lto">("vip")
   const [bulkProgress, setBulkProgress] = useState<{ sent: number; failed: number; total: number } | null>(null)
+  const [showMetaTrackingModal, setShowMetaTrackingModal] = useState<boolean>(false)
+  const [loadingMetaTracking, setLoadingMetaTracking] = useState<boolean>(false)
+  const [metaTrackingDays, setMetaTrackingDays] = useState<number>(30)
+  const [metaTrackingFilter, setMetaTrackingFilter] = useState<"todos" | "con_clic" | "sin_clic" | "canjeados">("todos")
+  const [metaTrackingData, setMetaTrackingData] = useState<any>(null)
   const [showAuditModal, setShowAuditModal] = useState<boolean>(false)
   const [loadingAudit, setLoadingAudit] = useState<boolean>(false)
   const [auditFilter, setAuditFilter] = useState<"todas" | "vigente" | "canjeada" | "vencida">("todas")
@@ -955,13 +964,18 @@ export default function Customer360Page() {
           customer_ids: selectedCusts.map(c => c.id),
           dias_validez: bulkValidityDays || 7,
           offer_summary: bulkMsg.trim() || undefined,
+          template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_vip",
+          auto_activate_offers: bulkAutoOffers,
+          auto_products_count: bulkAutoProductsCount,
+          auto_discount_pct: bulkAutoDiscountPct,
         })
         const totalProcessed = res.sent + res.failed || selectedCusts.length
+        const totalActivated = (res.items || []).reduce((acc: number, it: any) => acc + Number(it?.activated_offers || 0), 0)
         setBulkProgress({ sent: res.sent, failed: res.failed, total: totalProcessed })
         if (res.sent > 0) {
           toast.success(
             "Campaña Oficial Meta Enviada",
-            `${res.sent} de ${totalProcessed} clientes enviados por API Oficial${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
+            `${res.sent} de ${totalProcessed} clientes enviados${totalActivated > 0 ? ` · ${totalActivated} ofertas personalizadas activadas en caja` : ""}${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
           )
         } else {
           toast.error("No se pudo enviar por Meta API", "Verificá los números o revisá el detalle de plantillas aprobadas.")
@@ -1162,6 +1176,19 @@ export default function Customer360Page() {
     }
   }
 
+  const loadMetaTracking = async (daysVal: number = metaTrackingDays) => {
+    setLoadingMetaTracking(true)
+    try {
+      const res = await api.whatsapp.getMetaCampaignsAnalytics(daysVal)
+      setMetaTrackingData(res)
+    } catch (err: any) {
+      console.error("Error cargando tracking Meta:", err)
+      toast.error("Error al cargar tracking Meta", err?.message || "No se pudo consultar la analítica de clics.")
+    } finally {
+      setLoadingMetaTracking(false)
+    }
+  }
+
   return (
     <div className="space-y-6 animate-fade-in-up pb-16">
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
@@ -1186,6 +1213,18 @@ export default function Customer360Page() {
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => {
+                setShowMetaTrackingModal(true)
+                loadMetaTracking(metaTrackingDays)
+              }}
+              className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-emerald-500/20 cursor-pointer"
+              title="Ver registro en vivo de envíos Meta Oficial, clics en botones y canjes en caja"
+            >
+              <Send className="w-4 h-4" />
+              <span>Tracking Clics Meta</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -2332,37 +2371,7 @@ export default function Customer360Page() {
                             </span>
                           </div>
                         </div>
-                        {bulkUseMetaOfficial && (
-                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                      Validez de la oferta en la plantilla
-                    </span>
-                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[3, 5, 7, 10, 15, 30].map(d => (
-                      <button
-                        key={d}
-                        type="button"
-                        disabled={bulkSending}
-                        onClick={() => setBulkValidityDays(d)}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                          bulkValidityDays === d
-                            ? "bg-emerald-600 text-white shadow-sm"
-                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
-                        }`}
-                      >
-                        {d} días
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <textarea
+                        <textarea
                           rows={7}
                           value={customMsg}
                           onChange={e => setCustomMsg(e.target.value)}
@@ -3123,31 +3132,124 @@ export default function Customer360Page() {
               </div>
 
               {bulkUseMetaOfficial && (
-                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                      Validez de la oferta en la plantilla
-                    </span>
-                    <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                      {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {[3, 5, 7, 10, 15, 30].map(d => (
+                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                      Formato de Plantilla Oficial
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
                       <button
-                        key={d}
                         type="button"
                         disabled={bulkSending}
-                        onClick={() => setBulkValidityDays(d)}
-                        className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                          bulkValidityDays === d
-                            ? "bg-emerald-600 text-white shadow-sm"
-                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
+                        onClick={() => setBulkTemplateMode("vip")}
+                        className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
+                          bulkTemplateMode === "vip"
+                            ? "bg-emerald-600 text-white border-emerald-600 font-bold"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
                         }`}
                       >
-                        {d} días
+                        <div>Te Extrañamos VIP</div>
+                        <div className="text-[10px] opacity-85">Banner + Botones + QR a $0</div>
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        disabled={bulkSending}
+                        onClick={() => setBulkTemplateMode("lto")}
+                        className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
+                          bulkTemplateMode === "lto"
+                            ? "bg-amber-600 text-white border-amber-600 font-bold"
+                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                        }`}
+                      >
+                        <div>Oferta Relámpago (LTO)</div>
+                        <div className="text-[10px] opacity-85">Reloj contador en vivo de Meta</div>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                        Validez de la oferta
+                      </span>
+                      <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                        {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[3, 5, 7, 10, 15, 30].map(d => (
+                        <button
+                          key={d}
+                          type="button"
+                          disabled={bulkSending}
+                          onClick={() => setBulkValidityDays(d)}
+                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                            bulkValidityDays === d
+                              ? "bg-emerald-600 text-white shadow-sm"
+                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
+                          }`}
+                        >
+                          {d} días
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60 space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-extrabold text-emerald-950 dark:text-emerald-100 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bulkAutoOffers}
+                        onChange={e => setBulkAutoOffers(e.target.checked)}
+                        disabled={bulkSending}
+                        className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span>Auto-activar ofertas personalizadas por canasta habitual en caja</span>
+                    </label>
+                    {bulkAutoOffers && (
+                      <div className="grid grid-cols-2 gap-3 pt-1">
+                        <div>
+                          <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Productos favoritos / cliente</div>
+                          <div className="flex gap-1">
+                            {[1, 2, 3].map(n => (
+                              <button
+                                key={n}
+                                type="button"
+                                disabled={bulkSending}
+                                onClick={() => setBulkAutoProductsCount(n)}
+                                className={`flex-1 py-1 rounded-lg text-xs font-bold cursor-pointer ${
+                                  bulkAutoProductsCount === n
+                                    ? "bg-emerald-600 text-white"
+                                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Descuento (respeta margen)</div>
+                          <div className="flex gap-1">
+                            {[5, 8, 10, 12, 15].map(p => (
+                              <button
+                                key={p}
+                                type="button"
+                                disabled={bulkSending}
+                                onClick={() => setBulkAutoDiscountPct(p)}
+                                className={`flex-1 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                  bulkAutoDiscountPct === p
+                                    ? "bg-emerald-600 text-white"
+                                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
+                                }`}
+                              >
+                                {p}%
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -3195,6 +3297,239 @@ export default function Customer360Page() {
               >
                 {bulkSending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 {bulkSending ? "Enviando..." : bulkUseMetaOfficial ? "Enviar Lote por API Oficial" : "Enviar Campaña Masiva"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CANÓNICO DE TRACKING DE CLICS Y CONVERSIÓN META OFICIAL */}
+      {showMetaTrackingModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50" onClick={() => setShowMetaTrackingModal(false)}>
+          <div
+            className="w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-gray-900 dark:text-white flex items-center gap-2">
+                  <Send className="w-4 h-4 text-emerald-600" />
+                  Tracking de Envíos, Clics en Botones y Canje en Caja (Meta API Oficial)
+                </h3>
+                <p className="text-[11px] text-gray-500 mt-0.5">
+                  Registro real en horario Paraguay (America/Asuncion) de cada plantilla enviada, botón tocado y conversión en caja.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMetaTrackingModal(false)}
+                className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-6 space-y-5">
+              {/* Filtros de rango y estado */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-1.5">
+                  {[7, 30, 90].map(d => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => {
+                        setMetaTrackingDays(d)
+                        loadMetaTracking(d)
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        metaTrackingDays === d
+                          ? "bg-emerald-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      Últimos {d} días
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {(
+                    [
+                      ["todos", "Todos"],
+                      ["con_clic", "Con clic en botón"],
+                      ["sin_clic", "Sin clic todavía"],
+                      ["canjeados", "Canjeados en caja"],
+                    ] as const
+                  ).map(([val, lbl]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setMetaTrackingFilter(val)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                        metaTrackingFilter === val
+                          ? "bg-indigo-600 text-white"
+                          : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {loadingMetaTracking ? (
+                <div className="py-12 flex items-center justify-center gap-2 text-xs font-bold text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin text-emerald-600" />
+                  Cargando registro de envíos y clics...
+                </div>
+              ) : metaTrackingData ? (
+                <>
+                  {/* KPIs */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                    <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
+                      <div className="text-[11px] font-bold text-slate-500">Enviados (Meta)</div>
+                      <div className="text-2xl font-black text-slate-900 dark:text-white mt-0.5">{metaTrackingData.kpis.total_sent}</div>
+                      <div className="text-[10px] text-slate-500 mt-0.5">
+                        {metaTrackingData.kpis.delivered} entregados · {metaTrackingData.kpis.read} leídos
+                      </div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
+                      <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">Clics en Botones</div>
+                      <div className="text-2xl font-black text-emerald-700 dark:text-emerald-200 mt-0.5">
+                        {metaTrackingData.kpis.clicked} <span className="text-sm font-bold">({metaTrackingData.kpis.click_rate_pct}%)</span>
+                      </div>
+                      <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">Ventana 24h abierta a $0</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
+                      <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">Canjearon en Caja</div>
+                      <div className="text-2xl font-black text-indigo-700 dark:text-indigo-200 mt-0.5">
+                        {metaTrackingData.kpis.redeemed_customers} <span className="text-sm font-bold">({metaTrackingData.kpis.conversion_rate_pct}%)</span>
+                      </div>
+                      <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">Ofertas usadas en POS</div>
+                    </div>
+                    <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800">
+                      <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Desglose por Botón</div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {Object.entries(metaTrackingData.kpis.clicks_by_button || {}).length > 0 ? (
+                          Object.entries(metaTrackingData.kpis.clicks_by_button).map(([btn, cnt]: any) => (
+                            <span key={btn} className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                              {btn}: {cnt}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[10px] text-amber-700/70">Sin clics registrados aún</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tabla de envíos y clics */}
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 text-[11px] uppercase">
+                        <tr>
+                          <th className="px-3 py-2.5 text-left">Enviado (PY)</th>
+                          <th className="px-3 py-2.5 text-left">Cliente</th>
+                          <th className="px-3 py-2.5 text-left">Plantilla</th>
+                          <th className="px-3 py-2.5 text-center">Estado Meta</th>
+                          <th className="px-3 py-2.5 text-left">Botón Tocado</th>
+                          <th className="px-3 py-2.5 text-center">Canje en Caja</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {(metaTrackingData.items || [])
+                          .filter((it: any) => {
+                            if (metaTrackingFilter === "con_clic") return it.clicked
+                            if (metaTrackingFilter === "sin_clic") return !it.clicked
+                            if (metaTrackingFilter === "canjeados") return it.redeemed_offers > 0
+                            return true
+                          })
+                          .map((it: any) => (
+                            <tr key={it.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                              <td className="px-3 py-2.5 whitespace-nowrap font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                                {it.sent_at_py}
+                              </td>
+                              <td className="px-3 py-2.5">
+                                <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
+                                  <span>{it.customer_name}</span>
+                                  {it.extra_club && (
+                                    <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 text-[9px] font-black">
+                                      EXTRA CLUB
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 font-mono">{it.phone}</div>
+                              </td>
+                              <td className="px-3 py-2.5 font-mono text-[11px] text-indigo-700 dark:text-indigo-300">
+                                {it.template}
+                              </td>
+                              <td className="px-3 py-2.5 text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    it.status === "read"
+                                      ? "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300"
+                                      : it.status === "delivered"
+                                        ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
+                                        : it.status === "failed"
+                                          ? "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300"
+                                          : "bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                  }`}
+                                >
+                                  {it.status === "read" ? "Leído" : it.status === "delivered" ? "Entregado" : it.status === "failed" ? "Fallido" : "Enviado"}
+                                </span>
+                              </td>
+                              <td className="px-3 py-2.5">
+                                {it.clicked ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200 font-bold text-[11px]">
+                                      {it.clicked_button}
+                                    </span>
+                                    <span className="text-[10px] text-slate-500 font-mono">{it.clicked_at_py}</span>
+                                  </div>
+                                ) : (
+                                  <span className="text-[11px] text-slate-400 italic">Sin clic todavía</span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                                {it.redeemed_offers > 0 ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200 font-bold text-[10px]">
+                                    Canjeado ({it.redeemed_offers})
+                                  </span>
+                                ) : it.active_offers > 0 ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200 font-bold text-[10px]">
+                                    {it.active_offers} activa(s)
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400">—</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                    {(metaTrackingData.items || []).length === 0 && (
+                      <div className="p-8 text-center text-xs text-slate-500">
+                        Todavía no hay envíos por plantilla Meta registrados en los últimos {metaTrackingDays} días.
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : null}
+            </div>
+
+            <div className="shrink-0 px-6 py-3.5 border-t border-gray-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => loadMetaTracking(metaTrackingDays)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+              >
+                Actualizar datos
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMetaTrackingModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-200 hover:bg-slate-300 text-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                Cerrar
               </button>
             </div>
           </div>

@@ -3178,8 +3178,48 @@ export const api = {
     getMetaTemplates: () => client.get<{ configured: boolean; items: any[]; error?: string }>("/v1/whatsapp/meta/templates"),
     createMetaTemplate: (data: { name: string; category: string; language: string; body_text: string; examples?: string[] }) => client.post<any>("/v1/whatsapp/meta/templates", data),
     sendMetaTest: (data: { phone: string; message?: string; template_name?: string; template_language?: string; template_params?: string[] }) => client.post<any>("/v1/whatsapp/meta/test", data),
-    sendMetaTeExtranamos: (data: { customer_id?: string; customer_ids?: string[]; dias_validez?: number; language?: string; offer_summary?: string; template_name?: string }) =>
+    sendMetaTeExtranamos: (data: {
+      customer_id?: string
+      customer_ids?: string[]
+      dias_validez?: number
+      language?: string
+      offer_summary?: string
+      template_name?: string
+      auto_activate_offers?: boolean
+      auto_products_count?: number
+      auto_discount_pct?: number
+    }) =>
       client.post<{ sent: number; failed: number; items: any[]; errors: any[] }>("/v1/whatsapp/meta/te-extranamos", data),
+    getMetaCampaignsAnalytics: (days: number = 30) =>
+      client.get<{
+        kpis: {
+          total_sent: number
+          delivered: number
+          read: number
+          failed: number
+          clicked: number
+          click_rate_pct: number
+          redeemed_customers: number
+          conversion_rate_pct: number
+          clicks_by_button: Record<string, number>
+        }
+        items: Array<{
+          id: string
+          sent_at_py: string
+          customer_id: string | null
+          customer_name: string
+          phone: string
+          extra_club: boolean
+          template: string
+          status: string
+          clicked: boolean
+          clicked_button: string | null
+          clicked_at_py: string | null
+          active_offers: number
+          redeemed_offers: number
+          summary: string
+        }>
+      }>(`/v1/whatsapp/meta/campaigns-analytics?days=${days}`),
     sendMetaVirtualCard: (data: { customer_id?: string; phone?: string; documento?: string; nombre?: string; ciudad?: string; language?: string }) =>
       client.post<{ success: boolean; customer_id: string; razon_social: string; extra_club_numero: string; tsje_verified: boolean; message_id?: string }>("/v1/whatsapp/meta/send-virtual-card", data),
     getConfig: () => client.get<WhatsAppConfig>("/v1/whatsapp/config"),

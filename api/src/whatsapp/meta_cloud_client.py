@@ -251,6 +251,7 @@ class MetaCloudClient:
         body_params: Optional[List[str]] = None,
         header_image_url: Optional[str] = None,
         header_media_id: Optional[str] = None,
+        lto_expiration_ms: Optional[int] = None,
         cfg_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         creds = resolve_meta_credentials(cfg_override)
@@ -274,6 +275,16 @@ class MetaCloudClient:
             components.append({
                 "type": "body",
                 "parameters": [{"type": "text", "text": str(p)} for p in body_params],
+            })
+        if lto_expiration_ms:
+            components.append({
+                "type": "limited_time_offer",
+                "parameters": [
+                    {
+                        "type": "limited_time_offer",
+                        "limited_time_offer": {"expiration_time_ms": int(lto_expiration_ms)},
+                    }
+                ],
             })
         payload: Dict[str, Any] = {
             "messaging_product": "whatsapp",
