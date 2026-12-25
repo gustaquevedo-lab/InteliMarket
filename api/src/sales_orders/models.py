@@ -1,5 +1,5 @@
 from sqlalchemy import Column, String, DateTime, Numeric, Text, Date, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from api.src.db import Base
@@ -11,6 +11,7 @@ class SalesOrder(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     branch_id = Column(UUID(as_uuid=True))
+    warehouse_id = Column(UUID(as_uuid=True))
     customer_id = Column(UUID(as_uuid=True), index=True)
     numero = Column(String(20), nullable=False, unique=True)
     fecha = Column(DateTime(timezone=True), server_default=func.now())
@@ -32,6 +33,12 @@ class SalesOrder(Base):
     observaciones = Column(Text)
     direccion_entrega = Column(Text)
     vendedor_id = Column(UUID(as_uuid=True))
+    vendedor_codigo = Column(String(20))
+    origen = Column(String(50))
+    sale_id = Column(UUID(as_uuid=True))
+    client_op_id = Column(String(100))
+    retencion_motivo = Column(String(100))
+    retencion_detalle = Column(JSONB)
     aprobado_por = Column(UUID(as_uuid=True))
     fecha_aprobacion = Column(DateTime(timezone=True))
     rechazado_motivo = Column(Text)
@@ -55,7 +62,10 @@ class SalesOrderItem(Base):
     cantidad_facturada = Column(Numeric(10, 3), server_default="0")
     cantidad_entregada = Column(Numeric(10, 3), server_default="0")
     precio_unitario = Column(Numeric(15, 0), nullable=False)
+    descuento_unitario = Column(Numeric(15, 0), default=0, server_default="0")
     descuento_pct = Column(Numeric(5, 2), server_default="0")
+    actividad_id = Column(UUID(as_uuid=True))
+    costo_unitario = Column(Numeric(15, 0))
     iva_tasa = Column(Numeric(5, 2), server_default="10")
     iva_monto = Column(Numeric(15, 0), server_default="0")
     total = Column(Numeric(15, 0), nullable=False)

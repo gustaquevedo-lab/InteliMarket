@@ -1,14 +1,19 @@
+import math
 from decimal import Decimal
 from datetime import datetime, timezone
 import uuid
 
-from sqlalchemy import select, update, func
+from sqlalchemy import select, text, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.sales_orders.models import SalesOrder, SalesOrderItem
 from api.src.sales_orders.schemas import SalesOrderCreate, SalesOrderUpdate
 from api.src.customers.models import Customer
 from api.src.products.models import Product
+from api.src.inventory.models import Stock
+from api.src.distribuidora.pricing_policy import resolve_customer_product_prices
+
+RESERVED_STATES = ("borrador", "pendiente_aprobacion", "aprobado", "en_preparacion", "listo")
 
 
 async def _attach_customers(db: AsyncSession, orders: list[SalesOrder]) -> list[SalesOrder]:
@@ -32,16 +37,99 @@ def _calculate_taxes(item: dict) -> dict:
 
 
 async def generate_order_number(db: AsyncSession, company_id: str) -> str:
+    """Regla 01-18: secuencia propia PV-YYYYMMDD-NNNNNN, ignorando 'F3018688' y 'P<hex>' migrados."""
     date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
-    result = await db.execute(
-        select(SalesOrder).where(SalesOrder.company_id == company_id).order_by(SalesOrder.created_at.desc()).limit(1)
+    try:
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext('so_seq:' || :cid))"),
+            {"cid": str(company_id)},
+        )
+    except Exception:
+        pass
+    res = await db.execute(
+        text(
+            "SELECT COALESCE(MAX(CAST(split_part(numero, '-', 3) AS BIGINT)), 0) "
+            "FROM sales_orders "
+            "WHERE company_id = :cid AND numero ~ '^PV-[0-9]{8}-[0-9]+$'"
+        ),
+        {"cid": str(company_id)},
     )
-    last = result.scalar_one_or_none()
-    seq = int(last.numero.split("-")[-1]) + 1 if last else 1
-    return f"PV-{date_part}-{seq:06d}"
+    max_seq = int(res.scalar() or 0)
+    return f"PV-{date_part}-{max_seq + 1:06d}"
+
+
+async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, items_qty: dict[uuid.UUID, Decimal]) -> None:
+    """Regla 01-02: reserva stock en `stock.cantidad_reservada` sin descontar `stock.cantidad`."""
+    if not items_qty:
+        return
+    product_ids = list(items_qty.keys())
+    res = await db.execute(
+        select(Stock)
+        .where(Stock.warehouse_id == warehouse_id, Stock.product_id.in_(product_ids))
+        .with_for_update()
+    )
+    stock_by_prod = {s.product_id: s for s in res.scalars().all()}
+    for pid, qty in items_qty.items():
+        qty_int = int(math.ceil(float(qty)))
+        if qty_int <= 0:
+            continue
+        st = stock_by_prod.get(pid)
+        if not st:
+            raise ValueError(f"Stock disponible insuficiente para producto {pid}: disponible=0, solicitado={qty_int}")
+        disponible = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0))
+        if disponible < qty_int:
+            raise ValueError(
+                f"Stock disponible insuficiente para producto {pid}: disponible={disponible}, solicitado={qty_int}"
+            )
+    for pid, qty in items_qty.items():
+        qty_int = int(math.ceil(float(qty)))
+        if qty_int <= 0:
+            continue
+        st = stock_by_prod[pid]
+        st.cantidad_reservada = int(st.cantidad_reservada or 0) + qty_int
+
+
+async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
+    """Regla 01-02: libera `stock.cantidad_reservada` (piso 0) al cancelar, rechazar o facturar."""
+    if not order.warehouse_id:
+        return
+    items_res = await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))
+    qty_by_prod: dict[uuid.UUID, int] = {}
+    for it in items_res.scalars().all():
+        qty_by_prod[it.product_id] = qty_by_prod.get(it.product_id, 0) + int(math.ceil(float(it.cantidad or 0)))
+    if not qty_by_prod:
+        return
+    res = await db.execute(
+        select(Stock)
+        .where(Stock.warehouse_id == order.warehouse_id, Stock.product_id.in_(list(qty_by_prod.keys())))
+        .with_for_update()
+    )
+    for st in res.scalars().all():
+        liberar = qty_by_prod.get(st.product_id, 0)
+        st.cantidad_reservada = max(0, int(st.cantidad_reservada or 0) - liberar)
 
 
 async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
+    # Idempotencia por id determinístico (client_op_id) — regla 01-26
+    if data.id is not None:
+        existing = (await db.execute(select(SalesOrder).where(SalesOrder.id == data.id))).scalar_one_or_none()
+        if existing:
+            return existing
+
+    # Agregar cantidades por producto para reserva y escalas por cantidad (01-02, 01-04)
+    qty_by_product: dict[uuid.UUID, Decimal] = {}
+    for item_data in data.items:
+        qty_by_product[item_data.product_id] = qty_by_product.get(item_data.product_id, Decimal("0")) + Decimal(str(item_data.cantidad))
+
+    # Precio de servidor por política y escala (01-03, 01-04)
+    server_prices: dict[uuid.UUID, Decimal] = {}
+    if data.usar_precios_servidor and data.customer_id and qty_by_product:
+        server_prices = await resolve_customer_product_prices(db, data.company_id, data.customer_id, qty_by_product)
+
+    # Reservar stock antes de grabar (no toca `stock.cantidad`)
+    if data.warehouse_id and qty_by_product:
+        await reserve_stock_for_order(db, data.warehouse_id, qty_by_product)
+
     numero = await generate_order_number(db, str(data.company_id))
 
     subtotal = Decimal("0")
@@ -53,11 +141,13 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
     iva_5 = Decimal("0")
 
     order = SalesOrder(
+        id=data.id or uuid.uuid4(),
         company_id=data.company_id,
         branch_id=data.branch_id,
+        warehouse_id=data.warehouse_id,
         customer_id=data.customer_id,
         numero=numero,
-        estado="borrador",
+        estado=data.estado or "borrador",
         prioridad=data.prioridad,
         moneda=data.moneda,
         tipo_cambio=data.tipo_cambio,
@@ -66,13 +156,21 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
         observaciones=data.observaciones,
         direccion_entrega=data.direccion_entrega,
         vendedor_id=data.vendedor_id,
+        vendedor_codigo=data.vendedor_codigo,
+        origen=data.origen or "oficina",
+        client_op_id=data.client_op_id,
+        retencion_motivo=data.retencion_motivo,
+        retencion_detalle=data.retencion_detalle,
         user_id=data.user_id,
     )
     db.add(order)
     await db.flush()
 
     for item_data in data.items:
-        taxes = _calculate_taxes(item_data.model_dump())
+        item_dict = item_data.model_dump()
+        if item_data.product_id in server_prices:
+            item_dict["precio_unitario"] = server_prices[item_data.product_id]
+        taxes = _calculate_taxes(item_dict)
 
         item = SalesOrderItem(
             order_id=order.id,
@@ -82,7 +180,10 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
             cantidad=item_data.cantidad,
             cantidad_pendiente=item_data.cantidad,
             precio_unitario=taxes["precio_unitario"],
+            descuento_unitario=item_data.descuento_unitario or Decimal("0"),
             descuento_pct=item_data.descuento_pct,
+            actividad_id=item_data.actividad_id,
+            costo_unitario=item_data.costo_unitario,
             iva_tasa=item_data.iva_tasa,
             iva_monto=taxes["iva_monto"],
             total=taxes["total"],
@@ -110,7 +211,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
     order.iva_5 = iva_5
     order.total = subtotal - descuento_total
 
-    await db.flush()
+    await db.commit()
     await db.refresh(order)
     return order
 
@@ -219,7 +320,7 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate) 
         order.total = subtotal - descuento_total
 
     order.updated_at = datetime.now(timezone.utc)
-    await db.flush()
+    await db.commit()
     await db.refresh(order)
     return order
 
@@ -246,6 +347,10 @@ async def change_order_status(db: AsyncSession, order_id: str, estado: str, moti
     if estado not in allowed:
         return None
 
+    prev_estado = order.estado
+    if estado in ("cancelado", "rechazado", "facturado") and prev_estado in RESERVED_STATES:
+        await release_stock_for_order(db, order)
+
     order.estado = estado
     if estado == "aprobado":
         order.aprobado_por = None
@@ -261,7 +366,7 @@ async def change_order_status(db: AsyncSession, order_id: str, estado: str, moti
             item.cantidad_entregada = item.cantidad
 
     order.updated_at = datetime.now(timezone.utc)
-    await db.flush()
+    await db.commit()
     await db.refresh(order)
     return order
 
@@ -274,7 +379,7 @@ async def approve_order(db: AsyncSession, order_id: str, aprobado_por: str) -> S
     order.aprobado_por = uuid.UUID(aprobado_por) if isinstance(aprobado_por, str) else aprobado_por
     order.fecha_aprobacion = datetime.now(timezone.utc)
     order.updated_at = datetime.now(timezone.utc)
-    await db.flush()
+    await db.commit()
     await db.refresh(order)
     return order
 

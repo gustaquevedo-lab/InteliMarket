@@ -762,36 +762,52 @@ def sync_precios(pg, my, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "precios")
     since = last_ts or datetime(2000, 1, 1)
 
+    def _iva_price(raw, iva):
+        return int((Decimal(str(raw or 0)) * (100 + iva) / 100)
+                   .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
     def _process_precios(batch, productos_validos, max_ts):
         rows = []
+        tier_rows = []
         for row in batch:
             if full:
-                _pk, cod, *precios, iva, fecmod = row
+                _pk, cod, *precios, c2, c3, c5, iva, fecmod = row
             else:
-                cod, *precios, iva, fecmod = row
+                cod, *precios, c2, c3, c5, iva, fecmod = row
             iva = iva if iva in (0, 5, 10) else 10  # mismo criterio que etl.py
             cod = txt_keep(cod, 50)
             if not cod or cod not in productos_validos:
                 continue
             pid = uuid.uuid5(NS, f"prod:{cod}")
-            for (slug, _n), precio in zip(ALL_PRICE_LISTS, precios):
-                # El legacy guarda el precio SIN IVA y lo factura redondeando al más cercano;
-                # InteliMarket guarda el precio final con IVA, entero (el que se cobra).
-                precio = int((Decimal(str(precio or 0)) * (100 + iva) / 100)
-                             .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            precios_iva = [_iva_price(p, iva) for p in precios]
+            for (slug, _n), precio in zip(ALL_PRICE_LISTS, precios_iva):
                 if precio and precio > 0:
                     rows.append((uuid.uuid5(NS, f"pp:{cod}:{slug}"), plist_id(slug), pid, precio,
                                  "PYG", True))
+            # Regla 01-04: escalas por cantidad (CANTIDAD2/3 sobre pl1, CANTIDAD5 sobre pl4)
+            p1, p2, p3, p4, p5 = precios_iva[0], precios_iva[1], precios_iva[2], precios_iva[3], precios_iva[4]
+            if c2 and int(c2) > 1 and p2 > 0 and p2 < p1:
+                tier_rows.append((uuid.uuid5(NS, f"tier:{cod}:pl1:c2"), COMPANY_ID, plist_id("pl1"),
+                                  pid, int(c2), p2, "PYG", True))
+            if c3 and int(c3) > 1 and p3 > 0 and p3 < p1:
+                tier_rows.append((uuid.uuid5(NS, f"tier:{cod}:pl1:c3"), COMPANY_ID, plist_id("pl1"),
+                                  pid, int(c3), p3, "PYG", True))
+            if c5 and int(c5) > 1 and p5 > 0 and p5 < p4:
+                tier_rows.append((uuid.uuid5(NS, f"tier:{cod}:pl4:c5"), COMPANY_ID, plist_id("pl4"),
+                                  pid, int(c5), p5, "PYG", True))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
         n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
                                              "moneda", "activo"], rows)
+        if tier_rows:
+            upsert(pg, "sp_tiered_prices", ["id", "company_id", "price_list_id", "product_id",
+                                            "min_qty", "precio_unitario", "moneda", "activo"], tier_rows)
         # products.precio_venta = Precio 1 (con IVA): el mismo precio en POS, catálogo móvil y reportes.
-        p1 = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
-        if p1 and not DRY_RUN:
+        p1_upd = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
+        if p1_upd and not DRY_RUN:
             with pg.cursor() as cur:
-                cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s", p1)
+                cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s", p1_upd)
             pg.commit()
         return n, max_ts
 
@@ -800,7 +816,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
         productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
         sql = (
             "SELECT pv.IDPRECIO, pv.CODIGO, pv.PRECIO1, pv.PRECIO2, pv.PRECIO3, pv.PRECIO4, pv.PRECIO5, "
-            "pv.PRECIO6, pv.PRECIO7, pv.PRECIOSUG, p.IMPUESTO, pv.FECMOD "
+            "pv.PRECIO6, pv.PRECIO7, pv.PRECIOSUG, pv.CANTIDAD2, pv.CANTIDAD3, pv.CANTIDAD5, p.IMPUESTO, pv.FECMOD "
             "FROM precios_ventas pv JOIN productos p ON p.CODIGO = pv.CODIGO "
             "WHERE pv.IDPRECIO > %s ORDER BY pv.IDPRECIO LIMIT %s"
         )
@@ -815,6 +831,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             "SELECT pv.CODIGO, pv.PRECIO1, pv.PRECIO2, pv.PRECIO3, pv.PRECIO4, pv.PRECIO5, pv.PRECIO6, pv.PRECIO7, pv.PRECIOSUG, "
+            "pv.CANTIDAD2, pv.CANTIDAD3, pv.CANTIDAD5, "
             # La tasa real es productos.IMPUESTO (coincide con lo facturado); IDIMPUESTO=0 en 5.208 productos.
             "p.IMPUESTO, pv.FECMOD FROM precios_ventas pv JOIN productos p ON p.CODIGO = pv.CODIGO "
             "WHERE pv.FECMOD > %s ORDER BY pv.FECMOD", (since,))

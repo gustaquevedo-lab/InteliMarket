@@ -87,11 +87,21 @@ async def search_products(
     search: str = "",
     limit: int = 30,
     offset: int = 0,
+    customer_id: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
     rep = await _current_rep(db, user)
-    return await service.search_products(db, str(rep.company_id), rep.rama, search, limit=limit, offset=offset)
+    return await service.search_products(
+        db,
+        str(rep.company_id),
+        rep.rama,
+        search,
+        limit=limit,
+        offset=offset,
+        warehouse_id=str(rep.warehouse_id) if rep.warehouse_id else None,
+        customer_id=customer_id,
+    )
 
 
 @router.get("/me/routes/today", response_model=list[RouteStopResponse])
@@ -137,49 +147,68 @@ async def get_actividades(db: AsyncSession = Depends(get_db), user=Depends(requi
 
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
 async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    from api.src.sales.service import create_sale
-    from api.src.sales.schemas import SaleCreate, SaleItemInput
-    from api.src.price_lists.models import PriceList, PriceListItem
-    from api.src.products.models import Product
-    from api.src.actividades.service import vigentes, auditar
-    from api.src.actividades.engine import evaluar
-    from api.src.common.money import gs
+    """Reglas 01-01, 01-02, 01-03, 01-04, 01-26:
+    Crea un PEDIDO (sales_orders) con reserva en el depósito del vendedor, sin reservar
+    número fiscal ni descontar stock. Resuelve precios por política del cliente + escala."""
     from datetime import date
-    from sqlalchemy import select
     from decimal import Decimal
+    from sqlalchemy import select
 
+    from api.src.actividades.engine import evaluar
+    from api.src.actividades.service import auditar, vigentes
+    from api.src.common.money import gs
+    from api.src.distribuidora.pricing_policy import resolve_customer_product_prices
     from api.src.inventory.models import Warehouse
+    from api.src.products.models import Product
+    from api.src.sales_orders.models import SalesOrder
+    from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate
+    from api.src.sales_orders.service import create_order as create_sales_order
 
     rep = await _current_rep(db, user)
     warehouse = await db.get(Warehouse, rep.warehouse_id) if rep.warehouse_id else None
     if not warehouse:
         raise HTTPException(status_code=400, detail=f"El vendedor {rep.nombre} no tiene depósito asignado")
 
-    # Igual que la preventa legacy: lista "Precio 1" (ya con IVA, entera) e ignora clientes.LISTA
-    # (medido en fac_ventas: 97% de las líneas). Precio, IVA y descuento los decide el servidor.
+    # Idempotencia por client_op_id (01-26)
+    order_id = (
+        uuid_lib.uuid5(uuid_lib.NAMESPACE_URL, f"inteliforce_order:{rep.company_id}:{data.client_op_id}")
+        if data.client_op_id else None
+    )
+    if order_id is not None:
+        existing = (await db.execute(select(SalesOrder).where(SalesOrder.id == order_id))).scalar_one_or_none()
+        if existing:
+            return {
+                "id": str(existing.id),
+                "numero": existing.numero,
+                "total": float(existing.total or 0),
+                "estado": existing.estado,
+            }
+
     ids = [i.product_id for i in data.items]
     products = {p.id: p for p in (await db.execute(select(Product).where(
         Product.company_id == rep.company_id, Product.id.in_(ids),
     ))).scalars()}
-    precio1 = dict((await db.execute(
-        select(PriceListItem.product_id, PriceListItem.precio)
-        .join(PriceList, PriceList.id == PriceListItem.price_list_id)
-        .where(PriceList.company_id == rep.company_id, PriceList.nombre == "Precio 1",
-               PriceListItem.activo == True, PriceListItem.product_id.in_(ids))
-    )).all())
+
+    # Cantidades totales por producto (para escalas por cantidad 01-04)
+    qty_by_product: dict[uuid_lib.UUID, Decimal] = {}
+    for item in data.items:
+        if not getattr(item, "bonificada", False):
+            qty_by_product[item.product_id] = qty_by_product.get(item.product_id, Decimal("0")) + Decimal(str(item.cantidad))
+
+    # Precio de servidor según política del cliente + escala (01-03, 01-04)
+    resolved_prices = await resolve_customer_product_prices(db, rep.company_id, data.customer_id, qty_by_product)
 
     # Cargar actividades vigentes y saldos
     act_list = await vigentes(db, rep.company_id, hoy=date.today())
     saldos = {a["id"]: a["saldo"] for a in act_list}
 
-    # Armar líneas para evaluación en servidor
     lineas_eval = []
     for item in data.items:
         if not getattr(item, "bonificada", False):
             product = products.get(item.product_id)
-            if not product or item.product_id not in precio1:
-                raise HTTPException(status_code=400, detail=f"Producto {item.product_id} no existe o no tiene Precio 1")
-            pr = gs(Decimal(str(precio1[item.product_id])))
+            if not product or item.product_id not in resolved_prices:
+                raise HTTPException(status_code=400, detail=f"Producto {item.product_id} no existe o no tiene precio vigente")
+            pr = gs(resolved_prices[item.product_id])
             lineas_eval.append({
                 "product_id": str(item.product_id),
                 "cantidad": item.cantidad,
@@ -189,10 +218,9 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
 
     servidor_eval = evaluar(lineas_eval, act_list)
 
-    # Armar celular_eval para auditar
     celular_eval = []
     for item in data.items:
-        pr = gs(Decimal(str(precio1.get(item.product_id, 0))))
+        pr = gs(resolved_prices.get(item.product_id, Decimal("0")))
         desc_u = Decimal(str(item.descuento_unitario or 0))
         val = desc_u * Decimal(str(item.cantidad)) if not item.bonificada else (pr * Decimal(str(item.cantidad)))
         celular_eval.append({
@@ -208,38 +236,24 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
 
     items = []
     if diferencias:
-        # Van con lo del celular (lo que vio el cliente), retenido para aprobación
         for item in data.items:
             product = products.get(item.product_id)
-            pr = gs(Decimal(str(precio1.get(item.product_id, 0))))
+            pr = gs(resolved_prices.get(item.product_id, Decimal("0")))
             iva = Decimal(str(product.iva_tasa if product and product.iva_tasa is not None else 10))
-            if item.bonificada:
-                items.append(SaleItemInput(
-                    product_id=item.product_id,
-                    cantidad=item.cantidad,
-                    precio_unitario=pr,
-                    descuento_unitario=pr,
-                    descuento_pct=0,
-                    actividad_id=item.actividad_id,
-                    iva_tasa=iva,
-                    costo_unitario=product.costo_promedio if product else None,
-                ))
-            else:
-                items.append(SaleItemInput(
-                    product_id=item.product_id,
-                    cantidad=item.cantidad,
-                    precio_unitario=pr,
-                    descuento_unitario=item.descuento_unitario,
-                    descuento_pct=item.descuento_pct,
-                    actividad_id=item.actividad_id,
-                    iva_tasa=iva,
-                    costo_unitario=product.costo_promedio if product else None,
-                ))
+            items.append(OrderItemInput(
+                product_id=item.product_id,
+                cantidad=item.cantidad,
+                precio_unitario=pr,
+                descuento_unitario=pr if item.bonificada else Decimal(str(item.descuento_unitario or 0)),
+                descuento_pct=Decimal("0") if item.bonificada else Decimal(str(item.descuento_pct or 0)),
+                actividad_id=item.actividad_id,
+                iva_tasa=iva,
+                costo_unitario=product.costo_promedio if product else None,
+            ))
         estado_inicial = "pendiente_aprobacion"
         retencion_motivo = "actividades"
         retencion_detalle = diferencias
     else:
-        # Van con el descuento del servidor
         srv_regulares = [s for s in servidor_eval if not s.get("bonificada")]
         srv_bonificadas = [s for s in servidor_eval if s.get("bonificada")]
 
@@ -247,73 +261,71 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         for item in data.items:
             if not item.bonificada:
                 product = products.get(item.product_id)
-                pr = gs(Decimal(str(precio1[item.product_id])))
+                pr = gs(resolved_prices[item.product_id])
                 iva = Decimal(str(product.iva_tasa if product and product.iva_tasa is not None else 10))
                 srv_match = srv_regulares[reg_idx] if reg_idx < len(srv_regulares) else {}
                 reg_idx += 1
-                items.append(SaleItemInput(
+                items.append(OrderItemInput(
                     product_id=item.product_id,
                     cantidad=item.cantidad,
                     precio_unitario=pr,
-                    descuento_unitario=srv_match.get("descuento_unitario", Decimal(0)),
-                    descuento_pct=0,
+                    descuento_unitario=Decimal(str(srv_match.get("descuento_unitario") or 0)),
+                    descuento_pct=Decimal("0"),
                     actividad_id=uuid_lib.UUID(srv_match["actividad_id"]) if srv_match.get("actividad_id") else None,
                     iva_tasa=iva,
                     costo_unitario=product.costo_promedio if product else None,
                 ))
 
-        # Agregar líneas bonificadas generadas por el servidor
         for boni in srv_bonificadas:
             b_pid = uuid_lib.UUID(boni["product_id"])
-            b_prod = products.get(b_pid)
-            if not b_prod:
-                b_prod = await db.get(Product, b_pid)
-            b_precio = gs(Decimal(str(precio1.get(b_pid, 0))))
+            b_prod = products.get(b_pid) or await db.get(Product, b_pid)
+            b_precio = gs(resolved_prices.get(b_pid, Decimal("0")))
             b_iva = Decimal(str(b_prod.iva_tasa if b_prod and b_prod.iva_tasa is not None else 10))
-            items.append(SaleItemInput(
+            items.append(OrderItemInput(
                 product_id=b_pid,
                 cantidad=boni["cantidad"],
                 precio_unitario=b_precio,
                 descuento_unitario=b_precio,
-                descuento_pct=0,
+                descuento_pct=Decimal("0"),
                 actividad_id=uuid_lib.UUID(boni["actividad_id"]) if boni.get("actividad_id") else None,
                 iva_tasa=b_iva,
                 costo_unitario=b_prod.costo_promedio if b_prod else None,
             ))
-        estado_inicial = None
+        estado_inicial = "aprobado"
         retencion_motivo = None
         retencion_detalle = None
 
-    sale_data = SaleCreate(
-        id=uuid_lib.uuid5(uuid_lib.NAMESPACE_URL, f"inteliforce:{rep.company_id}:{data.client_op_id}") if data.client_op_id else None,
+    order_data = SalesOrderCreate(
+        id=order_id,
         company_id=rep.company_id,
-        warehouse_id=warehouse.id,
         branch_id=warehouse.branch_id,
+        warehouse_id=warehouse.id,
         customer_id=data.customer_id,
-        tipo_comprobante="factura",
         condicion=data.condicion,
         items=items,
         observaciones=data.observaciones or f"Pedido tomado en campo por {rep.nombre}",
+        vendedor_id=rep.user_id,
         user_id=rep.user_id,
-        credit_authorization_id=data.credit_authorization_id,
+        vendedor_codigo=rep.funcionario_codigo,
+        origen="inteliforce",
+        client_op_id=data.client_op_id,
         estado=estado_inicial,
         retencion_motivo=retencion_motivo,
         retencion_detalle=retencion_detalle,
+        usar_precios_servidor=False,
     )
 
     try:
-        sale = await create_sale(db, sale_data)
+        order = await create_sales_order(db, order_data)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    if rep.funcionario_codigo:
-        await db.execute(
-            text("UPDATE sales SET vendedor_codigo = :codigo WHERE id = :id"),
-            {"codigo": rep.funcionario_codigo, "id": sale.id},
-        )
-        await db.commit()
-
-    return {"id": str(sale.id), "numero": sale.numero, "total": float(sale.total), "estado": sale.estado}
+    return {
+        "id": str(order.id),
+        "numero": order.numero,
+        "total": float(order.total or 0),
+        "estado": order.estado,
+    }
 
 
 @router.post("/sync", response_model=SyncResponse)

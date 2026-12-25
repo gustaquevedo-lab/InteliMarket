@@ -224,7 +224,8 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
     # 1. Previene que se consuman números de factura/ticket fiscales repetidos.
     # 2. Previene que se descuente stock de productos múltiples veces.
     # 3. Previene comprobantes fantasmas en el arqueo y punteo de caja.
-    if data.items:
+    # Regla 01-26: si viene ID determinístico (client_op_id), omitir dedup por contenido.
+    if data.items and data.id is None:
         exp_subtotal = Decimal("0")
         exp_descuento = Decimal("0")
         for it in data.items:
@@ -273,6 +274,8 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
                 Sale.total == expected_sale_total,
             )
         )
+        if data.customer_id is not None:
+            cand_stmt = cand_stmt.where(Sale.customer_id == data.customer_id)
         if data.session_id:
             cand_stmt = cand_stmt.where(
                 or_(

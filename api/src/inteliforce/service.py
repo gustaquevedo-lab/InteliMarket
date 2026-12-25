@@ -189,30 +189,67 @@ async def update_customer_location(
 
 
 async def search_products(
-    db: AsyncSession, company_id: str, rama: str | None, search: str, limit: int = 30, offset: int = 0,
+    db: AsyncSession,
+    company_id: str,
+    rama: str | None,
+    search: str,
+    limit: int = 30,
+    offset: int = 0,
+    warehouse_id: str | None = None,
+    customer_id: str | None = None,
 ) -> list[dict]:
-    """Cataloto filtrado por la rama del vendedor autenticado (viene del JWT,
-    no de un parametro del cliente — no se puede falsear pidiendo la otra
-    rama). Lineas sin clasificar (rama NULL) quedan visibles para todos."""
-    query = text("""
-        SELECT p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida,
-               pl.nombre AS linea_nombre,
-               COALESCE(SUM(st.cantidad), 0) AS stock
-        FROM products p
-        LEFT JOIN product_lines pl ON pl.id = p.linea_id
-        LEFT JOIN stock st ON st.product_id = p.id
-        WHERE p.company_id = :company_id AND p.activo = true
-        AND (pl.rama IS NULL OR pl.rama = :rama OR pl.rama = 'ambas')
-        AND (p.nombre ILIKE :search OR p.sku ILIKE :search)
-        GROUP BY p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida, pl.nombre
-        ORDER BY p.nombre ASC
-        LIMIT :limit OFFSET :offset
-    """)
-    result = await db.execute(query, {
-        "company_id": company_id, "rama": rama, "search": f"%{search}%",
-        "limit": limit, "offset": offset,
-    })
-    return [dict(row._mapping) for row in result.fetchall()]
+    """Catálogo filtrado por la rama del vendedor autenticado.
+    Regla 01-02: si hay warehouse_id devuelve disponible = cantidad - cantidad_reservada de ese depósito.
+    Regla 01-03: si hay customer_id aplica la política de precios del cliente."""
+    if warehouse_id:
+        query = text("""
+            SELECT p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida,
+                   pl.nombre AS linea_nombre,
+                   GREATEST(COALESCE(SUM(st.cantidad - COALESCE(st.cantidad_reservada, 0)), 0), 0) AS stock
+            FROM products p
+            LEFT JOIN product_lines pl ON pl.id = p.linea_id
+            LEFT JOIN stock st ON st.product_id = p.id AND st.warehouse_id = :warehouse_id
+            WHERE p.company_id = :company_id AND p.activo = true
+            AND (pl.rama IS NULL OR pl.rama = :rama OR pl.rama = 'ambas')
+            AND (p.nombre ILIKE :search OR p.sku ILIKE :search)
+            GROUP BY p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida, pl.nombre
+            ORDER BY p.nombre ASC
+            LIMIT :limit OFFSET :offset
+        """)
+        params = {
+            "company_id": company_id, "rama": rama, "search": f"%{search}%",
+            "limit": limit, "offset": offset, "warehouse_id": warehouse_id,
+        }
+    else:
+        query = text("""
+            SELECT p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida,
+                   pl.nombre AS linea_nombre,
+                   GREATEST(COALESCE(SUM(st.cantidad - COALESCE(st.cantidad_reservada, 0)), 0), 0) AS stock
+            FROM products p
+            LEFT JOIN product_lines pl ON pl.id = p.linea_id
+            LEFT JOIN stock st ON st.product_id = p.id
+            WHERE p.company_id = :company_id AND p.activo = true
+            AND (pl.rama IS NULL OR pl.rama = :rama OR pl.rama = 'ambas')
+            AND (p.nombre ILIKE :search OR p.sku ILIKE :search)
+            GROUP BY p.id, p.sku, p.nombre, p.precio_venta, p.unidad_medida, pl.nombre
+            ORDER BY p.nombre ASC
+            LIMIT :limit OFFSET :offset
+        """)
+        params = {
+            "company_id": company_id, "rama": rama, "search": f"%{search}%",
+            "limit": limit, "offset": offset,
+        }
+    result = await db.execute(query, params)
+    rows = [dict(row._mapping) for row in result.fetchall()]
+    if customer_id and rows:
+        from decimal import Decimal
+        from api.src.distribuidora.pricing_policy import resolve_customer_product_prices
+        qty_map = {r["id"]: Decimal("1") for r in rows}
+        prices = await resolve_customer_product_prices(db, company_id, customer_id, qty_map)
+        for r in rows:
+            if r["id"] in prices:
+                r["precio_venta"] = prices[r["id"]]
+    return rows
 
 
 async def get_targets_breakdown(db: AsyncSession, rep, periodo_inicio: date, periodo_fin: date) -> list[dict]:

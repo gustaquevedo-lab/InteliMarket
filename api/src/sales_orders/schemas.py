@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Any, Optional
 from datetime import datetime, date
 from uuid import UUID
 from decimal import Decimal
@@ -10,8 +10,11 @@ class OrderItemInput(BaseModel):
     variant_id: Optional[UUID] = None
     descripcion: Optional[str] = None
     cantidad: Decimal = Field(ge=Decimal("0.001"))
-    precio_unitario: Decimal = Field(ge=0)
+    precio_unitario: Decimal = Field(default=Decimal("0"), ge=0)
+    descuento_unitario: Decimal = Field(default=Decimal("0"), ge=0)
     descuento_pct: Decimal = Field(default=0, ge=0, le=100)
+    actividad_id: Optional[UUID] = None
+    costo_unitario: Optional[Decimal] = None
     iva_tasa: Decimal = Field(default=10)
 
 
@@ -36,7 +39,10 @@ class OrderItemResponse(BaseModel):
     cantidad_facturada: Decimal
     cantidad_entregada: Decimal
     precio_unitario: Decimal
+    descuento_unitario: Optional[Decimal] = Decimal("0")
     descuento_pct: Decimal
+    actividad_id: Optional[UUID] = None
+    costo_unitario: Optional[Decimal] = None
     iva_tasa: Decimal
     iva_monto: Decimal
     total: Decimal
@@ -47,8 +53,10 @@ class OrderItemResponse(BaseModel):
 
 
 class SalesOrderCreate(BaseModel):
+    id: Optional[UUID] = None
     company_id: UUID
     branch_id: Optional[UUID] = None
+    warehouse_id: Optional[UUID] = None
     customer_id: Optional[UUID] = None
     fecha_entrega_solicitada: Optional[date] = None
     prioridad: str = "normal"
@@ -59,6 +67,13 @@ class SalesOrderCreate(BaseModel):
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
     vendedor_id: Optional[UUID] = None
+    vendedor_codigo: Optional[str] = None
+    origen: Optional[str] = "oficina"
+    client_op_id: Optional[str] = None
+    estado: Optional[str] = None
+    retencion_motivo: Optional[str] = None
+    retencion_detalle: Optional[Any] = None
+    usar_precios_servidor: bool = True
     user_id: Optional[UUID] = None
 
 
@@ -85,6 +100,7 @@ class SalesOrderResponse(BaseModel):
     id: UUID
     company_id: UUID
     branch_id: Optional[UUID] = None
+    warehouse_id: Optional[UUID] = None
     customer_id: Optional[UUID] = None
     customer: Optional[CustomerSummary] = None
     numero: str
@@ -102,6 +118,11 @@ class SalesOrderResponse(BaseModel):
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
     vendedor_id: Optional[UUID] = None
+    vendedor_codigo: Optional[str] = None
+    origen: Optional[str] = None
+    sale_id: Optional[UUID] = None
+    retencion_motivo: Optional[str] = None
+    retencion_detalle: Optional[Any] = None
     aprobado_por: Optional[UUID] = None
     user_id: Optional[UUID] = None
     created_at: datetime
