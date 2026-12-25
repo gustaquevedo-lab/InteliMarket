@@ -30,6 +30,9 @@ import pymysql
 import pymysql.cursors
 import psycopg
 
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+from api.src.distribuidora.pricing_policy import POLICY_TO_BASE_SLUG  # noqa: E402  (regla 11-02)
+
 
 # ----------------------------------------------------------------------------
 # Configuración
@@ -331,19 +334,26 @@ def load_clientes(pg, my):
                 ids.add(idc)
                 razon_social = txt(razon) or " ".join(
                     p for p in (txt(nombre), txt(apellido)) if p) or idc
-                # LISTA 1..7 -> lista de precios correspondiente
-                pl = plist_id(PRICE_LEVELS[lista - 1][0]) if (lista and 1 <= lista <= 7) else None
+                # Regla 11-02: LISTA es una politica de precios (no "Precio N").
+                try:
+                    lista_code = int(lista) if lista is not None else 0
+                except (TypeError, ValueError):
+                    lista_code = 0
+                slug = POLICY_TO_BASE_SLUG.get(lista_code, "pl1")
+                pl = plist_id(slug) if slug else None
+                # Regla 02-05: LIMAUT habilita el boton Credito en preventa; NO es un limite en Gs.
+                credito_preventa = bool(limaut == 1 or (str(limaut).strip() == "1" if limaut is not None else False))
                 yield (uuid.uuid5(NS, f"cli:{idc}"), COMPANY_ID,
                        "juridica" if txt(razon) else "fisica",
                        ruc_dv(ruc, dv), txt_keep(nrodoc, 20), razon_social[:255],
                        txt(direc), txt_keep(localidad, 100), txt_keep(tel, 20),
-                       txt_keep(email, 255), pl, money(limaut),
+                       txt_keep(email, 255), pl, lista_code, credito_preventa,
                        "credito" if (diascred or 0) > 0 else "contado",
                        not bool(inactivo), safe_dt(fecha) or datetime.now())
 
     sql = ("COPY customers (id, company_id, tipo_persona, ruc, ci, razon_social, "
-           "direccion, ciudad, telefono, email, price_list_id, credito_limite, "
-           "pago_default, activo, created_at) FROM STDIN")
+           "direccion, ciudad, telefono, email, price_list_id, precio_politica, "
+           "credito_preventa_habilitado, pago_default, activo, created_at) FROM STDIN")
     total = copy_rows(pg, sql, gen(), "clientes")
     return ids, total
 

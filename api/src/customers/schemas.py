@@ -26,6 +26,8 @@ class CustomerCreate(BaseModel):
     email: Optional[str] = None
     contacto: Optional[str] = None
     price_list_id: Optional[UUID] = None
+    precio_politica: int = 0
+    credito_preventa_habilitado: bool = False
     credito_limite: Decimal = Decimal("0")
     limite_credito: Optional[Decimal] = Decimal("0")
     pago_default: str = "contado"
@@ -52,6 +54,8 @@ class CustomerUpdate(BaseModel):
     email: Optional[str] = None
     contacto: Optional[str] = None
     price_list_id: Optional[UUID] = None
+    precio_politica: Optional[int] = None
+    credito_preventa_habilitado: Optional[bool] = None
     credito_limite: Optional[Decimal] = None
     limite_credito: Optional[Decimal] = None
     pago_default: Optional[str] = None
@@ -88,6 +92,9 @@ class CustomerResponse(BaseModel):
     telefono: Optional[str] = None
     email: Optional[str] = None
     contacto: Optional[str] = None
+    price_list_id: Optional[UUID] = None
+    precio_politica: int = 0
+    credito_preventa_habilitado: bool = False
     credito_limite: float
     limite_credito: Optional[float] = 0.0
     credito_usado: float

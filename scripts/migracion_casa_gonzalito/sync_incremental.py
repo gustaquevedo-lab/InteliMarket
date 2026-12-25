@@ -45,6 +45,7 @@ import psycopg
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 from api.src.common.money import gs, desglose_iva_incluido  # noqa: E402  (redondeo de Gs. / IVA)
+from api.src.distribuidora.pricing_policy import POLICY_TO_BASE_SLUG  # noqa: E402  (regla 11-02)
 
 # ----------------------------------------------------------------------------
 # Configuración (default MYSQL_HOST = legacy EN VIVO, no la copia local de dev)
@@ -387,9 +388,10 @@ def sync_proveedores(pg, my):
 # ----------------------------------------------------------------------------
 # Entidades con FECMOD/FECHAMODIFICADO -> incremental por timestamp
 # ----------------------------------------------------------------------------
-def sync_productos(pg, my, cat_map, full=FULL_RELOAD):
+def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "productos")
     since = last_ts or datetime(2000, 1, 1)
+    sup_map = sup_map or {}
     with my.cursor() as cur:
         # Detectar dinámicamente si existe la columna de peso en la tabla productos de Columbia
         cur.execute("SHOW COLUMNS FROM productos LIKE 'PESO%'")
@@ -402,35 +404,45 @@ def sync_productos(pg, my, cat_map, full=FULL_RELOAD):
         rows = []
         for row in batch:
             if full:
-                (_pk, codigo, cod_barra, nombre, id_cat, servicio, inactivo, fecha, fecmod, preciocosto, cant_caja, peso_raw) = row
+                (_pk, codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
+                 preciocosto, cant_caja, cajaunit_raw, peso_raw) = row
             else:
-                (codigo, cod_barra, nombre, id_cat, servicio, inactivo, fecha, fecmod, preciocosto, cant_caja, peso_raw) = row
+                (codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
+                 preciocosto, cant_caja, cajaunit_raw, peso_raw) = row
             cod = txt_keep(codigo, 50)
             if not cod:
                 continue
             codigos.add(cod)
             cat_id = cat_map.get(str(id_cat)) if id_cat else None
+            supplier_id = sup_map.get(txt_keep(id_prov, 20)) if id_prov else None
             costo = money(preciocosto) if preciocosto else 0
             costos[cod] = costo
             peso_kg = num3(peso_raw) if peso_raw is not None else None
             unidades_por_caja = num3(cant_caja) if cant_caja else None
-            # products.costo_promedio/ultimo_costo, peso_kg y unidades_por_caja
-            rows.append((uuid.uuid5(NS, f"prod:{cod}"), COMPANY_ID, cat_id, cod,
+            cu_dec = Decimal(str(cajaunit_raw)) if cajaunit_raw else Decimal("0")
+            cc_dec = Decimal(str(cant_caja)) if cant_caja else Decimal("0")
+            if cu_dec > 0 and cc_dec > 0:
+                caja_unitaria_factor = (cu_dec / cc_dec).quantize(Decimal("0.000001"))
+            else:
+                caja_unitaria_factor = Decimal("1.000000")
+            # products.costo_promedio/ultimo_costo, peso_kg, unidades_por_caja, supplier_id y caja_unitaria_factor (08-11)
+            rows.append((uuid.uuid5(NS, f"prod:{cod}"), COMPANY_ID, cat_id, supplier_id, cod,
                          txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
                          "servicio" if servicio == 1 else "producto",
-                         not bool(inactivo), costo, costo, peso_kg, unidades_por_caja))
+                         not bool(inactivo), costo, costo, peso_kg, unidades_por_caja, caja_unitaria_factor))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
-        n = upsert(pg, "products", ["id", "company_id", "category_id", "sku", "codigo_barra",
-                                     "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo", "peso_kg", "unidades_por_caja"], rows)
+        n = upsert(pg, "products", ["id", "company_id", "category_id", "supplier_id", "sku", "codigo_barra",
+                                     "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo",
+                                     "peso_kg", "unidades_por_caja", "caja_unitaria_factor"], rows)
         return n, max_ts
 
     codigos, costos, max_ts, total = set(), {}, (None if full else since), 0
     if full:
         sql = (
-            f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, {peso_expr} "
+            f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
+            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, CAJAUNIT, {peso_expr} "
             f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -443,8 +455,8 @@ def sync_productos(pg, my, cat_map, full=FULL_RELOAD):
 
     with my.cursor() as cur:
         cur.execute(
-            f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, {peso_expr} "
+            f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
+            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, CAJAUNIT, {peso_expr} "
             f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
             (since,),
         )
@@ -677,18 +689,28 @@ def sync_clientes(pg, my, full=FULL_RELOAD):
                 continue
             ids.add(idc)
             razon_social = txt(razon) or " ".join(p for p in (txt(nombre), txt(apellido)) if p) or idc
-            pl = plist_id(PRICE_LEVELS[lista - 1][0]) if (lista and 1 <= lista <= 7) else None
+            # Regla 11-02: LISTA es una politica de precios (no "Precio N").
+            try:
+                lista_code = int(lista) if lista is not None else 0
+            except (TypeError, ValueError):
+                lista_code = 0
+            slug = POLICY_TO_BASE_SLUG.get(lista_code, "pl1")
+            pl = plist_id(slug) if slug else None
+            # Regla 02-05: LIMAUT habilita el boton Credito en preventa; NO es un limite en Gs.
+            credito_preventa = bool(limaut == 1 or (str(limaut).strip() == "1" if limaut is not None else False))
             rows.append((uuid.uuid5(NS, f"cli:{idc}"), COMPANY_ID, "juridica" if txt(razon) else "fisica",
                          ruc_dv(ruc, dv), txt_keep(nrodoc, 20), razon_social[:255], txt(direc),
                          txt_keep(localidad, 100), txt_keep(tel, 20), txt_keep(email, 255), pl,
-                         money(limaut), "credito" if (diascred or 0) > 0 else "contado",
+                         lista_code, credito_preventa,
+                         "credito" if (diascred or 0) > 0 else "contado",
                          not bool(inactivo)))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
         n = upsert(pg, "customers", ["id", "company_id", "tipo_persona", "ruc", "ci", "razon_social",
                                       "direccion", "ciudad", "telefono", "email", "price_list_id",
-                                      "credito_limite", "pago_default", "activo"], rows)
+                                      "precio_politica", "credito_preventa_habilitado",
+                                      "pago_default", "activo"], rows)
         return n, max_ts
 
     ids, max_ts, total = set(), (None if full else since), 0
@@ -1510,43 +1532,56 @@ def sync_rutas(pg, my):
 
 
 def sync_zparruta(pg, my, rutas_validas):
+    """Regla 01-19: los clientes de cada ruta provienen de iten_rutas (con orden),
+    NO de zparruta (que solo usa Paresa.exe). Elimina pares obsoletos sin visitas."""
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     with my.cursor() as cur:
-        cur.execute("SELECT CODICLIE, RUTA FROM zparruta WHERE RUTA > 0")
+        cur.execute("SELECT IDRUTA, IDCLIENTE, ORDEN FROM iten_rutas WHERE IDRUTA > 0 ORDER BY IDRUTA, ORDEN, ID")
         legacy_rows = cur.fetchall()
-    orden_by_key = {}
-    with my.cursor() as cur:
-        cur.execute("SELECT IDRUTA, IDCLIENTE, ORDEN FROM iten_rutas")
-        for (idruta, idcli, orden) in cur.fetchall():
-            orden_by_key[(idruta, txt_keep(idcli, 15))] = orden
 
-    rows, saltados = [], 0
-    for (codiclie, ruta) in legacy_rows:
-        cli = txt_keep(codiclie, 15)
-        if not cli or cli not in clientes_validos or ruta not in rutas_validas:
+    pairs = {}
+    saltados = 0
+    for (idruta, idcli, orden) in legacy_rows:
+        cli = txt_keep(idcli, 15)
+        if not cli or cli not in clientes_validos or idruta not in rutas_validas:
             saltados += 1
             continue
-        orden = orden_by_key.get((ruta, cli), 0)
-        rows.append((
-            uuid.uuid5(NS, f"rutacli:{ruta}:{cli}"), uuid.uuid5(NS, f"ruta:{ruta}"),
-            uuid.uuid5(NS, f"cli:{cli}"), orden or 0,
-        ))
+        key = (idruta, cli)
+        if key not in pairs:
+            pairs[key] = orden or 0
+
     # Regla de negocio Gonzalito: ruta 437 (2017-SAN BLAS Sabado) hereda clientes de ruta 436 (Miercoles)
     if 437 in rutas_validas and 436 in rutas_validas:
-        cli_437 = {txt_keep(cod, 15) for cod, r in legacy_rows if r == 437}
-        for codiclie, ruta in legacy_rows:
-            if ruta == 436:
-                cli = txt_keep(codiclie, 15)
-                if cli and cli in clientes_validos and cli not in cli_437:
-                    orden = orden_by_key.get((436, cli), 0)
-                    rows.append((
-                        uuid.uuid5(NS, f"rutacli:437:{cli}"), uuid.uuid5(NS, f"ruta:437"),
-                        uuid.uuid5(NS, f"cli:{cli}"), orden or 0,
-                    ))
+        cli_437 = {cli for (r, cli) in pairs if r == 437}
+        for (r, cli), orden in list(pairs.items()):
+            if r == 436 and cli not in cli_437:
+                pairs[(437, cli)] = orden
 
+    rows = [
+        (uuid.uuid5(NS, f"rutacli:{ruta}:{cli}"), uuid.uuid5(NS, f"ruta:{ruta}"),
+         uuid.uuid5(NS, f"cli:{cli}"), orden)
+        for (ruta, cli), orden in pairs.items()
+    ]
     n = upsert(pg, "route_customers", ["id", "route_id", "customer_id", "orden_visita"], rows)
-    log(f"  zparruta (clientes x ruta): {n} filas (resync completo"
-        f"{', ' + str(saltados) + ' saltadas sin ruta/cliente valido' if saltados else ''})")
+
+    deleted = 0
+    if not DRY_RUN and rows:
+        active_ids = [r[0] for r in rows]
+        with pg.cursor() as cur:
+            cur.execute(
+                "DELETE FROM route_customers rc "
+                "USING sales_routes sr "
+                "WHERE rc.route_id = sr.id AND sr.company_id = %s "
+                "AND NOT (rc.id = ANY(%s)) "
+                "AND NOT EXISTS (SELECT 1 FROM route_visits rv WHERE rv.route_customer_id = rc.id)",
+                (COMPANY_ID, active_ids),
+            )
+            deleted = cur.rowcount
+        pg.commit()
+
+    log(f"  iten_rutas (clientes x ruta): {n} filas en {len({r for r, _ in pairs})} rutas"
+        f"{', ' + str(deleted) + ' obsoletas eliminadas' if deleted else ''}"
+        f"{', ' + str(saltados) + ' saltadas sin ruta/cliente valido' if saltados else ''}")
 
 
 # ----------------------------------------------------------------------------
@@ -1815,7 +1850,7 @@ def sync_pedidos(pg, my):
     return max_id
 
 
-def sync_limite_credito(pg, my):
+def sync_limite_credito(pg, my, full=FULL_RELOAD):
     """limite_de_credito en el legacy tiene varias filas por cliente (una por
     IDDIVISION: 1-5), pero solo IDDIVISION=4 es el limite de credito real en
     uso — confirmado leyendo Deudas/Index.asp del codigo fuente legacy, que
@@ -1824,18 +1859,21 @@ def sync_limite_credito(pg, my):
 
     Escribe a las 3 tablas de limite de credito que hoy existen en Intelimarket
     (credit_accounts, customer_accounts.limite_credito, customer_credit_limits)
-    — quedaron asi por evolucion del codigo en distintos momentos, no por
-    diseño; mismo patron que accounts_receivable vs customer_accounts. El
-    limite viene del legacy; saldo_utilizado se calcula desde el AR real ya
-    migrado (accounts_receivable si tiene filas pendientes, si no
-    customer_accounts.saldo_actual), no del PROMEDIO del legacy (que es un
-    promedio historico viejo, no el saldo vivo)."""
+    y actualiza customers.credito_limite desde credit_accounts."""
     last_id, _ = get_watermark(pg, "limite_credito")
-    with my.cursor() as cur:
-        cur.execute(
+    if full:
+        last_id = 0
+        sql = (
             "SELECT IDLIMITE, IDCLIENTE, LIMITE_CREDITO, PLAZO FROM limite_de_credito "
-            "WHERE IDDIVISION = 4 AND IDLIMITE > %s ORDER BY IDLIMITE", (last_id,))
-        legacy_rows = cur.fetchall()
+            "WHERE IDDIVISION = 4 AND IDLIMITE > %s ORDER BY IDLIMITE LIMIT %s"
+        )
+        legacy_rows = [r for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0) for r in batch]
+    else:
+        with my.cursor() as cur:
+            cur.execute(
+                "SELECT IDLIMITE, IDCLIENTE, LIMITE_CREDITO, PLAZO FROM limite_de_credito "
+                "WHERE IDDIVISION = 4 AND IDLIMITE > %s ORDER BY IDLIMITE", (last_id,))
+            legacy_rows = cur.fetchall()
     if not legacy_rows:
         log("  limite_de_credito: sin filas nuevas")
         return last_id
@@ -1882,7 +1920,7 @@ def sync_limite_credito(pg, my):
             cur.execute(
                 "UPDATE customers c SET credito_limite = lc.limite_credito "
                 "FROM credit_accounts lc WHERE lc.customer_id = c.id "
-                "AND lc.limite_credito > 0 AND c.id = ANY(%s::uuid[])", (cust_ids,),
+                "AND c.id = ANY(%s::uuid[])", (cust_ids,),
             )
         pg.commit()
 
@@ -2426,12 +2464,12 @@ def main():
     log("\n[1] Maestros chicos (resync completo)")
     cat_map = sync_categorias(pg, my) if not ONLY or ONLY in ("categorias", "productos") else {}
     valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock") else {DEFAULT_WH_ID}
-    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras") else {}
+    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras", "productos") else {}
 
     log("\n[2] Entidades mutables (incremental por FECMOD/FECHAMODIFICADO)")
     codigos = clientes = set()
     if not ONLY or ONLY == "productos":
-        codigos, _costos = sync_productos(pg, my, cat_map)
+        codigos, _costos = sync_productos(pg, my, cat_map, sup_map)
     if not ONLY or ONLY == "actividades":
         sync_actividades(pg, my)
     if not ONLY or ONLY == "clientes":

@@ -1,6 +1,6 @@
 """Product schemas"""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional
 from datetime import datetime
 from uuid import UUID
@@ -47,12 +47,22 @@ class ProductCreate(BaseModel):
     stock_minimo: int = 0
     stock_maximo: Optional[int] = None
     peso_kg: Optional[Decimal] = None
+    unidades_por_caja: Optional[Decimal] = None
+    caja_unitaria_factor: Optional[Decimal] = None
     plu_balanza: Optional[int] = None
     imagen_url: Optional[str] = None
     precio_venta: Decimal = Decimal("0")
     costo_promedio: Decimal = Decimal("0")
     ultimo_costo: Decimal = Decimal("0")
     costo_landed: Decimal = Decimal("0")
+
+    @model_validator(mode="after")
+    def validate_unidades_por_caja(self):
+        es_servicio = (self.tipo or "").lower() == "servicio" or (self.tipo_producto or "").lower() == "servicio"
+        if not es_servicio:
+            if self.unidades_por_caja is None or self.unidades_por_caja < 1 or self.unidades_por_caja > 9999:
+                raise ValueError("unidades_por_caja debe estar entre 1 y 9999 para productos físicos")
+        return self
 
 
 class ProductUpdate(BaseModel):
@@ -74,6 +84,8 @@ class ProductUpdate(BaseModel):
     stock_minimo: Optional[int] = None
     stock_maximo: Optional[int] = None
     peso_kg: Optional[Decimal] = None
+    unidades_por_caja: Optional[Decimal] = None
+    caja_unitaria_factor: Optional[Decimal] = None
     plu_balanza: Optional[int] = None
     imagen_url: Optional[str] = None
     activo: Optional[bool] = None
@@ -107,6 +119,8 @@ class ProductResponse(BaseModel):
     stock_actual: Optional[int] = 0
     stock_disponible: Optional[int] = 0
     peso_kg: Optional[Decimal] = None
+    unidades_por_caja: Optional[Decimal] = None
+    caja_unitaria_factor: Optional[Decimal] = None
     plu_balanza: Optional[int] = None
     imagen_url: Optional[str] = None
     precio_venta: Optional[Decimal] = Decimal("0")

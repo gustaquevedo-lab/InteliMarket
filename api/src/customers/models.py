@@ -1,6 +1,6 @@
 """Customer model"""
 
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Text, text
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, SmallInteger, Text, text
 from sqlalchemy.dialects.postgresql import UUID, ARRAY, JSONB
 from sqlalchemy.sql import func
 
@@ -29,6 +29,8 @@ class Customer(Base):
     email = Column(String(255))
     contacto = Column(String(200))
     price_list_id = Column(UUID(as_uuid=True))
+    precio_politica = Column(SmallInteger, nullable=False, default=0, server_default=text("0"))
+    credito_preventa_habilitado = Column(Boolean, nullable=False, default=False, server_default=text("false"))
     credito_limite = Column(Numeric(15, 0), default=0)
     limite_credito = Column(Numeric(15, 0), default=0)
     credito_usado = Column(Numeric(15, 0), default=0, server_default=text("0"))
