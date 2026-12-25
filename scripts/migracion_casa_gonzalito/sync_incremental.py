@@ -37,6 +37,7 @@ import time
 import uuid
 from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 import pymysql
 import pymysql.cursors
@@ -65,9 +66,12 @@ PLACEHOLDER_PROD_ID = uuid.uuid5(NS, "prod:__DESCONOCIDO__")
 PLACEHOLDER_SUP_ID = uuid.uuid5(NS, "prov:__DESCONOCIDO__")
 DEFAULT_WH_ID = uuid.uuid5(NS, "wh:default")
 
+ASUNCION_TZ = ZoneInfo("America/Asuncion")
 PRICE_LEVELS = [("pl1", "Precio 1"), ("pl2", "Precio 2"), ("pl3", "Precio 3"),
                 ("pl4", "Precio 4"), ("pl5", "Precio 5"), ("pl6", "Precio 6"),
                 ("pl7", "Precio 7")]
+PRICE_SUG = ("plsug", "Precio Sugerido")
+ALL_PRICE_LISTS = PRICE_LEVELS + [PRICE_SUG]
 
 
 def plist_id(slug):
@@ -75,6 +79,7 @@ def plist_id(slug):
 
 
 DRY_RUN = "--dry-run" in sys.argv
+FULL_RELOAD = "--full" in sys.argv
 ONLY = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--once=")), None)
 
 
@@ -203,9 +208,8 @@ def ensure_watermark_table(pg):
 
 
 def get_watermark(pg, entity):
-    """Devuelve (last_id, last_synced_at) — last_synced_at siempre naive (sin tzinfo),
-    porque se compara contra timestamps de MySQL (naive) y se usa como parámetro en
-    consultas a MySQL. Postgres guarda TIMESTAMPTZ; se le saca el tzinfo al leer."""
+    """Devuelve (last_id, last_synced_at) — last_synced_at siempre naive en hora
+    de Paraguay (America/Asuncion), porque se compara contra timestamps naive de MySQL."""
     with pg.cursor() as cur:
         cur.execute("SELECT last_id, last_synced_at FROM sync_watermarks WHERE entity = %s",
                     (entity,))
@@ -213,7 +217,7 @@ def get_watermark(pg, entity):
         if row:
             ts = row[1]
             if ts is not None and ts.tzinfo is not None:
-                ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+                ts = ts.astimezone(ASUNCION_TZ).replace(tzinfo=None)
             return row[0] or 0, ts
         return 0, None
 
@@ -221,6 +225,9 @@ def get_watermark(pg, entity):
 def set_watermark(pg, entity, last_id=None, last_synced_at=None):
     if DRY_RUN:
         return
+    if last_synced_at is not None and last_synced_at.tzinfo is None:
+        # Los timestamps de MySQL legacy son hora local de Paraguay (naive).
+        last_synced_at = last_synced_at.replace(tzinfo=ASUNCION_TZ)
     with pg.cursor() as cur:
         cur.execute("""
             INSERT INTO sync_watermarks (entity, last_id, last_synced_at, updated_at)
@@ -231,6 +238,32 @@ def set_watermark(pg, entity, last_id=None, last_synced_at=None):
                 updated_at = now()
         """, (entity, last_id, last_synced_at))
     pg.commit()
+
+
+def _valid_mod_ts(val):
+    dt = safe_dt(val)
+    if dt is None or dt.year < 2000 or dt.year > 2100:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(ASUNCION_TZ).replace(tzinfo=None)
+    return dt
+
+
+def _fetch_chunked_by_pk(my, sql_template, pk_col_idx, batch_size=2000, sleep_s=0.1):
+    """Genera lotes paginados por PK entero para no sobrecargar el MySQL productivo legacy."""
+    last_pk = 0
+    while True:
+        with my.cursor() as cur:
+            cur.execute(sql_template, (last_pk, batch_size))
+            batch = cur.fetchall()
+        if not batch:
+            break
+        yield batch
+        last_pk = int(batch[-1][pk_col_idx])
+        if len(batch) < batch_size:
+            break
+        if sleep_s > 0:
+            time.sleep(sleep_s)
 
 
 # ----------------------------------------------------------------------------
@@ -339,7 +372,7 @@ def sync_proveedores(pg, my):
 # ----------------------------------------------------------------------------
 # Entidades con FECMOD/FECHAMODIFICADO -> incremental por timestamp
 # ----------------------------------------------------------------------------
-def sync_productos(pg, my, cat_map):
+def sync_productos(pg, my, cat_map, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "productos")
     since = last_ts or datetime(2000, 1, 1)
     with my.cursor() as cur:
@@ -348,42 +381,64 @@ def sync_productos(pg, my, cat_map):
         peso_col_rows = cur.fetchall()
         peso_col_name = peso_col_rows[0][0] if peso_col_rows else None
 
-        query_cols = (
-            f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, {peso_col_name} "
-            f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD"
-            if peso_col_name else
-            f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, NULL as PESO "
-            f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD"
+    peso_expr = peso_col_name if peso_col_name else "NULL as PESO"
+
+    def _process_productos(batch, max_ts, codigos, costos):
+        rows = []
+        for row in batch:
+            if full:
+                (_pk, codigo, cod_barra, nombre, id_cat, servicio, inactivo, fecha, fecmod, preciocosto, cant_caja, peso_raw) = row
+            else:
+                (codigo, cod_barra, nombre, id_cat, servicio, inactivo, fecha, fecmod, preciocosto, cant_caja, peso_raw) = row
+            cod = txt_keep(codigo, 50)
+            if not cod:
+                continue
+            codigos.add(cod)
+            cat_id = cat_map.get(str(id_cat)) if id_cat else None
+            costo = money(preciocosto) if preciocosto else 0
+            costos[cod] = costo
+            peso_kg = num3(peso_raw) if peso_raw is not None else None
+            unidades_por_caja = num3(cant_caja) if cant_caja else None
+            # products.costo_promedio/ultimo_costo, peso_kg y unidades_por_caja
+            rows.append((uuid.uuid5(NS, f"prod:{cod}"), COMPANY_ID, cat_id, cod,
+                         txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
+                         "servicio" if servicio == 1 else "producto",
+                         not bool(inactivo), costo, costo, peso_kg, unidades_por_caja))
+            dt = _valid_mod_ts(fecmod)
+            if dt and (max_ts is None or dt > max_ts):
+                max_ts = dt
+        n = upsert(pg, "products", ["id", "company_id", "category_id", "sku", "codigo_barra",
+                                     "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo", "peso_kg", "unidades_por_caja"], rows)
+        return n, max_ts
+
+    codigos, costos, max_ts, total = set(), {}, (None if full else since), 0
+    if full:
+        sql = (
+            f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
+            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, {peso_expr} "
+            f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
-        cur.execute(query_cols, (since,))
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
+            n, max_ts = _process_productos(batch, max_ts, codigos, costos)
+            total += n
+        log(f"  productos (FULL): {total} filas actualizadas (max FECMOD={max_ts})")
+        if max_ts:
+            set_watermark(pg, "productos", last_synced_at=max_ts)
+        return codigos, costos
+
+    with my.cursor() as cur:
+        cur.execute(
+            f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, SERVICIO, INACTIVO, "
+            f"FECHA, FECMOD, PRECIOCOSTO, CANT_CAJA, {peso_expr} "
+            f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
+            (since,),
+        )
         legacy_rows = cur.fetchall()
     if not legacy_rows:
-        log("  productos: sin cambios")
+        log(f"  productos: sin cambios (FECMOD > {since})")
         return set(), {}
-    max_ts = since
-    codigos, costos, rows = set(), {}, []
-    for (codigo, cod_barra, nombre, id_cat, servicio, inactivo, fecha, fecmod, preciocosto, cant_caja, peso_raw) in legacy_rows:
-        cod = txt_keep(codigo, 50)
-        if not cod:
-            continue
-        codigos.add(cod)
-        cat_id = cat_map.get(str(id_cat)) if id_cat else None
-        costo = money(preciocosto) if preciocosto else 0
-        costos[cod] = costo
-        peso_kg = num3(peso_raw) if peso_raw is not None else None
-        unidades_por_caja = num3(cant_caja) if cant_caja else None
-        # products.costo_promedio/ultimo_costo, peso_kg y unidades_por_caja
-        rows.append((uuid.uuid5(NS, f"prod:{cod}"), COMPANY_ID, cat_id, cod,
-                     txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
-                     "servicio" if servicio == 1 else "producto",
-                     not bool(inactivo), costo, costo, peso_kg, unidades_por_caja))
-        if fecmod and fecmod > max_ts:
-            max_ts = fecmod
-    n = upsert(pg, "products", ["id", "company_id", "category_id", "sku", "codigo_barra",
-                                 "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo", "peso_kg", "unidades_por_caja"], rows)
-    log(f"  productos: {n} filas actualizadas (FECMOD > {since})")
+    total, max_ts = _process_productos(legacy_rows, max_ts, codigos, costos)
+    log(f"  productos: {total} filas actualizadas (FECMOD > {since})")
     set_watermark(pg, "productos", last_synced_at=max_ts)
     return codigos, costos
 
@@ -589,9 +644,53 @@ def sync_actividades(pg, my):
     log(f"  actividades: {n_act} actividades y {n_tramos} tramos sincronizados (CICLO >= {ciclo_min})")
 
 
-def sync_clientes(pg, my):
+def sync_clientes(pg, my, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "clientes")
     since = last_ts or datetime(2000, 1, 1)
+
+    def _process_clientes(batch, max_ts, ids):
+        rows = []
+        for row in batch:
+            if full:
+                (_pk, idcli, razon, nombre, apellido, nrodoc, ruc, dv, direc, localidad, tel, email,
+                 limaut, diascred, inactivo, lista, fecmod) = row
+            else:
+                (idcli, razon, nombre, apellido, nrodoc, ruc, dv, direc, localidad, tel, email,
+                 limaut, diascred, inactivo, lista, fecmod) = row
+            idc = txt_keep(idcli, 15)
+            if not idc:
+                continue
+            ids.add(idc)
+            razon_social = txt(razon) or " ".join(p for p in (txt(nombre), txt(apellido)) if p) or idc
+            pl = plist_id(PRICE_LEVELS[lista - 1][0]) if (lista and 1 <= lista <= 7) else None
+            rows.append((uuid.uuid5(NS, f"cli:{idc}"), COMPANY_ID, "juridica" if txt(razon) else "fisica",
+                         ruc_dv(ruc, dv), txt_keep(nrodoc, 20), razon_social[:255], txt(direc),
+                         txt_keep(localidad, 100), txt_keep(tel, 20), txt_keep(email, 255), pl,
+                         money(limaut), "credito" if (diascred or 0) > 0 else "contado",
+                         not bool(inactivo)))
+            dt = _valid_mod_ts(fecmod)
+            if dt and (max_ts is None or dt > max_ts):
+                max_ts = dt
+        n = upsert(pg, "customers", ["id", "company_id", "tipo_persona", "ruc", "ci", "razon_social",
+                                      "direccion", "ciudad", "telefono", "email", "price_list_id",
+                                      "credito_limite", "pago_default", "activo"], rows)
+        return n, max_ts
+
+    ids, max_ts, total = set(), (None if full else since), 0
+    if full:
+        sql = (
+            "SELECT IDD, IDCLIENTES, RAZONSOCIAL, NOMBRE, APELLIDO, NRODOCUMENTO, RUC, DV, "
+            "DIRECION, LOCALIDAD, TELEFONO1, EMAIL, LIMAUT, DIASCRED, INACTIVO, LISTA, FECMOD "
+            "FROM clientes WHERE IDD > %s ORDER BY IDD LIMIT %s"
+        )
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
+            n, max_ts = _process_clientes(batch, max_ts, ids)
+            total += n
+        log(f"  clientes (FULL): {total} filas actualizadas (max FECMOD={max_ts})")
+        if max_ts:
+            set_watermark(pg, "clientes", last_synced_at=max_ts)
+        return ids
+
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCLIENTES, RAZONSOCIAL, NOMBRE, APELLIDO, NRODOCUMENTO, RUC, DV, "
@@ -599,112 +698,144 @@ def sync_clientes(pg, my):
             "FROM clientes WHERE FECMOD > %s ORDER BY FECMOD", (since,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
-        log("  clientes: sin cambios")
+        log(f"  clientes: sin cambios (FECMOD > {since})")
         return set()
-    max_ts = since
-    ids, rows = set(), []
-    for (idcli, razon, nombre, apellido, nrodoc, ruc, dv, direc, localidad, tel, email,
-         limaut, diascred, inactivo, lista, fecmod) in legacy_rows:
-        idc = txt_keep(idcli, 15)
-        if not idc:
-            continue
-        ids.add(idc)
-        razon_social = txt(razon) or " ".join(p for p in (txt(nombre), txt(apellido)) if p) or idc
-        pl = plist_id(PRICE_LEVELS[lista - 1][0]) if (lista and 1 <= lista <= 7) else None
-        rows.append((uuid.uuid5(NS, f"cli:{idc}"), COMPANY_ID, "juridica" if txt(razon) else "fisica",
-                     ruc_dv(ruc, dv), txt_keep(nrodoc, 20), razon_social[:255], txt(direc),
-                     txt_keep(localidad, 100), txt_keep(tel, 20), txt_keep(email, 255), pl,
-                     money(limaut), "credito" if (diascred or 0) > 0 else "contado",
-                     not bool(inactivo)))
-        if fecmod and fecmod > max_ts:
-            max_ts = fecmod
-    n = upsert(pg, "customers", ["id", "company_id", "tipo_persona", "ruc", "ci", "razon_social",
-                                  "direccion", "ciudad", "telefono", "email", "price_list_id",
-                                  "credito_limite", "pago_default", "activo"], rows)
-    log(f"  clientes: {n} filas actualizadas (FECMOD > {since})")
+    total, max_ts = _process_clientes(legacy_rows, max_ts, ids)
+    log(f"  clientes: {total} filas actualizadas (FECMOD > {since})")
     set_watermark(pg, "clientes", last_synced_at=max_ts)
     return ids
 
 
-def sync_precios(pg, my):
+def sync_precios(pg, my, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "precios")
     since = last_ts or datetime(2000, 1, 1)
+
+    def _process_precios(batch, productos_validos, max_ts):
+        rows = []
+        for row in batch:
+            if full:
+                _pk, cod, *precios, iva, fecmod = row
+            else:
+                cod, *precios, iva, fecmod = row
+            iva = iva if iva in (0, 5, 10) else 10  # mismo criterio que etl.py
+            cod = txt_keep(cod, 50)
+            if not cod or cod not in productos_validos:
+                continue
+            pid = uuid.uuid5(NS, f"prod:{cod}")
+            for (slug, _n), precio in zip(ALL_PRICE_LISTS, precios):
+                # El legacy guarda el precio SIN IVA y lo factura redondeando al más cercano;
+                # InteliMarket guarda el precio final con IVA, entero (el que se cobra).
+                precio = int((Decimal(str(precio or 0)) * (100 + iva) / 100)
+                             .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                if precio and precio > 0:
+                    rows.append((uuid.uuid5(NS, f"pp:{cod}:{slug}"), plist_id(slug), pid, precio,
+                                 "PYG", True))
+            dt = _valid_mod_ts(fecmod)
+            if dt and (max_ts is None or dt > max_ts):
+                max_ts = dt
+        n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
+                                             "moneda", "activo"], rows)
+        # products.precio_venta = Precio 1 (con IVA): el mismo precio en POS, catálogo móvil y reportes.
+        p1 = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
+        if p1 and not DRY_RUN:
+            with pg.cursor() as cur:
+                cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s", p1)
+            pg.commit()
+        return n, max_ts
+
+    max_ts, total = (None if full else since), 0
+    if full:
+        productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
+        sql = (
+            "SELECT pv.IDPRECIO, pv.CODIGO, pv.PRECIO1, pv.PRECIO2, pv.PRECIO3, pv.PRECIO4, pv.PRECIO5, "
+            "pv.PRECIO6, pv.PRECIO7, pv.PRECIOSUG, p.IMPUESTO, pv.FECMOD "
+            "FROM precios_ventas pv JOIN productos p ON p.CODIGO = pv.CODIGO "
+            "WHERE pv.IDPRECIO > %s ORDER BY pv.IDPRECIO LIMIT %s"
+        )
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
+            n, max_ts = _process_precios(batch, productos_validos, max_ts)
+            total += n
+        log(f"  precios (FULL): {total} filas actualizadas (max FECMOD={max_ts})")
+        if max_ts:
+            set_watermark(pg, "precios", last_synced_at=max_ts)
+        return
+
     with my.cursor() as cur:
         cur.execute(
-            "SELECT pv.CODIGO, pv.PRECIO1, pv.PRECIO2, pv.PRECIO3, pv.PRECIO4, pv.PRECIO5, pv.PRECIO6, pv.PRECIO7, "
+            "SELECT pv.CODIGO, pv.PRECIO1, pv.PRECIO2, pv.PRECIO3, pv.PRECIO4, pv.PRECIO5, pv.PRECIO6, pv.PRECIO7, pv.PRECIOSUG, "
             # La tasa real es productos.IMPUESTO (coincide con lo facturado); IDIMPUESTO=0 en 5.208 productos.
             "p.IMPUESTO, pv.FECMOD FROM precios_ventas pv JOIN productos p ON p.CODIGO = pv.CODIGO "
             "WHERE pv.FECMOD > %s ORDER BY pv.FECMOD", (since,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
-        log("  precios: sin cambios")
+        log(f"  precios: sin cambios (FECMOD > {since})")
         return
     productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
-    max_ts = since
-    rows = []
-    for row in legacy_rows:
-        cod, *precios, iva, fecmod = row
-        iva = iva if iva in (0, 5, 10) else 10  # mismo criterio que etl.py
-        cod = txt_keep(cod, 50)
-        if not cod or cod not in productos_validos:
-            continue
-        pid = uuid.uuid5(NS, f"prod:{cod}")
-        for (slug, _n), precio in zip(PRICE_LEVELS, precios):
-            # El legacy guarda el precio SIN IVA y lo factura redondeando al más cercano;
-            # InteliMarket guarda el precio final con IVA, entero (el que se cobra).
-            precio = int((Decimal(str(precio or 0)) * (100 + iva) / 100)
-                         .quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-            if precio and precio > 0:
-                rows.append((uuid.uuid5(NS, f"pp:{cod}:{slug}"), plist_id(slug), pid, precio,
-                             "PYG", True))
-        if fecmod and fecmod > max_ts:
-            max_ts = fecmod
-    n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
-                                         "moneda", "activo"], rows)
-    # products.precio_venta = Precio 1 (con IVA): el mismo precio en POS, catálogo móvil y reportes.
-    p1 = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
-    if p1 and not DRY_RUN:
-        with pg.cursor() as cur:
-            cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s", p1)
-        pg.commit()
-    log(f"  precios: {n} filas actualizadas (FECMOD > {since})")
+    total, max_ts = _process_precios(legacy_rows, productos_validos, max_ts)
+    log(f"  precios: {total} filas actualizadas (FECMOD > {since})")
     set_watermark(pg, "precios", last_synced_at=max_ts)
 
 
-def sync_stock(pg, my, valid_wh):
+def sync_stock(pg, my, valid_wh, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "stock")
     since = last_ts or datetime(2000, 1, 1)
+
+    def _process_stock(batch, productos_validos, max_ts):
+        rows_by_key = {}
+        for row in batch:
+            if full:
+                (_pk, id_dep, idprod, existencia, fechamod) = row
+            else:
+                (id_dep, idprod, existencia, fechamod) = row
+            cod = txt_keep(idprod, 50)
+            if not cod or cod not in productos_validos:
+                continue
+            wh = wh_uuid(id_dep)
+            if wh not in valid_wh:
+                wh = DEFAULT_WH_ID
+            pid = uuid.uuid5(NS, f"prod:{cod}")
+            rows_by_key[(wh, pid)] = (
+                uuid.uuid5(NS, f"stock:{id_dep}:{cod}"),
+                wh,
+                pid,
+                int(round(float(existencia or 0))),
+                0,
+                datetime.now(timezone.utc),
+            )
+            dt = _valid_mod_ts(fechamod)
+            if dt and (max_ts is None or dt > max_ts):
+                max_ts = dt
+        n = upsert(pg, "stock", ["id", "warehouse_id", "product_id", "cantidad",
+                                  "cantidad_reservada", "updated_at"], list(rows_by_key.values()),
+                   update_cols=["warehouse_id", "product_id", "cantidad", "updated_at"])
+        return n, max_ts
+
+    max_ts, total = (None if full else since), 0
+    if full:
+        productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
+        sql = (
+            "SELECT ID_EXISTENCIA, ID_DEPOSITO, IDPRODUCTOS, EXISTENCIA, FECHAMODIFICADO "
+            "FROM existencia WHERE ID_EXISTENCIA > %s ORDER BY ID_EXISTENCIA LIMIT %s"
+        )
+        for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
+            n, max_ts = _process_stock(batch, productos_validos, max_ts)
+            total += n
+        log(f"  stock (FULL): {total} filas actualizadas (max FECHAMODIFICADO={max_ts})")
+        if max_ts:
+            set_watermark(pg, "stock", last_synced_at=max_ts)
+        return
+
     with my.cursor() as cur:
         cur.execute(
             "SELECT ID_DEPOSITO, IDPRODUCTOS, EXISTENCIA, FECHAMODIFICADO FROM existencia "
             "WHERE FECHAMODIFICADO > %s ORDER BY FECHAMODIFICADO", (since,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
-        log("  stock: sin cambios")
+        log(f"  stock: sin cambios (FECHAMODIFICADO > {since})")
         return
     productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
-    max_ts = since
-    seen, rows = set(), []
-    for (id_dep, idprod, existencia, fechamod) in legacy_rows:
-        cod = txt_keep(idprod, 50)
-        if not cod or cod not in productos_validos:
-            continue
-        wh = wh_uuid(id_dep)
-        if wh not in valid_wh:
-            wh = DEFAULT_WH_ID
-        pid = uuid.uuid5(NS, f"prod:{cod}")
-        key = (wh, pid)
-        if key in seen:
-            continue
-        seen.add(key)
-        rows.append((uuid.uuid5(NS, f"stock:{id_dep}:{cod}"), wh, pid,
-                     int(round(float(existencia or 0))), 0, datetime.now(timezone.utc)))
-        if fechamod and fechamod > max_ts:
-            max_ts = fechamod
-    n = upsert(pg, "stock", ["id", "warehouse_id", "product_id", "cantidad",
-                              "cantidad_reservada", "updated_at"], rows,
-               update_cols=["warehouse_id", "product_id", "cantidad", "updated_at"])
-    log(f"  stock: {n} filas actualizadas (FECHAMODIFICADO > {since})")
+    total, max_ts = _process_stock(legacy_rows, productos_validos, max_ts)
+    log(f"  stock: {total} filas actualizadas (FECHAMODIFICADO > {since})")
     set_watermark(pg, "stock", last_synced_at=max_ts)
 
 
@@ -2278,9 +2409,9 @@ def main():
         sys.exit(1)
 
     log("\n[1] Maestros chicos (resync completo)")
-    cat_map = sync_categorias(pg, my) if not ONLY or ONLY == "categorias" else {}
-    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY == "depositos" else {DEFAULT_WH_ID}
-    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY == "proveedores" else {}
+    cat_map = sync_categorias(pg, my) if not ONLY or ONLY in ("categorias", "productos") else {}
+    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock") else {DEFAULT_WH_ID}
+    sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras") else {}
 
     log("\n[2] Entidades mutables (incremental por FECMOD/FECHAMODIFICADO)")
     codigos = clientes = set()
