@@ -3070,6 +3070,8 @@ def main():
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
+        "notas": None,
+        "compras": None,     # necesita sup_map
         "cuentas": lambda: sync_cuentas(pg, my),
         "cuentas_docs": None,  # ar + ap, se arman abajo
         "pagos_cobros": None,  # historial de pagos/cobros, se arma abajo
