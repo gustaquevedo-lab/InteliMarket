@@ -18,7 +18,7 @@ from api.src.rbac.deps import require_permission
 from api.src.purchases import pdf_reports as purchases_pdf_reports
 from api.src.purchases.schemas import (
     SupplierCreate, SupplierUpdate, SupplierResponse,
-    POItemInput, POCreate, POUpdate, POResponse, POWithItems, POItemResponse, POHistoryResponse,
+    POItemInput, POCreate, POUpdate, POResponse, POWithItems, POItemResponse, POHistoryResponse, POCloseRequest,
     ReceiptCreate, ReceiptResponse, ReceiptWithItems, ReceiptItemResponse,
     RequisitionCreate, RequisitionUpdate, RequisitionResponse, RequisitionWithItems, RequisitionItemResponse,
     ContractCreate, ContractUpdate, ContractResponse, ContractItemResponse,
@@ -293,6 +293,27 @@ async def cancel_purchase_order(
     return result
 
 
+@router.post("/purchase-orders/{po_id}/close", response_model=POResponse)
+async def close_purchase_order(
+    po_id: str,
+    body: POCloseRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    eff_user_id = str(body.user_id) if (body and body.user_id) else current_user.get("id")
+    eff_user_name = (body.user_name if (body and body.user_name) else None) or current_user.get("nombre") or current_user.get("email")
+    result = await service.close_purchase_order(
+        db,
+        po_id,
+        body.motivo if body else None,
+        eff_user_id,
+        eff_user_name,
+    )
+    if not result:
+        raise HTTPException(status_code=400, detail="No se pudo cerrar el saldo. La orden debe estar confirmada, enviada o parcial")
+    return result
+
+
 @router.get("/purchase-orders/{po_id}/items", response_model=list[POItemResponse])
 async def get_po_items(po_id: str, db: AsyncSession = Depends(get_db)):
     return await service.get_po_items(db, po_id)
@@ -378,7 +399,9 @@ async def convert_requisition_to_po(
 # ── Purchase Receipts ─────────────────────────────────────────────────────────
 
 @router.post("/purchase-receipts", response_model=ReceiptResponse, status_code=status.HTTP_201_CREATED)
-async def create_receipt(body: ReceiptCreate, db: AsyncSession = Depends(get_db), _=Depends(require_permission("purchases:receive"))):
+async def create_receipt(body: ReceiptCreate, db: AsyncSession = Depends(get_db), current_user: dict = Depends(require_permission("purchases:receive"))):
+    if not body.user_id and current_user and current_user.get("id"):
+        body.user_id = uuid.UUID(str(current_user["id"]))
     receipt = await service.create_receipt(db, body)
     if receipt.purchase_order_id and getattr(receipt, "tipo_recepcion", "compra_directa") != "consignacion_remision":
         try:
@@ -968,12 +991,17 @@ async def upload_invoice_xml(
 # ── 3-WAY MATCHING Y CONCILIACIÓN ─────────────────────────────────────────────
 
 @router.post("/purchases/matching/reconcile", response_model=Perform3WayMatchResponse)
-async def reconcile_invoice(body: Perform3WayMatchRequest, db: AsyncSession = Depends(get_db)):
+async def reconcile_invoice(
+    body: Perform3WayMatchRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
     try:
+        eff_user_id = str(body.user_id) if body.user_id else current_user.get("id")
         return await matching_service.perform_3way_match(
             db=db,
             invoice_id=str(body.invoice_id),
-            user_id=str(body.user_id) if body.user_id else None
+            user_id=str(eff_user_id) if eff_user_id else None
         )
     except Exception as e:
         logger.error(f"Error en 3-Way Match: {e}", exc_info=True)
@@ -984,7 +1012,8 @@ async def reconcile_invoice(body: Perform3WayMatchRequest, db: AsyncSession = De
 async def associate_po_to_invoice(
     invoice_id: str,
     body: AssociatePurchaseOrderRequest,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     try:
         from api.src.financial.models import SupplierInvoice
@@ -1003,10 +1032,11 @@ async def associate_po_to_invoice(
         invoice.purchase_order_id = po_uuid
         await db.commit()
 
+        eff_user_id = str(body.user_id) if body.user_id else current_user.get("id")
         return await matching_service.perform_3way_match(
             db=db,
             invoice_id=invoice_id,
-            user_id=str(body.user_id) if body.user_id else None
+            user_id=str(eff_user_id) if eff_user_id else None
         )
     except HTTPException:
         raise
@@ -1019,7 +1049,8 @@ async def associate_po_to_invoice(
 async def associate_receipt_to_invoice(
     invoice_id: str,
     body: AssociateReceiptRequest,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     try:
         from api.src.financial.models import SupplierInvoice
@@ -1038,10 +1069,11 @@ async def associate_receipt_to_invoice(
         invoice.receipt_id = rc_uuid
         await db.commit()
 
+        eff_user_id = str(body.user_id) if body.user_id else current_user.get("id")
         return await matching_service.perform_3way_match(
             db=db,
             invoice_id=invoice_id,
-            user_id=str(body.user_id) if body.user_id else None
+            user_id=str(eff_user_id) if eff_user_id else None
         )
     except HTTPException:
         raise
@@ -1054,10 +1086,12 @@ async def associate_receipt_to_invoice(
 async def approve_matching_for_invoice(
     invoice_id: str,
     body: ApproveMatchingRequest,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     try:
         from api.src.financial.models import SupplierInvoice
+        from api.src.purchases.models import PurchaseOrder
         from sqlalchemy import select
         import uuid
 
@@ -1068,12 +1102,27 @@ async def approve_matching_for_invoice(
         if not invoice:
             raise HTTPException(status_code=404, detail="Factura no encontrada.")
 
+        eff_user_id = str(body.user_id) if body.user_id else current_user.get("id")
+        eff_user_name = current_user.get("nombre") or current_user.get("email")
+
         invoice.bloqueada_para_pago = False
         invoice.estado = "aprobada"
         invoice.motivo_bloqueo = None
         invoice.notas = f"Matching aprobado manualmente: {body.motivo_aprobacion}. {invoice.notas or ''}".strip()
-        if body.user_id:
-            invoice.approved_by = body.user_id
+        if eff_user_id:
+            invoice.approved_by = uuid.UUID(str(eff_user_id))
+        if invoice.purchase_order_id:
+            po_obj = await db.get(PurchaseOrder, invoice.purchase_order_id)
+            if po_obj:
+                await service.add_po_history(
+                    db,
+                    str(po_obj.id),
+                    po_obj.estado,
+                    po_obj.estado,
+                    cambiado_por=str(eff_user_id) if eff_user_id else None,
+                    cambiado_por_nombre=eff_user_name,
+                    observaciones=f"Consolidación 3-Way aprobada manualmente para factura {invoice.numero_factura}: {body.motivo_aprobacion}",
+                )
         await db.commit()
 
         return {
@@ -1201,7 +1250,8 @@ async def receive_invoice_for_order(
     numero_factura: Optional[str] = Form(None),
     timbrado: Optional[str] = Form(None),
     fecha_emision: Optional[str] = Form(None),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     try:
         from api.src.financial.models import SupplierInvoice, SupplierInvoiceItem
@@ -1209,7 +1259,28 @@ async def receive_invoice_for_order(
         from api.src.purchases.utils import normalize_invoice_number
 
         po_uuid = uuid.UUID(order_id)
+        eff_user_id = user_id or current_user.get("id")
+        eff_user_name = current_user.get("nombre") or current_user.get("email")
         diff_redondeo_aplicado = Decimal("0")
+
+        async def _finalize_3way(inv_id: str, inv_num: str | None):
+            m_res = await matching_service.perform_3way_match(
+                db, inv_id, str(eff_user_id) if eff_user_id else None
+            )
+            po_obj = await db.get(PurchaseOrder, po_uuid)
+            if po_obj:
+                est_conc = m_res.get("estado_conciliacion", "") if isinstance(m_res, dict) else ""
+                await service.add_po_history(
+                    db,
+                    str(po_obj.id),
+                    po_obj.estado,
+                    po_obj.estado,
+                    cambiado_por=str(eff_user_id) if eff_user_id else None,
+                    cambiado_por_nombre=eff_user_name,
+                    observaciones=f"Consolidación contable factura {inv_num or inv_id} ({est_conc})",
+                )
+                await db.commit()
+            return m_res
 
         # Recolectar todas las hojas escaneadas (sea individual o múltiple)
         all_scans = []
@@ -1240,7 +1311,7 @@ async def receive_invoice_for_order(
                 xml_raw=xml_str,
                 origen="recepcion_orden",
                 origen_info=f"Recibido para Pedido {order_id} - Archivo: {file.filename}",
-                user_id=user_id,
+                user_id=str(eff_user_id) if eff_user_id else None,
                 purchase_order_id=order_id
             )
             inv_obj = await db.get(SupplierInvoice, uuid.UUID(res["id"]))
@@ -1256,7 +1327,7 @@ async def receive_invoice_for_order(
                         inv_obj.notas = f"{(inv_obj.notas or '').strip()} [Ajuste de redondeo impreso: {diff_redondeo:+,} ₲]".strip()
                         res["total"] = float(inv_obj.total)
             await db.commit()
-            match_res = await matching_service.perform_3way_match(db, res["id"], user_id)
+            match_res = await _finalize_3way(res["id"], res.get("numero_factura"))
             if diff_redondeo_aplicado != Decimal("0") and isinstance(match_res, dict):
                 match_res["diferencia_redondeo"] = float(diff_redondeo_aplicado)
             return {
@@ -1284,8 +1355,10 @@ async def receive_invoice_for_order(
                     invoice.saldo_pendiente = total_factura_impreso.quantize(Decimal("1"))
                     invoice.notas = f"{(invoice.notas or '').strip()} [Ajuste de redondeo impreso: {diff_redondeo:+,} ₲]".strip()
             invoice.purchase_order_id = po_uuid
+            if eff_user_id and not invoice.created_by:
+                invoice.created_by = uuid.UUID(str(eff_user_id))
             await db.commit()
-            match_res = await matching_service.perform_3way_match(db, invoice_id, user_id)
+            match_res = await _finalize_3way(invoice_id, invoice.numero_factura)
             if diff_redondeo_aplicado != Decimal("0") and isinstance(match_res, dict):
                 match_res["diferencia_redondeo"] = float(diff_redondeo_aplicado)
             return {
@@ -1367,8 +1440,10 @@ async def receive_invoice_for_order(
                             invoice.saldo_pendiente = total_factura_impreso.quantize(Decimal("1"))
                             invoice.notas = f"{(invoice.notas or '').strip()} [Ajuste de redondeo impreso: {diff_redondeo:+,} ₲]".strip()
                 invoice.purchase_order_id = po_uuid
+                if eff_user_id and not invoice.created_by:
+                    invoice.created_by = uuid.UUID(str(eff_user_id))
                 await db.commit()
-                match_res = await matching_service.perform_3way_match(db, str(invoice.id), user_id)
+                match_res = await _finalize_3way(str(invoice.id), invoice.numero_factura)
                 return {
                     "success": True,
                     "factura_id": str(invoice.id),
@@ -1402,7 +1477,7 @@ async def receive_invoice_for_order(
                 estado="pendiente",
                 comprobante_url=saved_scan_url,
                 notas=f"Factura escaneada adjunta: {scanned_file.filename if scanned_file else 'Sin archivo'}",
-                created_by=uuid.UUID(user_id) if user_id else None
+                created_by=uuid.UUID(str(eff_user_id)) if eff_user_id else None
             )
             db.add(new_inv)
             await db.flush()
@@ -1434,7 +1509,7 @@ async def receive_invoice_for_order(
                 db.add(inv_item)
 
             await db.commit()
-            match_res = await matching_service.perform_3way_match(db, str(new_inv.id), user_id)
+            match_res = await _finalize_3way(str(new_inv.id), new_inv.numero_factura)
             return {
                 "success": True,
                 "factura_id": str(new_inv.id),
@@ -1580,9 +1655,11 @@ async def list_supplier_nc_requests(
 async def resolve_supplier_nc_request(
     request_id: str,
     body: ResolveSupplierNcRequest,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
 ):
     try:
+        eff_user_id = str(body.user_id) if body.user_id else current_user.get("id")
         return await matching_service.resolve_supplier_nc(
             db=db,
             request_id=request_id,
@@ -1593,7 +1670,7 @@ async def resolve_supplier_nc_request(
             nc_recibida_cdc=body.nc_recibida_cdc,
             notas_credito=body.notas_credito,
             observaciones=body.observaciones,
-            user_id=str(body.user_id) if body.user_id else None
+            user_id=str(eff_user_id) if eff_user_id else None
         )
     except Exception as e:
         logger.error(f"Error al registrar NC del proveedor: {e}", exc_info=True)

@@ -164,6 +164,7 @@ export default function DepositoRecepcionPage() {
   const [detectedSifenInvoice, setDetectedSifenInvoice] = useState<{ id: string; numero: string; total: number; cdc?: string } | null>(null)
   const [showOverrideInvoiceModal, setShowOverrideInvoiceModal] = useState(false)
   const [observaciones, setObservaciones] = useState("")
+  const [cerrarSaldoPendiente, setCerrarSaldoPendiente] = useState(false)
   const [confirmingReceipt, setConfirmingReceipt] = useState(false)
   const [lastReceiptCreated, setLastReceiptCreated] = useState<{ id: string; numero: string; comprobante?: string; poId?: string; poNumero?: string } | null>(null)
   const [restoredFromDraft, setRestoredFromDraft] = useState(false)
@@ -345,6 +346,7 @@ export default function DepositoRecepcionPage() {
     setItemsDraft([])
     setProveedorRef("")
     setObservaciones("")
+    setCerrarSaldoPendiente(false)
     setRestoredFromDraft(false)
     setViewState("orders")
     fetchOrders()
@@ -567,6 +569,7 @@ export default function DepositoRecepcionPage() {
 
       setItemsDraft(initialDraft)
       setObservaciones("")
+      setCerrarSaldoPendiente(false)
       setRestoredFromDraft(false)
       setItemSearchQuery("")
       setItemStatusFilter("todos")
@@ -942,6 +945,8 @@ export default function DepositoRecepcionPage() {
         purchase_order_id: selectedPO.id,
         supplier_id: selectedPO.supplier_id,
         warehouse_id: targetWarehouseId,
+        user_id: user?.id,
+        cerrar_saldo_pendiente: cerrarSaldoPendiente,
         proveedor_ref: proveedorRef.trim() || `REMITO-${todayISO}`,
         total_factura_impreso: totalFacturaImpreso && totalFacturaImpreso > 0 ? totalFacturaImpreso : undefined,
         observaciones: `Recepción móvil de muelle por ${user?.nombre || "Encargado de Depósito"}. ${observaciones}`.trim(),
@@ -1249,6 +1254,7 @@ export default function DepositoRecepcionPage() {
                 setProveedorRef("")
                 setTotalFacturaImpreso(undefined)
                 setObservaciones("")
+                setCerrarSaldoPendiente(false)
                 setViewState("orders")
                 fetchOrders()
               }}
@@ -2299,8 +2305,23 @@ export default function DepositoRecepcionPage() {
       </main>
 
       {/* ── BARRA FLOTANTE DE ACCIÓN INFERIOR (PROTEGIDA PARA ANDROID) ────────── */}
-      {viewState === "receiving" && selectedPO && (
+      {viewState === "receiving" && selectedPO && (() => {
+        const isPartialDelivery = itemsDraft.some(
+          (it) => (it.cantidad_ordenada || 0) > 0 && (it.cantidad_recibir || 0) < (it.cantidad_ordenada || 0)
+        )
+        return (
         <div className="fixed bottom-0 left-0 right-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 p-4 pb-[max(1rem,env(safe-area-inset-bottom))] z-30 shadow-2xl">
+          {isPartialDelivery && (
+            <label className="max-w-2xl mx-auto mb-2.5 flex items-center gap-2.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 cursor-pointer text-xs font-semibold text-amber-900 dark:text-amber-200">
+              <input
+                type="checkbox"
+                checked={cerrarSaldoPendiente}
+                onChange={(e) => setCerrarSaldoPendiente(e.target.checked)}
+                className="w-4 h-4 rounded accent-amber-600 shrink-0"
+              />
+              <span>Cerrar saldo pendiente (entrega única / no esperar faltante en Muelle)</span>
+            </label>
+          )}
           <div className="max-w-2xl mx-auto flex items-center justify-between gap-4">
             <div>
               <span className="text-xs font-bold text-slate-500 dark:text-slate-400 block uppercase">
@@ -2331,7 +2352,8 @@ export default function DepositoRecepcionPage() {
             </button>
           </div>
         </div>
-      )}
+        )
+      })()}
 
       {/* ── MODAL: REGISTRAR AVERÍA / RECHAZO TÉCNICO ────────────────────────── */}
       {averiaModalDraftId !== null && (() => {

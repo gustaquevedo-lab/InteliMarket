@@ -26,6 +26,7 @@ from api.src.financial.models import (
 from api.src.purchases.models import (
     PurchaseOrder,
     PurchaseOrderItem,
+    PurchaseOrderHistory,
     PurchaseReceipt,
     PurchaseReceiptItem,
     SupplierNcRequest,
@@ -33,6 +34,55 @@ from api.src.purchases.models import (
 from api.src.products.models import Product
 
 TOLERANCIA_PRECIO_GS = Decimal("10")  # Tolerancia máxima para diferencias de redondeo
+
+
+def _safe_uuid(val: Optional[str | uuid.UUID]) -> Optional[uuid.UUID]:
+    if not val:
+        return None
+    if isinstance(val, uuid.UUID):
+        return val
+    try:
+        return uuid.UUID(str(val).strip())
+    except (ValueError, TypeError):
+        return None
+
+
+async def _auto_close_po_if_sncs_resolved(
+    db: AsyncSession,
+    po_id: Optional[uuid.UUID],
+    user_id: Optional[str | uuid.UUID] = None,
+    snc_num: Optional[str] = None,
+) -> None:
+    """Si la OC está en 'parcial' y ya no quedan SNC abiertas sobre ella, la cierra a 'completado'."""
+    if not po_id:
+        return
+    po = await db.get(PurchaseOrder, po_id)
+    if not po or po.estado != "parcial":
+        return
+    await db.flush()
+    open_snc = (await db.execute(
+        select(SupplierNcRequest.id).where(
+            SupplierNcRequest.purchase_order_id == po.id,
+            SupplierNcRequest.estado.in_(("pendiente_entrega", "entregada_parcial")),
+        ).limit(1)
+    )).scalar_one_or_none()
+    if open_snc:
+        return
+    po.estado = "completado"
+    po.updated_at = datetime.now(timezone.utc)
+    uid = _safe_uuid(user_id)
+    nota = (
+        f"Cierre automático por resolución de SNC {snc_num}"
+        if snc_num
+        else "Cierre automático: todas las SNC de la orden fueron resueltas"
+    )
+    db.add(PurchaseOrderHistory(
+        purchase_order_id=po.id,
+        estado_anterior="parcial",
+        estado_nuevo="completado",
+        cambiado_por=uid,
+        observaciones=nota,
+    ))
 
 
 async def perform_3way_match(
@@ -459,12 +509,15 @@ async def perform_3way_match(
 
     # 5. Determinar estado general del Matching
     nc_request_obj: Optional[SupplierNcRequest] = None
-    
+    actor_uid = _safe_uuid(user_id)
+
     if total_discrepancia_monto > TOLERANCIA_PRECIO_GS and discrepancia_neta_pendiente <= TOLERANCIA_PRECIO_GS:
         # Hubo discrepancia pero ya fue 100% satisfecha y compensada formalmente con Nota(s) de Crédito
         estado_match = "conciliado_con_nc"
         invoice.bloqueada_para_pago = False
         invoice.estado = "aprobada" if (invoice.saldo_pendiente or 0) > 0 else "pagada"
+        if actor_uid:
+            invoice.approved_by = actor_uid
         invoice.monto_retenido_nc = Decimal("0")
         invoice.requiere_nc = False
         nc_nums = [s.nc_recibida_numero for s in all_inv_sncs if s.estado == "resuelta" and s.nc_recibida_numero]
@@ -476,6 +529,10 @@ async def perform_3way_match(
                 nc_request_obj = s
         if not nc_request_obj and all_inv_sncs:
             nc_request_obj = all_inv_sncs[0]
+        if po and po.estado == "parcial":
+            await _auto_close_po_if_sncs_resolved(
+                db, po.id, actor_uid, nc_request_obj.numero_solicitud if nc_request_obj else None
+            )
 
     elif discrepancia_neta_pendiente > TOLERANCIA_PRECIO_GS:
         estado_match = "discrepancia_detectada"
@@ -581,6 +638,8 @@ async def perform_3way_match(
         estado_match = "conciliado_100"
         invoice.bloqueada_para_pago = False
         invoice.estado = "aprobada"
+        if actor_uid:
+            invoice.approved_by = actor_uid
         invoice.monto_retenido_nc = Decimal("0")
         invoice.motivo_bloqueo = None
         invoice.requiere_nc = False
@@ -588,6 +647,8 @@ async def perform_3way_match(
             if s.estado in ("pendiente_entrega", "entregada_parcial"):
                 s.estado = "cancelada"
                 s.observaciones = f"Cancelada automáticamente: factura conforme con el Pedido N° {po.numero if po else ''} y Recepción N° {receipt.numero if receipt else ''} sin discrepancias."
+        if po and po.estado == "parcial":
+            await _auto_close_po_if_sncs_resolved(db, po.id, actor_uid)
     else:
         # Sin orden ni recepción
         estado_match = "sin_orden_ni_recepcion"
@@ -806,7 +867,15 @@ async def resolve_supplier_nc(
         invoice.bloqueada_para_pago = False
         invoice.requiere_nc = False
         invoice.estado = "aprobada" if invoice.saldo_pendiente > 0 else "pagada"
+        if user_id and _safe_uuid(user_id):
+            invoice.approved_by = _safe_uuid(user_id)
         invoice.motivo_bloqueo = f"Liberada para pago: Notas de Crédito ({nc_req.nc_recibida_numero}) aplicadas por total {total_acumulado_ncs:,.0f} Gs."
+        await _auto_close_po_if_sncs_resolved(
+            db,
+            nc_req.purchase_order_id or invoice.purchase_order_id,
+            user_id,
+            nc_req.numero_solicitud,
+        )
     else:
         nc_req.estado = "entregada_parcial"
         rem = nc_req.monto_reclamado - total_acumulado_ncs

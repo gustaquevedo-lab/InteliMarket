@@ -488,6 +488,7 @@ def generate_purchase_3way_receipt_pdf(company: dict, data: dict, generated_by: 
     inv_num = invoice.get("numero_factura") or receipt.get("proveedor_ref") or "Pendiente de Asignación"
     inv_timbrado = invoice.get("timbrado") or "—"
     inv_condicion = (invoice.get("condicion") or order.get("condiciones_pago") or "Crédito 30 Días").capitalize()
+    inv_contable = invoice.get("contable_user_name") or "Pendiente de Consolidación"
     prov_razon = supplier.get("razon_social") or order.get("supplier_name") or "—"
     prov_ruc = supplier.get("ruc") or "—"
 
@@ -517,6 +518,7 @@ def generate_purchase_3way_receipt_pdf(company: dict, data: dict, generated_by: 
         Paragraph(f"<b>RUC:</b> {prov_ruc}", tri_text),
         Paragraph(f"<b>N° Factura:</b> {inv_num}", tri_text),
         Paragraph(f"<b>Timbrado:</b> {inv_timbrado} · {inv_fecha_str}", tri_text),
+        Paragraph(f"<b>Receptor Contable:</b> {inv_contable}", tri_text),
         Paragraph(f"<b>Monto Impreso:</b> {_fmt_gs(inv_total_impreso)}", tri_bold),
     ]
 

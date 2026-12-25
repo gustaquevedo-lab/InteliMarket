@@ -278,6 +278,7 @@ export default function PurchasesPage() {
   // Detalle de Orden
   const [selectedPO, setSelectedPO] = useState<PurchaseOrder | null>(null)
   const [poDetailItems, setPoDetailItems] = useState<PurchaseOrderItem[]>([])
+  const [poDetailHistory, setPoDetailHistory] = useState<any[]>([])
   const [loadingPODetail, setLoadingPODetail] = useState(false)
 
   // Estados para Creación y Edición de Orden de Compra con Libertad de Proveedores y Comparativa
@@ -963,6 +964,7 @@ export default function PurchasesPage() {
   // ---------------------------------------------------------------------------
   const handleViewPO = async (po: PurchaseOrder) => {
     setSelectedPO(po)
+    setPoDetailHistory([])
     setLoadingPODetail(true)
     try {
       if (po.id) {
@@ -970,7 +972,10 @@ export default function PurchasesPage() {
           if (fresh && fresh.id) {
             setSelectedPO((prev: any) => (prev?.id === po.id ? { ...prev, ...fresh, numero: fresh.numero || prev?.numero } : prev))
           }
-        }).catch(() => {})
+        }).catch((err) => console.error("Error refrescando orden:", err))
+        api.purchases.getOrderHistory(po.id).then((hist) => {
+          setPoDetailHistory(hist || [])
+        }).catch((err) => console.error("Error cargando historial OC:", err))
         const items = await api.purchases.getOrderItems(po.id)
         setPoDetailItems(items || [])
       }
@@ -1147,6 +1152,25 @@ export default function PurchasesPage() {
       }
     } catch (e: any) {
       toast.error("Error al cancelar", e.message)
+    }
+  }
+
+  const handleClosePO = async (id: string, numero?: string) => {
+    const motivo = window.prompt(
+      `Cerrar saldo pendiente de la orden ${numero || ""} (pasará a COMPLETADA y desaparecerá de Muelle).\nMotivo (opcional):`,
+      "Saldo cerrado manualmente — entrega finiquitada"
+    )
+    if (motivo === null) return
+    try {
+      const updated = await api.purchases.closePO(id, motivo.trim() || undefined)
+      toast.success("Saldo Cerrado", `La orden ${numero || ""} quedó completada sin pendientes en Muelle.`)
+      fetchAll()
+      if (selectedPO?.id === id) {
+        setSelectedPO((prev: any) => (prev ? { ...prev, estado: updated?.estado || "completado" } : null))
+        api.purchases.getOrderHistory(id).then((hist) => setPoDetailHistory(hist || [])).catch((err) => console.error("Error cargando historial OC:", err))
+      }
+    } catch (e: any) {
+      toast.error("Error al cerrar saldo", e.message)
     }
   }
 
@@ -1469,6 +1493,7 @@ export default function PurchasesPage() {
     try {
       const created = await api.purchases.createReceipt({
         purchase_order_id: receiptForm.purchase_order_id,
+        user_id: user?.id,
         tipo_recepcion: receiptForm.tipo_recepcion || "compra_directa",
         numero_remision: receiptForm.numero_remision || undefined,
         proveedor_ref: receiptForm.proveedor_ref || undefined,
@@ -5521,6 +5546,16 @@ export default function PurchasesPage() {
                                 </button>
                               )}
 
+                              {["confirmado", "enviada", "enviado", "parcial"].includes(po.estado || "") && po.id && (
+                                <button
+                                  onClick={() => handleClosePO(po.id!, po.numero)}
+                                  className="p-1.5 rounded-lg bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400 hover:bg-emerald-100 transition-colors"
+                                  title="Cerrar Saldo Pendiente (Completar Orden)"
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+
                               {po.estado === "borrador" && po.id && (
                                 <button
                                   onClick={() => handleCancelPO(po.id!)}
@@ -5633,6 +5668,7 @@ export default function PurchasesPage() {
                       <th className="p-3">Proveedor</th>
                       <th className="p-3">N° Orden Compra</th>
                       <th className="p-3">Fecha Recepción</th>
+                      <th className="p-3">Receptor Muelle</th>
                       <th className="p-3">N° Remisión / Factura</th>
                       <th className="p-3">Estado</th>
                       <th className="p-3 text-right">Total Recibido</th>
@@ -5652,6 +5688,9 @@ export default function PurchasesPage() {
                         </td>
                         <td className="p-3 text-gray-500">
                           {r.fecha ? formatDate(r.fecha) : formatDate(r.created_at || "")}
+                        </td>
+                        <td className="p-3 text-gray-700 dark:text-gray-300 font-medium">
+                          {r.user_name || "Sin usuario"}
                         </td>
                         <td className="p-3 font-mono text-gray-600 dark:text-gray-300">
                           {r.proveedor_ref || "—"}
@@ -7928,26 +7967,40 @@ export default function PurchasesPage() {
                       <div><strong>Prioridad:</strong> <span className="capitalize font-bold">{selectedPO.prioridad || "Normal"}</span></div>
                       {(() => {
                         const poRecs = receipts.filter(r => r.purchase_order_id === selectedPO.id && r.estado !== "cancelado")
-                        if (poRecs.length === 0) return null
+                        const contableHist = poDetailHistory.find(h => (h.observaciones || "").includes("Consolidación"))
+                        const cierreHist = poDetailHistory.find(h => h.estado_nuevo === "completado" || (h.observaciones || "").includes("Saldo cerrado"))
+                        const muelleNombres = Array.from(new Set(poRecs.map(r => r.user_name).filter(Boolean)))
                         return (
-                          <div className="mt-2 pt-1.5 border-t border-dashed border-indigo-200 dark:border-indigo-800/50 space-y-1 bg-indigo-50/70 dark:bg-indigo-950/30 p-2 rounded-lg">
-                            <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
-                              <Truck className="w-3 h-3" /> Recepciones en Muelle & Comprobantes:
+                          <>
+                            <div className="mt-2 pt-1.5 border-t border-dashed border-slate-200 dark:border-slate-700 space-y-1 bg-slate-100/70 dark:bg-slate-900/50 p-2 rounded-lg text-[11px]">
+                              <div className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300 flex items-center gap-1">
+                                <History className="w-3 h-3" /> Trazabilidad Operativa (3 Actores):
+                              </div>
+                              <div><strong>1. Creador / Compras:</strong> {selectedPO.created_by_name || "Departamento de Compras"}</div>
+                              <div><strong>2. Receptor Muelle:</strong> {muelleNombres.length > 0 ? muelleNombres.join(", ") : (poRecs.length > 0 ? "Registrado sin usuario" : "Pendiente en Muelle")}</div>
+                              <div><strong>3. Consolidador / 3-Way:</strong> {contableHist?.cambiado_por_nombre || cierreHist?.cambiado_por_nombre || "Pendiente consolidación"}</div>
                             </div>
-                            {poRecs.map((rc, idx) => {
-                              const relatedInv = invoices.find(inv => inv.receipt_id === rc.id || (inv.purchase_order_id === selectedPO.id && inv.numero_factura === `AUTO-${rc.numero}`))
-                              const autoRecNum = relatedInv?.numero_factura || (rc.proveedor_ref ? rc.proveedor_ref : `AUTO-${rc.numero}`)
-                              return (
-                                <div key={rc.id || idx} className="text-[11px] text-slate-800 dark:text-slate-200 font-medium flex flex-wrap items-center gap-1.5">
-                                  <span>• Rec: <strong className="font-mono font-bold text-indigo-900 dark:text-indigo-200">{rc.numero}</strong></span>
-                                  <span>({formatDate(rc.fecha || rc.created_at || "")})</span>
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                                    COMPROBANTE: {autoRecNum}
-                                  </span>
+                            {poRecs.length > 0 && (
+                              <div className="mt-2 pt-1.5 border-t border-dashed border-indigo-200 dark:border-indigo-800/50 space-y-1 bg-indigo-50/70 dark:bg-indigo-950/30 p-2 rounded-lg">
+                                <div className="text-[10px] font-black uppercase tracking-wider text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                                  <Truck className="w-3 h-3" /> Recepciones en Muelle & Comprobantes:
                                 </div>
-                              )
-                            })}
-                          </div>
+                                {poRecs.map((rc, idx) => {
+                                  const relatedInv = invoices.find(inv => inv.receipt_id === rc.id || (inv.purchase_order_id === selectedPO.id && inv.numero_factura === `AUTO-${rc.numero}`))
+                                  const autoRecNum = relatedInv?.numero_factura || (rc.proveedor_ref ? rc.proveedor_ref : `AUTO-${rc.numero}`)
+                                  return (
+                                    <div key={rc.id || idx} className="text-[11px] text-slate-800 dark:text-slate-200 font-medium flex flex-wrap items-center gap-1.5">
+                                      <span>• Rec: <strong className="font-mono font-bold text-indigo-900 dark:text-indigo-200">{rc.numero}</strong></span>
+                                      <span>({formatDate(rc.fecha || rc.created_at || "")}{rc.user_name ? ` · ${rc.user_name}` : ""})</span>
+                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                        COMPROBANTE: {autoRecNum}
+                                      </span>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            )}
+                          </>
                         )
                       })()}
                     </div>
@@ -8166,16 +8219,26 @@ export default function PurchasesPage() {
                       </button>
                     )}
                     {["confirmado", "enviada", "enviado", "parcial"].includes(selectedPO.estado || "") && (
-                      <button
-                        onClick={() => {
-                          const target = selectedPO
-                          setSelectedPO(null)
-                          handleOpenReceiptModal(target)
-                        }}
-                        className="btn-primary text-xs flex items-center gap-1.5 px-4 py-2 shadow-sm"
-                      >
-                        <Truck className="w-4 h-4" /> Recibir en Muelle
-                      </button>
+                      <>
+                        {selectedPO.id && (
+                          <button
+                            onClick={() => handleClosePO(selectedPO.id!, selectedPO.numero)}
+                            className="px-3.5 py-2 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 flex items-center gap-1.5 border border-emerald-200 dark:border-emerald-800"
+                          >
+                            <CheckCircle2 className="w-4 h-4" /> Cerrar Saldo
+                          </button>
+                        )}
+                        <button
+                          onClick={() => {
+                            const target = selectedPO
+                            setSelectedPO(null)
+                            handleOpenReceiptModal(target)
+                          }}
+                          className="btn-primary text-xs flex items-center gap-1.5 px-4 py-2 shadow-sm"
+                        >
+                          <Truck className="w-4 h-4" /> Recibir en Muelle
+                        </button>
+                      </>
                     )}
                     <button
                       onClick={() => setSelectedPO(null)}
@@ -8234,7 +8297,7 @@ export default function PurchasesPage() {
                   required
                 >
                   <option value="">-- Seleccionar Orden de Compra arribada --</option>
-                  {orders.filter(o => !["cancelado"].includes(o.estado || "")).map(o => (
+                  {orders.filter(o => !["cancelado", "completado"].includes(o.estado || "")).map(o => (
                     <option key={o.id} value={o.id}>
                       OC #{o.numero} — {o.supplier?.razon_social || (suppliers.find(s => s.id === o.supplier_id)?.razon_social) || "Proveedor"} ({o.fecha ? formatDate(o.fecha) : "Sin fecha"}) [{o.estado?.toUpperCase()}]
                     </option>

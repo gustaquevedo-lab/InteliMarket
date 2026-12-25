@@ -353,6 +353,22 @@ async def _attach_suppliers(db: AsyncSession, orders: list) -> None:
         o.supplier = by_id.get(getattr(o, "supplier_id", None))
 
 
+async def _attach_receipt_users(db: AsyncSession, receipts: list) -> None:
+    """Asocia el nombre real del usuario receptor en lote para no devolver user_id huérfano."""
+    from api.src.auth.models import User
+
+    ids = {getattr(r, "user_id", None) for r in receipts if getattr(r, "user_id", None)}
+    if not ids:
+        for r in receipts:
+            r.user_name = None
+        return
+    result = await db.execute(select(User.id, User.nombre).where(User.id.in_(ids)))
+    by_id = {row.id: row.nombre for row in result.all()}
+    for r in receipts:
+        uid = getattr(r, "user_id", None)
+        r.user_name = by_id.get(uid) if uid else None
+
+
 async def list_purchase_orders(
     db: AsyncSession,
     company_id: str,
@@ -420,6 +436,9 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate, fo
     if not order:
         return None
 
+    recs = (await db.execute(select(PurchaseReceipt).where(PurchaseReceipt.purchase_order_id == order.id))).scalars().all()
+    active_recs = [r for r in recs if r.estado != "cancelado"]
+
     if not force:
         if order.estado in ("cancelado", "recibido", "facturado"):
             raise HTTPException(
@@ -428,8 +447,6 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate, fo
             )
 
         # Si ya tiene recepciones activas en muelle, bloquear para proteger inventario
-        recs = (await db.execute(select(PurchaseReceipt).where(PurchaseReceipt.purchase_order_id == order.id))).scalars().all()
-        active_recs = [r for r in recs if r.estado != "cancelado"]
         if active_recs:
             raise HTTPException(
                 status_code=400,
@@ -438,6 +455,9 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate, fo
 
     order.updated_at = datetime.now(timezone.utc)
     update_fields = data.model_dump(exclude_unset=True, exclude={"items"})
+    if active_recs:
+        # Jamás degradar una OC con recepciones activas a borrador/confirmado al editarla
+        update_fields.pop("estado", None)
     for key, value in update_fields.items():
         setattr(order, key, value)
 
@@ -544,15 +564,37 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate, fo
                     if item_data.precio_unitario and item_data.precio_unitario > Decimal("0"):
                         prod.ultimo_costo = item_data.precio_unitario
     else:
-        # data.items is None: actualizar estado si todos los ítems existentes ya fueron recibidos
-        items_check = (await db.execute(
-            select(PurchaseOrderItem)
-            .where(PurchaseOrderItem.purchase_order_id == order.id)
-            .execution_options(populate_existing=True)
-        )).scalars().all()
-        if items_check and all((it.cantidad_recibida or Decimal("0")) >= (it.cantidad - Decimal("0.0001")) for it in items_check):
-            if order.estado not in ("cancelado", "facturado"):
-                order.estado = "completado"
+        # data.items is None: recalcular desde recepciones activas y nunca degradar estado recibido
+        if active_recs:
+            rec_items_res = await db.execute(
+                select(PurchaseReceiptItem.product_id, func.sum(PurchaseReceiptItem.cantidad_recibida))
+                .join(PurchaseReceipt, PurchaseReceipt.id == PurchaseReceiptItem.receipt_id)
+                .where(PurchaseReceipt.purchase_order_id == order.id, PurchaseReceipt.estado != "cancelado")
+                .group_by(PurchaseReceiptItem.product_id)
+            )
+            rec_by_prod = {str(pid): Decimal(str(q or 0)) for pid, q in rec_items_res.all() if pid}
+            items_check = (await db.execute(
+                select(PurchaseOrderItem)
+                .where(PurchaseOrderItem.purchase_order_id == order.id)
+                .execution_options(populate_existing=True)
+            )).scalars().all()
+            for it in items_check:
+                if it.product_id and str(it.product_id) in rec_by_prod:
+                    it.cantidad_recibida = max(Decimal(str(it.cantidad_recibida or 0)), rec_by_prod[str(it.product_id)])
+            if items_check and all((it.cantidad_recibida or Decimal("0")) >= (it.cantidad - Decimal("0.0001")) for it in items_check):
+                if order.estado not in ("cancelado", "facturado"):
+                    order.estado = "completado"
+            elif order.estado not in ("cancelado", "facturado", "completado"):
+                order.estado = "parcial"
+        else:
+            items_check = (await db.execute(
+                select(PurchaseOrderItem)
+                .where(PurchaseOrderItem.purchase_order_id == order.id)
+                .execution_options(populate_existing=True)
+            )).scalars().all()
+            if items_check and all((it.cantidad_recibida or Decimal("0")) >= (it.cantidad - Decimal("0.0001")) for it in items_check):
+                if order.estado not in ("cancelado", "facturado"):
+                    order.estado = "completado"
 
     await db.flush()
     await db.refresh(order)
@@ -747,6 +789,16 @@ async def confirm_purchase_order(
     if order.estado not in ("borrador", "pendiente_autorizacion"):
         return None, f"La orden no se puede confirmar en estado '{order.estado}'", False
 
+    # Proteger órdenes que ya tienen recepciones activas contra regreso a confirmado
+    active_rec = (await db.execute(
+        select(PurchaseReceipt.id).where(
+            PurchaseReceipt.purchase_order_id == order.id,
+            PurchaseReceipt.estado != "cancelado",
+        ).limit(1)
+    )).scalar_one_or_none()
+    if active_rec:
+        return None, f"La orden {order.numero} ya cuenta con recepciones físicas registradas y no puede volver a confirmarse.", False
+
     if order.estado == "pendiente_autorizacion" and not is_admin:
         return None, "Esta orden superó el umbral mensual del 80% y requiere autorización de Administración para ser confirmada.", True
 
@@ -867,6 +919,32 @@ async def cancel_purchase_order(db: AsyncSession, po_id: str, motivo: str | None
         await update_budget_consumption(db, str(order.company_id))
     except Exception:
         logger.exception("No se pudo actualizar el consumo del presupuesto para la OC %s", po_id)
+
+    await db.flush()
+    await db.refresh(order)
+    await _attach_suppliers(db, [order])
+    return order
+
+
+async def close_purchase_order(
+    db: AsyncSession,
+    po_id: str,
+    motivo: str | None = None,
+    user_id: str | None = None,
+    user_name: str | None = None,
+) -> PurchaseOrder | None:
+    """Cierra manualmente el saldo pendiente de una OC abierta (parcial/confirmado/enviado -> completado)."""
+    order = await get_purchase_order(db, po_id)
+    if not order or order.estado not in ("confirmado", "enviada", "enviado", "parcial"):
+        return None
+
+    old_estado = order.estado
+    order.estado = "completado"
+    order.updated_at = datetime.now(timezone.utc)
+    if user_name:
+        order.updated_by_name = user_name
+    nota = (motivo or "").strip() or "Saldo pendiente cerrado manualmente (entrega definitiva)"
+    await add_po_history(db, po_id, old_estado, "completado", user_id, user_name, nota)
 
     await db.flush()
     await db.refresh(order)
@@ -1159,21 +1237,31 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
             Decimal(str(item.cantidad_recibida or 0)) >= (Decimal(str(item.cantidad or 0)) - Decimal("0.0001"))
             for item in po_items
         )
-        nuevo_estado = "completado" if all_received else "parcial"
+        cerrar_saldo = bool(getattr(data, "cerrar_saldo_pendiente", False))
+        nuevo_estado = "completado" if (all_received or cerrar_saldo) else "parcial"
         po.estado = nuevo_estado
         po.updated_at = datetime.now(timezone.utc)
 
-        if prev_estado != nuevo_estado:
-            await add_po_history(
-                db,
-                po_id=str(po.id),
-                estado_anterior=prev_estado,
-                estado_nuevo=nuevo_estado,
-                cambiado_por=str(data.user_id) if data.user_id else None,
-                observaciones=f"Recepción {receipt.numero} registrada ({nuevo_estado})"
-            )
+        receptor_nombre = None
+        if data.user_id:
+            from api.src.auth.models import User
+            u_res = await db.execute(select(User.nombre).where(User.id == data.user_id))
+            receptor_nombre = u_res.scalar_one_or_none()
 
-        if all_received and getattr(po, "fecha_entrega_estimada", None):
+        nota_rec = f"Recepción física {receipt.numero} ({nuevo_estado})"
+        if cerrar_saldo and not all_received:
+            nota_rec += " — Entrega definitiva (saldo pendiente cerrado en muelle)"
+        await add_po_history(
+            db,
+            po_id=str(po.id),
+            estado_anterior=prev_estado,
+            estado_nuevo=nuevo_estado,
+            cambiado_por=str(data.user_id) if data.user_id else None,
+            cambiado_por_nombre=receptor_nombre,
+            observaciones=nota_rec,
+        )
+
+        if (all_received or cerrar_saldo) and getattr(po, "fecha_entrega_estimada", None):
             for item_data in data.items:
                 po_item = po_items_map.get(str(item_data.product_id))
                 if po_item:
@@ -1475,6 +1563,7 @@ async def list_receipts(db: AsyncSession, company_id: str) -> list[PurchaseRecei
     )
     receipts = list(result.scalars().all())
     await _attach_suppliers(db, receipts)
+    await _attach_receipt_users(db, receipts)
     return receipts
 
 
@@ -1506,6 +1595,7 @@ async def get_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt | No
     receipt = result.scalar_one_or_none()
     if receipt:
         await _attach_suppliers(db, [receipt])
+        await _attach_receipt_users(db, [receipt])
         await _attach_product_names(db, receipt.items)
     return receipt
 
@@ -4241,12 +4331,23 @@ async def get_3way_receipt_data(
         if wh_val:
             wh_name = wh_val
 
-    receptor_name = "Juan Gabriel Ruiz (Muelle)"
+    receptor_name = "Muelle (Sin usuario)"
     if receipt and receipt.user_id:
         u_res = await db.execute(select(User.nombre).where(User.id == receipt.user_id))
         u_val = u_res.scalar_one_or_none()
         if u_val:
             receptor_name = f"{u_val} (Muelle)"
+
+    contable_user_name = "Pendiente de Consolidación"
+    if invoice:
+        contable_uid = invoice.approved_by or (
+            invoice.created_by if (not receipt or invoice.created_by != receipt.user_id) else None
+        )
+        if contable_uid:
+            cu_res = await db.execute(select(User.nombre).where(User.id == contable_uid))
+            cu_val = cu_res.scalar_one_or_none()
+            if cu_val:
+                contable_user_name = cu_val
 
     # 6. Datos del 3-Way Match
     match_info = {}
@@ -4370,6 +4471,7 @@ async def get_3way_receipt_data(
         "total": float(invoice.total or 0) if invoice else (float(receipt.total or 0) if receipt else 0),
         "total_factura_impreso": float(invoice.total or 0) if invoice else (float(receipt.total or 0) if receipt else 0),
         "bloqueada_para_pago": invoice.bloqueada_para_pago if invoice else False,
+        "contable_user_name": contable_user_name,
     }
 
     supplier_dict = {

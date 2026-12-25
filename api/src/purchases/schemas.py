@@ -281,6 +281,12 @@ class POItemResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class POCloseRequest(BaseModel):
+    motivo: Optional[str] = None
+    user_id: Optional[UUID] = None
+    user_name: Optional[str] = None
+
+
 class POHistoryResponse(BaseModel):
     id: UUID
     purchase_order_id: UUID
@@ -350,6 +356,7 @@ class ReceiptCreate(BaseModel):
     items: list[ReceiptItemInput]
     observaciones: Optional[str] = None
     user_id: Optional[UUID] = None
+    cerrar_saldo_pendiente: bool = False
 
     @field_validator("company_id", "purchase_order_id", "supplier_id", "warehouse_id", "user_id", mode="before")
     def _clean_empty_uuids_create(cls, v):
@@ -377,6 +384,8 @@ class ReceiptResponse(BaseModel):
     numero_remision: Optional[str] = None
     estado: str
     observaciones: Optional[str] = None
+    user_id: Optional[UUID] = None
+    user_name: Optional[str] = None
     requiere_revision: bool = False
     motivo_revision: Optional[str] = None
     created_at: datetime
