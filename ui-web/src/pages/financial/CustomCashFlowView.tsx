@@ -322,6 +322,7 @@ export default function CustomCashFlowView({
                 strokeWidth={2.5}
                 fillOpacity={1}
                 fill="url(#colorSaldoFinalCustom)"
+                dot={listaDias.length <= 3 ? { r: 5, fill: "#6366f1" } : false}
               />
               <Area
                 type="monotone"
@@ -330,6 +331,7 @@ export default function CustomCashFlowView({
                 strokeWidth={2}
                 fillOpacity={1}
                 fill="url(#colorDisponibleLibreCustom)"
+                dot={listaDias.length <= 3 ? { r: 5, fill: "#10b981" } : false}
               />
             </AreaChart>
           </ResponsiveContainer>

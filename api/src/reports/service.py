@@ -195,6 +195,8 @@ async def get_sales_by_period(db: AsyncSession, company_id: str, agrupar_por: st
         "semana": "TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'IYYY-IW')",
         "mes": "TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM')",
     }
+    if fecha_desde and fecha_hasta and fecha_desde == fecha_hasta and agrupar_por == "dia":
+        agrupar_por = "hora"
     expr = group_expr.get(agrupar_por, group_expr["dia"])
 
     query = f"""
@@ -1841,7 +1843,11 @@ async def get_chart_comparison(
     # Meta de margen bruto comercial configurada en Gerente IA (22%)
     MARGEN_OBJETIVO_PCT = 0.22
 
-    if agrupar_por == "hora":
+    # Cualquier rango de 1 solo día (Hoy, Ayer o cualquier fecha histórica puntual)
+    # debe desglosarse por hora para trazar la curva real intradía en lugar de 1 punto aislado.
+    effective_agrupar = "hora" if (agrupar_por == "hora" or fecha_desde == fecha_hasta) else agrupar_por
+
+    if effective_agrupar == "hora":
         d_start = datetime(fecha_desde.year, fecha_desde.month, fecha_desde.day, 0, 0, 0, tzinfo=tz)
         d_end = d_start + timedelta(days=1)
 
@@ -1880,14 +1886,21 @@ async def get_chart_comparison(
         rows_lw = (await db.execute(q_hour_cost, {"cid": company_id, "start_dt": lw_start, "end_dt": lw_end})).fetchall()
         rows_lm = (await db.execute(q_hour_cost, {"cid": company_id, "start_dt": lm_start, "end_dt": lm_end})).fetchall()
 
-        actual_by_hour = {r[0]: (float(r[2]), float(r[3]), int(r[1])) for r in rows_actual}
-        lw_by_hour = {r[0]: float(r[2]) for r in rows_lw}
-        lm_by_hour = {r[0]: float(r[2]) for r in rows_lm}
+        actual_by_hour = {r[0]: (float(r[2]), float(r[3]), int(r[1])) for r in rows_actual if r[0]}
+        lw_by_hour = {r[0]: float(r[2]) for r in rows_lw if r[0]}
+        lm_by_hour = {r[0]: float(r[2]) for r in rows_lm if r[0]}
 
         current_hour_str = now_py.strftime("%H:00")
         is_today = (fecha_desde == today)
 
-        all_hours = [f"{h:02d}:00" for h in range(6, 23)]
+        seen_hours = [
+            int(hk[:2])
+            for hk in (set(actual_by_hour.keys()) | set(lw_by_hour.keys()) | set(lm_by_hour.keys()))
+            if len(hk) >= 2 and hk[:2].isdigit()
+        ]
+        min_hour = min([6] + seen_hours)
+        max_hour = max([22] + seen_hours)
+        all_hours = [f"{h:02d}:00" for h in range(min_hour, max_hour + 1)]
         series = []
         for h in all_hours:
             has_passed = (not is_today) or (h <= current_hour_str)

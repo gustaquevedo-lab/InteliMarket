@@ -2341,43 +2341,50 @@ export default function InventoryPage() {
                       )
                     )}
 
-                    {kardexSummary.por_dia?.length > 0 && (
-                      <div className="lg:col-span-3 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
-                        <div className="flex items-center justify-between mb-2">
-                          <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">
-                            Movimiento Diario {isSingleProduct ? `de ${kardexSelectedProducts[0].nombre}` : "(Entradas vs. Salidas)"}
-                          </p>
-                          <span className="text-[10px] text-gray-400 font-mono">
-                            Últimos {Math.min(21, kardexSummary.por_dia.length)} días con actividad
-                          </span>
-                        </div>
-                        <div className="flex items-end gap-1.5 h-24">
-                          {(() => {
-                            const slice = kardexSummary.por_dia.slice(-21)
-                            const maxVal = Math.max(
-                              0.001,
-                              ...slice.map((d: any) => Math.max(Number(d.entradas || 0), Math.abs(Number(d.salidas || 0))))
-                            )
-                            return slice.map((d: any, idx: number) => (
-                              <div
-                                key={idx}
-                                className="flex-1 flex flex-col items-center justify-end h-full gap-0.5"
-                                title={`${d.dia.split("-").reverse().join("/")}: +${formatKardexQty(d.entradas)} / ${formatKardexQty(d.salidas)} (${d.movimientos || 0} mov.)`}
-                              >
+                    {kardexSummary.por_dia?.length > 0 && (() => {
+                      const isHourlyKardex = Boolean(String(kardexSummary.por_dia[0]?.dia || "").includes(":"))
+                      const slice = isHourlyKardex ? kardexSummary.por_dia : kardexSummary.por_dia.slice(-21)
+                      const maxVal = Math.max(
+                        0.001,
+                        ...slice.map((d: any) => Math.max(Number(d.entradas || 0), Math.abs(Number(d.salidas || 0))))
+                      )
+                      return (
+                        <div className="lg:col-span-3 card p-4 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl shadow-xs">
+                          <div className="flex items-center justify-between mb-2">
+                            <p className="text-[10px] font-black text-gray-400 uppercase tracking-wide">
+                              {isHourlyKardex ? "Movimiento por Hora" : "Movimiento Diario"}{" "}
+                              {isSingleProduct ? `de ${kardexSelectedProducts[0].nombre}` : "(Entradas vs. Salidas)"}
+                            </p>
+                            <span className="text-[10px] text-gray-400 font-mono">
+                              {isHourlyKardex
+                                ? `Tramos horarios (${slice[0]?.dia} – ${slice[slice.length - 1]?.dia})`
+                                : `Últimos ${slice.length} días con actividad`}
+                            </span>
+                          </div>
+                          <div className="flex items-end gap-1.5 h-24">
+                            {slice.map((d: any, idx: number) => {
+                              const labelFormatted = isHourlyKardex ? d.dia : d.dia.split("-").reverse().join("/")
+                              return (
                                 <div
-                                  className="w-full bg-emerald-500/75 hover:bg-emerald-500 rounded-t-sm transition-all"
-                                  style={{ height: `${(Number(d.entradas || 0) / maxVal) * 45}%`, minHeight: d.entradas > 0 ? "3px" : "0" }}
-                                />
-                                <div
-                                  className="w-full bg-rose-500/75 hover:bg-rose-500 rounded-b-sm transition-all"
-                                  style={{ height: `${(Math.abs(Number(d.salidas || 0)) / maxVal) * 45}%`, minHeight: d.salidas < 0 ? "3px" : "0" }}
-                                />
-                              </div>
-                            ))
-                          })()}
+                                  key={idx}
+                                  className="flex-1 max-w-12 mx-auto flex flex-col items-center justify-end h-full gap-0.5"
+                                  title={`${labelFormatted}: +${formatKardexQty(d.entradas)} / ${formatKardexQty(d.salidas)} (${d.movimientos || 0} mov.)`}
+                                >
+                                  <div
+                                    className="w-full bg-emerald-500/75 hover:bg-emerald-500 rounded-t-sm transition-all"
+                                    style={{ height: `${(Number(d.entradas || 0) / maxVal) * 45}%`, minHeight: d.entradas > 0 ? "3px" : "0" }}
+                                  />
+                                  <div
+                                    className="w-full bg-rose-500/75 hover:bg-rose-500 rounded-b-sm transition-all"
+                                    style={{ height: `${(Math.abs(Number(d.salidas || 0)) / maxVal) * 45}%`, minHeight: d.salidas < 0 ? "3px" : "0" }}
+                                  />
+                                </div>
+                              )
+                            })}
+                          </div>
                         </div>
-                      </div>
-                    )}
+                      )
+                    })()}
                   </div>
                 )}
               </div>

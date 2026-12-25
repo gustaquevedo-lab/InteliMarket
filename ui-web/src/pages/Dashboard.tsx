@@ -17,42 +17,57 @@ import {
 import { api, type Sale, type PurchaseOrder, type SupplierInvoice, type ProductSection, type Category, type Product360Response } from "../api"
 import { useAuth } from "../context/AuthContext"
 import { useToast } from "../context/ToastContext"
-import { formatPYG, formatDate, formatCurrency } from "../utils/format"
+import { formatPYG, formatDate, formatCurrency, getTodayAsuncion } from "../utils/format"
 import Product360Modal from "./products/Product360Modal"
 
-type TimeRange = "hoy" | "7d" | "30d" | "mes" | "custom"
+type TimeRange = "hoy" | "ayer" | "7d" | "30d" | "mes" | "custom"
 
-function formatLocalDate(d: Date = new Date()): string {
-  const year = d.getFullYear()
-  const month = String(d.getMonth() + 1).padStart(2, "0")
-  const day = String(d.getDate()).padStart(2, "0")
-  return `${year}-${month}-${day}`
+function shiftAsuncionDate(isoDate: string, deltaDays: number): string {
+  const [y, m, d] = isoDate.split("-").map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays))
+  return dt.toISOString().slice(0, 10)
 }
 
 function computeDateRange(range: TimeRange, customFrom?: string, customTo?: string) {
-  const now = new Date()
-  const todayStr = formatLocalDate(now)
+  const todayStr = getTodayAsuncion()
+  const dayOfMonth = Number(todayStr.slice(8, 10)) || 1
 
   if (range === "custom" && customFrom && customTo) {
-    const from = new Date(customFrom + "T00:00:00")
-    const to = new Date(customTo + "T00:00:00")
-    const dias = Math.max(1, Math.round((to.getTime() - from.getTime()) / 86400000) + 1)
-    return { fecha_desde: customFrom, fecha_hasta: customTo, label: `${customFrom} a ${customTo}`, dias, agrupar: "dia" }
+    const [fy, fm, fd] = customFrom.split("-").map(Number)
+    const [ty, tm, td] = customTo.split("-").map(Number)
+    const fromUtc = Date.UTC(fy, fm - 1, fd)
+    const toUtc = Date.UTC(ty, tm - 1, td)
+    const dias = Math.max(1, Math.round((toUtc - fromUtc) / 86400000) + 1)
+    return {
+      fecha_desde: customFrom,
+      fecha_hasta: customTo,
+      label: customFrom === customTo ? customFrom : `${customFrom} a ${customTo}`,
+      dias,
+      agrupar: dias === 1 ? "hora" : "dia",
+    }
   }
-  
+
   if (range === "hoy") {
     return { fecha_desde: todayStr, fecha_hasta: todayStr, label: "Hoy", dias: 1, agrupar: "hora" }
   }
+  if (range === "ayer") {
+    const yesterdayStr = shiftAsuncionDate(todayStr, -1)
+    return { fecha_desde: yesterdayStr, fecha_hasta: yesterdayStr, label: "Ayer", dias: 1, agrupar: "hora" }
+  }
   if (range === "7d") {
-    const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
-    return { fecha_desde: formatLocalDate(d), fecha_hasta: todayStr, label: "Últimos 7 Días", dias: 7, agrupar: "dia" }
+    return { fecha_desde: shiftAsuncionDate(todayStr, -6), fecha_hasta: todayStr, label: "Últimos 7 Días", dias: 7, agrupar: "dia" }
   }
   if (range === "mes") {
-    const d = new Date(now.getFullYear(), now.getMonth(), 1)
-    return { fecha_desde: formatLocalDate(d), fecha_hasta: todayStr, label: "Este Mes", dias: Math.max(1, now.getDate()), agrupar: "dia" }
+    const firstOfMonth = `${todayStr.slice(0, 8)}01`
+    return {
+      fecha_desde: firstOfMonth,
+      fecha_hasta: todayStr,
+      label: "Este Mes",
+      dias: dayOfMonth,
+      agrupar: dayOfMonth === 1 ? "hora" : "dia",
+    }
   }
-  const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29)
-  return { fecha_desde: formatLocalDate(d), fecha_hasta: todayStr, label: "Últimos 30 Días", dias: 30, agrupar: "dia" }
+  return { fecha_desde: shiftAsuncionDate(todayStr, -29), fecha_hasta: todayStr, label: "Últimos 30 Días", dias: 30, agrupar: "dia" }
 }
 
 export default function Dashboard() {
@@ -571,6 +586,15 @@ export default function Dashboard() {
     }
   }, [salesTrendData, totalVentasMonto, margenBrutoGs, margenBrutoPct, salesSummary])
 
+  const activeRangeMeta = useMemo(
+    () => computeDateRange(timeRange, customFrom, customTo),
+    [timeRange, customFrom, customTo]
+  )
+  const isHourlyChart =
+    activeRangeMeta.agrupar === "hora" ||
+    Boolean(salesTrendData.length > 0 && String(salesTrendData[0]?.label || "").includes(":"))
+  const showExplicitDots = salesTrendData.length > 0 && salesTrendData.length <= 3
+
   const topMovers = useMemo(() => {
     if (salesByProd && salesByProd.length > 0) {
       return salesByProd.slice(0, 5)
@@ -605,7 +629,7 @@ export default function Dashboard() {
         <div className="flex flex-col items-end gap-2 shrink-0">
           <div className="flex flex-wrap items-center gap-2.5">
             <div className="bg-slate-100 dark:bg-slate-700/60 p-1 rounded-xl flex items-center gap-1 border border-slate-200 dark:border-slate-600 text-xs font-bold">
-              {(["hoy", "7d", "30d", "mes"] as TimeRange[]).map((r) => (
+              {(["hoy", "ayer", "7d", "30d", "mes"] as TimeRange[]).map((r) => (
                 <button
                   key={r}
                   onClick={() => handlePeriodChange(r)}
@@ -615,7 +639,7 @@ export default function Dashboard() {
                       : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600"
                   }`}
                 >
-                  {r === "7d" ? "7 Días" : r === "30d" ? "30 Días" : r === "mes" ? "Este Mes" : "Hoy"}
+                  {r === "7d" ? "7 Días" : r === "30d" ? "30 Días" : r === "mes" ? "Este Mes" : r === "ayer" ? "Ayer" : "Hoy"}
                 </button>
               ))}
               <button
@@ -784,7 +808,19 @@ export default function Dashboard() {
           <div>
             <div className="flex items-center justify-between mb-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-gray-500">
-                {timeRange === "hoy" ? "Ventas de Hoy" : timeRange === "7d" ? "Ventas Últimos 7 Días" : timeRange === "mes" ? "Ventas Este Mes" : timeRange === "custom" ? "Ventas del Rango" : "Ventas Últimos 30 Días"}
+                {timeRange === "hoy"
+                  ? "Ventas de Hoy"
+                  : timeRange === "ayer"
+                  ? "Ventas de Ayer"
+                  : timeRange === "7d"
+                  ? "Ventas Últimos 7 Días"
+                  : timeRange === "mes"
+                  ? "Ventas Este Mes"
+                  : timeRange === "custom"
+                  ? activeRangeMeta.dias === 1
+                    ? `Ventas (${activeRangeMeta.fecha_desde.split("-").reverse().join("/")})`
+                    : "Ventas del Rango"
+                  : "Ventas Últimos 30 Días"}
               </span>
               <div className="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400">
                 <DollarSign className="w-4 h-4" />
@@ -807,7 +843,7 @@ export default function Dashboard() {
                 <span className="font-mono font-bold text-amber-600 dark:text-amber-400">{formatPYG(salesSummary?.ventas_credito || 0)}</span>
               </div>
             </div>
-            {salesTrendData.length > 2 && (
+            {salesTrendData.length >= 2 && (
               <div className="h-8 -mx-1 mt-1">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
@@ -865,7 +901,7 @@ export default function Dashboard() {
                 <span className="font-mono font-bold text-teal-600 dark:text-teal-400">{formatPYG(Math.round(totalVentasMonto * 0.22))}</span>
               </div>
             </div>
-            {salesTrendData.length > 2 && (
+            {salesTrendData.length >= 2 && (
               <div className="h-8 -mx-1 mt-1">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
@@ -915,7 +951,7 @@ export default function Dashboard() {
                 <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{canastaMedia} un./tkt</span>
               </div>
             </div>
-            {salesTrendData.length > 2 && (
+            {salesTrendData.length >= 2 && (
               <div className="h-8 -mx-1 mt-1">
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={salesTrendData} margin={{ top: 2, right: 0, left: 0, bottom: 0 }}>
@@ -1141,11 +1177,11 @@ export default function Dashboard() {
                         name === "meta" ? "★ Meta (+10% mes ant.)" : name === "mes_pasado" ? "Mes Pasado (mismo período)" : "Venta Real"
                       ]
                     }}
-                    labelFormatter={(lbl: any) => `${timeRange === "hoy" ? "Tramo Horario: " : "Fecha: "}${lbl}`}
+                    labelFormatter={(lbl: any) => `${isHourlyChart ? "Tramo Horario: " : "Fecha: "}${lbl}`}
                     contentStyle={{ backgroundColor: "#1e293b", borderColor: "#334155", borderRadius: "12px", color: "#fff", fontSize: "12px" }}
                     cursor={{ stroke: "#6366f120", strokeWidth: 20 }}
                   />
-                  <Bar dataKey="meta" name="meta" fill="#fbbf24" opacity={0.25} radius={[3, 3, 0, 0]} barSize={timeRange === "hoy" ? 12 : 20} />
+                  <Bar dataKey="meta" name="meta" fill="#fbbf24" opacity={0.25} radius={[3, 3, 0, 0]} barSize={isHourlyChart ? 12 : 20} />
                   <Line
                     type="monotone"
                     dataKey="mes_pasado"
@@ -1153,7 +1189,7 @@ export default function Dashboard() {
                     stroke="#34d399"
                     strokeWidth={2}
                     strokeDasharray="5 3"
-                    dot={false}
+                    dot={showExplicitDots ? { r: 3.5, fill: "#34d399" } : false}
                     activeDot={{ r: 4, fill: "#34d399", filter: "url(#glowEmerald)" }}
                     style={{ filter: "url(#glowEmerald)" }}
                   />
@@ -1163,7 +1199,7 @@ export default function Dashboard() {
                     name="actual"
                     stroke="#818cf8"
                     strokeWidth={3}
-                    dot={false}
+                    dot={showExplicitDots ? { r: 4, fill: "#818cf8", stroke: "#fff", strokeWidth: 1.5 } : false}
                     connectNulls={false}
                     activeDot={{ r: 5, fill: "#818cf8", stroke: "#fff", strokeWidth: 2, filter: "url(#glowIndigo)" }}
                     style={{ filter: "url(#glowIndigo)" }}
@@ -1221,7 +1257,7 @@ export default function Dashboard() {
                       }
                       return [formatPYG(Number(val)), "Meta Rentabilidad IA (22%)"]
                     }}
-                    labelFormatter={(lbl: any) => `${timeRange === "hoy" ? "Horario: " : "Fecha: "}${lbl}`}
+                    labelFormatter={(lbl: any) => `${isHourlyChart ? "Horario: " : "Fecha: "}${lbl}`}
                     contentStyle={{ backgroundColor: "#1e293b", borderColor: "#334155", borderRadius: "12px", color: "#fff", fontSize: "12px" }}
                     cursor={{ stroke: "#10b98120", strokeWidth: 20 }}
                   />
@@ -1233,7 +1269,7 @@ export default function Dashboard() {
                     stroke="#f59e0b"
                     strokeWidth={2}
                     strokeDasharray="4 4"
-                    dot={false}
+                    dot={showExplicitDots ? { r: 3.5, fill: "#f59e0b" } : false}
                     activeDot={{ r: 4, fill: "#f59e0b", filter: "url(#glowAmber)" }}
                     style={{ filter: "url(#glowAmber)" }}
                   />
@@ -1247,7 +1283,7 @@ export default function Dashboard() {
                     fillOpacity={1}
                     fill="url(#marginGrad)"
                     connectNulls={false}
-                    dot={false}
+                    dot={showExplicitDots ? { r: 4, fill: "#10b981", stroke: "#fff", strokeWidth: 1.5 } : false}
                     activeDot={{ r: 5, fill: "#10b981", stroke: "#fff", strokeWidth: 2, filter: "url(#glowEmerald)" }}
                     style={{ filter: "url(#glowEmerald)" }}
                   />

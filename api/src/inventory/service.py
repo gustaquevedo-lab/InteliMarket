@@ -1841,30 +1841,65 @@ async def get_kardex_summary(
         for r in top_result
     ]
 
-    dias_result = await db.execute(
-        text(f"""
-            SELECT
-                (im.created_at AT TIME ZONE 'America/Asuncion')::date AS dia,
-                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
-                COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas,
-                COUNT(*) AS movimientos
-            FROM inventory_movements im
-            {extra_joins}
-            WHERE {where}
-            GROUP BY 1
-            ORDER BY 1
-        """),
-        params,
-    )
-    por_dia = [
-        {
-            "dia": r[0].isoformat(),
-            "entradas": float(r[1] or 0),
-            "salidas": float(r[2] or 0),
-            "movimientos": int(r[3] or 0),
+    is_single_day = bool(fecha_desde and fecha_hasta and fecha_desde == fecha_hasta)
+    if is_single_day:
+        horas_result = await db.execute(
+            text(f"""
+                SELECT
+                    TO_CHAR(im.created_at AT TIME ZONE 'America/Asuncion', 'HH24:00') AS hora,
+                    COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
+                    COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas,
+                    COUNT(*) AS movimientos
+                FROM inventory_movements im
+                {extra_joins}
+                WHERE {where}
+                GROUP BY 1
+                ORDER BY 1
+            """),
+            params,
+        )
+        by_h = {
+            r[0]: (float(r[1] or 0), float(r[2] or 0), int(r[3] or 0))
+            for r in horas_result
+            if r[0]
         }
-        for r in dias_result
-    ]
+        seen_h = [int(k[:2]) for k in by_h.keys() if len(k) >= 2 and k[:2].isdigit()]
+        min_h = min([6] + seen_h)
+        max_h = max([22] + seen_h)
+        por_dia = [
+            {
+                "dia": f"{h:02d}:00",
+                "entradas": by_h.get(f"{h:02d}:00", (0.0, 0.0, 0))[0],
+                "salidas": by_h.get(f"{h:02d}:00", (0.0, 0.0, 0))[1],
+                "movimientos": by_h.get(f"{h:02d}:00", (0.0, 0.0, 0))[2],
+            }
+            for h in range(min_h, max_h + 1)
+        ]
+    else:
+        dias_result = await db.execute(
+            text(f"""
+                SELECT
+                    (im.created_at AT TIME ZONE 'America/Asuncion')::date AS dia,
+                    COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad > 0), 0) AS entradas,
+                    COALESCE(SUM(im.cantidad) FILTER (WHERE im.cantidad < 0), 0) AS salidas,
+                    COUNT(*) AS movimientos
+                FROM inventory_movements im
+                {extra_joins}
+                WHERE {where}
+                GROUP BY 1
+                ORDER BY 1
+            """),
+            params,
+        )
+        por_dia = [
+            {
+                "dia": r[0].isoformat(),
+                "entradas": float(r[1] or 0),
+                "salidas": float(r[2] or 0),
+                "movimientos": int(r[3] or 0),
+            }
+            for r in dias_result
+        ]
 
     # Si hay producto(s) seleccionado(s), calculamos Saldo Inicial antes del período,
     # Saldo Final al cierre del período y Stock Actual real para cada producto y en total.
