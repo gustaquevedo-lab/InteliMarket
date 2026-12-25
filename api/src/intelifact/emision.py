@@ -253,6 +253,125 @@ async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     return r
 
 
+def armar_nota_credito(
+    nota: dict,
+    items: list[dict],
+    cliente: dict | None,
+    factura_orig: dict,
+    punto: tuple[str, str],
+) -> dict:
+    """Regla 03-13: arma payload de Nota de Crédito electrónica (documentType=5)
+    asociada por CDC a la factura original, validando tope de monto (evita rechazo 2417)."""
+    cdc_orig = (factura_orig.get("cdc") or "").strip()
+    if not cdc_orig:
+        raise ValueError("La factura original no tiene CDC para asociar la Nota de Crédito")
+
+    total_nc = int(_num(nota.get("total") or 0))
+    total_fac = int(_num(factura_orig.get("total") or 0))
+    if total_nc <= 0:
+        raise ValueError("El monto de la Nota de Crédito debe ser mayor a 0")
+    if total_fac > 0 and total_nc > total_fac:
+        raise ValueError(
+            f"El monto de la NC ({total_nc}) supera el total de la factura original ({total_fac})"
+        )
+
+    if items:
+        doc_items = [_item(i) for i in items]
+    else:
+        # NC por descuento sin mercadería (03-19): 1 línea con tasa derivada del desglose IVA
+        if _num(nota.get("iva_10") or 0) > 0:
+            tasa = 10
+        elif _num(nota.get("iva_5") or 0) > 0:
+            tasa = 5
+        else:
+            tasa = 0
+        it_desc = {
+            "description": (nota.get("motivo") or "Descuento comercial")[:200],
+            "quantity": 1,
+            "unitPrice": total_nc,
+            "taxPercent": tasa,
+        }
+        if tasa == 0:
+            it_desc["ivaType"] = 3
+        doc_items = [it_desc]
+
+    fecha = nota.get("created_at") or datetime.now(timezone.utc)
+    if fecha.tzinfo is None:
+        fecha = fecha.replace(tzinfo=timezone.utc)
+
+    return {
+        "documentType": 5,
+        "establishment": punto[0],
+        "emissionPoint": punto[1],
+        "documentDate": fecha.astimezone(TZ).isoformat(timespec="seconds"),
+        "associatedDocumentCdc": cdc_orig,
+        "creditNoteReason": (nota.get("motivo") or "Devolución")[:200],
+        "recipient": receptor(cliente),
+        "items": doc_items,
+    }
+
+
+async def emitir_nota_credito(db: AsyncSession, nota_id: str, transport=None) -> dict:
+    """Envía una NotaCreditoDebito a Intelifact con clave anti-duplicado `nc-{id}`."""
+    nota = (await db.execute(text(
+        "SELECT id, company_id, sale_id, numero, motivo, iva_10, iva_5, total, sifen_estado, cdc, created_at "
+        "FROM notas_credito_debito WHERE id = :id"
+    ), {"id": str(nota_id)})).mappings().first()
+    if not nota:
+        raise ValueError("Nota de crédito no encontrada")
+    if nota["sifen_estado"] == "aprobado":
+        return {"sifen_estado": "aprobado", "cdc": nota["cdc"], "error": None}
+
+    cfg = await config_activa(db, nota["company_id"])
+    if not cfg:
+        raise ValueError("Intelifact no está habilitado para esta empresa")
+
+    factura_orig = (await db.execute(text(
+        "SELECT id, branch_id, customer_id, cdc, total FROM sales WHERE id = :id"
+    ), {"id": str(nota["sale_id"])})).mappings().first()
+    if not factura_orig:
+        raise ValueError("Factura original no encontrada")
+
+    items = [dict(r) for r in (await db.execute(text(
+        "SELECT p.sku AS codigo, COALESCE(NULLIF(ri.descripcion, ''), p.nombre) AS descripcion, "
+        "ri.cantidad, ri.precio_unitario, 0 AS descuento_monto, ri.iva_tasa, ri.total "
+        "FROM returns r "
+        "JOIN return_items ri ON ri.return_id = r.id "
+        "LEFT JOIN products p ON p.id = ri.product_id "
+        "WHERE r.nota_credito_id = :nid ORDER BY ri.created_at"
+    ), {"nid": str(nota_id)})).mappings().all()]
+
+    cliente = None
+    if factura_orig["customer_id"]:
+        c = (await db.execute(text(
+            "SELECT razon_social, ruc, ci FROM customers WHERE id = :id LIMIT 1"
+        ), {"id": str(factura_orig["customer_id"])})).mappings().first()
+        if c:
+            cliente = dict(c)
+
+    try:
+        punto = punto_de_sucursal(
+            cfg["puntos_por_sucursal"], factura_orig["branch_id"],
+            cfg["codigo_establecimiento"] or "001", cfg["codigo_punto_expedicion"] or "001",
+        )
+        documento = armar_nota_credito(dict(nota), items, cliente, dict(factura_orig), punto)
+    except ValueError as e:
+        r = _fallo("error_datos", str(e))
+    else:
+        r = await enviar(cfg["service_base_url"], cfg["api_key"], documento, f"nc-{nota_id}", transport)
+
+    await db.execute(text(
+        "UPDATE notas_credito_debito SET sifen_estado = :estado, cdc = COALESCE(:cdc, cdc), "
+        "numero = COALESCE(:num, numero), link_qr = COALESCE(:qr, link_qr), "
+        "sifen_xml_response = :err, updated_at = now() WHERE id = :id"
+    ), {
+        "estado": r["sifen_estado"], "cdc": r["cdc"], "num": r["factura_numero"],
+        "qr": r["link_qr"], "err": r["error"], "id": str(nota_id),
+    })
+    await db.commit()
+    return r
+
+
 async def reintentar_pendientes(db: AsyncSession, transport=None, horas: int = 72) -> dict:
     """Tarea periódica: reintenta lo que quedó pendiente o sin enviar (SIFEN solo acepta
     hasta 72 h después de la firma)."""

@@ -48,6 +48,7 @@ class Sale(Base):
     donacion_ong = Column(String(100), nullable=True)
 
     cdc = Column(String(44))
+    factura_numero = Column(String(30))
     sifen_estado = Column(String(20))
     sifen_fecha_respuesta = Column(DateTime(timezone=True))
     sifen_xml_sent = Column(Text)

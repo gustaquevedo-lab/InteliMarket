@@ -683,7 +683,27 @@ async def confirm_stop(
     trip_result = await db.execute(select(Trip).where(Trip.id == stop.trip_id))
     trip = trip_result.scalar_one_or_none()
 
-    dn_service = DeliveryNoteService(db)
+    order = await db.get(SalesOrder, stop.sales_order_id)
+    has_rech_or_falt = any(
+        (ii.cantidad_rechazada or Decimal("0")) > 0 or (ii.cantidad_faltante or Decimal("0")) > 0
+        for ii in input_data.items
+    )
+    if has_rech_or_falt and (not order or not order.sale_id):
+        raise HTTPException(
+            status_code=400,
+            detail="La parada no tiene una factura emitida sobre la cual generar la nota de crédito",
+        )
+
+    sale_items_by_prod = {}
+    if has_rech_or_falt and order and order.sale_id:
+        from api.src.sales.models import SaleItem
+        si_rows = (await db.execute(select(SaleItem).where(SaleItem.sale_id == order.sale_id))).scalars().all()
+        sale_items_by_prod = {si.product_id: si for si in si_rows}
+
+    rech_items_payload = []
+    falt_items_payload = []
+    rech_stop_items = []
+    falt_stop_items = []
     total_rechazada = Decimal(0)
     total_asignada = Decimal(0)
 
@@ -709,51 +729,73 @@ async def confirm_stop(
         total_asignada += item.cantidad_asignada
         total_rechazada += item_input.cantidad_rechazada
 
-        # NC por rechazo (best-effort)
-        if item_input.cantidad_rechazada > 0:
-            try:
-                precio_result = await db.execute(
-                    select(SalesOrderItem.precio_unitario)
-                    .where(SalesOrderItem.id == item.sales_order_item_id)
-                )
-                precio = precio_result.scalar() or Decimal(0)
-                nc = await dn_service.create(
-                    DeliveryNoteCreate(
-                        company_id=company_id,
-                        customer_id=str(stop.customer_id),
-                        sale_id=str(stop.sales_order_id),
-                        numero_nota=f"NC-RECH-{str(item.id)[:8]}",
-                        fecha=datetime.now(timezone.utc).date(),
-                        monto=precio * item_input.cantidad_rechazada,
-                        concepto="no_es_su_pedido",
-                    )
-                )
-                item.nc_id = nc.id
-            except Exception:
-                logger.exception("Error generando NC de rechazo para item %s", item.id)
+        if item_input.cantidad_rechazada > 0 or item_input.cantidad_faltante > 0:
+            soi = (await db.execute(
+                select(SalesOrderItem).where(SalesOrderItem.id == item.sales_order_item_id)
+            )).scalar_one_or_none()
+            si = sale_items_by_prod.get(item.product_id)
+            precio = Decimal(str(si.precio_unitario if si else (soi.precio_unitario if soi else 0)))
+            iva_tasa = Decimal(str(si.iva_tasa if si else (soi.iva_tasa if soi else 10)))
+            if item_input.cantidad_rechazada > 0:
+                rech_items_payload.append({
+                    "sale_item_id": si.id if si else None,
+                    "product_id": item.product_id,
+                    "cantidad": item_input.cantidad_rechazada,
+                    "precio_unitario": precio,
+                    "iva_tasa": iva_tasa,
+                    "condicion": "buen_estado",
+                })
+                rech_stop_items.append(item)
+            if item_input.cantidad_faltante > 0:
+                falt_items_payload.append({
+                    "sale_item_id": si.id if si else None,
+                    "product_id": item.product_id,
+                    "cantidad": item_input.cantidad_faltante,
+                    "precio_unitario": precio,
+                    "iva_tasa": iva_tasa,
+                    "condicion": "incompleto",
+                })
+                falt_stop_items.append(item)
 
-        # NC por faltante (best-effort)
-        if item_input.cantidad_faltante > 0:
+    # Regla 03-23: crear Return + NotaCreditoDebito real sobre order.sale_id; nunca silenciar error.
+    if rech_items_payload or falt_items_payload:
+        from api.src.returns.schemas import ReturnCreate, ReturnApprove, ReturnItemInput
+        from api.src.returns.service import create_return, approve_return
+
+        wh_id = order.warehouse_id or (trip.warehouse_id if trip else None)
+        for motivo, payload, s_items in (
+            ("no_es_su_pedido", rech_items_payload, rech_stop_items),
+            ("faltante", falt_items_payload, falt_stop_items),
+        ):
+            if not payload:
+                continue
             try:
-                precio_result = await db.execute(
-                    select(SalesOrderItem.precio_unitario)
-                    .where(SalesOrderItem.id == item.sales_order_item_id)
+                ret = await create_return(
+                    db,
+                    ReturnCreate(
+                        company_id=UUID(str(company_id)),
+                        sale_id=order.sale_id,
+                        customer_id=stop.customer_id,
+                        warehouse_id=wh_id,
+                        route_session_id=stop.route_session_id,
+                        tipo="devolucion",
+                        motivo=motivo,
+                        observaciones=f"Generado en entrega parada {stop.id}",
+                        items=[ReturnItemInput(**p) for p in payload],
+                        user_id=UUID(str(cobrador_id)),
+                    ),
                 )
-                precio = precio_result.scalar() or Decimal(0)
-                nc = await dn_service.create(
-                    DeliveryNoteCreate(
-                        company_id=company_id,
-                        customer_id=str(stop.customer_id),
-                        sale_id=str(stop.sales_order_id),
-                        numero_nota=f"NC-FALT-{str(item.id)[:8]}",
-                        fecha=datetime.now(timezone.utc).date(),
-                        monto=precio * item_input.cantidad_faltante,
-                        concepto="faltante_deposito",
-                    )
+                ret = await approve_return(
+                    db,
+                    str(ret.id),
+                    ReturnApprove(aprobado_por=UUID(str(cobrador_id)), warehouse_id=wh_id),
                 )
-                item.nc_id = nc.id if not item.nc_id else item.nc_id
-            except Exception:
-                logger.exception("Error generando NC de faltante para item %s", item.id)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"No se pudo generar NC ({motivo}): {exc}")
+            ref_id = ret.nota_credito_id or ret.id
+            for si_obj in s_items:
+                if not si_obj.nc_id:
+                    si_obj.nc_id = ref_id
 
     # Calcular estado de la parada
     items_result = await db.execute(

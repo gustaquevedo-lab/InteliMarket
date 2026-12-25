@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, Numeric, Text, ForeignKey
+from sqlalchemy import Boolean, Column, String, DateTime, Numeric, Text, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -27,6 +27,10 @@ class Return(Base):
     total = Column(Numeric(15, 0))
     nota_credito_id = Column(UUID(as_uuid=True))
     warehouse_id = Column(UUID(as_uuid=True))
+    vendedor_codigo = Column(String(20))
+    vendedor_nombre = Column(String(150))
+    es_descuento = Column(Boolean, nullable=False, default=False, server_default="false")
+    route_session_id = Column(UUID(as_uuid=True))
     observaciones = Column(Text)
     user_id = Column(UUID(as_uuid=True))
     aprobado_por = Column(UUID(as_uuid=True))

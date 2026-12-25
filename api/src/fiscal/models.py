@@ -69,8 +69,11 @@ class NotaCreditoDebito(Base):
     tipo = Column(String(20), nullable=False)  # credito, debito
     numero = Column(String(20), nullable=False)
     cdc = Column(String(44))
+    link_qr = Column(Text)
     timbrado_numero = Column(String(20))
     numero_preimpreso = Column(String(20))
+    vendedor_codigo = Column(String(20))
+    es_descuento = Column(Boolean, nullable=False, default=False, server_default="false")
     motivo = Column(Text, nullable=False)
 
     # Montos

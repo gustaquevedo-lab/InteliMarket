@@ -40,7 +40,7 @@ class ReturnItemResponse(BaseModel):
 
 
 class ReturnCreate(BaseModel):
-    company_id: UUID
+    company_id: Optional[UUID] = None
     branch_id: Optional[UUID] = None
     sale_id: Optional[UUID] = None
     customer_id: Optional[UUID] = None
@@ -49,7 +49,12 @@ class ReturnCreate(BaseModel):
     motivo_detalle: Optional[str] = None
     moneda: str = "PYG"
     tipo_cambio: Decimal = Decimal("1")
-    items: list[ReturnItemInput]
+    items: list[ReturnItemInput] = []
+    es_descuento: bool = False
+    monto_descuento: Optional[Decimal] = None
+    iva_tasa_descuento: Decimal = Decimal("10")
+    route_session_id: Optional[UUID] = None
+    vendedor_codigo: Optional[str] = None
     warehouse_id: Optional[UUID] = None
     observaciones: Optional[str] = None
     user_id: Optional[UUID] = None
@@ -80,6 +85,10 @@ class ReturnResponse(BaseModel):
     nota_credito_numero: Optional[str] = None
     nota_credito_error: Optional[str] = None
     warehouse_id: Optional[UUID] = None
+    vendedor_codigo: Optional[str] = None
+    vendedor_nombre: Optional[str] = None
+    es_descuento: bool = False
+    route_session_id: Optional[UUID] = None
     observaciones: Optional[str] = None
     user_id: Optional[UUID] = None
     aprobado_por: Optional[UUID] = None
@@ -95,5 +104,5 @@ class ReturnWithItems(ReturnResponse):
 
 
 class ReturnApprove(BaseModel):
-    aprobado_por: UUID
+    aprobado_por: Optional[UUID] = None
     warehouse_id: Optional[UUID] = None

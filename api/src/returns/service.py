@@ -1,6 +1,7 @@
 from api.src.common.money import gs, iva_incluido
 from decimal import Decimal
 from datetime import datetime, timezone
+import math
 import uuid
 
 from sqlalchemy import select, func, text
@@ -24,12 +25,44 @@ NUMERO_FISCAL_RE = re.compile(r"^(\d{3})-(\d{3})-(\d+)$")
 
 
 RETURN_MOTIVOS = [
+    "no_es_su_pedido", "faltante", "corto_vencimiento", "sin_dinero",
+    "pvd_cerrado", "acuerdo_comercial", "promocion_2x1", "diferencia_precio",
+    "averia_transporte", "vencido", "devolucion_parcial", "devolucion_total",
     "producto_defectuoso", "producto_equivocado", "vencimiento",
     "dano_transporte", "cliente_insatisfecho", "error_venta",
     "devolucion_voluntaria", "garantia", "otro",
 ]
 
 RETURN_CONDITIONS = ["buen_estado", "defectuoso", "danado", "vencido", "incompleto"]
+
+
+async def _get_returns_max_hours(db: AsyncSession, company_id) -> float:
+    """Regla 03-17: 48h por defecto (Supermercado); Distribuidora configura 0 (sin tope)."""
+    res = await db.execute(
+        text("SELECT config->>'returns_max_hours' FROM companies WHERE id = :cid"),
+        {"cid": str(company_id)},
+    )
+    raw = res.scalar_one_or_none()
+    if raw is None or str(raw).strip() == "":
+        return 48.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 48.0
+
+
+def _extract_punto_emision_from_sale(sale) -> str | None:
+    """Regla 03-16: extrae punto de emisión de factura EEE-PPP-NNNNNNN o legacy 15 dígitos."""
+    for candidate in (getattr(sale, "numero", None), getattr(sale, "factura_numero", None)):
+        if not candidate:
+            continue
+        s = str(candidate).strip()
+        m = NUMERO_FISCAL_RE.match(s)
+        if m:
+            return m.group(2)
+        if len(s) == 15 and s.isdigit():
+            return s[5:8]
+    return None
 
 
 async def generate_return_number(db: AsyncSession, company_id: str) -> str:
@@ -60,50 +93,54 @@ async def get_returned_quantities(db: AsyncSession, sale_id) -> dict[str, Decima
 async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
     numero = await generate_return_number(db, str(data.company_id))
 
+    es_descuento = bool(data.es_descuento or (data.tipo or "").lower() in ("descuento", "ajuste_financiero"))
     subtotal = Decimal("0")
     iva_10 = Decimal("0")
     iva_5 = Decimal("0")
     total = Decimal("0")
 
+    sale_obj = None
+    if data.sale_id:
+        sale_res = await db.execute(select(Sale).where(Sale.id == data.sale_id))
+        sale_obj = sale_res.scalar_one_or_none()
+        if sale_obj and sale_obj.fecha:
+            max_hours = await _get_returns_max_hours(db, data.company_id)
+            if max_hours > 0:
+                sale_date = sale_obj.fecha
+                if sale_date.tzinfo is None:
+                    sale_date = sale_date.replace(tzinfo=timezone.utc)
+                horas_pasadas = (datetime.now(timezone.utc) - sale_date).total_seconds() / 3600.0
+                if horas_pasadas > max_hours:
+                    raise ValueError(
+                        f"La factura original {sale_obj.numero or ''} fue emitida el {sale_date.strftime('%d/%m/%Y %H:%M')}. "
+                        f"La política comercial permite devoluciones únicamente hasta {int(max_hours)} horas posteriores a la compra (han transcurrido {int(horas_pasadas)} horas)."
+                    )
+
     return_obj = Return(
         company_id=data.company_id,
-        branch_id=data.branch_id,
+        branch_id=data.branch_id or (sale_obj.branch_id if sale_obj else None),
         sale_id=data.sale_id,
-        customer_id=data.customer_id,
+        customer_id=data.customer_id or (sale_obj.customer_id if sale_obj else None),
         numero=numero,
-        tipo=data.tipo,
+        tipo="descuento" if es_descuento else data.tipo,
         motivo=data.motivo,
         motivo_detalle=data.motivo_detalle,
         estado="pendiente",
         moneda=data.moneda,
         tipo_cambio=data.tipo_cambio,
         observaciones=data.observaciones,
-        warehouse_id=data.warehouse_id,
+        warehouse_id=data.warehouse_id or (sale_obj.warehouse_id if sale_obj else None),
+        vendedor_codigo=data.vendedor_codigo or (getattr(sale_obj, "vendedor_codigo", None) if sale_obj else None),
+        vendedor_nombre=getattr(sale_obj, "vendedor_nombre", None) if sale_obj else None,
+        es_descuento=es_descuento,
+        route_session_id=data.route_session_id or (getattr(sale_obj, "route_session_id", None) if sale_obj else None),
         user_id=data.user_id,
     )
     db.add(return_obj)
     await db.flush()
 
-    # ── Política de devolución: máximo 48 horas ─────────────────────────
-    if data.sale_id:
-        sale_res = await db.execute(select(Sale).where(Sale.id == data.sale_id))
-        sale_obj = sale_res.scalar_one_or_none()
-        if sale_obj and sale_obj.fecha:
-            sale_date = sale_obj.fecha
-            if sale_date.tzinfo is None:
-                sale_date = sale_date.replace(tzinfo=timezone.utc)
-            horas_pasadas = (datetime.now(timezone.utc) - sale_date).total_seconds() / 3600.0
-            if horas_pasadas > 48.0:
-                raise ValueError(
-                    f"La factura original {sale_obj.numero or ''} fue emitida el {sale_date.strftime('%d/%m/%Y %H:%M')}. "
-                    f"La política comercial permite devoluciones únicamente hasta 48 horas posteriores a la compra (han transcurrido {int(horas_pasadas)} horas)."
-                )
-
-    # ── Anti doble-devolucion ────────────────────────────────────────────
-    # Sin esto, nada impedia devolver dos veces el mismo item de la misma
-    # venta -- cada devolucion se creaba en el vacio, sin mirar si ya se
-    # habia devuelto ese item antes.
-    if data.sale_id:
+    # ── Anti doble-devolucion (cuando hay ítems físicos) ──────────────────
+    if data.sale_id and data.items:
         ya_devuelto = await get_returned_quantities(db, data.sale_id)
         sale_items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == data.sale_id))
         original_qty = {str(si.id): Decimal(str(si.cantidad)) for si in sale_items_result.scalars().all()}
@@ -123,44 +160,75 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
                     f"Disponible para devolver: {disponible}."
                 )
 
-    for item_data in data.items:
-        iva_tasa = Decimal(str(item_data.iva_tasa if item_data.iva_tasa is not None else 10))
-        item_total = gs(gs(Decimal(str(item_data.precio_unitario))) * Decimal(str(item_data.cantidad)))
-        if iva_tasa == Decimal("0"):
-            item_base = item_total
-            iva_monto = Decimal("0")
+    if es_descuento and not data.items:
+        monto_desc = gs(Decimal(str(data.monto_descuento or 0)))
+        if monto_desc <= 0:
+            raise ValueError("El monto de la nota de crédito por descuento debe ser mayor a 0")
+        tasa = Decimal(str(data.iva_tasa_descuento if data.iva_tasa_descuento is not None else 10))
+        if tasa == Decimal("0"):
+            base_desc, iva_desc = monto_desc, Decimal("0")
         else:
-            item_base = item_total - iva_incluido(item_total, iva_tasa)
-            iva_monto = item_total - item_base
+            iva_desc = iva_incluido(monto_desc, tasa)
+            base_desc = monto_desc - iva_desc
+        subtotal = base_desc
+        if tasa == Decimal("10"):
+            iva_10 = iva_desc
+        elif tasa == Decimal("5"):
+            iva_5 = iva_desc
+        total = monto_desc
+    else:
+        for item_data in data.items:
+            iva_tasa = Decimal(str(item_data.iva_tasa if item_data.iva_tasa is not None else 10))
+            item_total = gs(gs(Decimal(str(item_data.precio_unitario))) * Decimal(str(item_data.cantidad)))
+            if iva_tasa == Decimal("0"):
+                item_base = item_total
+                iva_monto = Decimal("0")
+            else:
+                item_base = item_total - iva_incluido(item_total, iva_tasa)
+                iva_monto = item_total - item_base
 
-        # Si no viene descripción, buscamos el producto
-        desc = item_data.descripcion
-        if not desc:
-            p_res = await db.execute(select(Product.nombre).where(Product.id == item_data.product_id))
-            desc = p_res.scalar_one_or_none()
+            desc = item_data.descripcion
+            if not desc:
+                p_res = await db.execute(select(Product.nombre).where(Product.id == item_data.product_id))
+                desc = p_res.scalar_one_or_none()
 
-        item = ReturnItem(
-            return_id=return_obj.id,
-            sale_item_id=item_data.sale_item_id,
-            product_id=item_data.product_id,
-            variant_id=item_data.variant_id,
-            descripcion=desc,
-            cantidad=item_data.cantidad,
-            precio_unitario=item_data.precio_unitario,
-            iva_tasa=iva_tasa,
-            iva_monto=iva_monto,
-            total=item_total,
-            motivo_detalle=item_data.motivo_detalle,
-            condicion=item_data.condicion,
+            item = ReturnItem(
+                return_id=return_obj.id,
+                sale_item_id=item_data.sale_item_id,
+                product_id=item_data.product_id,
+                variant_id=item_data.variant_id,
+                descripcion=desc,
+                cantidad=item_data.cantidad,
+                precio_unitario=item_data.precio_unitario,
+                iva_tasa=iva_tasa,
+                iva_monto=iva_monto,
+                total=item_total,
+                motivo_detalle=item_data.motivo_detalle,
+                condicion=item_data.condicion,
+            )
+            db.add(item)
+
+            subtotal += item_base
+            if iva_tasa == Decimal("10"):
+                iva_10 += iva_monto
+            elif iva_tasa == Decimal("5"):
+                iva_5 += iva_monto
+            total += item_total
+
+    # ── Tope contra factura original (evita rechazo SIFEN 2417) ───────────
+    if sale_obj and sale_obj.total is not None and Decimal(str(sale_obj.total)) > 0:
+        prev_res = await db.execute(
+            select(func.coalesce(func.sum(Return.total), 0)).where(
+                Return.sale_id == sale_obj.id,
+                Return.id != return_obj.id,
+                Return.estado.in_(["pendiente", "aprobado"]),
+            )
         )
-        db.add(item)
-
-        subtotal += item_base
-        if iva_tasa == Decimal("10"):
-            iva_10 += iva_monto
-        elif iva_tasa == Decimal("5"):
-            iva_5 += iva_monto
-        total += item_total
+        ya_acreditado = Decimal(str(prev_res.scalar() or 0))
+        if ya_acreditado + total > Decimal(str(sale_obj.total)):
+            raise ValueError(
+                f"El monto total de notas de crédito ({ya_acreditado + total}) supera el total de la factura original ({sale_obj.total})."
+            )
 
     return_obj.subtotal = subtotal
     return_obj.iva_10 = iva_10
@@ -325,49 +393,45 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
 
     warehouse_id = str(data.warehouse_id or return_obj.warehouse_id or "")
 
+    es_descuento = bool(getattr(return_obj, "es_descuento", False) or (return_obj.tipo or "").lower() in ("descuento", "ajuste_financiero"))
     items_result = await db.execute(select(ReturnItem).where(ReturnItem.return_id == return_obj.id))
     return_items = list(items_result.scalars().all())
-    for item in return_items:
-        qty = int(item.cantidad)
-        stock_result = await db.execute(
-            select(Stock).where(
-                Stock.product_id == item.product_id,
-                Stock.warehouse_id == warehouse_id,
-            ).limit(1)
-        )
-        stock = stock_result.scalar_one_or_none()
-        if stock:
-            stock.cantidad += qty
-            stock.updated_at = datetime.now(timezone.utc)
-        else:
-            stock = Stock(
+    if not es_descuento:
+        for item in return_items:
+            # Regla 03-21: no truncar decimales (2,5 kg -> 3 en stock entero)
+            qty = int(math.ceil(float(item.cantidad)))
+            stock_result = await db.execute(
+                select(Stock).where(
+                    Stock.product_id == item.product_id,
+                    Stock.warehouse_id == warehouse_id,
+                ).limit(1)
+            )
+            stock = stock_result.scalar_one_or_none()
+            if stock:
+                stock.cantidad += qty
+                stock.updated_at = datetime.now(timezone.utc)
+            else:
+                stock = Stock(
+                    company_id=return_obj.company_id,
+                    warehouse_id=warehouse_id,
+                    product_id=item.product_id,
+                    cantidad=qty,
+                )
+                db.add(stock)
+
+            movement = InventoryMovement(
                 company_id=return_obj.company_id,
                 warehouse_id=warehouse_id,
                 product_id=item.product_id,
+                variant_id=item.variant_id,
+                tipo="entrada_devolucion",
                 cantidad=qty,
+                referencia_type="return",
+                referencia_id=return_obj.id,
+                user_id=data.aprobado_por,
             )
-            db.add(stock)
+            db.add(movement)
 
-        movement = InventoryMovement(
-            company_id=return_obj.company_id,
-            warehouse_id=warehouse_id,
-            product_id=item.product_id,
-            variant_id=item.variant_id,
-            tipo="entrada_devolucion",
-            cantidad=qty,
-            referencia_type="return",
-            referencia_id=return_obj.id,
-            user_id=data.aprobado_por,
-        )
-        db.add(movement)
-
-    # ── Nota de Crédito real, numerada por punto de emisión (autoimpresor) ──
-    # Antes la devolución solo revertía stock -- no se generaba ningún
-    # documento fiscal, así que no había nada para imprimir. Se reserva un
-    # número real de la secuencia "nota_credito" del punto de emisión de la
-    # venta original (misma tabla que ya usa la numeración de factura) y se
-    # crea el NotaCreditoDebito. Sin CDC/SIFEN a propósito -- el cliente es
-    # autoimpresor, no factura electrónica.
     nota_credito_numero = None
     nota_credito_error = None
     sale = None
@@ -375,11 +439,12 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
         sale_result = await db.execute(select(Sale).where(Sale.id == return_obj.sale_id))
         sale = sale_result.scalar_one_or_none()
 
-    punto_emision = None
-    if sale and sale.numero:
-        m = NUMERO_FISCAL_RE.match(sale.numero)
-        if m:
-            punto_emision = m.group(2)
+    punto_emision = _extract_punto_emision_from_sale(sale) if sale else None
+    if not punto_emision:
+        from api.src.fiscal.service import get_fiscal_config
+        fcfg = await get_fiscal_config(db, str(return_obj.company_id))
+        if fcfg and fcfg.punto_emision:
+            punto_emision = str(fcfg.punto_emision).strip().zfill(3)
 
     if not punto_emision:
         nota_credito_error = "La venta original no tiene un número fiscal con punto de emisión reconocible."
@@ -401,20 +466,27 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
             )
             timbrado_numero = timbrado_result.scalar_one_or_none()
 
-            # Desglose exacto de bases gravadas según tasa de IVA de cada ítem
             base_10 = Decimal("0")
             base_5 = Decimal("0")
             base_exenta = Decimal("0")
-            for it in return_items:
-                tasa = Decimal(str(it.iva_tasa or 0))
-                tot = Decimal(str(it.total or 0))
-                iva_m = Decimal(str(it.iva_monto or 0))
-                if tasa == Decimal("10"):
-                    base_10 += (tot - iva_m)
-                elif tasa == Decimal("5"):
-                    base_5 += (tot - iva_m)
+            if return_items:
+                for it in return_items:
+                    tasa = Decimal(str(it.iva_tasa or 0))
+                    tot = Decimal(str(it.total or 0))
+                    iva_m = Decimal(str(it.iva_monto or 0))
+                    if tasa == Decimal("10"):
+                        base_10 += (tot - iva_m)
+                    elif tasa == Decimal("5"):
+                        base_5 += (tot - iva_m)
+                    else:
+                        base_exenta += tot
+            else:
+                if Decimal(str(return_obj.iva_10 or 0)) > 0:
+                    base_10 = Decimal(str(return_obj.subtotal or 0))
+                elif Decimal(str(return_obj.iva_5 or 0)) > 0:
+                    base_5 = Decimal(str(return_obj.subtotal or 0))
                 else:
-                    base_exenta += tot
+                    base_exenta = Decimal(str(return_obj.subtotal or return_obj.total or 0))
 
             nota = NotaCreditoDebito(
                 company_id=return_obj.company_id,
@@ -422,6 +494,8 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                 tipo="credito",
                 numero=numero_reservado,
                 timbrado_numero=timbrado_numero,
+                vendedor_codigo=getattr(return_obj, "vendedor_codigo", None),
+                es_descuento=es_descuento,
                 motivo=f"Devolución {return_obj.numero} — {return_obj.motivo}",
                 subtotal=return_obj.subtotal or 0,
                 descuento_total=0,
@@ -510,7 +584,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     # cancelacion en sales/service.py) pero nada lo asignaba nunca -- la
     # factura original quedaba visualmente intacta aunque se le hubiera
     # devuelto todo.
-    if sale:
+    if sale and not es_descuento:
         ya_devuelto = await get_returned_quantities(db, sale.id)
         sale_items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == sale.id))
         sale_items = sale_items_result.scalars().all()

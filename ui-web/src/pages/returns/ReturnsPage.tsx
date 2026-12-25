@@ -6,6 +6,7 @@ import {
   AlertTriangle, Filter, ChevronRight, Printer
 } from "lucide-react"
 import { api, type ReturnType, type ReturnItemType, type Sale, type Warehouse } from "../../api"
+import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
@@ -69,6 +70,8 @@ const STATUS_META: Record<string, { label: string; class: string }> = {
 export default function ReturnsPage() {
   const toast = useToast()
   const confirm = useConfirm()
+  const { user } = useAuth()
+  const companyId = user?.tenant_id || undefined
 
   // Pestaña Principal
   const [mainTab, setMainTab] = useState<"customer_returns" | "supplier_credit_notes" | "supplier_returns">("customer_returns")
@@ -111,6 +114,9 @@ export default function ReturnsPage() {
   const [selectedItems, setSelectedItems] = useState<Record<string, { cantidad: number; condicion: string; motivo_detalle: string }>>({})
   const [motivo, setMotivo] = useState("")
   const [motivoDetalle, setMotivoDetalle] = useState("")
+  const [esDescuento, setEsDescuento] = useState(false)
+  const [montoDescuento, setMontoDescuento] = useState("")
+  const [ivaTasaDescuento, setIvaTasaDescuento] = useState(10)
   const [creating, setCreating] = useState(false)
   const [processing, setProcessing] = useState<string | null>(null)
   const [rejectModal, setRejectModal] = useState<ReturnType | null>(null)
@@ -348,11 +354,45 @@ export default function ReturnsPage() {
       toast.error("Error", "Seleccioná la venta de origen")
       return
     }
+    const sale = selectedSale || sales.find(s => s.id === selectedSaleId)
+    if (esDescuento) {
+      const monto = Number(montoDescuento)
+      if (!monto || monto <= 0) {
+        toast.error("Error", "Ingresá un monto de descuento válido")
+        return
+      }
+      setCreating(true)
+      try {
+        await api.returns.create({
+          company_id: companyId,
+          sale_id: selectedSaleId,
+          customer_id: sale?.customer_id || undefined,
+          tipo: "descuento",
+          es_descuento: true,
+          monto_descuento: monto,
+          iva_tasa_descuento: ivaTasaDescuento,
+          motivo,
+          observaciones: motivoDetalle || undefined,
+          items: [],
+        })
+        toast.success("NC por descuento registrada", "La nota por descuento sin mercadería fue creada")
+        setShowCreate(false)
+        resetCreateForm()
+        fetchCustomerReturns()
+      } catch (err: any) {
+        toast.error("Error", err?.message || "No se pudo registrar la NC por descuento")
+      } finally {
+        setCreating(false)
+      }
+      return
+    }
+
     const items = Object.entries(selectedItems)
       .filter(([_, v]) => v.cantidad > 0)
       .map(([key, v]) => {
         const item = saleItems.find((i: any) => i.id === key)
         return {
+          sale_item_id: item.id,
           product_id: item.product_id,
           cantidad: v.cantidad,
           precio_unitario: item.precio_unitario,
@@ -367,8 +407,8 @@ export default function ReturnsPage() {
     }
     setCreating(true)
     try {
-      const sale = selectedSale || sales.find(s => s.id === selectedSaleId)
       await api.returns.create({
+        company_id: companyId,
         sale_id: selectedSaleId,
         customer_id: sale?.customer_id || undefined,
         motivo,
@@ -395,23 +435,27 @@ export default function ReturnsPage() {
     setSelectedItems({})
     setMotivo("")
     setMotivoDetalle("")
+    setEsDescuento(false)
+    setMontoDescuento("")
+    setIvaTasaDescuento(10)
   }
 
   const handleApprove = async (r: ReturnType) => {
     const ok = await confirm({
-      title: "Aprobar Devolución de Mercadería",
-      message: `¿Confirmar la aprobación de la devolución ${r.numero}? Se restaurará automáticamente el stock al inventario.`,
-      confirmText: "Aprobar & Reponer Stock",
+      title: "Aprobar Devolución / Nota de Crédito",
+      message: `¿Confirmar la aprobación de ${r.numero}?${(r as any).es_descuento ? " No afectará stock (NC por descuento)." : " Se restaurará automáticamente el stock al inventario."}`,
+      confirmText: "Aprobar",
       variant: "info",
     })
     if (!ok) return
     setProcessing(r.id)
     try {
-      await api.returns.approve(r.id, "supervisor")
-      toast.success("Devolución Aprobada", `Devolución ${r.numero} aprobada — Stock restaurado al inventario`)
+      const updated = await api.returns.approve(r.id)
+      const ncInfo = (updated as any)?.nota_credito_numero ? ` · NC ${(updated as any).nota_credito_numero}` : ""
+      toast.success("Devolución Aprobada", `${r.numero} aprobada${ncInfo}`)
       fetchCustomerReturns()
-    } catch {
-      toast.error("Error", "No se pudo aprobar la devolución")
+    } catch (err: any) {
+      toast.error("Error", err?.message || "No se pudo aprobar la devolución")
     } finally {
       setProcessing(null)
     }
@@ -1089,7 +1133,48 @@ export default function ReturnsPage() {
                 )}
               </div>
 
-              {saleItems.length > 0 && (
+              <div className="flex items-center gap-2 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
+                <input
+                  id="nc-descuento-toggle"
+                  type="checkbox"
+                  checked={esDescuento}
+                  onChange={e => setEsDescuento(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                <label htmlFor="nc-descuento-toggle" className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                  NC por descuento (sin devolver mercadería ni mover stock)
+                </label>
+              </div>
+
+              {esDescuento && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Monto Descuento (Gs.) *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={montoDescuento}
+                      onChange={e => setMontoDescuento(e.target.value)}
+                      placeholder="Ej. 110000"
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono font-bold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Tasa IVA</label>
+                    <select
+                      value={ivaTasaDescuento}
+                      onChange={e => setIvaTasaDescuento(Number(e.target.value))}
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-bold"
+                    >
+                      <option value={10}>IVA 10%</option>
+                      <option value={5}>IVA 5%</option>
+                      <option value={0}>Exenta (0%)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {!esDescuento && saleItems.length > 0 && (
                 <div>
                   <label className="block font-black uppercase text-[10px] text-slate-400 mb-1.5">Ítems a Devolver & Condición Física</label>
                   <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden max-h-48 overflow-y-auto">

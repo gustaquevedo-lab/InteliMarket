@@ -2996,13 +2996,16 @@ export const api = {
   returns: {
     list: (params?: { estado?: string }) => client.get<Return[]>(`/v1/companies/${COMPANY_ID}/returns`, params as any),
     get: (id: string) => client.get<Return>(`/v1/returns/${id}`),
-    create: (data: Partial<Return>) => client.post<Return>("/v1/returns", data),
+    create: (data: Partial<Return> & { company_id?: string; tipo?: string; es_descuento?: boolean; monto_descuento?: number; iva_tasa_descuento?: number }) =>
+      client.post<Return>("/v1/returns", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<Return>) => client.patch<Return>(`/v1/returns/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/returns/${id}`),
     motivos: () => client.get<string[]>("/v1/returns/motivos"),
     getItems: (id: string) => client.get<ReturnItem[]>(`/v1/returns/${id}/items`),
-    approve: (id: string, aprobado_por?: string) => client.post<Return>(`/v1/returns/${id}/approve`, { aprobado_por }),
-    reject: (id: string, motivo?: string) => client.post<Return>(`/v1/returns/${id}/reject`, { motivo }),
+    approve: (id: string, warehouse_id?: string) =>
+      client.post<Return>(`/v1/returns/${id}/approve`, warehouse_id ? { warehouse_id } : {}),
+    reject: (id: string, motivo?: string) =>
+      client.post<Return>(`/v1/returns/${id}/reject?motivo=${encodeURIComponent(motivo || "")}`, { motivo }),
   },
   salesOrders: {
     list: (params?: { estado?: string }) => client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),
