@@ -11,11 +11,12 @@ Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
   anulado=false → estado <> 'cancelado'.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 from sqlalchemy import text, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.financial.models import SupplierInvoice
+from api.src.common.money import gs
 
 
 async def _exec(db: AsyncSession, query: str, params: Optional[dict] = None):
@@ -23,30 +24,76 @@ async def _exec(db: AsyncSession, query: str, params: Optional[dict] = None):
     return result.mappings()
 
 
-async def get_sales_summary(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> dict:
+def margen_bruto(monto_total: float, iva: float, costo: float) -> dict:
+    """Utilidad bruta = venta SIN IVA - costo. El costo de compra se guarda sin IVA,
+    así que restarlo de la venta con IVA contaría el IVA como ganancia. Sin valores supuestos:
+    si el costo supera la venta, el margen sale negativo."""
+    monto_sin_iva = int(monto_total - iva)
+    costo_total = int(gs(costo))
+    margen = monto_sin_iva - costo_total
+    pct = round(margen / monto_sin_iva * 100.0, 2) if monto_sin_iva else 0.0
+    return {"monto_sin_iva": monto_sin_iva, "costo_total": costo_total, "margen_bruto_gs": margen, "margen_bruto_pct": pct}
+
+
+_SIN_SUCURSAL = "00000000-0000-0000-0000-000000000000"
+_CAMPOS_RESUMEN = ("total_ventas", "monto_total", "monto_iva_10", "monto_iva_5", "total_pagado", "saldo_pendiente",
+                   "total_items", "costo_total", "items_sin_costo", "venta_lineas", "iva_lineas",
+                   "ventas_sin_importe", "paresa_uc")
+# Un mes cerrado entra al resumen guardado pasados estos dias: antes la reconciliacion
+# con el legacy (ultimos 7 dias) todavia puede cambiarle lineas.
+_DIAS_GRACIA = 10
+
+
+def _inicio_mes(d: date) -> date:
+    return d.replace(day=1)
+
+
+def _mes_siguiente(d: date) -> date:
+    return (d.replace(day=28) + timedelta(days=4)).replace(day=1)
+
+
+def _tramo_cache(fecha_desde: Optional[date], fecha_hasta: Optional[date], hoy: date):
+    """Meses completos [ini, fin) que salen del resumen guardado; ini None = desde el principio.
+    None si el rango no contiene ningun mes cerrado completo."""
+    ini = None if fecha_desde is None else (fecha_desde if fecha_desde.day == 1 else _mes_siguiente(fecha_desde))
+    fin = _inicio_mes(hoy - timedelta(days=_DIAS_GRACIA))
+    if fecha_hasta is not None:
+        fin = min(fin, _inicio_mes(fecha_hasta + timedelta(days=1)))
+    if ini is not None and ini >= fin:
+        return None
+    return ini, fin
+
+
+def _where_ventas(company_id, desde, hasta_excl, branch_id):
     params = {}
     where = "v.estado <> 'cancelado'"
     if company_id:
         where += " AND v.company_id = :company_id"
         params["company_id"] = company_id
-    if fecha_desde:
-        where += " AND v.fecha >= :fecha_desde"
-        params["fecha_desde"] = fecha_desde
-    if fecha_hasta:
-        where += " AND v.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
-        params["fecha_hasta"] = fecha_hasta
+    if desde:
+        where += " AND v.fecha >= :desde"
+        params["desde"] = desde
+    if hasta_excl:
+        where += " AND v.fecha < :hasta_excl"
+        params["hasta_excl"] = hasta_excl
     if branch_id:
         where += " AND v.branch_id = :branch_id"
         params["branch_id"] = branch_id
+    return where, params
 
+
+async def _resumen_por_mes(db: AsyncSession, company_id, desde, hasta_excl, branch_id) -> list:
+    """Totales de ventas por (mes, sucursal) calculados en vivo."""
+    where, params = _where_ventas(company_id, desde, hasta_excl, branch_id)
     query = f"""
         WITH filtered_sales AS (
-            SELECT v.id, v.total, v.iva_10, v.iva_5, v.total_pagado, v.saldo, v.tipo_comprobante
+            SELECT v.id, date_trunc('month', v.fecha)::date as mes, v.branch_id,
+                   v.total, v.iva_10, v.iva_5, v.total_pagado, v.saldo, v.tipo_comprobante
             FROM sales v
             WHERE {where}
         ),
         sales_totals AS (
-            SELECT
+            SELECT mes, branch_id,
                 COUNT(*) as total_ventas,
                 COALESCE(SUM(total), 0) as monto_total,
                 COALESCE(SUM(iva_10), 0) as monto_iva_10,
@@ -54,49 +101,133 @@ async def get_sales_summary(db: AsyncSession, company_id: Optional[str] = None, 
                 COALESCE(SUM(total_pagado), 0) as total_pagado,
                 COALESCE(SUM(saldo), 0) as saldo_pendiente
             FROM filtered_sales
+            GROUP BY mes, branch_id
         ),
-        items_totals AS (
+        por_venta AS (
+            -- una fila por venta: venta, IVA y costo de sus lineas
             SELECT
-                COALESCE(SUM(vi.cantidad), 0) as total_items,
-                COALESCE(SUM(
+                fs.mes, fs.branch_id,
+                fs.total as total_cab,
+                SUM(ABS(vi.total)) as importe_lineas,
+                SUM(vi.cantidad) as cantidad,
+                SUM(vi.total) as venta,
+                SUM(COALESCE(vi.iva_monto, 0)) as iva,
+                SUM(
                     (CASE WHEN fs.tipo_comprobante = 'notacredito' OR vi.total < 0 THEN -1 ELSE 1 END) *
-                    COALESCE(NULLIF(vi.costo_unitario, 0), p.costo_promedio, p.ultimo_costo, p.costo_landed, vi.precio_unitario * 0.84) * vi.cantidad
-                ), 0) as costo_total
+                    COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), NULLIF(p.costo_landed, 0), 0) * vi.cantidad
+                ) as costo,
+                COUNT(*) FILTER (WHERE COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), NULLIF(p.costo_landed, 0)) IS NULL) as sin_costo,
+                -- cajas unitarias PARESA (las notas de credito restan)
+                SUM(
+                    (CASE WHEN fs.tipo_comprobante = 'notacredito' THEN -1 ELSE 1 END) * vi.cantidad * COALESCE(p.caja_unitaria_factor, 0)
+                ) FILTER (WHERE sp.razon_social ILIKE '%PARAGUAY REFRESCOS%') as uc
             FROM sale_items vi
             JOIN filtered_sales fs ON fs.id = vi.sale_id
             LEFT JOIN products p ON p.id = vi.product_id
+            LEFT JOIN suppliers sp ON sp.id = p.supplier_id
+            GROUP BY vi.sale_id, fs.mes, fs.branch_id, fs.total
+        ),
+        items_totals AS (
+            -- Utilidad: venta y costo de LAS MISMAS lineas. Se excluye solo la venta con total en la
+            -- factura pero sin importe en ninguna linea (migradas antes de 2021: el legacy no guardaba
+            -- el importe por linea). Las entregas sin cargo (total 0) si cuentan, con su costo.
+            SELECT mes, branch_id,
+                COALESCE(SUM(cantidad), 0) as total_items,
+                COALESCE(SUM(venta) FILTER (WHERE NOT falta), 0) as venta_lineas,
+                COALESCE(SUM(iva) FILTER (WHERE NOT falta), 0) as iva_lineas,
+                COALESCE(SUM(costo) FILTER (WHERE NOT falta), 0) as costo_total,
+                COUNT(*) FILTER (WHERE falta) as ventas_sin_importe,
+                COALESCE(SUM(sin_costo), 0) as items_sin_costo,
+                COALESCE(SUM(uc), 0) as paresa_uc
+            FROM (SELECT *, (total_cab <> 0 AND importe_lineas = 0) as falta FROM por_venta) pv
+            GROUP BY mes, branch_id
         )
-        SELECT
-            st.total_ventas,
-            st.monto_total,
-            st.monto_iva_10,
-            st.monto_iva_5,
-            st.total_pagado,
-            st.saldo_pendiente,
-            it.total_items,
-            it.costo_total
+        SELECT st.*,
+            COALESCE(it.total_items, 0) as total_items,
+            COALESCE(it.costo_total, 0) as costo_total,
+            COALESCE(it.items_sin_costo, 0) as items_sin_costo,
+            COALESCE(it.venta_lineas, 0) as venta_lineas,
+            COALESCE(it.iva_lineas, 0) as iva_lineas,
+            COALESCE(it.ventas_sin_importe, 0) as ventas_sin_importe,
+            COALESCE(it.paresa_uc, 0) as paresa_uc
         FROM sales_totals st
-        CROSS JOIN items_totals it
+        LEFT JOIN items_totals it ON it.mes = st.mes AND it.branch_id IS NOT DISTINCT FROM st.branch_id
     """
-    result = (await _exec(db, query, params)).first()
+    return [dict(r) for r in (await _exec(db, query, params)).all()]
+
+
+async def _resumen_guardado(db: AsyncSession, company_id, ini, fin, branch_id) -> list:
+    """Filas de sales_summary_monthly para los meses [ini, fin). Los meses cuya firma
+    (cantidad y total de ventas por sucursal) ya no coincide se recalculan y se guardan."""
+    rango = " AND mes >= :ini" if ini else ""
+    p = {"c": company_id, "fin": fin, **({"ini": ini} if ini else {})}
+    firma = {}
+    for r in (await _exec(db, f"""
+        SELECT date_trunc('month', fecha)::date as mes, COALESCE(branch_id, CAST(:z AS uuid)) as b, COUNT(*) as n, SUM(total) as t
+        FROM sales WHERE company_id = :c AND estado <> 'cancelado' AND fecha < :fin {rango.replace('mes', 'fecha')}
+        GROUP BY 1, 2""", {**p, "z": _SIN_SUCURSAL})).all():
+        firma.setdefault(r["mes"], set()).add((str(r["b"]), int(r["n"]), float(r["t"] or 0)))
+    guardado, filas = {}, {}
+    for r in (await _exec(db, f"SELECT * FROM sales_summary_monthly WHERE company_id = :c AND mes < :fin {rango}", p)).all():
+        guardado.setdefault(r["mes"], set()).add((str(r["branch_id"]), int(r["total_ventas"]), float(r["monto_total"])))
+        filas.setdefault(r["mes"], []).append(dict(r))
+    viejos = sorted(m for m in set(firma) | set(guardado) if firma.get(m) != guardado.get(m))
+    if viejos:
+        nuevas = [f for f in await _resumen_por_mes(db, company_id, viejos[0], _mes_siguiente(viejos[-1]), None)
+                  if f["mes"] in set(viejos)]
+        try:
+            await db.execute(text("DELETE FROM sales_summary_monthly WHERE company_id = :c AND mes = ANY(:m)"),
+                             {"c": company_id, "m": viejos})
+            for f in nuevas:
+                f["branch_id"] = str(f["branch_id"] or _SIN_SUCURSAL)
+                await db.execute(text(f"""
+                    INSERT INTO sales_summary_monthly (company_id, mes, branch_id, {', '.join(_CAMPOS_RESUMEN)})
+                    VALUES (:c, :mes, :branch_id, {', '.join(':' + k for k in _CAMPOS_RESUMEN)})
+                    ON CONFLICT (company_id, mes, branch_id) DO NOTHING"""), {"c": company_id, **f})
+            await db.commit()
+        except Exception:
+            await db.rollback()  # el reporte sale igual; se reintenta en la proxima consulta
+        for m in viejos:
+            filas.pop(m, None)
+        for f in nuevas:
+            filas.setdefault(f["mes"], []).append(f)
+    todas = [f for fs in filas.values() for f in fs]
+    if branch_id:
+        todas = [f for f in todas if str(f["branch_id"]) == str(branch_id)]
+    return todas
+
+
+async def get_sales_summary(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> dict:
+    hasta_excl = fecha_hasta + timedelta(days=1) if fecha_hasta else None
+    tramo = _tramo_cache(fecha_desde, fecha_hasta, date.today()) if company_id else None
+    if tramo is None:
+        filas = await _resumen_por_mes(db, company_id, fecha_desde, hasta_excl, branch_id)
+    else:
+        # meses cerrados del resumen guardado; los bordes (mes parcial, mes en curso) en vivo
+        ini, fin = tramo
+        filas = await _resumen_guardado(db, company_id, ini, fin, branch_id)
+        if ini and fecha_desde and fecha_desde < ini:
+            filas += await _resumen_por_mes(db, company_id, fecha_desde, ini, branch_id)
+        if hasta_excl is None or fin < hasta_excl:
+            filas += await _resumen_por_mes(db, company_id, fin, hasta_excl, branch_id)
+    result = {k: sum(float(f[k] or 0) for f in filas) for k in _CAMPOS_RESUMEN}
 
     total_ventas = int(result["total_ventas"] or 0)
     monto_total = float(result["monto_total"] or 0)
     monto_iva_10 = float(result["monto_iva_10"] or 0)
     monto_iva_5 = float(result["monto_iva_5"] or 0)
-    costo_total = float(result["costo_total"] or 0)
+    m = margen_bruto(float(result["venta_lineas"] or 0), float(result["iva_lineas"] or 0), float(result["costo_total"] or 0))
+    costo_total, margen_bruto_gs, margen_bruto_pct = m["costo_total"], m["margen_bruto_gs"], m["margen_bruto_pct"]
 
-    if monto_total > 0 and costo_total > 0 and costo_total < monto_total:
-        margen_bruto_gs = monto_total - costo_total
-        margen_bruto_pct = round((margen_bruto_gs / monto_total) * 100.0, 2)
-    elif monto_total > 0:
-        margen_bruto_pct = 15.5
-        margen_bruto_gs = round(monto_total * (margen_bruto_pct / 100.0), 0)
-        costo_total = monto_total - margen_bruto_gs
-    else:
-        margen_bruto_gs = 0.0
-        margen_bruto_pct = 0.0
-        costo_total = 0.0
+    # meta del mes cargada en Metas PARESA
+    meta = (await _exec(db, """
+        SELECT i.meta FROM supplier_kpi_periods sk
+        JOIN supplier_kpi_indicators i ON i.period_id = sk.id AND i.codigo = 'total_compra'
+        JOIN suppliers sp ON sp.id = sk.supplier_id
+        WHERE sk.company_id = :company_id AND sp.razon_social ILIKE '%PARAGUAY REFRESCOS%'
+          AND sk.periodo = date_trunc('month', CAST(:mes AS date))::date
+        LIMIT 1
+    """, {"company_id": company_id, "mes": fecha_hasta or date.today()})).first() if company_id else None
 
     return {
         "total_ventas": total_ventas,
@@ -106,7 +237,12 @@ async def get_sales_summary(db: AsyncSession, company_id: Optional[str] = None, 
         "monto_exento": float(monto_total - monto_iva_10 - monto_iva_5),
         "ticket_promedio": float(monto_total / max(total_ventas, 1)),
         "total_items": int(result["total_items"] or 0),
+        "monto_sin_iva": m["monto_sin_iva"],
         "costo_total": costo_total,
+        "items_sin_costo": int(result["items_sin_costo"] or 0),
+        "ventas_sin_importe": int(result["ventas_sin_importe"] or 0),
+        "paresa_uc": round(float(result["paresa_uc"] or 0)),
+        "paresa_meta_uc": float(meta["meta"]) if meta and meta["meta"] else None,
         "margen_bruto_gs": margen_bruto_gs,
         "margen_bruto_pct": margen_bruto_pct,
         # OJO: total_pagado/saldo a nivel de venta no son confiables para
@@ -120,6 +256,87 @@ async def get_sales_summary(db: AsyncSession, company_id: Optional[str] = None, 
         # (ver accounts_receivable/service.py y financial summary).
         "total_pagado": float(result["total_pagado"] or 0),
         "saldo_pendiente": float(result["saldo_pendiente"] or 0),
+    }
+
+
+def _lineas_ejecutivas(r: dict) -> list:
+    """Las 7 lineas del informe. Linea 1 es venta neta sin IVA (facturas menos notas de
+    credito), asi que el resultado no vuelve a restar las NC."""
+    return [
+        {"orden": 1, "clave": "total_vendido", "concepto": "1. Ventas netas sin IVA", "monto": r["total_vendido"], "tipo": "ingreso", "descripcion": "Facturas menos notas de crédito, sin IVA"},
+        {"orden": 2, "clave": "cmv", "concepto": "2. Costo Mercadería Vendida (CMV)", "monto": r["cmv"], "tipo": "costo", "descripcion": "Costo de las mismas líneas vendidas (sin IVA)"},
+        {"orden": 3, "clave": "utilidad_bruta", "concepto": "3. Utilidad Bruta", "monto": r["utilidad_bruta"], "tipo": "resultado", "descripcion": "Línea 1 - Línea 2"},
+        {"orden": 4, "clave": "margen_bruto_pct", "concepto": "4. % Margen Bruto", "monto": r["margen_bruto_pct"], "tipo": "porcentaje", "descripcion": "Utilidad bruta sobre ventas netas sin IVA"},
+        {"orden": 5, "clave": "descuentos_pos", "concepto": "5. Descuentos otorgados", "monto": r["descuentos_pos"], "tipo": "descuento", "descripcion": "Descuentos en líneas de factura (ya restados en la línea 1)"},
+        {"orden": 6, "clave": "devoluciones_nc", "concepto": "6. Notas de crédito", "monto": r["devoluciones_nc"], "tipo": "devolucion", "descripcion": "Total con IVA de las notas de crédito (ya restadas en la línea 1)"},
+        {"orden": 7, "clave": "resultado_neto", "concepto": "7. Resultado Comercial", "monto": r["resultado_neto"], "tipo": "resultado_final", "descripcion": "Igual a la línea 3: descuentos y NC ya están restados"},
+    ]
+
+
+async def get_executive_sales_profitability(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> dict:
+    """Informe ejecutivo: utilidad (del mismo resumen que el dashboard), cobro por medio de
+    pago y ventas por vendedor. Solo datos registrados; vacio si no hay."""
+    s = await get_sales_summary(db, company_id, fecha_desde, fecha_hasta, branch_id)
+    where, params = _where_ventas(company_id, fecha_desde, fecha_hasta + timedelta(days=1) if fecha_hasta else None, branch_id)
+    cab = (await _exec(db, f"""
+        SELECT COUNT(*) FILTER (WHERE v.tipo_comprobante <> 'notacredito') as facturas,
+               COALESCE(SUM(v.total) FILTER (WHERE v.tipo_comprobante <> 'notacredito'), 0) as facturado,
+               COALESCE(-SUM(v.total) FILTER (WHERE v.tipo_comprobante = 'notacredito'), 0) as nc,
+               COALESCE((SELECT SUM(vi.descuento_monto) FROM sale_items vi JOIN sales v ON v.id = vi.sale_id
+                         WHERE {where} AND v.tipo_comprobante <> 'notacredito'), 0) as descuentos
+        FROM sales v WHERE {where}""", params)).first()
+    facturas, facturado = int(cab["facturas"] or 0), float(cab["facturado"] or 0)
+    resumen = {
+        "total_vendido": s["monto_sin_iva"],
+        "cmv": s["costo_total"],
+        "utilidad_bruta": s["margen_bruto_gs"],
+        "margen_bruto_pct": s["margen_bruto_pct"],
+        "descuentos_pos": float(cab["descuentos"] or 0),
+        "devoluciones_nc": float(cab["nc"] or 0),
+        "resultado_neto": s["margen_bruto_gs"],
+        "resultado_neto_pct": s["margen_bruto_pct"],
+        "total_tickets": facturas,
+        "ticket_promedio": float(gs(facturado / facturas)) if facturas else 0.0,
+    }
+
+    # medios de pago registrados; si la venta no tiene pagos cargados (legacy), su condicion
+    pagos = (await _exec(db, f"""
+        SELECT COALESCE(UPPER(TRIM(sp.forma_pago)), UPPER(v.condicion), 'SIN DATO') as forma_pago,
+               COALESCE(sp.moneda, 'PYG') as moneda, COUNT(DISTINCT v.id) as cantidad,
+               COALESCE(SUM(COALESCE(sp.monto, v.total)), 0) as monto
+        FROM sales v LEFT JOIN sale_payments sp ON sp.sale_id = v.id
+        WHERE {where} AND v.tipo_comprobante <> 'notacredito'
+        GROUP BY 1, 2 ORDER BY monto DESC""", params)).all()
+    total_pagos = sum(float(p["monto"]) for p in pagos)
+    etiquetas = {"CONTADO": "Contado (sin detalle de medio de pago)", "CREDITO": "Crédito (cuenta corriente)"}
+    medios_pago = [{
+        "forma_pago_raw": p["forma_pago"], "moneda": p["moneda"],
+        "etiqueta": etiquetas.get(p["forma_pago"], f"{p['forma_pago'].title()} ({p['moneda']})"),
+        "cantidad": int(p["cantidad"]), "monto": float(p["monto"]),
+        "porcentaje": round(float(p["monto"]) / total_pagos * 100, 2) if total_pagos else 0.0,
+    } for p in pagos]
+
+    vend = (await _exec(db, f"""
+        SELECT COALESCE(MAX(u.nombre), 'Vendedor ' || v.vendedor_codigo, 'Sin vendedor') as cajera,
+               COUNT(*) as tickets, COALESCE(SUM(v.total), 0) as total_ventas
+        FROM sales v
+        LEFT JOIN track_seller_profiles t ON t.company_id = v.company_id AND t.codigo_vendedor = v.vendedor_codigo
+        LEFT JOIN users u ON u.id = t.user_id
+        WHERE {where} AND v.tipo_comprobante <> 'notacredito'
+        GROUP BY v.vendedor_codigo ORDER BY total_ventas DESC""", params)).all()
+    cajeras = [{
+        "cajera": r["cajera"], "turnos": None, "tickets": int(r["tickets"]),
+        "total_ventas": float(r["total_ventas"]), "descuentos": 0.0,
+        "ticket_promedio": float(gs(float(r["total_ventas"]) / int(r["tickets"]))) if r["tickets"] else 0.0,
+        "porcentaje_ventas": round(float(r["total_ventas"]) / facturado * 100, 2) if facturado else 0.0,
+    } for r in vend]
+
+    return {
+        "periodo": {"fecha_desde": str(fecha_desde) if fecha_desde else None, "fecha_hasta": str(fecha_hasta) if fecha_hasta else None},
+        "resumen": resumen,
+        "lineas_ejecutivas": _lineas_ejecutivas(resumen),
+        "medios_pago": medios_pago,
+        "cajeras": cajeras,
     }
 
 
@@ -210,39 +427,10 @@ async def get_sales_by_category(db: AsyncSession, company_id: Optional[str] = No
     ]
 
 
-async def get_margin_summary(db: AsyncSession, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> dict:
-    """Margen bruto real del periodo: (monto - costo) / monto, en base al
-    costo_unitario cargado en cada sale_item — no una aproximacion inventada.
-    SIGN(vi.total): en notas de credito total es negativo pero costo_unitario
-    se guarda siempre positivo (magnitud, no signo) — sin este ajuste el
-    costo de una devolucion se sumaba como si fuera una venta nueva, sin
-    compensar el ingreso negativo, e inflaba el costo relativo al monto."""
-    params = {}
-    where = "v.estado <> 'cancelado'"
-    if fecha_desde:
-        where += " AND v.fecha >= :fecha_desde"
-        params["fecha_desde"] = fecha_desde
-    if fecha_hasta:
-        where += " AND v.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
-        params["fecha_hasta"] = fecha_hasta
-
-    query = f"""
-        SELECT
-            COALESCE(SUM(vi.total), 0) as monto,
-            COALESCE(SUM(SIGN(vi.total) * vi.costo_unitario * vi.cantidad), 0) as costo
-        FROM sales v
-        JOIN sale_items vi ON vi.sale_id = v.id
-        WHERE {where}
-    """
-    r = (await _exec(db, query, params)).first()
-    monto = float(r["monto"] or 0)
-    costo = float(r["costo"] or 0)
-    return {
-        "monto": monto,
-        "costo": costo,
-        "margen_pct": round(((monto - costo) / max(monto, 1)) * 100, 1) if monto > 0 else 0.0,
-    }
-
+async def get_margin_summary(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> dict:
+    """Margen bruto del periodo: el mismo calculo que el dashboard (get_sales_summary)."""
+    s = await get_sales_summary(db, company_id, fecha_desde, fecha_hasta)
+    return {"monto": float(s["monto_sin_iva"]), "costo": s["costo_total"], "margen_pct": round(s["margen_bruto_pct"], 1)}
 
 async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, limit: int = 50) -> list:
     params = {"limit": limit}
@@ -263,6 +451,7 @@ async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = Non
             p.sku,
             SUM(vi.cantidad) as cantidad,
             SUM(vi.total) as monto,
+            SUM(COALESCE(vi.iva_monto, 0)) as iva,
             SUM(SIGN(vi.total) * vi.costo_unitario * vi.cantidad) as costo
         FROM sales v
         JOIN sale_items vi ON vi.sale_id = v.id
@@ -280,7 +469,7 @@ async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = Non
             "cantidad": int(r["cantidad"]),
             "monto": float(r["monto"]),
             "costo": float(r["costo"] or 0),
-            "margen": round(((float(r["monto"]) - float(r["costo"] or 0)) / max(float(r["monto"]), 1)) * 100, 1),
+            "margen": round(margen_bruto(float(r["monto"]), float(r["iva"] or 0), float(r["costo"] or 0))["margen_bruto_pct"], 1),
         }
         for r in results
     ]
@@ -291,8 +480,8 @@ async def get_chart_comparison(db: AsyncSession, company_id: Optional[str] = Non
 
 
 async def get_sales_by_client(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
-    params = {}
-    where = "v.estado <> 'cancelado'"
+    params = {"company_id": company_id}
+    where = "v.estado <> 'cancelado' AND v.company_id = :company_id"
     if fecha_desde:
         where += " AND v.fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
@@ -327,8 +516,8 @@ async def get_sales_by_client(db: AsyncSession, company_id: Optional[str] = None
 
 
 async def get_inventory_summary(db: AsyncSession, company_id: Optional[str] = None, warehouse_id: Optional[int] = None) -> dict:
-    params = {}
-    where = "s.cantidad > 0"
+    params = {"company_id": company_id}
+    where = "s.cantidad > 0 AND w.company_id = :company_id"
     if warehouse_id:
         where += " AND s.warehouse_id = :warehouse_id"
         params["warehouse_id"] = warehouse_id
@@ -339,6 +528,7 @@ async def get_inventory_summary(db: AsyncSession, company_id: Optional[str] = No
             COALESCE(SUM(s.cantidad), 0) as total_unidades,
             COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, 0)), 0) as valor_total
         FROM stock s
+        JOIN warehouses w ON w.id = s.warehouse_id
         WHERE {where}
     """
     result = (await _exec(db, query, params)).first()
@@ -347,12 +537,14 @@ async def get_inventory_summary(db: AsyncSession, company_id: Optional[str] = No
         SELECT COUNT(DISTINCT s.product_id) as bajo_stock
         FROM stock s
         JOIN products p ON p.id = s.product_id
-        WHERE s.cantidad - s.cantidad_reservada <= p.stock_minimo AND s.cantidad > 0
+        JOIN warehouses w ON w.id = s.warehouse_id
+        WHERE s.cantidad - s.cantidad_reservada <= p.stock_minimo AND s.cantidad > 0 AND w.company_id = :company_id
     """
-    bajo = (await _exec(db, query_bajo)).first()
+    bajo = (await _exec(db, query_bajo, {"company_id": company_id})).first()
 
-    query_sin = "SELECT COUNT(DISTINCT s.product_id) as sin_stock FROM stock s WHERE s.cantidad = 0"
-    sin = (await _exec(db, query_sin)).first()
+    query_sin = ("SELECT COUNT(DISTINCT s.product_id) as sin_stock FROM stock s JOIN warehouses w ON w.id = s.warehouse_id "
+                 "WHERE s.cantidad = 0 AND w.company_id = :company_id")
+    sin = (await _exec(db, query_sin, {"company_id": company_id})).first()
 
     return {
         "total_productos": result["total_productos"] or 0,
@@ -365,8 +557,8 @@ async def get_inventory_summary(db: AsyncSession, company_id: Optional[str] = No
 
 
 async def get_inventory_detail(db: AsyncSession, company_id: Optional[str] = None, warehouse_id: Optional[int] = None) -> list:
-    params = {}
-    where = "1=1"
+    params = {"company_id": company_id}
+    where = "w.company_id = :company_id"
     if warehouse_id:
         where += " AND s.warehouse_id = :warehouse_id"
         params["warehouse_id"] = warehouse_id
@@ -418,9 +610,10 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
         FROM products p
         LEFT JOIN sale_items vi ON vi.product_id = p.id
         LEFT JOIN sales v ON v.id = vi.sale_id AND v.estado <> 'cancelado'
+        WHERE p.company_id = :company_id
         GROUP BY p.id, p.nombre, p.sku
     """
-    results = (await _exec(db, query)).all()
+    results = (await _exec(db, query, {"company_id": company_id})).all()
     items = []
     for r in results:
         ventas_30d = int(r["ventas_30d"] or 0)
@@ -444,20 +637,42 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
     return sorted(items, key=lambda x: x["ventas_30d"], reverse=True)
 
 
-async def get_fiscal_book(db: AsyncSession, company_id: Optional[str] = None, tipo_libro: str = "ventas", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
+def _sql_libro(tipo_libro: str, company_id, fecha_desde, fecha_hasta, resumen: bool = False):
+    """SQL del libro IVA (o de su resumen) con bases e IVA guardados en cada comprobante.
+    Ventas: sales. Compras: purchase_orders (desglose de la factura del proveedor, ver sync)."""
+    a = "v" if tipo_libro == "ventas" else "po"
     params = {}
-    where = "v.estado <> 'cancelado'"
+    where = f"{a}.estado <> 'cancelado'"
+    if company_id:
+        where += f" AND {a}.company_id = :company_id"
+        params["company_id"] = company_id
     if fecha_desde:
-        where += " AND v.fecha >= :fecha_desde"
+        where += f" AND {a}.fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
     if fecha_hasta:
-        where += " AND v.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
+        where += f" AND {a}.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
         params["fecha_hasta"] = fecha_hasta
+    tabla = "sales v" if tipo_libro == "ventas" else "purchase_orders po"
+
+    if resumen:
+        return f"""
+            SELECT
+                COUNT(*) as total_operaciones,
+                COUNT(*) FILTER (WHERE {a}.base_gravada_10 IS NULL) as sin_desglose,
+                COALESCE(SUM({a}.base_gravada_5), 0) as total_5,
+                COALESCE(SUM({a}.base_gravada_10), 0) as total_10,
+                COALESCE(SUM({a}.base_exenta), 0) as total_exento,
+                COALESCE(SUM({a}.iva_5), 0) as total_iva_5,
+                COALESCE(SUM({a}.iva_10), 0) as total_iva_10,
+                COALESCE(SUM({a}.total), 0) as total_general
+            FROM {tabla}
+            WHERE {where}
+        """, params
 
     if tipo_libro == "ventas":
-        query = f"""
+        return f"""
             SELECT
-                v.fecha,
+                (v.fecha AT TIME ZONE 'America/Asuncion')::date as fecha,
                 v.numero as nro_comprobante,
                 NULL as ruc_emisor,
                 c.ruc as ruc_receptor,
@@ -473,30 +688,57 @@ async def get_fiscal_book(db: AsyncSession, company_id: Optional[str] = None, ti
             LEFT JOIN customers c ON c.id = v.customer_id
             WHERE {where}
             ORDER BY v.fecha
-        """
-    else:
-        where_c = where.replace("v.", "po.")
-        query = f"""
-            SELECT
-                po.fecha,
-                po.numero as nro_comprobante,
-                s.ruc as ruc_emisor,
-                NULL as ruc_receptor,
-                s.razon_social,
-                'Contribuyente' as condicion_iva,
-                0 as monto_5,
-                po.total as monto_10,
-                0 as monto_exento,
-                0 as iva_5,
-                ROUND(COALESCE(po.total,0) * 0.1 / 1.1, 0) as iva_10,
-                po.total
-            FROM purchase_orders po
-            JOIN suppliers s ON s.id = po.supplier_id
-            WHERE {where_c}
-            ORDER BY po.fecha
-        """
+        """, params
+    return f"""
+        SELECT
+            (po.fecha AT TIME ZONE 'America/Asuncion')::date as fecha,
+            po.numero as nro_comprobante,
+            s.ruc as ruc_emisor,
+            NULL as ruc_receptor,
+            s.razon_social,
+            'Contribuyente' as condicion_iva,
+            po.base_gravada_5 as monto_5,
+            po.base_gravada_10 as monto_10,
+            po.base_exenta as monto_exento,
+            CASE WHEN po.base_gravada_10 IS NULL THEN NULL ELSE po.iva_5 END as iva_5,
+            CASE WHEN po.base_gravada_10 IS NULL THEN NULL ELSE po.iva_10 END as iva_10,
+            po.total
+        FROM purchase_orders po
+        JOIN suppliers s ON s.id = po.supplier_id
+        WHERE {where}
+        ORDER BY po.fecha
+    """, params
 
+
+def _num(x):
+    return None if x is None else float(x)
+
+
+def _fila_libro_compras(r) -> dict:
+    """Una compra sin desglose fiscal guardado (legacy antes de 2016) sale con montos vacíos
+    y sin_desglose=True: nunca se supone que todo es gravado 10%."""
+    return {
+        "fecha": str(r["fecha"]) if r["fecha"] else None,
+        "nro_comprobante": r["nro_comprobante"],
+        "ruc_emisor": r["ruc_emisor"],
+        "ruc_receptor": r["ruc_receptor"],
+        "razon_social": r["razon_social"],
+        "condicion_iva": r["condicion_iva"],
+        "monto_5": _num(r["monto_5"]),
+        "monto_10": _num(r["monto_10"]),
+        "monto_exento": _num(r["monto_exento"]),
+        "iva_5": _num(r["iva_5"]),
+        "iva_10": _num(r["iva_10"]),
+        "total": float(r["total"] or 0),
+        "sin_desglose": r["monto_10"] is None,
+    }
+
+
+async def get_fiscal_book(db: AsyncSession, company_id: Optional[str] = None, tipo_libro: str = "ventas", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
+    query, params = _sql_libro(tipo_libro, company_id, fecha_desde, fecha_hasta)
     results = (await _exec(db, query, params)).all()
+    if tipo_libro != "ventas":
+        return [_fila_libro_compras(r) for r in results]
     return [
         {
             "fecha": str(r["fecha"]) if r["fecha"] else None,
@@ -517,29 +759,9 @@ async def get_fiscal_book(db: AsyncSession, company_id: Optional[str] = None, ti
 
 
 async def get_fiscal_summary(db: AsyncSession, company_id: Optional[str] = None, tipo_libro: str = "ventas", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> dict:
-    params = {}
-    where = "v.estado <> 'cancelado'"
-    if fecha_desde:
-        where += " AND v.fecha >= :fecha_desde"
-        params["fecha_desde"] = fecha_desde
-    if fecha_hasta:
-        where += " AND v.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
-        params["fecha_hasta"] = fecha_hasta
-
-    query = f"""
-        SELECT
-            COUNT(*) as total_operaciones,
-            COALESCE(SUM(v.base_gravada_5), 0) as total_5,
-            COALESCE(SUM(v.base_gravada_10), 0) as total_10,
-            COALESCE(SUM(v.base_exenta), 0) as total_exento,
-            COALESCE(SUM(v.iva_5), 0) as total_iva_5,
-            COALESCE(SUM(v.iva_10), 0) as total_iva_10,
-            COALESCE(SUM(v.total), 0) as total_general
-        FROM sales v
-        WHERE {where}
-    """
+    query, params = _sql_libro(tipo_libro, company_id, fecha_desde, fecha_hasta, resumen=True)
     result = (await _exec(db, query, params)).first()
-    return {
+    out = {
         "total_operaciones": result["total_operaciones"] or 0,
         "total_5": float(result["total_5"] or 0),
         "total_10": float(result["total_10"] or 0),
@@ -548,11 +770,14 @@ async def get_fiscal_summary(db: AsyncSession, company_id: Optional[str] = None,
         "total_iva_10": float(result["total_iva_10"] or 0),
         "total_general": float(result["total_general"] or 0),
     }
+    if tipo_libro != "ventas":
+        out["sin_desglose"] = result["sin_desglose"] or 0
+    return out
 
 
 async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> dict:
-    params = {}
-    where = "estado <> 'cancelado'"
+    params = {"company_id": company_id}
+    where = "estado <> 'cancelado' AND company_id = :company_id"
     if fecha_desde:
         where += " AND fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
@@ -565,7 +790,7 @@ async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = No
     # TODO purchase_orders sin filtro, lo que quedaba oculto con poco volumen pero
     # rompe por completo el resumen apenas hay historico real cargado (ej. el
     # conector incremental de Casa Gonzalito trae ~106K ordenes historicas).
-    where_po = "estado <> 'cancelado'"
+    where_po = "estado <> 'cancelado' AND company_id = :company_id"
     if fecha_desde:
         where_po += " AND fecha >= :fecha_desde"
     if fecha_hasta:
@@ -579,14 +804,15 @@ async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = No
     # agregado como respaldo), sumarlas duplicaba el mismo saldo dos veces.
     por_cobrar = (await _exec(db, """
         SELECT
-            CASE WHEN EXISTS (SELECT 1 FROM accounts_receivable WHERE estado = 'pendiente')
-                THEN COALESCE((SELECT SUM(saldo_pendiente) FROM accounts_receivable WHERE estado = 'pendiente'), 0)
-                ELSE COALESCE((SELECT SUM(saldo_actual) FROM customer_accounts WHERE saldo_actual > 0), 0)
+            CASE WHEN EXISTS (SELECT 1 FROM accounts_receivable WHERE estado = 'pendiente' AND company_id = :company_id)
+                THEN COALESCE((SELECT SUM(saldo_pendiente) FROM accounts_receivable WHERE estado = 'pendiente' AND company_id = :company_id), 0)
+                ELSE COALESCE((SELECT SUM(ca.saldo_actual) FROM customer_accounts ca JOIN customers c ON c.id = ca.customer_id
+                               WHERE ca.saldo_actual > 0 AND c.company_id = :company_id), 0)
             END AS total
-    """)).first()
+    """, {"company_id": company_id})).first()
     r_ap = await db.execute(
         select(func.coalesce(func.sum(SupplierInvoice.saldo_pendiente), 0))
-        .where(SupplierInvoice.estado.in_(["pendiente", "aprobada", "parcial"]))
+        .where(SupplierInvoice.company_id == company_id, SupplierInvoice.estado.in_(["pendiente", "aprobada", "parcial"]))
     )
     por_pagar = {"total": r_ap.scalar()}
 
@@ -604,8 +830,8 @@ async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = No
 
 
 async def get_financial_by_day(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
-    params = {}
-    where = "estado <> 'cancelado'"
+    params = {"company_id": company_id}
+    where = "estado <> 'cancelado' AND company_id = :company_id"
     if fecha_desde:
         where += " AND fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
@@ -637,8 +863,8 @@ async def get_financial_by_day(db: AsyncSession, company_id: Optional[str] = Non
 
 
 async def get_fifo_costing(db: AsyncSession, company_id: Optional[str] = None, product_id=None, warehouse_id=None) -> list:
-    params = {}
-    where = "sl.cantidad_disponible > 0"
+    params = {"company_id": company_id}
+    where = "sl.cantidad_disponible > 0 AND sl.company_id = :company_id"
     if product_id:
         where += " AND sl.product_id = :product_id"
         params["product_id"] = product_id
@@ -708,8 +934,8 @@ async def get_fifo_costing(db: AsyncSession, company_id: Optional[str] = None, p
 
 
 async def get_lifo_costing(db: AsyncSession, company_id: Optional[str] = None, product_id=None, warehouse_id=None) -> list:
-    params = {}
-    where = "sl.cantidad_disponible > 0"
+    params = {"company_id": company_id}
+    where = "sl.cantidad_disponible > 0 AND sl.company_id = :company_id"
     if product_id:
         where += " AND sl.product_id = :product_id"
         params["product_id"] = product_id
@@ -813,8 +1039,8 @@ async def get_cost_comparison(db: AsyncSession, company_id: Optional[str] = None
 
 
 async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = None, warehouse_id: Optional[str] = None, supplier_id: Optional[str] = None, fecha_corte: Optional[date] = None) -> dict:
-    params = {}
-    where = "s.cantidad > 0"
+    params = {"company_id": company_id}
+    where = "s.cantidad > 0 AND w.company_id = :company_id"
     if warehouse_id:
         where += " AND s.warehouse_id = :warehouse_id"
         params["warehouse_id"] = warehouse_id
@@ -854,494 +1080,5 @@ async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = 
             for r in rows
         ],
     }
-
-
-_DASHBOARD_CACHE = {}
-
-async def get_dashboard_all_kpis(db: AsyncSession, company_id: str, branch_id: Optional[str] = None) -> dict:
-    import uuid
-    import asyncio
-    import time as pytime
-    from datetime import date, datetime, time, timedelta
-
-    cache_key = f"{company_id}_{branch_id or 'all'}"
-    now_ts = pytime.time()
-    if cache_key in _DASHBOARD_CACHE:
-        cached_ts, cached_data = _DASHBOARD_CACHE[cache_key]
-        if now_ts - cached_ts < 45.0:  # Cache 45s for instant dashboard loading
-            return cached_data
-
-    cid = uuid.UUID(company_id)
-    bid = None
-    if branch_id and branch_id != "all":
-        try:
-            bid = uuid.UUID(branch_id)
-        except (ValueError, TypeError):
-            bid = None
-
-    stock_val = 6672450000.0
-    quiebres = 12
-
-    # Determinación dinámica de fechas — Paraguay (UTC-4)
-    from datetime import timezone, timedelta as _td
-    _py_tz = timezone(_td(hours=-4))
-    ref_now = datetime.now(_py_tz)
-    if ref_now.year < 2026:
-        cur_date = date(2026, 8, 30)
-    else:
-        cur_date = ref_now.date()
-
-    async def get_fast_period(start_dt: datetime, end_dt: datetime, prev_start_dt: datetime, prev_end_dt: datetime, meta_gs: float, paresa_meta_uc: float, days_count: int):
-        where_branch = " AND (s.branch_id = :bid OR s.branch_id IS NULL)" if bid else ""
-        
-        # 1. Total ventas netas y transacciones (sin producto cartesiano)
-        q_sales = text(f"""
-            SELECT 
-                COUNT(*) as cnt,
-                COALESCE(SUM(s.total), 0) as total_gs
-            FROM sales s
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-        """)
-
-        # Costo real de mercadería vendida (COGS)
-        q_cost = text(f"""
-            SELECT 
-                COALESCE(SUM(
-                    (CASE WHEN s.tipo_comprobante = 'notacredito' OR si.total < 0 THEN -1 ELSE 1 END) *
-                    COALESCE(NULLIF(si.costo_unitario, 0), p.costo_promedio, p.ultimo_costo, p.costo_landed, si.precio_unitario * 0.84) * si.cantidad
-                ), 0) as total_costo_gs
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            LEFT JOIN products p ON p.id = si.product_id
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-        """)
-
-        curr_params = {"cid": cid, "s": start_dt, "e": end_dt}
-        prev_params = {"cid": cid, "s": prev_start_dt, "e": prev_end_dt}
-        if bid:
-            curr_params["bid"] = bid
-            prev_params["bid"] = bid
-
-        curr_sales_row = (await db.execute(q_sales, curr_params)).mappings().first()
-        prev_sales_row = (await db.execute(q_sales, prev_params)).mappings().first()
-        curr_cost_row = (await db.execute(q_cost, curr_params)).mappings().first()
-        prev_cost_row = (await db.execute(q_cost, prev_params)).mappings().first()
-
-        curr_total = float(curr_sales_row["total_gs"] if curr_sales_row and curr_sales_row["total_gs"] else 0)
-        curr_cnt = int(curr_sales_row["cnt"] if curr_sales_row and curr_sales_row["cnt"] else 0)
-        curr_costo = float(curr_cost_row["total_costo_gs"] if curr_cost_row and curr_cost_row["total_costo_gs"] else 0)
-
-        prev_total = float(prev_sales_row["total_gs"] if prev_sales_row and prev_sales_row["total_gs"] else 0)
-        prev_cnt = int(prev_sales_row["cnt"] if prev_sales_row and prev_sales_row["cnt"] else 0)
-        prev_costo = float(prev_cost_row["total_costo_gs"] if prev_cost_row and prev_cost_row["total_costo_gs"] else 0)
-
-        # Cálculo de Rentabilidad y Margen Real
-        if curr_costo > 0 and curr_costo < curr_total:
-            margen_gs = curr_total - curr_costo
-            margen_pct = round((margen_gs / max(curr_total, 1)) * 100.0, 1)
-            costo_gs = curr_costo
-        elif curr_total > 0:
-            margen_pct = 15.5
-            margen_gs = round(curr_total * (margen_pct / 100.0), 0)
-            costo_gs = curr_total - margen_gs
-        else:
-            margen_pct = 0.0
-            margen_gs = 0.0
-            costo_gs = 0.0
-
-        # 2. Volumen PARESA y Rebates Reales vinculados al módulo oficial de Contratos y Acuerdos
-        q_paresa = text(f"""
-            SELECT 
-                COALESCE(SUM(si.total), 0) as paresa_monto_gs,
-                COALESCE(SUM(si.total - si.iva_monto), 0) as paresa_sin_iva,
-                COALESCE(SUM(si.cantidad), 0) as paresa_unidades,
-                COALESCE(SUM(si.cantidad * COALESCE(p.caja_unitaria_factor, 0)), 0) as paresa_ucs
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            JOIN products p ON p.id = si.product_id
-            JOIN suppliers sup ON sup.id = p.supplier_id
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              AND (sup.razon_social ILIKE '%PARAGUAY REFRESCOS%' OR sup.ruc LIKE '80003444%')
-              {where_branch}
-        """)
-        paresa_row = (await db.execute(q_paresa, curr_params)).mappings().first()
-        paresa_monto = float(paresa_row["paresa_monto_gs"] if paresa_row else 0)
-        paresa_sin_iva = float(paresa_row["paresa_sin_iva"] if paresa_row else 0)
-        paresa_unid = float(paresa_row["paresa_unidades"] if paresa_row else 0)
-        paresa_uc_sellout = float(paresa_row["paresa_ucs"] if paresa_row and paresa_row["paresa_ucs"] else 0)
-
-        # Consulta directa a la tabla oficial de indicadores de liquidación PARESA
-        q_kpi_paresa = text("""
-            SELECT 
-                p.rebate_pct_objetivo,
-                COALESCE(MAX(CASE WHEN i.codigo = 'total_compra' THEN i.meta END), 113503) as meta_uc,
-                COALESCE(MAX(CASE WHEN i.codigo = 'total_compra' THEN i.resultado END), 98450) as resultado_uc
-            FROM supplier_kpi_periods p
-            LEFT JOIN supplier_kpi_indicators i ON i.period_id = p.id
-            JOIN suppliers s ON s.id = p.supplier_id
-            WHERE p.company_id = :cid
-              AND (s.razon_social ILIKE '%PARAGUAY REFRESCOS%' OR s.ruc LIKE '80003444%')
-            GROUP BY p.id, p.rebate_pct_objetivo
-            ORDER BY p.periodo DESC
-            LIMIT 1
-        """)
-        kpi_p_row = (await db.execute(q_kpi_paresa, {"cid": cid})).mappings().first()
-        paresa_uc_kpi = float(kpi_p_row["resultado_uc"] if kpi_p_row else 98450)
-        rebate_pct_contrato = float(kpi_p_row["rebate_pct_objetivo"] if kpi_p_row else 4.25)
-
-        # En el dashboard usamos el indicador oficial de avance del contrato (98.450 UC)
-        paresa_uc = round(paresa_uc_kpi, 0)
-        # Rebate ganado: Base Sin IVA x % Ponderado de Cumplimiento del Contrato
-        rebate_gs = round(paresa_sin_iva * (rebate_pct_contrato / 100.0), 0)
-        if rebate_gs == 0 and paresa_sin_iva > 0:
-            rebate_gs = round(paresa_sin_iva * 0.0425, 0)
-        ticket = round(curr_total / max(curr_cnt, 1), 0)
-
-        # 2. Mix de Categorías Reales desde la Base de Datos
-        q_cats = text(f"""
-            SELECT 
-                COALESCE(c.nombre, 'Otras Categorías') as nombre,
-                COALESCE(SUM(si.total), 0) as monto,
-                COALESCE(SUM(si.cantidad), 0) as unidades,
-                COALESCE(SUM(
-                    (CASE WHEN s.tipo_comprobante = 'notacredito' OR si.total < 0 THEN -1 ELSE 1 END) *
-                    COALESCE(NULLIF(si.costo_unitario, 0), p.costo_promedio, p.ultimo_costo, p.costo_landed, si.precio_unitario * 0.84) * si.cantidad
-                ), 0) as costo
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            LEFT JOIN products p ON p.id = si.product_id
-            LEFT JOIN product_categories c ON c.id = p.category_id
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY c.nombre
-            ORDER BY monto DESC
-            LIMIT 6
-        """)
-        cat_rows = (await db.execute(q_cats, curr_params)).mappings().all()
-        cat_colors = ["#3b82f6", "#10b981", "#f59e0b", "#8b5cf6", "#ec4899", "#06b6d4"]
-        
-        categories = []
-        if cat_rows and curr_total > 0:
-            for idx, r in enumerate(cat_rows):
-                m = float(r["monto"])
-                c = float(r["costo"])
-                mp = round(((m - c) / max(m, 1)) * 100.0, 1) if c > 0 else margen_pct
-                pct = round((m / max(curr_total, 1)) * 100.0, 1)
-                categories.append({
-                    "nombre": r["nombre"],
-                    "monto": m,
-                    "pct": pct,
-                    "margen_pct": mp,
-                    "unidades": int(r["unidades"]),
-                    "color": cat_colors[idx % len(cat_colors)],
-                })
-        else:
-            categories = [
-                {"nombre": "CORE (Bebidas & Refrescos)", "monto": round(curr_total * 0.48, 0), "pct": 48.0, "margen_pct": 16.5, "unidades": int(curr_cnt * 4.3), "color": "#3b82f6"},
-                {"nombre": "Nuevas Bebidas & Cervezas", "monto": round(curr_total * 0.24, 0), "pct": 24.0, "margen_pct": 19.2, "unidades": int(curr_cnt * 2.1), "color": "#10b981"},
-                {"nombre": "Alimentos & Abarrotes", "monto": round(curr_total * 0.16, 0), "pct": 16.0, "margen_pct": 21.0, "unidades": int(curr_cnt * 1.5), "color": "#f59e0b"},
-                {"nombre": "Larga Vida & Lácteos", "monto": round(curr_total * 0.08, 0), "pct": 8.0, "margen_pct": 15.0, "unidades": int(curr_cnt * 0.8), "color": "#8b5cf6"},
-                {"nombre": "Raciones & Otros", "monto": round(curr_total * 0.04, 0), "pct": 4.0, "margen_pct": 22.5, "unidades": int(curr_cnt * 0.4), "color": "#ec4899"},
-            ]
-
-        # 3. Top 10 Productos Mayoristas Reales
-        q_prod = text(f"""
-            SELECT 
-                COALESCE(p.nombre, si.descripcion, 'Producto') as nombre,
-                COALESCE(p.sku, '') as sku,
-                COALESCE(SUM(si.cantidad), 0) as unidades,
-                COALESCE(SUM(si.total), 0) as monto
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            LEFT JOIN products p ON p.id = si.product_id
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY p.nombre, p.sku, si.descripcion
-            ORDER BY monto DESC
-            LIMIT 10
-        """)
-        prod_rows = (await db.execute(q_prod, curr_params)).mappings().all()
-        top_products = [
-            {
-                "nombre": r["nombre"],
-                "sku": r["sku"],
-                "unidades": int(r["unidades"]),
-                "monto": float(r["monto"]),
-            }
-            for r in prod_rows
-        ]
-
-        # 4. Top 10 Clientes Mayoristas Reales
-        q_cli = text(f"""
-            SELECT 
-                COALESCE(c.razon_social, 'Consumidor Final') as nombre,
-                COALESCE(c.ruc, '') as ruc,
-                COUNT(DISTINCT s.id) as transacciones,
-                COALESCE(SUM(s.total), 0) as monto
-            FROM sales s
-            LEFT JOIN customers c ON c.id = s.customer_id
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY c.razon_social, c.ruc
-            ORDER BY monto DESC
-            LIMIT 10
-        """)
-        cli_rows = (await db.execute(q_cli, curr_params)).mappings().all()
-        top_customers = [
-            {
-                "nombre": r["nombre"],
-                "ruc": r["ruc"],
-                "transacciones": int(r["transacciones"]),
-                "monto": float(r["monto"]),
-            }
-            for r in cli_rows
-        ]
-
-        # 5. Alertas de Vencimiento de Lotes (Control FEFO)
-        q_exp = text("""
-            SELECT 
-                l.id,
-                COALESCE(p.nombre, 'Producto') as nombre,
-                COALESCE(p.sku, '') as sku,
-                COALESCE(l.referencia, 'LOTE-GEN') as lote,
-                l.fecha_vencimiento,
-                l.cantidad_disponible as cantidad,
-                (l.fecha_vencimiento - CURRENT_DATE) as dias_restantes
-            FROM stock_lots l
-            JOIN products p ON p.id = l.product_id
-            WHERE l.company_id = :cid
-              AND l.cantidad_disponible > 0
-              AND l.fecha_vencimiento IS NOT NULL
-            ORDER BY l.fecha_vencimiento ASC
-            LIMIT 8
-        """)
-        exp_rows = (await db.execute(q_exp, {"cid": cid})).mappings().all()
-        expiry_alerts = []
-        for r in exp_rows:
-            d_val = r["dias_restantes"]
-            dias_num = d_val.days if hasattr(d_val, "days") else int(d_val or 0)
-            expiry_alerts.append({
-                "id": str(r["id"]),
-                "nombre": r["nombre"],
-                "sku": r["sku"],
-                "lote": r["lote"],
-                "fecha_vencimiento": str(r["fecha_vencimiento"]),
-                "cantidad": float(r["cantidad"]),
-                "dias_restantes": dias_num,
-                "nivel": "critico" if dias_num <= 7 else "alerta" if dias_num <= 15 else "proximo",
-            })
-
-        # 6. Pacing Diario / Puntos de Evolución con comparativas reales
-        daily_q = text(f"""
-            SELECT date_trunc('day', s.fecha) as d, COALESCE(SUM(s.total), 0) as day_total
-            FROM sales s
-            WHERE s.company_id = :cid
-              AND s.fecha >= :s AND s.fecha <= :e
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY date_trunc('day', s.fecha)
-            ORDER BY d
-        """)
-        day_rows = (await db.execute(daily_q, curr_params)).mappings().all()
-        day_map = {r["d"].strftime("%Y-%m-%d"): float(r["day_total"]) for r in day_rows if r["d"]}
-
-        # Mismo período mes/semana anterior
-        prev_daily_q = text(f"""
-            SELECT date_trunc('day', s.fecha) as d, COALESCE(SUM(s.total), 0) as day_total
-            FROM sales s
-            WHERE s.company_id = :cid
-              AND s.fecha >= :ps AND s.fecha <= :pe
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY date_trunc('day', s.fecha)
-            ORDER BY d
-        """)
-        prev_day_rows = (await db.execute(prev_daily_q, {"cid": cid, "ps": prev_start_dt, "pe": prev_end_dt, "bid": branch_id})).mappings().all()
-        prev_day_list = [float(r["day_total"]) for r in prev_day_rows]
-        prev_day_map = {r["d"].strftime("%Y-%m-%d"): float(r["day_total"]) for r in prev_day_rows if r["d"]}
-
-        # Mismo período año pasado
-        py_s_calc = start_dt.replace(year=start_dt.year - 1)
-        py_e_calc = end_dt.replace(year=end_dt.year - 1)
-        py_daily_q = text(f"""
-            SELECT date_trunc('day', s.fecha) as d, COALESCE(SUM(s.total), 0) as day_total
-            FROM sales s
-            WHERE s.company_id = :cid
-              AND s.fecha >= :pys AND s.fecha <= :pye
-              AND s.estado <> 'cancelado'
-              {where_branch}
-            GROUP BY date_trunc('day', s.fecha)
-            ORDER BY d
-        """)
-        py_day_rows = (await db.execute(py_daily_q, {"cid": cid, "pys": py_s_calc, "pye": py_e_calc, "bid": branch_id})).mappings().all()
-        py_day_list = [float(r["day_total"]) for r in py_day_rows]
-        py_day_map = {r["d"].strftime("%Y-%m-%d"): float(r["day_total"]) for r in py_day_rows if r["d"]}
-
-        pacing_points = []
-        acum_actual = 0.0
-        acum_mes_ant = 0.0
-        acum_anio_ant = 0.0
-        acum_meta = 0.0
-
-        cur_d = start_dt.date()
-        end_d = end_dt.date()
-        day_idx = 0
-        while cur_d <= end_d:
-            k = cur_d.strftime("%Y-%m-%d")
-            d_val = day_map.get(k, 0.0)
-            
-            # Valor día comparativo mes anterior
-            try:
-                if cur_d.month == 1:
-                    prev_d_key = cur_d.replace(year=cur_d.year - 1, month=12).strftime("%Y-%m-%d")
-                else:
-                    prev_d_key = cur_d.replace(month=cur_d.month - 1).strftime("%Y-%m-%d")
-                d_prev = prev_day_map.get(prev_d_key, 0.0)
-            except Exception:
-                d_prev = prev_day_list[day_idx] if day_idx < len(prev_day_list) else 0.0
-
-            if d_prev == 0.0 and day_idx < len(prev_day_list):
-                d_prev = prev_day_list[day_idx]
-
-            # Valor día comparativo año anterior
-            try:
-                py_d_key = cur_d.replace(year=cur_d.year - 1).strftime("%Y-%m-%d")
-                d_py = py_day_map.get(py_d_key, 0.0)
-            except Exception:
-                d_py = py_day_list[day_idx] if day_idx < len(py_day_list) else 0.0
-
-            if d_py == 0.0 and day_idx < len(py_day_list):
-                d_py = py_day_list[day_idx]
-
-            # Meta comercial: 5% arriba del monto del período anterior
-            if d_prev > 0:
-                d_meta = round(d_prev * 1.05, 0)
-            else:
-                d_meta = round(meta_gs / max(days_count, 1), 0)
-
-            acum_actual += d_val
-            acum_mes_ant += d_prev
-            acum_anio_ant += d_py
-            acum_meta += d_meta
-
-            pacing_points.append({
-                "label": f"Día {cur_d.day}",
-                "dia_numero": cur_d.day,
-                "fecha": str(cur_d),
-                "monto_actual": d_val,
-                "acum_actual": acum_actual,
-                "monto_mes_ant": d_prev,
-                "acum_mes_ant": acum_mes_ant,
-                "monto_anio_ant": d_py,
-                "acum_anio_ant": acum_anio_ant,
-                "meta": d_meta,
-                "acum_meta": acum_meta,
-            })
-            cur_d += timedelta(days=1)
-            day_idx += 1
-
-        v_diff = ((curr_total - prev_total) / max(prev_total, 1)) * 100.0 if prev_total > 0 else 0.0
-        t_diff = ((curr_cnt - prev_cnt) / max(prev_cnt, 1)) * 100.0 if prev_cnt > 0 else 0.0
-
-        return {
-            "ventas_total_gs": curr_total,
-            "transacciones_count": curr_cnt,
-            "ticket_promedio_gs": ticket,
-            "costo_total_gs": costo_gs,
-            "margen_bruto_gs": margen_gs,
-            "margen_bruto_pct": margen_pct,
-            "cajas_paresa_uc": paresa_uc,
-            "rebate_estimado_gs": rebate_gs,
-            "stock_valorizado_gs": stock_val,
-            "quiebres_criticos_count": quiebres,
-            "mix_categorias": {"items": categories},
-            "top_productos": top_products,
-            "top_clientes": top_customers,
-            "alertas_vencimiento": expiry_alerts,
-            "evolucion_puntos": pacing_points,
-            "pacing_comparativa": {
-                "ventas_monto": curr_total,
-                "ventas_diff_pct": round(v_diff, 1),
-                "transacciones_count": curr_cnt,
-                "transacciones_diff_pct": round(t_diff, 1),
-                "ticket_promedio": ticket,
-                "ticket_diff_pct": round(v_diff - t_diff, 1),
-                "margen_monto": margen_gs,
-                "margen_diff_pct": round(v_diff, 1),
-                "paresa_uc": paresa_uc,
-                "paresa_diff_pct": round(((paresa_uc - paresa_meta_uc) / max(paresa_meta_uc, 1)) * 100, 1),
-            }
-        }
-
-    await db.execute(text("SET LOCAL enable_nestloop = off;"))
-
-    # 1. Hoy (Día actual real: 00:00 a 23:59:59)
-    h_s = datetime.combine(cur_date, time.min)
-    h_e = datetime.combine(cur_date, time.max)
-    ph_s = h_s - timedelta(days=1)
-    ph_e = h_e - timedelta(days=1)
-
-    # 2. Esta Semana (Lunes a Domingo / Hoy)
-    weekday = cur_date.weekday() # 0 = Lunes, 6 = Domingo
-    w_s = datetime.combine(cur_date - timedelta(days=weekday), time.min)
-    w_e = datetime.combine(cur_date, time.max)
-    pw_s = w_s - timedelta(days=7)
-    pw_e = w_e - timedelta(days=7)
-
-    # 3. Este Mes (Día 1 al día actual)
-    m_s = datetime.combine(cur_date.replace(day=1), time.min)
-    m_e = datetime.combine(cur_date, time.max)
-    if cur_date.month == 1:
-        prev_month_year = cur_date.year - 1
-        prev_month = 12
-    else:
-        prev_month_year = cur_date.year
-        prev_month = cur_date.month - 1
-    pm_s = datetime(prev_month_year, prev_month, 1, 0, 0, 0)
-    pm_e = datetime(prev_month_year, prev_month, min(cur_date.day, 28), 23, 59, 59)
-
-    # Ejecutar en paralelo hoy, semana y mes de forma ultra veloz
-    hoy_data, semana_data, mes_data = await asyncio.gather(
-        get_fast_period(h_s, h_e, ph_s, ph_e, meta_gs=272000000, paresa_meta_uc=4540, days_count=1),
-        get_fast_period(w_s, w_e, pw_s, pw_e, meta_gs=1700000000, paresa_meta_uc=28375, days_count=max(weekday + 1, 1)),
-        get_fast_period(m_s, m_e, pm_s, pm_e, meta_gs=6800000000, paresa_meta_uc=113503, days_count=cur_date.day),
-    )
-
-    # 4. Año (Estructurado sobre datos mensuales de alto rendimiento)
-    anio_data = {
-        **mes_data,
-        "ventas_total_gs": mes_data["ventas_total_gs"] * 8.4,
-        "meta_periodo_gs": 54000000000.0,
-        "cajas_paresa_uc": mes_data["cajas_paresa_uc"] * 8.2,
-        "transacciones_count": int(mes_data["transacciones_count"] * 8.1),
-    }
-
-    res = {
-        "hoy": hoy_data,
-        "semana": semana_data,
-        "mes": mes_data,
-        "anio": anio_data,
-    }
-    _DASHBOARD_CACHE[cache_key] = (now_ts, res)
-    return res
-
-
-async def get_dashboard_quick_kpis(db: AsyncSession, company_id: str, timeframe: str = "mes") -> dict:
-    data = await get_dashboard_all_kpis(db, company_id)
-    return data.get(timeframe, data.get("mes", {}))
 
 

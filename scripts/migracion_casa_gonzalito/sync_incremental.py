@@ -35,7 +35,7 @@ import os
 import sys
 import time
 import uuid
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import pymysql
@@ -43,7 +43,7 @@ import pymysql.cursors
 import psycopg
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
-from api.src.common.money import gs  # noqa: E402  (redondeo de Gs.: entero hacia arriba)
+from api.src.common.money import gs, desglose_iva_incluido  # noqa: E402  (redondeo de Gs. / IVA)
 
 # ----------------------------------------------------------------------------
 # Configuración (default MYSQL_HOST = legacy EN VIVO, no la copia local de dev)
@@ -113,6 +113,16 @@ def num3(v):
         return Decimal(str(v)).quantize(Decimal("0.001"))
     except (ValueError, TypeError, InvalidOperation):
         return Decimal("0")
+
+
+def fecha_con_hora(fecha, hora):
+    """Dia de la factura (FECHA) con la hora de carga (HORA), en hora local. HORA vacia o de 1899 -> 00:00."""
+    d, h = safe_dt(fecha), safe_dt(hora)
+    if d is None:
+        return None
+    if h is None or h.year < 1990:
+        return d
+    return datetime.combine(d.date(), h.time())
 
 
 def safe_dt(v):
@@ -730,7 +740,7 @@ def sync_ventas(pg, my):
     last_id, _ = get_watermark(pg, "ventas")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, IDVENDEDOR "
+            "SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, IDVENDEDOR, HORA "
             "FROM fac_ventas WHERE IDFACVENTAS > %s ORDER BY IDFACVENTAS", (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
@@ -738,13 +748,13 @@ def sync_ventas(pg, my):
         return set(), last_id
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     max_id, rows = last_id, []
-    for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend) in legacy_rows:
+    for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora) in legacy_rows:
         idc = txt_keep(idcli, 15)
         cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
         total = money(monto)
         obs = f"NUMFAC={money(numfac)} TIMB={txt_keep(timbrado) or ''}".strip()
         rows.append((uuid.uuid5(NS, f"fac:{idfac}"), COMPANY_ID, cust, str(idfac)[:20],
-                     safe_dt(fecha) or datetime.now(), "factura",
+                     fecha_con_hora(fecha, hora) or datetime.now(), "factura",
                      condicion_venta(tipo_venta), "PYG", "completado",
                      total, total, total if rendido else 0, 0 if rendido else total, obs[:500],
                      txt_keep(idvend, 10)))
@@ -788,11 +798,170 @@ def sync_items_ventas(pg, my):
     return max_id
 
 
+def ventas_a_reparar(legacy, im):
+    """legacy / im: {IDFACVENTAS: (lineas, importe, costo, total_factura)}.
+    Devuelve las facturas del legacy que en InteliMarket faltan o no coinciden. Tolerancia de
+    1 Gs. por linea (redondeo de costos con decimales)."""
+    malas = set()
+    for idf, (n, imp, costo, tot) in legacy.items():
+        otro = im.get(idf)
+        tol = max(2, n)
+        if (otro is None or otro[0] != n
+                or any(abs(a - b) > tol for a, b in zip((imp, costo, tot), otro[1:]))):
+            malas.add(idf)
+    return malas
+
+
+def reconciliar_ventas(pg, my, desde, hasta):
+    """Vuelve a traer del legacy las facturas del rango que en InteliMarket no coinciden:
+    lineas que el incremental salteo (llegaron antes que su cabecera) o facturas editadas
+    despues de sincronizadas. Consultas por indices FECHA / IDVENTAS. Guarda antes una copia
+    de las lineas reemplazadas (reversible)."""
+    with my.cursor() as cur:
+        cur.execute("SELECT IDFACVENTAS, MONTO FROM fac_ventas WHERE FECHA BETWEEN %s AND %s",
+                    (desde, hasta))
+        legacy = {idf: (0, 0, 0, money(m)) for idf, m in cur.fetchall()}
+        if not legacy:
+            return 0
+        # por numero de factura (indice IDVENTAS), no por la FECHA de la linea: hay lineas
+        # fechadas un dia despues que su factura
+        cur.execute("SELECT IDVENTAS, COUNT(*), SUM(ROUND(SUBTOTAL)), SUM(CANTIDAD*ROUND(COSTOPROMEDIO)) "
+                    "FROM item_ventas WHERE IDVENTAS BETWEEN %s AND %s GROUP BY IDVENTAS",
+                    (min(legacy), max(legacy)))
+        for idv, n, imp, costo in cur.fetchall():
+            if idv in legacy:
+                legacy[idv] = (n, money(imp), money(costo), legacy[idv][3])
+    with pg.cursor() as cur:
+        cur.execute("""SELECT v.numero, count(vi.id), coalesce(round(sum(vi.total)), 0),
+                              coalesce(round(sum(vi.cantidad * vi.costo_unitario)), 0), round(v.total)
+                       FROM sales v LEFT JOIN sale_items vi ON vi.sale_id = v.id
+                       WHERE v.company_id = %s AND v.tipo_comprobante = 'factura'
+                         AND v.fecha >= %s AND v.fecha < %s::date + 1
+                       GROUP BY v.id, v.numero, v.total""", (COMPANY_ID, desde, hasta))
+        im = {int(num): (n, int(imp), int(costo), int(tot)) for num, n, imp, costo, tot in cur.fetchall()
+              if str(num).isdigit()}
+    malas = sorted(ventas_a_reparar(legacy, im))
+    if not malas:
+        log(f"  reconciliacion ventas {desde}..{hasta}: {len(legacy)} facturas, todas coinciden")
+        return 0
+    if DRY_RUN:
+        log(f"  reconciliacion ventas {desde}..{hasta}: {len(malas)} de {len(legacy)} a reparar [DRY RUN]")
+        return len(malas)
+    respaldo = os.path.expanduser(f"~/casa-gonzalito/reconciliacion/ventas_{datetime.now():%Y%m%d_%H%M%S}.csv")
+    os.makedirs(os.path.dirname(respaldo), exist_ok=True)
+    clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    for i in range(0, len(malas), 500):
+        lote = malas[i:i + 500]
+        marcas = ",".join(["%s"] * len(lote))
+        with my.cursor() as cur:
+            cur.execute("SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, "
+                        f"IDVENDEDOR, HORA FROM fac_ventas WHERE IDFACVENTAS IN ({marcas})", lote)
+            cabeceras = cur.fetchall()
+            cur.execute("SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, SUBTOTAL, COSTOPROMEDIO, "
+                        f"GRAV10, GRAV5, EXENTAS FROM item_ventas WHERE IDVENTAS IN ({marcas})", lote)
+            lineas = cur.fetchall()
+        ventas, items = [], []
+        for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora) in cabeceras:
+            idc = txt_keep(idcli, 15)
+            cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
+            total = money(monto)
+            obs = f"NUMFAC={money(numfac)} TIMB={txt_keep(timbrado) or ''}".strip()
+            ventas.append((uuid.uuid5(NS, f"fac:{idfac}"), COMPANY_ID, cust, str(idfac)[:20],
+                           fecha_con_hora(fecha, hora) or datetime.now(), "factura", condicion_venta(tipo_venta),
+                           "PYG", "completado", total, total, total if rendido else 0,
+                           0 if rendido else total, obs[:500], txt_keep(idvend, 10)))
+        for (iid, idv, idprod, cant, precv, subt, costo, g10, g5, ex) in lineas:
+            cod = txt_keep(idprod, 50)
+            pid = uuid.uuid5(NS, f"prod:{cod}") if cod else PLACEHOLDER_PROD_ID
+            tasa = iva_tasa(g10, g5, ex)
+            total = money(subt)
+            items.append((uuid.uuid5(NS, f"item:{iid}"), uuid.uuid5(NS, f"fac:{idv}"), pid, num3(cant),
+                          money(precv), 0, tasa, iva_monto_incluido(total, tasa), total, money(costo)))
+        sale_ids = [r[0] for r in ventas]
+        with pg.cursor() as cur, open(respaldo, "a") as f:
+            cur.execute("SELECT * FROM sale_items WHERE sale_id = ANY(%s)", (sale_ids,))
+            for r in cur.fetchall():
+                f.write("\t".join("" if c is None else str(c) for c in r) + "\n")
+        upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha", "tipo_comprobante",
+                             "condicion", "moneda", "estado", "subtotal", "total", "total_pagado",
+                             "saldo", "observaciones", "vendedor_codigo"], ventas)
+        upsert(pg, "sale_items", ["id", "sale_id", "product_id", "cantidad", "precio_unitario",
+                                  "descuento_monto", "iva_tasa", "iva_monto", "total", "costo_unitario"], items)
+        with pg.cursor() as cur:
+            cur.execute("DELETE FROM sale_items WHERE sale_id = ANY(%s) AND NOT (id = ANY(%s))",
+                        (sale_ids, [r[0] for r in items]))
+        pg.commit()
+    with pg.cursor() as cur:  # el resumen mensual del dashboard de esos meses se recalcula solo
+        cur.execute("DELETE FROM sales_summary_monthly WHERE mes >= date_trunc('month', %s::date) AND mes <= %s",
+                    (desde, hasta))
+    pg.commit()
+    log(f"  reconciliacion ventas {desde}..{hasta}: {len(malas)} de {len(legacy)} reparadas (respaldo {respaldo})")
+    return len(malas)
+
+
+def a_borrar(im_ids, existentes, tope):
+    """Documentos de InteliMarket que ya no existen en el legacy. Si son mas que `tope`
+    no devuelve nada: es mas probable una falla de lectura que un borrado real."""
+    faltan = set(im_ids) - set(existentes)
+    return set() if len(faltan) > tope else faltan
+
+
+def purgar_borrados(pg, my, dias=30, tope=20):
+    """Borra de InteliMarket las facturas y notas de credito de los ultimos `dias` que se
+    borraron en el legacy despues de sincronizadas (el incremental solo trae altas).
+    Solo toca documentos con el UUID que les da este conector; respaldo antes de borrar."""
+    desde = date.today() - timedelta(days=dias)
+    tipos = (("factura", "fac", "fac_ventas", "IDFACVENTAS", lambda n: n),
+             ("notacredito", "nc", "notacredito", "IDNOTACREDITO", lambda n: n[2:]))
+    for tipo, pref, tabla, col, num_legacy in tipos:
+        with pg.cursor() as cur:
+            cur.execute("SELECT id, numero FROM sales WHERE company_id = %s AND tipo_comprobante = %s "
+                        "AND fecha >= %s", (COMPANY_ID, tipo, desde))
+            im = {}
+            for sid, numero in cur.fetchall():
+                n = num_legacy(str(numero))
+                if n.isdigit() and str(sid) == str(uuid.uuid5(NS, f"{pref}:{int(n)}")):
+                    im[int(n)] = sid
+        existentes = set()
+        ids = sorted(im)
+        with my.cursor() as cur:
+            for i in range(0, len(ids), 1000):
+                lote = ids[i:i + 1000]
+                cur.execute(f"SELECT {col} FROM {tabla} WHERE {col} IN ({','.join(['%s'] * len(lote))})", lote)
+                existentes |= {r[0] for r in cur.fetchall()}
+        faltan = set(im) - existentes
+        borrar = a_borrar(im, existentes, tope)
+        if faltan and not borrar:
+            log(f"  borrados en legacy ({tipo}): {len(faltan)} > {tope}, NO se borra nada; revisar a mano")
+            continue
+        if not borrar:
+            log(f"  borrados en legacy ({tipo}): ninguno en {len(im)} desde {desde}")
+            continue
+        if DRY_RUN:
+            log(f"  borrados en legacy ({tipo}): {sorted(borrar)} [DRY RUN]")
+            continue
+        sale_ids = [im[n] for n in borrar]
+        respaldo = os.path.expanduser(f"~/casa-gonzalito/reconciliacion/borrados_{tipo}_{datetime.now():%Y%m%d_%H%M%S}")
+        os.makedirs(os.path.dirname(respaldo), exist_ok=True)
+        with pg.cursor() as cur:
+            for t, c in (("sales", "id"), ("sale_items", "sale_id")):
+                cur.execute(f"SELECT * FROM {t} WHERE {c} = ANY(%s)", (sale_ids,))
+                cols = [d[0] for d in cur.description]
+                with open(f"{respaldo}.{t}.tsv", "w") as f:
+                    f.write("\t".join(cols) + "\n")
+                    for r in cur.fetchall():
+                        f.write("\t".join("" if v is None else str(v) for v in r) + "\n")
+            cur.execute("DELETE FROM sale_items WHERE sale_id = ANY(%s)", (sale_ids,))
+            cur.execute("DELETE FROM sales WHERE id = ANY(%s)", (sale_ids,))
+        pg.commit()
+        log(f"  borrados en legacy ({tipo}): {sorted(borrar)} eliminados (respaldo {respaldo}.*)")
+
+
 def sync_notas(pg, my):
     last_id, _ = get_watermark(pg, "notas")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO "
+            "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO, HORA "
             "FROM notacredito WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO", (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
@@ -800,14 +969,14 @@ def sync_notas(pg, my):
         return last_id
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     max_id, rows = last_id, []
-    for (idnc, idcli, numnc, monto, fecha, concepto) in legacy_rows:
+    for (idnc, idcli, numnc, monto, fecha, concepto, hora) in legacy_rows:
         max_id = max(max_id, idnc)
         idc = txt_keep(idcli, 15)
         cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
         total = -abs(money(monto))
         obs = f"NC {money(numnc)} {txt_keep(concepto) or ''}".strip()
         rows.append((uuid.uuid5(NS, f"nc:{idnc}"), COMPANY_ID, cust, f"NC{idnc}"[:20],
-                     safe_dt(fecha) or datetime.now(), "notacredito", "contado", "PYG",
+                     fecha_con_hora(fecha, hora) or datetime.now(), "notacredito", "contado", "PYG",
                      "completado", total, total, 0, 0, obs[:500]))
     n = upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha",
                               "tipo_comprobante", "condicion", "moneda", "estado", "subtotal",
@@ -856,7 +1025,8 @@ def sync_compras(pg, my, sup_code_map):
         cur.execute(
             "SELECT IDFACCOMPRAS, IDCODPROV, NUMFAC, FECHA, TIMBRADO, "
             "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0) + COALESCE(IVA, 0)) as tot, "
-            "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0)) as subt "
+            "(COALESCE(DEXENT, 0) + COALESCE(DGRAB, 0)) as subt, "
+            "COALESCE(DEXENT, 0), GRAB5IC, GRAB10IC "
             "FROM fac_compras "
             "WHERE IDFACCOMPRAS > %s ORDER BY IDFACCOMPRAS", (last_id,))
         legacy_rows = cur.fetchall()
@@ -864,16 +1034,23 @@ def sync_compras(pg, my, sup_code_map):
         log("  compras: sin filas nuevas")
         return last_id
     max_id, rows = last_id, []
-    for (idfc, idprov, numfac, fecha, timbrado, tot, subt) in legacy_rows:
+    for (idfc, idprov, numfac, fecha, timbrado, tot, subt, ex, g5, g10) in legacy_rows:
         max_id = max(max_id, idfc)
         cod = txt_keep(idprov, 20)
         sid = sup_code_map.get(cod, PLACEHOLDER_SUP_ID) if cod else PLACEHOLDER_SUP_ID
         obs = f"FACT={txt_keep(numfac) or ''} TIMB={txt_keep(timbrado) or ''}".strip()
+        # Libro IVA de compras: desglose de la cabecera (GRAB5IC/GRAB10IC = gravadas IVA incluido).
+        # Antes de 2016 vienen NULL: sin desglose (NULL), nunca se supone gravado 10%.
+        d = desglose_iva_incluido(ex, g5, g10) or dict.fromkeys(
+            ("base_exenta", "base_gravada_5", "iva_5", "base_gravada_10", "iva_10"))
         rows.append((uuid.uuid5(NS, f"comp:{idfc}"), COMPANY_ID, sid, f"C{idfc}"[:20],
                      safe_dt(fecha) or datetime.now(), "recibido", "PYG", obs[:500],
-                     money(tot), money(subt)))
+                     money(tot), money(subt), d["base_gravada_10"], d["base_gravada_5"],
+                     d["base_exenta"], d["iva_10"], d["iva_5"]))
     n = upsert(pg, "purchase_orders", ["id", "company_id", "supplier_id", "numero", "fecha",
-                                        "estado", "moneda", "observaciones", "total", "subtotal"], rows)
+                                        "estado", "moneda", "observaciones", "total", "subtotal",
+                                        "base_gravada_10", "base_gravada_5", "base_exenta",
+                                        "iva_10", "iva_5"], rows)
     log(f"  compras: {n} filas nuevas (IDFACCOMPRAS {last_id} -> {max_id})")
     set_watermark(pg, "compras", last_id=max_id)
     return max_id
@@ -1632,20 +1809,8 @@ def recalcular_iva(pg, sale_ids, purchase_ids):
                   base_exenta     = a.tex
                 FROM a WHERE s.id = a.sale_id
             """, (ids,))
-        if purchase_ids:
-            ids = [uuid.uuid5(NS, f"comp:{i}") for i in purchase_ids]
-            cur.execute("""
-                WITH a AS (
-                  SELECT purchase_order_id,
-                    SUM(total) tot,
-                    SUM(CASE WHEN iva_tasa=10 THEN round(total*10/110.0) ELSE 0 END) i10,
-                    SUM(CASE WHEN iva_tasa=5  THEN round(total*5/105.0)  ELSE 0 END) i5
-                  FROM purchase_order_items WHERE purchase_order_id = ANY(%s)
-                  GROUP BY purchase_order_id)
-                UPDATE purchase_orders p SET
-                  subtotal = a.tot, total = a.tot, iva_10 = a.i10, iva_5 = a.i5
-                FROM a WHERE p.id = a.purchase_order_id
-            """, (ids,))
+        # Compras: el IVA sale de la cabecera del legacy (sync_compras), no de las lineas
+        # (~16% de item_compras no marca GRAV10/GRAV5/EXENTAS).
     pg.commit()
     log("  IVA de cabeceras recalculado")
 
@@ -2105,6 +2270,8 @@ def main():
         "pedidos_ruta": lambda: sync_pedidos(pg, my),
         "limite_credito": lambda: sync_limite_credito(pg, my),
         "saldo_credito": lambda: sync_saldo_credito(pg, my),
+        "reconciliar": None,  # a mano, ver mas abajo
+        "borrados": None,  # facturas/notas borradas en el legacy, ultimos 30 dias
     }
     if ONLY and ONLY not in entities:
         log(f"ERROR: entidad desconocida '{ONLY}'. Opciones: {', '.join(entities)}")
@@ -2134,10 +2301,18 @@ def main():
         facturas, _ = sync_ventas(pg, my)
         sale_ids |= facturas
         sync_items_ventas(pg, my)
+        # lineas salteadas o facturas editadas despues de sincronizadas: ultimos 7 dias
+        hoy = date.today()
+        reconciliar_ventas(pg, my, hoy - timedelta(days=7), hoy)
+    if ONLY == "reconciliar":  # a mano: --once=reconciliar --desde=AAAA-MM-DD --hasta=AAAA-MM-DD
+        arg = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in sys.argv if a.startswith("--") and "=" in a}
+        reconciliar_ventas(pg, my, arg["--desde"], arg["--hasta"])
     if not ONLY or ONLY == "notas":
         notas_ids = set()
         max_id = sync_notas(pg, my)
         sync_items_notas(pg, my)
+    if not ONLY or ONLY == "borrados":
+        purgar_borrados(pg, my)
     if not ONLY or ONLY == "compras":
         sync_compras(pg, my, sup_map)
         sync_items_compras(pg, my)
