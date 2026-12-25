@@ -107,6 +107,7 @@ from api.src.mobile.router import router as mobile_router
 from api.src.ecommerce.router import router as ecommerce_router
 from api.src.data_migration.router import router as data_migration_router
 from api.src.financial.router import router as financial_router
+from api.src.checks.router import router as checks_router
 from api.src.cheques.router import router as cheques_router
 from api.src.finance_agent.router import router as finance_agent_router
 from api.src.sales_agent.router import router as sales_agent_router
@@ -468,6 +469,7 @@ app.include_router(ecommerce_sm_router)
 app.include_router(delivery_integrations_router)
 app.include_router(suscripciones_router)
 app.include_router(financial_router)
+app.include_router(checks_router)
 app.include_router(cheques_router)
 app.include_router(finance_agent_router)
 app.include_router(sales_agent_router)
