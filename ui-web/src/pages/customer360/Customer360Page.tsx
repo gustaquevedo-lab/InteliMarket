@@ -964,7 +964,7 @@ export default function Customer360Page() {
           customer_ids: selectedCusts.map(c => c.id),
           dias_validez: bulkValidityDays || 7,
           offer_summary: bulkMsg.trim() || undefined,
-          template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_vip",
+          template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_club",
           auto_activate_offers: bulkAutoOffers,
           auto_products_count: bulkAutoProductsCount,
           auto_discount_pct: bulkAutoDiscountPct,

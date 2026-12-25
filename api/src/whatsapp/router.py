@@ -2575,12 +2575,12 @@ async def _build_customer_offers_reply(
             return (
                 f"🛒 *Ofertas em destaque hoje no Extra Supermercado, {first_name}:*\n\n"
                 f"{block}\n\n"
-                f"💳 Cadastre-se grátis no *Extra Club* em https://club.superextra.com.py para receber descontos exclusivos no seu CPF/documento!"
+                f"💳 Cadastre-se grátis no *Extra Club* tocando no botão abaixo para ativar descontos exclusivos e acumular pontos!"
             )
         return (
             f"🛒 *Ofertas destacadas hoy en Extra Supermercado, {first_name}:*\n\n"
             f"{block}\n\n"
-            f"💳 Registrate gratis en *Extra Club* en https://club.superextra.com.py para activar descuentos exclusivos con tu cédula."
+            f"💳 Unite gratis a *Extra Club* tocando el botón de abajo para activar descuentos exclusivos y sumar puntos!"
         )
 
     if is_pt:
@@ -3382,7 +3382,7 @@ async def send_meta_te_extranamos(
         ).scalar() or 0
         count_param = str(max(1, int(offers_cnt)))
 
-        used_template = "te_extranamos_vip"
+        used_template = "te_extranamos_club"
         res = {"success": False}
         banner_url = (
             "https://intelimarket.superextra.com.py/banner_te_extranamos_pt.png"
@@ -3414,17 +3414,17 @@ async def send_meta_te_extranamos(
             )
 
         if not res.get("success") and requested_tpl not in ("te_extranamos_extra", "ofertas_extra_mayorista"):
-            used_template = "te_extranamos_vip"
+            used_template = "te_extranamos_club"
             res = await meta_cloud_client.send_template_message(
                 phone=digits,
-                template_name="te_extranamos_vip",
+                template_name="te_extranamos_club",
                 language_code=lang_code,
                 body_params=[first_name, count_param, str(dias_validez)],
                 header_image_url=banner_url,
                 cfg_override=meta_cfg,
             )
 
-        # Fallback 1: plantilla 'te_extranamos_extra' (ya APPROVED) mientras 'te_extranamos_vip' sale de revisión
+        # Fallback 1: plantilla 'te_extranamos_extra' (ya APPROVED) mientras 'te_extranamos_club' sale de revisión
         if not res.get("success") and requested_tpl != "ofertas_extra_mayorista":
             used_template = "te_extranamos_extra"
             res = await meta_cloud_client.send_template_message(
