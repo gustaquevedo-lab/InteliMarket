@@ -11,9 +11,9 @@ from fastapi import HTTPException
 from api.src.distribuidora import models as m
 from api.src.config import settings
 
-# Constants for map layers
-_DEPOT_LAT = -25.3235
-_DEPOT_LNG = -57.5641
+# Constants for map layers — Depósito Casa Gonzalito (Pedro Juan Caballero, Amambay)
+_DEPOT_LAT = -22.5472
+_DEPOT_LNG = -55.7333
 _ROUTE_COLORS = [
     "#ef4444", "#f97316", "#eab308", "#22c55e", "#14b8a6",
     "#3b82f6", "#8b5cf6", "#ec4899", "#64748b", "#0ea5e9",
@@ -499,7 +499,7 @@ async def remove_route_customer(db: AsyncSession, rc_id: str):
     return True
 
 
-async def optimize_route(db: AsyncSession, route_id: str, depot_lat: float = -25.3235, depot_lng: float = -57.5641):
+async def optimize_route(db: AsyncSession, route_id: str, depot_lat: float = _DEPOT_LAT, depot_lng: float = _DEPOT_LNG):
     """Optimiza el orden de visita de una ruta de venta usando Google Routes API (TSP).
     Reordena los clientes en la base de datos y envía notificación push FCM al preventista.
     """
