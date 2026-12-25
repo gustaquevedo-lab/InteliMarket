@@ -278,10 +278,13 @@ async def create_accounts_receivable_for_sale(
     db: AsyncSession, company_id: str, customer_id: str, sale_id: str,
     total: Decimal, numero: str, fecha_vencimiento: date | None = None,
     tipo: str = "factura", fecha_emision: datetime | None = None,
+    dias_plazo: int | None = None,
 ) -> None:
     if not fecha_vencimiento:
         base_date = fecha_emision.date() if fecha_emision else date.today()
-        fecha_vencimiento = base_date + timedelta(days=30)
+        # Regla 02-17: vencimiento legacy es FECHA + 15 días (3.749/3.749 filas de ctas_a_cobrar).
+        plazo = int(dias_plazo) if (dias_plazo and int(dias_plazo) > 0) else 15
+        fecha_vencimiento = base_date + timedelta(days=plazo)
 
     await db.execute(
         text("""

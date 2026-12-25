@@ -23,6 +23,33 @@ class CreditAccountUpdate(BaseModel):
     tipo_credito: Optional[str] = None
     facturas_permitidas: Optional[int] = None
     activo: Optional[bool] = None
+    motivo: Optional[str] = None
+
+
+class CreditAccountHistoryResponse(BaseModel):
+    id: uuid.UUID
+    company_id: uuid.UUID
+    credit_account_id: uuid.UUID
+    customer_id: uuid.UUID
+    campo: str
+    valor_anterior: Optional[str] = None
+    valor_nuevo: Optional[str] = None
+    motivo: Optional[str] = None
+    changed_by: Optional[uuid.UUID] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ApprovalTiersConfig(BaseModel):
+    encargado_max: float = 5_000_000
+    gerente_max: float = 20_000_000
+
+
+class BulkSuspendCreditRequest(BaseModel):
+    motivo: str
+    incluir_tipos: list[str] = ["L", "S", "D"]
 
 
 class CreditAccountResponse(BaseModel):

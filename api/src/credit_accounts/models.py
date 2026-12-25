@@ -55,6 +55,22 @@ class CreditAccount(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class CreditAccountHistory(Base):
+    """Auditoría de cambios de límite, estado L/C/N/S/D, plazo y suspensión."""
+    __tablename__ = "credit_account_history"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    credit_account_id = Column(UUID(as_uuid=True), ForeignKey("credit_accounts.id"), nullable=False, index=True)
+    customer_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    campo = Column(String(50), nullable=False)
+    valor_anterior = Column(Text)
+    valor_nuevo = Column(Text)
+    motivo = Column(Text)
+    changed_by = Column(UUID(as_uuid=True))
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
 class CreditMovement(Base):
     __tablename__ = "credit_movements"
 
@@ -107,7 +123,8 @@ class CreditApprovalRequest(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    sale_id = Column(UUID(as_uuid=True), nullable=False, unique=True, index=True)
+    sale_id = Column(UUID(as_uuid=True), nullable=True, unique=True, index=True)
+    order_id = Column(UUID(as_uuid=True), nullable=True, unique=True, index=True)
     customer_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     credit_account_id = Column(UUID(as_uuid=True), ForeignKey("credit_accounts.id"), nullable=True)
     motivo = Column(Text, default="credito", nullable=True)
@@ -115,11 +132,18 @@ class CreditApprovalRequest(Base):
     monto = Column(Numeric(15, 2), nullable=False)
     limite_credito = Column(Numeric(15, 2))
     saldo_disponible = Column(Numeric(15, 2))
+    nivel_requerido = Column(Integer, nullable=False, default=1, server_default="1")
     estado = Column(String(20), nullable=False, default="pendiente")  # pendiente, aprobado, rechazado
+    aprobado_por = Column(UUID(as_uuid=True))
+    aprobado_nivel = Column(Integer)
+    aprobado_at = Column(DateTime(timezone=True))
+    aprobado_motivo = Column(Text)
     aprobado_supervisor_id = Column(UUID(as_uuid=True))
     aprobado_supervisor_at = Column(DateTime(timezone=True))
     aprobado_gerente_id = Column(UUID(as_uuid=True))
     aprobado_gerente_at = Column(DateTime(timezone=True))
+    aprobado_director_id = Column(UUID(as_uuid=True))
+    aprobado_director_at = Column(DateTime(timezone=True))
     rechazado_por = Column(UUID(as_uuid=True))
     rechazado_at = Column(DateTime(timezone=True))
     rechazado_motivo = Column(Text)

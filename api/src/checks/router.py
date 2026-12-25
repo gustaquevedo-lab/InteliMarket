@@ -1,14 +1,17 @@
 """Checks/pagares router"""
 
+import uuid as _uuid
 from datetime import date
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 from api.src.checks import service
 from api.src.checks.schemas import (
     CheckCreate, CheckResponse, CheckChangeStatus, CheckReplace, CheckEventResponse,
+    ChequeAuthorizationCreate, ChequeAuthorizationResponse,
 )
 
 router = APIRouter(prefix="/api/v1/checks", tags=["checks"])
@@ -19,7 +22,58 @@ async def create_check(
     data: CheckCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth),
 ):
     data.company_id = user["company_id"]
-    return await service.create_check(db, data)
+    exception_by = None
+    exception_motivo = None
+    if data.excepcion_motivo:
+        from api.src.credit_accounts.service import resolve_user_approval_level
+        lvl = await resolve_user_approval_level(db, user["id"], user["tenant_id"])
+        if lvl < 1:
+            raise HTTPException(status_code=403, detail="Se requiere nivel Encargado o superior para excepción de cheque")
+        exception_by = _uuid.UUID(str(user["id"]))
+        exception_motivo = data.excepcion_motivo
+    try:
+        return await service.create_check(
+            db, data,
+            require_authorization=True,
+            exception_by=exception_by,
+            exception_motivo=exception_motivo,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/authorizations", response_model=ChequeAuthorizationResponse)
+async def create_authorization(
+    data: ChequeAuthorizationCreate,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("customers:credit_limit")),
+):
+    try:
+        return await service.create_cheque_authorization(db, user["company_id"], data, user["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/authorizations", response_model=list[ChequeAuthorizationResponse])
+async def list_authorizations(
+    customer_id: str | None = Query(None),
+    estado: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.list_cheque_authorizations(db, user["company_id"], customer_id=customer_id, estado=estado)
+
+
+@router.delete("/authorizations/{auth_id}")
+async def cancel_authorization(
+    auth_id: str,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("customers:credit_limit")),
+):
+    res = await service.cancel_cheque_authorization(db, user["company_id"], auth_id)
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
 
 
 @router.get("", response_model=list[CheckResponse])

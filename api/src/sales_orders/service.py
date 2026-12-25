@@ -211,6 +211,56 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
     order.iva_5 = iva_5
     order.total = subtotal - descuento_total
 
+    # Control único de crédito y contado (reglas 02-01, 02-04, 02-06, 02-08, 05-15)
+    # Si el pedido no pasa, queda retenido con reserva de stock intacta y entra a la cola de aprobación.
+    if data.evaluar_credito and order.customer_id:
+        from api.src.credit_accounts.service import (
+            evaluate_credit_control,
+            get_approval_tiers_config,
+            compute_required_approval_level,
+            create_approval_request,
+        )
+        check = await evaluate_credit_control(
+            db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total
+        )
+        if not check.get("ok"):
+            order.estado = "pendiente_aprobacion"
+            prev_motivos = [m.strip() for m in (order.retencion_motivo or "").split(",") if m.strip()]
+            codigo = check.get("codigo") or "credito"
+            if codigo not in prev_motivos:
+                prev_motivos.append(codigo)
+                order.retencion_motivo = ", ".join(prev_motivos)
+            credito_det = {
+                "codigo": codigo,
+                "mensaje": check.get("mensaje") or "Retenido por control de crédito",
+                "tipo_credito": check.get("tipo_credito"),
+                "condicion": order.condicion,
+            }
+            if isinstance(order.retencion_detalle, dict):
+                order.retencion_detalle = {**order.retencion_detalle, "credito": credito_det}
+            elif isinstance(order.retencion_detalle, list):
+                order.retencion_detalle = order.retencion_detalle + [{"credito": credito_det}]
+            else:
+                order.retencion_detalle = credito_det
+
+            tiers = await get_approval_tiers_config(db, str(data.company_id))
+            exposicion = Decimal(str(check.get("saldo_utilizado") or 0)) + order.total
+            nivel_req = compute_required_approval_level(exposicion, check.get("tipo_credito"), tiers)
+            await create_approval_request(
+                db,
+                data.company_id,
+                sale_id=None,
+                order_id=order.id,
+                customer_id=order.customer_id,
+                credit_account_id=check.get("credit_account_id"),
+                monto=order.total,
+                limite_credito=check.get("limite_credito") or Decimal("0"),
+                saldo_disponible=check.get("saldo_disponible") or Decimal("0"),
+                motivo=codigo,
+                detalle=credito_det,
+                nivel_requerido=nivel_req,
+            )
+
     await db.commit()
     await db.refresh(order)
     return order

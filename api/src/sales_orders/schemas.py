@@ -74,6 +74,7 @@ class SalesOrderCreate(BaseModel):
     retencion_motivo: Optional[str] = None
     retencion_detalle: Optional[Any] = None
     usar_precios_servidor: bool = True
+    evaluar_credito: bool = True
     user_id: Optional[UUID] = None
 
 

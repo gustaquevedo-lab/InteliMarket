@@ -6,8 +6,10 @@ from datetime import datetime, timezone, date
 from decimal import Decimal
 import uuid
 
-from api.src.checks.models import Check, CheckEvent
-from api.src.checks.schemas import CheckCreate, CheckChangeStatus, CheckReplace
+from api.src.checks.models import Check, CheckEvent, ChequeAuthorization
+from api.src.checks.schemas import (
+    CheckCreate, CheckChangeStatus, CheckReplace, ChequeAuthorizationCreate,
+)
 
 TRANSICIONES_VALIDAS = {
     "cartera": {"depositado", "rechazado"},
@@ -15,15 +17,121 @@ TRANSICIONES_VALIDAS = {
 }
 
 
-async def record_check(db: AsyncSession, data: CheckCreate) -> Check:
+async def create_cheque_authorization(
+    db: AsyncSession, company_id: str, data: ChequeAuthorizationCreate, user_id: str
+) -> ChequeAuthorization:
+    numero = (data.numero or "").strip()
+    if not numero:
+        raise ValueError("El número de cheque es obligatorio")
+    if Decimal(str(data.monto or 0)) <= 0:
+        raise ValueError("El monto de la autorización debe ser mayor a 0")
+    auth = ChequeAuthorization(
+        company_id=uuid.UUID(str(company_id)),
+        customer_id=data.customer_id,
+        numero=numero,
+        banco=data.banco,
+        monto=Decimal(str(data.monto)),
+        fecha_cheque=data.fecha_cheque,
+        fecha_vencimiento=data.fecha_vencimiento,
+        estado="pendiente",
+        autorizado_por=uuid.UUID(str(user_id)),
+        observaciones=data.observaciones,
+    )
+    db.add(auth)
+    await db.commit()
+    await db.refresh(auth)
+    return auth
+
+
+async def list_cheque_authorizations(
+    db: AsyncSession, company_id: str, customer_id: str | None = None, estado: str | None = None
+) -> list[dict]:
+    where = ["ca.company_id = :cid"]
+    params: dict = {"cid": uuid.UUID(str(company_id))}
+    if customer_id:
+        where.append("ca.customer_id = :cust_id")
+        params["cust_id"] = uuid.UUID(str(customer_id))
+    if estado:
+        where.append("ca.estado = :estado")
+        params["estado"] = estado
+    res = await db.execute(
+        text(f"""
+            SELECT ca.*, c.razon_social AS customer_name
+            FROM cheque_authorizations ca
+            LEFT JOIN customers c ON c.id = ca.customer_id
+            WHERE {' AND '.join(where)}
+            ORDER BY ca.created_at DESC
+            LIMIT 200
+        """),
+        params,
+    )
+    return [dict(r._mapping) for r in res.fetchall()]
+
+
+async def cancel_cheque_authorization(
+    db: AsyncSession, company_id: str, auth_id: str
+) -> dict:
+    res = await db.execute(
+        select(ChequeAuthorization).where(
+            ChequeAuthorization.id == uuid.UUID(str(auth_id)),
+            ChequeAuthorization.company_id == uuid.UUID(str(company_id)),
+        )
+    )
+    auth = res.scalar_one_or_none()
+    if not auth:
+        return {"error": "Autorización no encontrada", "status": 404}
+    if auth.estado != "pendiente":
+        return {"error": "No se puede anular una autorización ya ingresada o anulada", "status": 400}
+    auth.estado = "anulado"
+    await db.commit()
+    return {"success": True, "id": str(auth.id)}
+
+
+async def record_check(
+    db: AsyncSession,
+    data: CheckCreate,
+    require_authorization: bool = False,
+    exception_by: uuid.UUID | None = None,
+    exception_motivo: str | None = None,
+) -> Check:
     """Crea el cheque/pagare y su primer evento SIN comitear — para uso desde
     otro flujo (ej. sales.service.add_payment) que maneja su propio commit
-    atomico. create_check() (uso directo via router) le agrega el commit."""
+    atomico. create_check() (uso directo via router) le agrega el commit.
+
+    Regla 02-15: cuando require_authorization=True y tipo='cheque', exige
+    una ChequeAuthorization pendiente con el mismo cliente, número y monto
+    exacto (o una excepción explícita y auditada)."""
+    auth = None
+    event_motivo = None
+    obs = data.observaciones
+    if require_authorization and (data.tipo or "cheque").strip().lower() == "cheque":
+        numero_clean = (data.numero or "").strip()
+        auth_res = await db.execute(
+            select(ChequeAuthorization).where(
+                ChequeAuthorization.company_id == uuid.UUID(str(data.company_id)),
+                ChequeAuthorization.customer_id == data.customer_id,
+                ChequeAuthorization.numero == numero_clean,
+                ChequeAuthorization.estado == "pendiente",
+            ).with_for_update()
+        )
+        auth = auth_res.scalar_one_or_none()
+        monto_exacto = auth is not None and Decimal(str(auth.monto)) == Decimal(str(data.monto))
+        if not monto_exacto:
+            if exception_by and exception_motivo:
+                nota = f"Excepción sin autorización previa ({exception_by}): {exception_motivo}"
+                event_motivo = nota
+                obs = f"{obs} | {nota}" if obs else nota
+                auth = None
+            else:
+                raise ValueError(
+                    "El cheque requiere autorización previa por el mismo cliente, número y monto exacto"
+                )
+
     check = Check(
         company_id=data.company_id,
         customer_id=data.customer_id,
         tipo=data.tipo,
-        numero=data.numero,
+        numero=(data.numero or "").strip(),
         banco=data.banco,
         titular=data.titular,
         monto=data.monto,
@@ -32,18 +140,34 @@ async def record_check(db: AsyncSession, data: CheckCreate) -> Check:
         fecha_vencimiento=data.fecha_vencimiento,
         payment_id=data.payment_id,
         accounts_receivable_id=data.accounts_receivable_id,
-        observaciones=data.observaciones,
+        observaciones=obs,
         estado="cartera",
     )
     db.add(check)
     await db.flush()
-    db.add(CheckEvent(check_id=check.id, estado_anterior=None, estado_nuevo="cartera"))
+    if auth is not None:
+        auth.estado = "usado"
+        auth.check_id = check.id
+        auth.used_at = datetime.now(timezone.utc)
+        event_motivo = f"Autorización previa {auth.id}"
+    db.add(CheckEvent(check_id=check.id, estado_anterior=None, estado_nuevo="cartera", motivo=event_motivo, user_id=exception_by))
     await db.flush()
     return check
 
 
-async def create_check(db: AsyncSession, data: CheckCreate) -> Check:
-    check = await record_check(db, data)
+async def create_check(
+    db: AsyncSession,
+    data: CheckCreate,
+    require_authorization: bool = False,
+    exception_by: uuid.UUID | None = None,
+    exception_motivo: str | None = None,
+) -> Check:
+    check = await record_check(
+        db, data,
+        require_authorization=require_authorization,
+        exception_by=exception_by,
+        exception_motivo=exception_motivo,
+    )
     await db.commit()
     await db.refresh(check)
     return check

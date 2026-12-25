@@ -9,12 +9,27 @@ from decimal import Decimal, ROUND_HALF_UP
 import json
 import uuid
 
-from api.src.credit_accounts.models import CreditAccount, CreditMovement, CreditApprovalRequest, ReceivableWriteoffRequest, CustomerAdvance
+from api.src.credit_accounts.models import (
+    CreditAccount,
+    CreditAccountHistory,
+    CreditMovement,
+    CreditApprovalRequest,
+    ReceivableWriteoffRequest,
+    CustomerAdvance,
+)
 from api.src.credit_accounts.schemas import (
     CreditAccountCreate, CreditAccountUpdate, CreditPayment, MoraConfig,
-    DunningConfig, CustomerAdvanceCreate, AuthorizeExcessRequest
+    DunningConfig, CustomerAdvanceCreate, AuthorizeExcessRequest, ApprovalTiersConfig,
 )
 from api.src.customers.models import Customer
+
+VALID_TIPOS_CREDITO = {"L", "C", "N", "S", "D"}
+LEVEL_LABELS = {1: "Encargado", 2: "Gerente", 3: "Director"}
+_APPROVAL_TIERS_KEY = "credit_approval_tiers"
+_APPROVAL_TIERS_DEFAULT = {
+    "encargado_max": 5_000_000,
+    "gerente_max": 20_000_000,
+}
 
 
 async def _sync_credito_usado(db: AsyncSession, company_id, customer_id, saldo_utilizado: Decimal) -> None:
@@ -133,77 +148,342 @@ async def get_credit_account_by_customer(db: AsyncSession, company_id: str, cust
     return account
 
 
-async def update_credit_account(db: AsyncSession, account_id: str, data: CreditAccountUpdate) -> CreditAccount | None:
+async def update_credit_account(
+    db: AsyncSession,
+    account_id: str,
+    data: CreditAccountUpdate,
+    user_id: str | None = None,
+) -> CreditAccount | None:
     account = await get_credit_account(db, account_id)
     if not account:
         return None
     update_data = data.model_dump(exclude_unset=True)
-    nuevo_limite = None
-    if "limite_credito" in update_data:
-        nuevo_limite = Decimal(str(update_data["limite_credito"]))
-        diferencia = nuevo_limite - Decimal(str(account.limite_credito))
-        account.saldo_disponible = Decimal(str(account.saldo_disponible)) + diferencia
-        account.limite_credito = nuevo_limite
-    if "dias_plazo" in update_data:
-        account.dias_plazo = update_data["dias_plazo"]
-    if "activo" in update_data:
-        account.activo = update_data["activo"]
+    motivo = update_data.pop("motivo", None)
+    changed_by = uuid.UUID(str(user_id)) if user_id else None
 
-    # Sincronizar tabla customers para mantener coherencia total
-    if account.customer_id:
-        from api.src.customers.models import Customer
+    if "tipo_credito" in update_data and update_data["tipo_credito"] is not None:
+        tc = str(update_data["tipo_credito"]).strip().upper()
+        if tc not in VALID_TIPOS_CREDITO:
+            raise ValueError(f"tipo_credito inválido: '{tc}'. Permitidos: {sorted(VALID_TIPOS_CREDITO)}")
+        update_data["tipo_credito"] = tc
+
+    changes: list[tuple[str, str | None, str | None]] = []
+    nuevo_limite = None
+    if "limite_credito" in update_data and update_data["limite_credito"] is not None:
+        nuevo_limite = Decimal(str(update_data["limite_credito"]))
+        prev_lim = Decimal(str(account.limite_credito or 0))
+        if nuevo_limite != prev_lim:
+            changes.append(("limite_credito", str(prev_lim), str(nuevo_limite)))
+            diferencia = nuevo_limite - prev_lim
+            account.saldo_disponible = Decimal(str(account.saldo_disponible or 0)) + diferencia
+            account.limite_credito = nuevo_limite
+    if "dias_plazo" in update_data and update_data["dias_plazo"] is not None:
+        prev_plazo = account.dias_plazo
+        if update_data["dias_plazo"] != prev_plazo:
+            changes.append(("dias_plazo", str(prev_plazo), str(update_data["dias_plazo"])))
+            account.dias_plazo = update_data["dias_plazo"]
+    if "tipo_credito" in update_data and update_data["tipo_credito"] is not None:
+        prev_tc = (account.tipo_credito or "N").strip().upper()
+        if update_data["tipo_credito"] != prev_tc:
+            changes.append(("tipo_credito", prev_tc, update_data["tipo_credito"]))
+            account.tipo_credito = update_data["tipo_credito"]
+    if "facturas_permitidas" in update_data and update_data["facturas_permitidas"] is not None:
+        prev_fp = account.facturas_permitidas
+        if update_data["facturas_permitidas"] != prev_fp:
+            changes.append(("facturas_permitidas", str(prev_fp), str(update_data["facturas_permitidas"])))
+            account.facturas_permitidas = update_data["facturas_permitidas"]
+    if "activo" in update_data and update_data["activo"] is not None:
+        prev_act = bool(account.activo)
+        if bool(update_data["activo"]) != prev_act:
+            changes.append(("activo", str(prev_act), str(bool(update_data["activo"]))))
+            account.activo = bool(update_data["activo"])
+
+    for campo, prev_val, new_val in changes:
+        db.add(CreditAccountHistory(
+            company_id=account.company_id,
+            credit_account_id=account.id,
+            customer_id=account.customer_id,
+            campo=campo,
+            valor_anterior=prev_val,
+            valor_nuevo=new_val,
+            motivo=motivo,
+            changed_by=changed_by,
+        ))
+
+    # Regla 02-09: sincronizar solo límite en customers; NUNCA acoplar activo de crédito con customers.activo.
+    if account.customer_id and nuevo_limite is not None:
         cust_res = await db.execute(select(Customer).where(Customer.id == account.customer_id))
         cust = cust_res.scalar_one_or_none()
         if cust:
-            if nuevo_limite is not None:
-                cust.limite_credito = nuevo_limite
-                cust.credito_limite = nuevo_limite
-            if "activo" in update_data:
-                cust.activo = update_data["activo"]
+            cust.limite_credito = nuevo_limite
+            cust.credito_limite = nuevo_limite
 
     await db.commit()
     await db.refresh(account)
     return account
 
 
+async def list_credit_account_history(
+    db: AsyncSession,
+    company_id: str,
+    account_id: str | None = None,
+    limit: int = 100,
+) -> list[CreditAccountHistory]:
+    q = select(CreditAccountHistory).where(CreditAccountHistory.company_id == uuid.UUID(str(company_id)))
+    if account_id:
+        q = q.where(CreditAccountHistory.credit_account_id == uuid.UUID(str(account_id)))
+    q = q.order_by(CreditAccountHistory.created_at.desc()).limit(limit)
+    res = await db.execute(q)
+    return list(res.scalars().all())
 
-MORA_BLOQUEO_DIAS = 60  # facturas vencidas hace mas de esto retienen nuevas ventas a credito, aunque haya limite disponible
+
+async def bulk_suspend_credit(
+    db: AsyncSession,
+    company_id: str,
+    user_id: str,
+    motivo: str,
+    incluir_tipos: list[str] | None = None,
+) -> dict:
+    """Regla 02-09 / 05-17: suspensión masiva de crédito (pasa tipo_credito a 'N') con historial."""
+    tipos = [t.strip().upper() for t in (incluir_tipos or ["L", "S", "D"]) if t.strip().upper() in VALID_TIPOS_CREDITO and t.strip().upper() != "N"]
+    if not tipos:
+        return {"afectados": 0}
+    cid = uuid.UUID(str(company_id))
+    uid = uuid.UUID(str(user_id))
+    res = await db.execute(
+        select(CreditAccount).where(
+            CreditAccount.company_id == cid,
+            CreditAccount.tipo_credito.in_(tipos),
+        )
+    )
+    accounts = list(res.scalars().all())
+    for acc in accounts:
+        prev = (acc.tipo_credito or "N").strip().upper()
+        acc.tipo_credito = "N"
+        db.add(CreditAccountHistory(
+            company_id=cid,
+            credit_account_id=acc.id,
+            customer_id=acc.customer_id,
+            campo="tipo_credito",
+            valor_anterior=prev,
+            valor_nuevo="N",
+            motivo=f"Suspensión masiva: {motivo}",
+            changed_by=uid,
+        ))
+    await db.commit()
+    return {"afectados": len(accounts), "tipos_suspendidos": tipos}
+
+
+async def get_approval_tiers_config(db: AsyncSession, company_id: str) -> ApprovalTiersConfig:
+    result = await db.execute(text("SELECT config FROM companies WHERE id = :cid"), {"cid": str(company_id)})
+    row = result.fetchone()
+    config = (row.config or {}) if row else {}
+    stored = config.get(_APPROVAL_TIERS_KEY, {}) if isinstance(config, dict) else {}
+    merged = {**_APPROVAL_TIERS_DEFAULT, **stored}
+    return ApprovalTiersConfig(**merged)
+
+
+async def update_approval_tiers_config(
+    db: AsyncSession, company_id: str, data: ApprovalTiersConfig
+) -> ApprovalTiersConfig:
+    if data.encargado_max < 0 or data.gerente_max < data.encargado_max:
+        raise ValueError("Umbrales inválidos: se requiere 0 <= encargado_max <= gerente_max")
+    result = await db.execute(text("SELECT config FROM companies WHERE id = :cid"), {"cid": str(company_id)})
+    row = result.fetchone()
+    config = dict(row.config or {}) if row and row.config else {}
+    config[_APPROVAL_TIERS_KEY] = data.model_dump()
+    await db.execute(
+        text("UPDATE companies SET config = :config WHERE id = :cid"),
+        {"config": json.dumps(config), "cid": str(company_id)},
+    )
+    await db.commit()
+    return data
+
+
+def compute_required_approval_level(
+    exposicion: Decimal,
+    tipo_credito: str | None,
+    tiers: ApprovalTiersConfig | None = None,
+) -> int:
+    """Regla 02-08: 1=Encargado, 2=Gerente, 3=Director."""
+    if (tipo_credito or "").strip().upper() == "C":
+        return 3
+    t = tiers or ApprovalTiersConfig(**_APPROVAL_TIERS_DEFAULT)
+    if exposicion <= Decimal(str(t.encargado_max)):
+        return 1
+    if exposicion <= Decimal(str(t.gerente_max)):
+        return 2
+    return 3
+
+
+async def resolve_user_approval_level(db: AsyncSession, user_id: str, tenant_id: str) -> int:
+    """Resuelve el nivel de aprobación (0..3) desde users.rol y RBAC."""
+    from api.src.rbac.service import get_user_roles
+    from api.src.auth.models import User
+
+    uid = uuid.UUID(str(user_id))
+    tid = uuid.UUID(str(tenant_id))
+    user_res = await db.execute(select(User).where(User.id == uid))
+    user_obj = user_res.scalar_one_or_none()
+    user_rol = (user_obj.rol or "").strip().lower() if user_obj else ""
+    is_super = bool(user_obj and user_obj.is_superadmin)
+
+    role_names = {r["role_name"] for r in await get_user_roles(db, uid, tid)}
+
+    if is_super or user_rol in ("director", "admin", "administrador", "super_admin") or (role_names & {"Director", "Administrador"}):
+        return 3
+    if user_rol in ("gerente", "gerente_comercial") or (role_names & {"Gerente", "Gerente Comercial"}):
+        return 2
+    if user_rol in ("supervisor", "encargado", "creditos", "créditos") or (role_names & {"Supervisor", "Encargado", "Créditos"}):
+        return 1
+    return 0
+
+
+MORA_BLOQUEO_DIAS = 60  # referencia legacy en listados; el motor usa dias_plazo del cliente (0 -> 5 días)
+
+
+async def evaluate_credit_control(
+    db: AsyncSession,
+    company_id: str,
+    customer_id: str,
+    condicion: str,
+    monto: Decimal,
+) -> dict:
+    """Motor único de control de crédito y contado (reglas 02-01, 02-04, 05-15).
+
+    Contado:
+      - C -> rechaza ("Tiene Cancelado sus Compras")
+      - L / D -> aprueba sin control
+      - resto (N, S, sin cuenta) -> rechaza si tiene pagaré o cheque a plazo sin cobro
+    Crédito:
+      - L -> aprueba sin control
+      - C -> rechaza ("Tiene Cancelado sus Compras")
+      - N -> rechaza ("No esta Habilitado")
+      - S -> fórmula: deuda + pedidos_pendientes + pedido <= limite, mora <= dias_plazo (0->5), facturas_abiertas < facturas_permitidas
+      - cualquier otro (incluye D) -> rechaza ("No esta Establecido")
+    """
+    account = await get_credit_account_by_customer(db, str(company_id), str(customer_id))
+    cond = (condicion or "contado").strip().lower()
+    tipo = ((account.tipo_credito if account else None) or "N").strip().upper()
+    base = {
+        "credit_account_id": account.id if account else None,
+        "limite_credito": Decimal(str(account.limite_credito or 0)) if account else Decimal("0"),
+        "saldo_disponible": Decimal(str(account.saldo_disponible or 0)) if account else Decimal("0"),
+        "saldo_utilizado": Decimal(str(account.saldo_utilizado or 0)) if account else Decimal("0"),
+        "tipo_credito": tipo,
+        "dias_plazo": int(account.dias_plazo or 0) if account else 15,
+        "en_mora": False,
+        "dias_mora": 0,
+    }
+
+    if cond == "contado":
+        if tipo == "C":
+            return {**base, "ok": False, "codigo": "cancelado", "mensaje": "Tiene Cancelado sus Compras"}
+        if tipo in ("L", "D"):
+            return {**base, "ok": True, "codigo": "libre_contado", "mensaje": "OK"}
+
+        pag_res = await db.execute(
+            text("""
+                SELECT COUNT(*) FROM checks
+                WHERE company_id = :cid AND customer_id = :custid
+                  AND tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'pendiente')
+            """),
+            {"cid": str(company_id), "custid": str(customer_id)},
+        )
+        if int(pag_res.scalar() or 0) > 0:
+            return {**base, "ok": False, "codigo": "pagare_pendiente", "mensaje": "Pagarés pendientes"}
+
+        chq_res = await db.execute(
+            text("""
+                SELECT COUNT(*) FROM checks
+                WHERE company_id = :cid AND customer_id = :custid
+                  AND tipo = 'cheque' AND estado IN ('cartera', 'depositado')
+            """),
+            {"cid": str(company_id), "custid": str(customer_id)},
+        )
+        if int(chq_res.scalar() or 0) > 0:
+            return {**base, "ok": False, "codigo": "cheques_plazo", "mensaje": "Cheques a plazo pendientes"}
+
+        return {**base, "ok": True, "codigo": "ok", "mensaje": "OK"}
+
+    # Condición crédito
+    if not account:
+        return {**base, "ok": False, "no_account": True, "codigo": "sin_cuenta", "mensaje": "No esta Habilitado"}
+    if not account.activo:
+        return {**base, "ok": False, "inactive": True, "codigo": "inactivo", "mensaje": "No esta Habilitado"}
+
+    if tipo == "L":
+        return {**base, "ok": True, "codigo": "liberado", "mensaje": "OK"}
+    if tipo == "C":
+        return {**base, "ok": False, "codigo": "cancelado", "mensaje": "Tiene Cancelado sus Compras"}
+    if tipo == "N":
+        return {**base, "ok": False, "codigo": "no_habilitado", "mensaje": "No esta Habilitado"}
+    if tipo != "S":
+        return {**base, "ok": False, "codigo": "no_establecido", "mensaje": "No esta Establecido"}
+
+    # tipo == "S": fórmula completa
+    ar_res = await db.execute(
+        text("""
+            SELECT COALESCE(MAX(GREATEST(0, CURRENT_DATE - fecha_vencimiento)), 0) AS max_mora,
+                   COUNT(*) AS facturas_abiertas
+            FROM accounts_receivable
+            WHERE company_id = :cid AND customer_id = :custid AND estado IN ('pendiente', 'parcial')
+        """),
+        {"cid": str(company_id), "custid": str(customer_id)},
+    )
+    ar_row = ar_res.fetchone()
+    max_dias_mora = int(ar_row.max_mora or 0) if ar_row else 0
+    facturas_abiertas = int(ar_row.facturas_abiertas or 0) if ar_row else 0
+
+    ped_res = await db.execute(
+        text("""
+            SELECT COALESCE(SUM(total), 0)
+            FROM sales_orders
+            WHERE company_id = :cid AND customer_id = :custid
+              AND condicion = 'credito'
+              AND estado IN ('pendiente_aprobacion', 'aprobado', 'en_preparacion', 'listo')
+        """),
+        {"cid": str(company_id), "custid": str(customer_id)},
+    )
+    pedidos_pendientes = Decimal(str(ped_res.scalar() or 0))
+
+    tolerancia_dias = int(account.dias_plazo) if (account.dias_plazo and int(account.dias_plazo) > 0) else 5
+    deuda_total = Decimal(str(account.saldo_utilizado or 0)) + pedidos_pendientes
+    limite = Decimal(str(account.limite_credito or 0))
+    permitidas = int(account.facturas_permitidas or 0)
+
+    info = {
+        **base,
+        "dias_mora": max_dias_mora,
+        "facturas_abiertas": facturas_abiertas,
+        "facturas_permitidas": permitidas,
+        "pedidos_pendientes": pedidos_pendientes,
+        "deuda_total": deuda_total,
+    }
+
+    if limite <= 0 or deuda_total + Decimal(str(monto or 0)) > limite:
+        return {**info, "ok": False, "codigo": "limite_excedido", "mensaje": "Supera límite de crédito"}
+    if max_dias_mora > tolerancia_dias:
+        return {
+            **info,
+            "ok": False,
+            "en_mora": True,
+            "codigo": "mora",
+            "mensaje": f"Facturas vencidas ({max_dias_mora} días > {tolerancia_dias})",
+        }
+    if permitidas > 0 and facturas_abiertas >= permitidas:
+        return {
+            **info,
+            "ok": False,
+            "codigo": "facturas_permitidas",
+            "mensaje": f"Excede facturas permitidas ({facturas_abiertas}/{permitidas})",
+        }
+    return {**info, "ok": True, "codigo": "ok", "mensaje": "OK"}
 
 
 async def get_credit_check(db: AsyncSession, company_id: str, customer_id: str, monto: Decimal) -> dict:
-    """Validacion de solo lectura, sin efectos secundarios — usada por
-    create_sale para decidir si una venta a credito se confirma directo o
-    queda retenida pendiente de aprobacion (Supervisor+Gerente).
-
-    Ademas del limite numerico, bloquea si el cliente tiene facturas vencidas
-    hace mas de MORA_BLOQUEO_DIAS -- un cliente con saldo disponible pero en
-    mora seria no deberia poder seguir comprando a credito sin que alguien lo
-    revise, es el mismo hueco que el chequeo de solo-limite dejaba abierto."""
-    account = await get_credit_account_by_customer(db, company_id, customer_id)
-    if not account:
-        return {"ok": False, "no_account": True}
-    if not account.activo:
-        return {"ok": False, "inactive": True}
-
-    mora_result = await db.execute(
-        text("""
-            SELECT COALESCE(MAX(GREATEST(0, CURRENT_DATE - fecha_vencimiento)), 0) FROM accounts_receivable
-            WHERE company_id = :cid AND customer_id = :custid AND estado = 'pendiente'
-        """),
-        {"cid": company_id, "custid": customer_id},
-    )
-    max_dias_mora = int(mora_result.scalar() or 0)
-
-    disponible = Decimal(str(account.saldo_disponible))
-    en_mora = max_dias_mora > MORA_BLOQUEO_DIAS
-    return {
-        "ok": disponible >= monto and not en_mora,
-        "credit_account_id": account.id,
-        "limite_credito": account.limite_credito,
-        "saldo_disponible": account.saldo_disponible,
-        "en_mora": en_mora,
-        "dias_mora": max_dias_mora,
-    }
+    """Wrapper retrocompatible sobre evaluate_credit_control (condición crédito)."""
+    return await evaluate_credit_control(db, company_id, customer_id, "credito", monto)
 
 
 async def process_purchase(
@@ -294,14 +574,18 @@ async def authorize_excess(
 
 
 async def create_approval_request(
-    db: AsyncSession, company_id, sale_id, customer_id, credit_account_id=None,
+    db: AsyncSession, company_id, sale_id=None, customer_id=None, credit_account_id=None,
     monto: Decimal = Decimal(0), limite_credito: Decimal = Decimal(0), saldo_disponible: Decimal = Decimal(0),
-    motivo: str = "credito", detalle: Any = None,
+    motivo: str = "credito", detalle: Any = None, order_id=None, nivel_requerido: int = 1,
 ) -> CreditApprovalRequest:
-    # Si ya existe uno para el sale_id (es único), suma el motivo y el detalle
-    existing_stmt = select(CreditApprovalRequest).where(CreditApprovalRequest.sale_id == sale_id)
-    res = await db.execute(existing_stmt)
-    existing = res.scalar_one_or_none()
+    # Si ya existe uno para el sale_id u order_id (únicos), fusiona motivo, detalle y nivel requerido
+    existing = None
+    if sale_id is not None:
+        res = await db.execute(select(CreditApprovalRequest).where(CreditApprovalRequest.sale_id == sale_id))
+        existing = res.scalar_one_or_none()
+    elif order_id is not None:
+        res = await db.execute(select(CreditApprovalRequest).where(CreditApprovalRequest.order_id == order_id))
+        existing = res.scalar_one_or_none()
 
     if existing:
         motivos = [m.strip() for m in (existing.motivo or "").split(",") if m.strip()]
@@ -317,6 +601,7 @@ async def create_approval_request(
                 existing.detalle = detalle
         if credit_account_id and not existing.credit_account_id:
             existing.credit_account_id = credit_account_id
+        existing.nivel_requerido = max(int(getattr(existing, "nivel_requerido", None) or 1), int(nivel_requerido or 1))
         await db.flush()
         await db.refresh(existing)
         return existing
@@ -324,11 +609,13 @@ async def create_approval_request(
     request = CreditApprovalRequest(
         company_id=company_id,
         sale_id=sale_id,
+        order_id=order_id,
         customer_id=customer_id,
         credit_account_id=credit_account_id,
         monto=monto,
         limite_credito=limite_credito,
         saldo_disponible=saldo_disponible,
+        nivel_requerido=int(nivel_requerido or 1),
         motivo=motivo,
         detalle=detalle,
     )
@@ -358,58 +645,55 @@ async def get_approval_request(db: AsyncSession, request_id: str) -> CreditAppro
     return result.scalar_one_or_none()
 
 
-async def approve_credit_request(db: AsyncSession, request_id: str, user_id: str, tenant_id: str) -> dict:
-    from api.src.rbac.service import get_user_roles
-    from api.src.auth.models import User
-
+async def approve_credit_request(
+    db: AsyncSession, request_id: str, user_id: str, tenant_id: str, motivo: str = ""
+) -> dict:
+    """Reglas 02-07 / 02-08: aprobación en 1 paso según nivel requerido (1=Encargado, 2=Gerente, 3=Director)."""
     request = await get_approval_request(db, request_id)
     if not request:
         return {"error": "Solicitud no encontrada"}
     if request.estado != "pendiente":
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
 
-    # Resolver roles del usuario
-    user_res = await db.execute(select(User).where(User.id == uuid.UUID(user_id)))
-    user_obj = user_res.scalar_one_or_none()
-    user_rol = (user_obj.rol or "").lower() if user_obj else ""
-    is_super = user_obj.is_superadmin or user_rol in ("admin", "administrador", "gerente")
+    user_level = await resolve_user_approval_level(db, user_id, tenant_id)
+    req_level = int(getattr(request, "nivel_requerido", None) or 1)
+    if user_level == 0 or user_level < req_level:
+        return {
+            "error": f"No autorizado: requiere nivel {LEVEL_LABELS.get(req_level, req_level)} para aprobar esta solicitud"
+        }
 
-    roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user_id), uuid.UUID(tenant_id))}
-    if user_rol == "supervisor":
-        roles.add("Supervisor")
-    if is_super:
-        roles.update({"Supervisor", "Gerente", "Administrador"})
+    uid = uuid.UUID(str(user_id))
+    now = datetime.now(timezone.utc)
+    request.estado = "aprobado"
+    request.aprobado_por = uid
+    request.aprobado_nivel = user_level
+    request.aprobado_at = now
+    request.aprobado_motivo = motivo or None
+    if user_level == 1:
+        request.aprobado_supervisor_id = uid
+        request.aprobado_supervisor_at = now
+    elif user_level == 2:
+        request.aprobado_gerente_id = uid
+        request.aprobado_gerente_at = now
+    else:
+        request.aprobado_director_id = uid
+        request.aprobado_director_at = now
 
-    # Doble firma de dos personas distintas: quien firmó una no puede completar la otra.
-    uid = uuid.UUID(user_id)
-    if uid in (request.aprobado_supervisor_id, request.aprobado_gerente_id):
-        return {"error": "Ya firmaste esta solicitud: la segunda firma tiene que ser de otra persona"}
-
-    filled_now = None
-    if "Supervisor" in roles and not request.aprobado_supervisor_id:
-        request.aprobado_supervisor_id = uuid.UUID(user_id)
-        request.aprobado_supervisor_at = datetime.now(timezone.utc)
-        filled_now = "supervisor"
-    elif ("Gerente" in roles or is_super) and not request.aprobado_gerente_id:
-        request.aprobado_gerente_id = uuid.UUID(user_id)
-        request.aprobado_gerente_at = datetime.now(timezone.utc)
-        filled_now = "gerente"
-
-    if not filled_now:
-        return {"error": "No autorizado: se requiere rol Supervisor o Gerente (o ya aprobaste esta solicitud)"}
-
-    await db.flush()
-
-    if request.aprobado_supervisor_id and request.aprobado_gerente_id:
-        request.estado = "aprobado"
-
+    if getattr(request, "order_id", None):
+        from api.src.sales_orders.models import SalesOrder
+        order_res = await db.execute(select(SalesOrder).where(SalesOrder.id == request.order_id))
+        order = order_res.scalar_one_or_none()
+        if order and order.estado == "pendiente_aprobacion":
+            order.estado = "aprobado"
+            order.aprobado_por = uid
+            order.fecha_aprobacion = now
+            order.updated_at = now
+            # Mantiene stock.cantidad_reservada para el paso de Carga.
+    elif request.sale_id:
         from api.src.sales.service import finalize_approved_credit_sale
         await finalize_approved_credit_sale(db, request)
 
-        await db.flush()
-    else:
-        await db.commit()
-
+    await db.commit()
     await db.refresh(request)
     try:
         from api.src.events.manager import manager
@@ -417,17 +701,15 @@ async def approve_credit_request(db: AsyncSession, request_id: str, user_id: str
             "type": "credit_approval_resolved",
             "request_id": str(request.id),
             "estado": request.estado,
-            "completo": request.estado == "aprobado",
+            "completo": True,
         })
     except Exception:
         pass
-    return {"success": True, "request": request, "completo": request.estado == "aprobado"}
+    return {"success": True, "request": request, "completo": True}
 
 
 async def reject_credit_request(db: AsyncSession, request_id: str, user_id: str, tenant_id: str, motivo: str) -> dict:
-    from api.src.rbac.service import get_user_roles
     from api.src.sales.models import Sale
-    from api.src.auth.models import User
 
     request = await get_approval_request(db, request_id)
     if not request:
@@ -435,33 +717,32 @@ async def reject_credit_request(db: AsyncSession, request_id: str, user_id: str,
     if request.estado != "pendiente":
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
 
-    user_res = await db.execute(select(User).where(User.id == uuid.UUID(user_id)))
-    user_obj = user_res.scalar_one_or_none()
-    user_rol = (user_obj.rol or "").lower() if user_obj else ""
-    is_authorized = (
-        (user_obj and user_obj.is_superadmin)
-        or user_rol in ("supervisor", "admin", "administrador", "gerente")
-    )
-
-    if not is_authorized:
-        roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user_id), uuid.UUID(tenant_id))}
-        if "Supervisor" in roles or "Gerente" in roles or "Administrador" in roles:
-            is_authorized = True
-
-    if not is_authorized:
-        return {"error": "No autorizado: se requiere rol Supervisor o Gerente"}
+    user_level = await resolve_user_approval_level(db, user_id, tenant_id)
+    if user_level < 1:
+        return {"error": "No autorizado: se requiere rol Encargado, Gerente o Director"}
 
     request.estado = "rechazado"
-    request.rechazado_por = uuid.UUID(user_id)
+    request.rechazado_por = uuid.UUID(str(user_id))
     request.rechazado_at = datetime.now(timezone.utc)
     request.rechazado_motivo = motivo
 
-    sale_result = await db.execute(select(Sale).where(Sale.id == request.sale_id))
-    sale = sale_result.scalar_one_or_none()
-    if sale:
-        sale.estado = "cancelado"
+    if getattr(request, "order_id", None):
+        from api.src.sales_orders.models import SalesOrder
+        from api.src.sales_orders.service import release_stock_for_order, RESERVED_STATES
+        order_res = await db.execute(select(SalesOrder).where(SalesOrder.id == request.order_id))
+        order = order_res.scalar_one_or_none()
+        if order:
+            if order.estado in RESERVED_STATES:
+                await release_stock_for_order(db, order)
+            order.estado = "rechazado"
+            order.rechazado_motivo = motivo
+            order.updated_at = datetime.now(timezone.utc)
+    elif request.sale_id:
+        sale_result = await db.execute(select(Sale).where(Sale.id == request.sale_id))
+        sale = sale_result.scalar_one_or_none()
+        if sale:
+            sale.estado = "cancelado"
 
-    await db.flush()
     await db.commit()
     await db.refresh(request)
     try:

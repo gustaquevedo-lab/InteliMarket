@@ -13,6 +13,9 @@ from api.src.credit_accounts.schemas import (
     CreditAccountCreate,
     CreditAccountUpdate,
     CreditAccountResponse,
+    CreditAccountHistoryResponse,
+    ApprovalTiersConfig,
+    BulkSuspendCreditRequest,
     CreditPayment,
     MoraConfig,
     MoraPreviewResponse,
@@ -31,6 +34,10 @@ advances_router = APIRouter(prefix="/api/v1/customer-advances", tags=["credit-ac
 
 
 class RejectBody(BaseModel):
+    motivo: str = ""
+
+
+class ApproveBody(BaseModel):
     motivo: str = ""
 
 
@@ -97,6 +104,47 @@ async def get_account(
     return account
 
 
+@router.post("/bulk-suspend")
+async def bulk_suspend(
+    data: BulkSuspendCreditRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("customers:credit_limit")),
+):
+    return await service.bulk_suspend_credit(
+        db, user["company_id"], user["id"], data.motivo, incluir_tipos=data.incluir_tipos
+    )
+
+
+@router.get("/approval-tiers/config", response_model=ApprovalTiersConfig)
+async def get_approval_tiers(
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_approval_tiers_config(db, user["company_id"])
+
+
+@router.put("/approval-tiers/config", response_model=ApprovalTiersConfig)
+async def update_approval_tiers(
+    data: ApprovalTiersConfig,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("customers:credit_limit")),
+):
+    try:
+        return await service.update_approval_tiers_config(db, user["company_id"], data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/{account_id}/history", response_model=list[CreditAccountHistoryResponse])
+async def list_history(
+    account_id: str,
+    limit: int = Query(100, le=500),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.list_credit_account_history(db, user["company_id"], account_id=account_id, limit=limit)
+
+
 @router.patch("/{account_id}", response_model=CreditAccountResponse)
 async def update_account(
     account_id: str,
@@ -104,7 +152,10 @@ async def update_account(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_permission("customers:credit_limit")),
 ):
-    account = await service.update_credit_account(db, account_id, data)
+    try:
+        account = await service.update_credit_account(db, account_id, data, user_id=user["id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
     return account
@@ -335,10 +386,18 @@ async def list_approval_requests(
     user=Depends(require_auth),
 ):
     requests = await service.list_approval_requests(db, user["company_id"], estado=estado)
-    return [
-        {
+    out = []
+    for r in requests:
+        detalle = r.detalle if isinstance(r.detalle, dict) else {}
+        motivo_txt = detalle.get("mensaje") or (
+            "Cliente con cuotas vencidas en mora"
+            if (r.saldo_disponible is not None and float(r.saldo_disponible) >= float(r.monto) and (r.motivo or "") == "mora")
+            else (r.motivo or "credito")
+        )
+        out.append({
             "id": str(r.id),
-            "sale_id": str(r.sale_id),
+            "sale_id": str(r.sale_id) if r.sale_id else None,
+            "order_id": str(r.order_id) if getattr(r, "order_id", None) else None,
             "customer_id": str(r.customer_id),
             "customer_nombre": r.customer_nombre or "Cliente",
             "cliente_nombre": r.customer_nombre or "Cliente",
@@ -346,35 +405,38 @@ async def list_approval_requests(
             "limite_credito": float(r.limite_credito) if r.limite_credito is not None else 0.0,
             "saldo_disponible": float(r.saldo_disponible) if r.saldo_disponible is not None else 0.0,
             "exceso": max(0.0, float(r.monto) - (float(r.saldo_disponible) if r.saldo_disponible is not None else 0.0)),
+            "nivel_requerido": int(getattr(r, "nivel_requerido", None) or 1),
             "estado": r.estado,
-            "motivo_clave": "mora" if (r.saldo_disponible is not None and float(r.saldo_disponible) >= float(r.monto)) else "limite",
-            "motivo": (
-                "Cliente con cuotas vencidas en mora"
-                if (r.saldo_disponible is not None and float(r.saldo_disponible) >= float(r.monto))
-                else f"Excede límite disponible (Límite: {float(r.limite_credito or 0):,.0f} Gs. · Saldo Disp.: {float(r.saldo_disponible or 0):,.0f} Gs.)"
-            ),
+            "motivo_codigo": r.motivo,
+            "motivo_clave": r.motivo,
+            "motivo": motivo_txt,
+            "aprobado_por": str(r.aprobado_por) if getattr(r, "aprobado_por", None) else None,
+            "aprobado_nivel": getattr(r, "aprobado_nivel", None),
+            "aprobado_motivo": getattr(r, "aprobado_motivo", None),
             "aprobado_supervisor_id": str(r.aprobado_supervisor_id) if r.aprobado_supervisor_id else None,
             "aprobado_gerente_id": str(r.aprobado_gerente_id) if r.aprobado_gerente_id else None,
+            "aprobado_director_id": str(r.aprobado_director_id) if getattr(r, "aprobado_director_id", None) else None,
             "created_at": r.created_at,
-        }
-        for r in requests
-    ]
+        })
+    return out
 
 
 @approval_router.post("/{request_id}/approve")
 async def approve_approval_request(
     request_id: str,
+    body: ApproveBody | None = None,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    motivo = body.motivo if body else ""
     try:
-        result = await service.approve_credit_request(db, request_id, user["id"], user["tenant_id"])
+        result = await service.approve_credit_request(db, request_id, user["id"], user["tenant_id"], motivo=motivo)
     except ValueError as e:  # p. ej. stock insuficiente al confirmar la venta
         raise HTTPException(status_code=400, detail=str(e))
     if "error" in result:
         raise HTTPException(status_code=403 if "No autorizado" in result["error"] else 400, detail=result["error"])
 
-    if result["completo"]:
+    if result["completo"] and result["request"].sale_id:
         from api.src.sales.router import fire_sale_side_effects
         from api.src.sales.service import get_sale
         sale = await get_sale(db, str(result["request"].sale_id))
@@ -409,6 +471,9 @@ async def resolver_actividades(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    lvl = await service.resolve_user_approval_level(db, user["id"], user["tenant_id"])
+    if lvl < 1:
+        raise HTTPException(status_code=403, detail="No autorizado: se requiere rol Encargado, Gerente o Director")
     try:
         result = await service.resolver_aprobacion_actividades(db, request_id, body.accion, user["id"])
     except ValueError as e:  # p. ej. stock insuficiente al confirmar la venta

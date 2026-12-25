@@ -47,3 +47,23 @@ class CheckEvent(Base):
     motivo = Column(Text)
     user_id = Column(UUID(as_uuid=True))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class ChequeAuthorization(Base):
+    """Autorización previa de cheque (regla 02-15 / chequeautorizar legacy)."""
+    __tablename__ = "cheque_authorizations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    customer_id = Column(UUID(as_uuid=True), ForeignKey("customers.id"), nullable=False, index=True)
+    numero = Column(String(50), nullable=False)
+    banco = Column(String(100))
+    monto = Column(Numeric(15, 0), nullable=False)
+    fecha_cheque = Column(Date)
+    fecha_vencimiento = Column(Date)
+    estado = Column(String(20), nullable=False, default="pendiente")  # pendiente | usado | anulado
+    check_id = Column(UUID(as_uuid=True), ForeignKey("checks.id"), nullable=True)
+    autorizado_por = Column(UUID(as_uuid=True), nullable=False)
+    observaciones = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    used_at = Column(DateTime(timezone=True))

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 from api.src.distribuidora import schemas as sc
 from api.src.distribuidora import service
 
@@ -414,7 +415,7 @@ async def upsert_credit_limit(
     customer_id: str,
     body: sc.CreditLimitUpdate,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    _=Depends(require_permission("customers:credit_limit")),
 ):
     return await service.upsert_credit_limit(db, company_id, customer_id, body.model_dump())
 
@@ -443,18 +444,18 @@ async def create_authorization(
 async def approve_authorization(
     auth_id: str,
     monto: Decimal = Query(...),
-    user_id: str = Query(...),
+    user_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    user=Depends(require_permission("customers:credit_limit")),
 ):
-    return await service.approve_credit_authorization(db, auth_id, monto, user_id)
+    return await service.approve_credit_authorization(db, auth_id, monto, str(user["id"]))
 
 
 @router.post("/credit-authorizations/{auth_id}/reject")
 async def reject_authorization(
     auth_id: str,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    _=Depends(require_permission("customers:credit_limit")),
 ):
     return await service.reject_credit_authorization(db, auth_id)
 

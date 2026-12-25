@@ -641,36 +641,76 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
             detalle=getattr(data, "retencion_detalle", None),
         )
 
+    if not is_credito and data.customer_id:
+        from api.src.credit_accounts.service import (
+            evaluate_credit_control,
+            get_approval_tiers_config,
+            compute_required_approval_level,
+            create_approval_request,
+        )
+        check_contado = await evaluate_credit_control(
+            db, str(data.company_id), str(data.customer_id), "contado", sale.total
+        )
+        if not check_contado.get("ok"):
+            tiers = await get_approval_tiers_config(db, str(data.company_id))
+            exposicion = Decimal(str(check_contado.get("saldo_utilizado") or 0)) + sale.total
+            nivel_req = compute_required_approval_level(exposicion, check_contado.get("tipo_credito"), tiers)
+            sale.estado = "pendiente_aprobacion"
+            await create_approval_request(
+                db, data.company_id, sale.id, data.customer_id, check_contado.get("credit_account_id"),
+                sale.total, check_contado.get("limite_credito") or Decimal("0"),
+                check_contado.get("saldo_disponible") or Decimal("0"),
+                motivo=check_contado.get("codigo") or "contado_bloqueado",
+                detalle={"mensaje": check_contado.get("mensaje"), "tipo_credito": check_contado.get("tipo_credito"), "condicion": "contado"},
+                nivel_requerido=nivel_req,
+            )
+            await db.flush()
+            await db.refresh(sale)
+            return sale
+
     if is_credito:
         if not data.customer_id:
             raise ValueError("No se puede registrar una venta a crédito o Extra Club sin un cliente identificado.")
-        from api.src.credit_accounts.service import get_credit_check, create_approval_request, process_purchase
-        from api.src.credit_accounts.models import CreditAccount
+        from api.src.credit_accounts.service import (
+            evaluate_credit_control,
+            get_approval_tiers_config,
+            compute_required_approval_level,
+            create_approval_request,
+            process_purchase,
+        )
 
-        # ── Pago mixto: solo la porcion EXTRA_CLUB / CREDITO va a credito real -- antes
-        # esto siempre usaba sale.total entero, asi que una venta mitad
-        # efectivo mitad Extra Club le habria descontado el TOTAL de la
-        # linea de credito, no solo la parte que realmente se pidio fiado.
+        # ── Pago mixto: solo la porcion EXTRA_CLUB / CREDITO va a credito real
         monto_credito = sum(
             (p.monto for p in data.payments if p.forma_pago in ("EXTRA_CLUB", "CREDITO")), Decimal("0")
         ) or sale.total
 
-        check = await get_credit_check(db, str(data.company_id), str(data.customer_id), monto_credito)
+        check = await evaluate_credit_control(db, str(data.company_id), str(data.customer_id), "credito", monto_credito)
 
         if check.get("no_account"):
             raise ValueError("El cliente no posee una cuenta de crédito o Extra Club activa.")
         if check.get("inactive"):
             raise ValueError("La cuenta de crédito del cliente se encuentra inactiva.")
 
-        # Sin disponible: la venta queda esperando doble firma (gerencia + rol autorizado) por este pedido.
-        # Crédito, CxC y stock se aplican al completarse en finalize_approved_credit_sale.
+        # No pasa control (estado C/N/D, límite, mora o permitidas): queda pendiente de aprobación.
         if not check.get("ok"):
+            tiers = await get_approval_tiers_config(db, str(data.company_id))
+            exposicion = Decimal(str(check.get("saldo_utilizado") or 0)) + monto_credito
+            nivel_req = compute_required_approval_level(exposicion, check.get("tipo_credito"), tiers)
             sale.estado = "pendiente_aprobacion"
             await create_approval_request(
-                db, data.company_id, sale.id, data.customer_id, check["credit_account_id"],
-                monto_credito, check["limite_credito"], check["saldo_disponible"],
-                motivo="credito",
+                db, data.company_id, sale.id, data.customer_id, check.get("credit_account_id"),
+                monto_credito, check.get("limite_credito") or Decimal("0"),
+                check.get("saldo_disponible") or Decimal("0"),
+                motivo=check.get("codigo") or "credito",
+                detalle={"mensaje": check.get("mensaje"), "tipo_credito": check.get("tipo_credito"), "condicion": "credito"},
+                nivel_requerido=nivel_req,
             )
+            await db.flush()
+            await db.refresh(sale)
+            return sale
+
+        # FIX 02-06: si la venta ya fue retenida por actividades, NO confirmar ni descontar crédito/stock.
+        if sale.estado == "pendiente_aprobacion":
             await db.flush()
             await db.refresh(sale)
             return sale
@@ -686,15 +726,6 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         if "error" in credit_result:
             raise ValueError(f"Error en cuenta de crédito: {credit_result['error']}")
         sale.estado = "confirmado"
-        # El resto de la venta (efectivo/tarjeta/qr) ya esta cubierto por lo
-        # que llego en data.payments -- pero esos montos pueden venir en
-        # BRL/USD sin convertir (el POS solo manda el monto crudo en esa
-        # moneda), asi que sumarlos tal cual junto al monto en credito
-        # (siempre PYG) daria un total_pagado mal calculado. El frontend ya
-        # exige que el pago cubra el total completo antes de habilitar el
-        # boton de cobro, asi que la porcion no-credito en PYG es
-        # simplemente el resto del total -- no hace falta re-sumar
-        # monedas mezcladas aca.
         sale.total_pagado = sale.total
         sale.saldo = Decimal("0")
 
@@ -702,6 +733,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         await create_accounts_receivable_for_sale(
             db, str(data.company_id), str(data.customer_id), str(sale.id), monto_credito, sale.numero,
             fecha_emision=sale.created_at,
+            dias_plazo=credit_result.get("dias_plazo"),
         )
 
     if sale.estado == "pendiente_aprobacion":
@@ -875,22 +907,29 @@ async def finalize_approved_credit_sale(db: AsyncSession, request) -> Sale:
     if not sale:
         raise ValueError("Venta no encontrada")
 
-    credit_result = await process_purchase(
-        db, str(request.company_id), str(request.customer_id), sale.total, sale.id,
-        bypass_limit=True,
-    )
-    if "error" in credit_result:
-        raise ValueError(f"Credit account error: {credit_result['error']}")
+    # FIX 02-06: solo las ventas a crédito consumen crédito y generan cuentas a cobrar.
+    es_credito = (sale.condicion or "").strip().lower() == "credito"
+    dias_plazo = None
+    if es_credito:
+        credit_result = await process_purchase(
+            db, str(request.company_id), str(request.customer_id), sale.total, sale.id,
+            bypass_limit=True,
+        )
+        if "error" in credit_result:
+            raise ValueError(f"Credit account error: {credit_result['error']}")
+        dias_plazo = credit_result.get("dias_plazo")
 
     sale.estado = "confirmado"
     sale.total_pagado = sale.total
     sale.saldo = Decimal("0")
     await db.flush()
 
-    await create_accounts_receivable_for_sale(
-        db, str(sale.company_id), str(sale.customer_id), str(sale.id), sale.total, sale.numero,
-        fecha_emision=sale.created_at,
-    )
+    if es_credito:
+        await create_accounts_receivable_for_sale(
+            db, str(sale.company_id), str(sale.customer_id), str(sale.id), sale.total, sale.numero,
+            fecha_emision=sale.created_at,
+            dias_plazo=dias_plazo,
+        )
 
     items = await get_sale_items(db, str(sale.id))
     deduct_data = SaleCreate(

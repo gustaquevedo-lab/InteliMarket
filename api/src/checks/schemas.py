@@ -23,6 +23,7 @@ class CheckCreate(BaseModel):
     payment_id: Optional[uuid.UUID] = None
     accounts_receivable_id: Optional[uuid.UUID] = None
     observaciones: Optional[str] = None
+    excepcion_motivo: Optional[str] = None
 
 
 class CheckResponse(BaseModel):
@@ -73,6 +74,37 @@ class CheckEventResponse(BaseModel):
     motivo: Optional[str] = None
     user_id: Optional[uuid.UUID] = None
     created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ChequeAuthorizationCreate(BaseModel):
+    customer_id: uuid.UUID
+    numero: str
+    monto: Decimal
+    banco: Optional[str] = None
+    fecha_cheque: Optional[date] = None
+    fecha_vencimiento: Optional[date] = None
+    observaciones: Optional[str] = None
+
+
+class ChequeAuthorizationResponse(BaseModel):
+    id: uuid.UUID
+    company_id: uuid.UUID
+    customer_id: uuid.UUID
+    customer_name: Optional[str] = None
+    numero: str
+    banco: Optional[str] = None
+    monto: Decimal
+    fecha_cheque: Optional[date] = None
+    fecha_vencimiento: Optional[date] = None
+    estado: str
+    check_id: Optional[uuid.UUID] = None
+    autorizado_por: uuid.UUID
+    observaciones: Optional[str] = None
+    created_at: datetime
+    used_at: Optional[datetime] = None
 
     class Config:
         from_attributes = True
