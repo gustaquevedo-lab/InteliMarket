@@ -144,7 +144,7 @@ async def test_sesion_propia_usa_cobros_de_ar_con_zona_asuncion():
     db = _mock_db()
     db.get.return_value = _sesion(legacy_caja_id=None)
     db.execute.side_effect = [_filas(), MagicMock(scalar=MagicMock(return_value=120000))]
-    await service.close_session(db, str(uuid.uuid4()), 0, 0, 0, 0, 0, [])
+    await service.close_session(db, str(uuid.uuid4()), 120000, 0, 0, 0, 0, [])
     assert "AT TIME ZONE" in str(db.execute.call_args_list[1][0][0])
     liq_obj = db.add.call_args_list[0][0][0]
     assert liq_obj.efectivo_esperado == 120000

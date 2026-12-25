@@ -2731,7 +2731,7 @@ def ventana_cajas(pg, my):
     last_id, _ = get_watermark(pg, "viajes")
     desde = (date.fromisoformat(os.environ["VIAJES_DESDE"]) if os.getenv("VIAJES_DESDE")
              else date.today() - timedelta(days=60))
-    lo = max(1, last_id - VIAJES_REVISAR) if last_id else _primer_idcaja(my, desde)
+    lo = _primer_idcaja(my, desde) if (not last_id or os.getenv("VIAJES_DESDE") or "--recalc-cajas" in sys.argv) else max(1, last_id - VIAJES_REVISAR)
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCAJA, IDFUNCIONARIO, IDCOBRADOR, FECHA, CIERE, ARENDIR, FECCIERE, OBSERVACION "
@@ -2814,45 +2814,51 @@ def leer_cajas_legacy(my, lo, hi):
         mv = caja(i)["mov"]
         mv[k] = mv.get(k, 0) + m
 
-    for (idc, m) in r("SELECT ID_CAJA, MONTO FROM fac_ventas WHERE ID_CAJA BETWEEN %s AND %s"):
-        suma(idc, "facturas", int(gs(m)))
-    # credito = lo que de verdad quedo por cobrar (ctas_a_cobrar): una factura IDTIPO_VENTA=2 sin fila ahi se cobro
-    # en el acto, y una contado puede pasar a credito (total o parcial) despues de la entrega
-    for (idct, idc, num, m) in r("SELECT IDCTA_A_COBRAR, ID_CAJA, NUMERO, MONTO FROM ctas_a_cobrar WHERE ID_CAJA BETWEEN %s AND %s"):
-        suma(idc, "credito", int(gs(m)))
-        caja(idc)["items"].append(("credito", idct, _numdoc(num), int(gs(m)), None, None))
-    for (idcb, idc, cli, num, m) in r("SELECT IDCOBROS, ID_CAJAS, IDCLIENTES, NUMEDOCU, MONTO FROM cobros "
-                                      "WHERE ID_CAJAS BETWEEN %s AND %s"):
-        suma(idc, "cobros", int(gs(m)))
-        caja(idc)["items"].append(("cobro", idcb, (txt_keep(num, 50) or str(idcb)), int(gs(m)), None, cli))
-    for (ida, idc, num, conc, m, extra, dh) in r(
-            "SELECT IDASIENTO, ID_CAJAS, NUMERDOC, CONCEPTO, MONTO, EXTRA, DH FROM cajaassiento "
-            "WHERE ID_CAJAS BETWEEN %s AND %s"):
-        tipo = tipo_asiento(dh, extra)
-        suma(idc, {"otro_ingreso": "otros_ingresos", "deposito": "depositos", "gasto": "gastos"}[tipo], int(gs(m)))
-        caja(idc)["items"].append((tipo, ida, (txt_keep(conc, 50) or str(ida)), int(gs(m)), txt_keep(extra, 100), None))
-    # cajaautoriza (Tesoreria): ademas de OTROEGRESO (que ya es cajaassiento) autoriza anticipos al funcionario y
-    # pagos a proveedores con el efectivo de la caja; son gastos autorizados que no pasan por cajaassiento
-    for (ida, idc, ant, pprov, antprov, chq) in r(
-            "SELECT ID, IDCAJA, ANTICIPO, PAGPROV, ANTPROV, CHEQUEEMIT FROM cajaautoriza WHERE IDCAJA BETWEEN %s AND %s"):
-        for col, label, v in (("ANTICIPO", "ANTICIPO A FUNCIONARIO", ant), ("PAGPROV", "PAGO A PROVEEDOR", pprov),
-                              ("ANTPROV", "ANTICIPO A PROVEEDOR", antprov), ("CHEQUEEMIT", "CHEQUE EMITIDO", chq)):
-            m = int(gs(money(v)))
-            if m:
-                suma(idc, "gastos", m)
-                caja(idc)["items"].append(("gasto", f"aut{ida}{col}", label, m, "cajaautoriza", None))
-    for (idn, idc, num, m, conc, cli) in r("SELECT IDNOTACREDITO, ID_CAJA, NUMNOTACRED, MONTO, CONCEPTO, IDCLIENTE "
-                                           "FROM notacredito WHERE ID_CAJA BETWEEN %s AND %s"):
-        suma(idc, "devoluciones", int(gs(m)))
-        caja(idc)["items"].append(("devolucion", idn, (txt_keep(num, 50) or str(idn)), int(gs(m)), txt_keep(conc, 100), cli))
-    # lo que la caja realmente entrego
-    for idc, m in r("SELECT IDCAJA, MONTO FROM efectivo WHERE IDCAJA BETWEEN %s AND %s"):
-        caja(idc)["efectivo"] += int(gs(m))
-    for sql in ("SELECT ID_CAJA, VALOR FROM cheques_recibidos WHERE ID_CAJA BETWEEN %s AND %s",
-                "SELECT ID_CAJA, VALOR FROM cheques_al_dia WHERE ID_CAJA BETWEEN %s AND %s",
-                "SELECT ID_CAJAS, MONTO FROM cobroschequesrecibidos WHERE ID_CAJAS BETWEEN %s AND %s"):
-        for idc, m in r(sql):
-            caja(idc)["cheques"] += int(gs(m))
+    # ── Fuente de verdad de rendición (04-06 / 04-07): tabla `movimiento` del legacy ──
+    # Evita el doble conteo de cheques (antes sumaba cheques_recibidos + cheques_al_dia + cobroschequesrecibidos).
+    _MOV_MAP_1 = {
+        "Mercaderias en Transito Ventas": ("facturas", None),
+        "Ventas": ("facturas", None),
+        "Cobros Facturas": ("cobros", "cobro"),
+        "Cobros Cheques a Plazo": ("cobros_cheques_plazo", "cobro_cheque_plazo"),
+        "Cobros Cheques Devueltos": ("cobros_cheques_devueltos", "cobro_cheque_devuelto"),
+        "Cobros Pagares": ("cobros_pagares", "cobro_pagare"),
+        "Otros Ingresos": ("otros_ingresos", "otro_ingreso"),
+    }
+    _MOV_MAP_0 = {
+        "Factura Firmada": ("credito", "credito"),
+        "Devoluciones": ("devoluciones", "devolucion"),
+        "Otros Egresos": ("gastos", "gasto"),
+        "Pagares": ("pagares", "pagare_entregado"),
+        "Cheques Devueltos": ("cheques_devueltos", "cheque_devuelto"),
+        "PagosProveedores": ("pagos_proveedores", "pago_proveedor"),
+        "Anticipos/Personales": ("anticipos", "anticipo"),
+    }
+    for (idc, ctrl, conc, m) in r(
+        "SELECT IDCAJA, CONTROL, CONCEPTO, SUM(MONTO) FROM movimiento "
+        "WHERE IDCAJA BETWEEN %s AND %s GROUP BY IDCAJA, CONTROL, CONCEPTO"
+    ):
+        val = int(gs(m))
+        if not val:
+            continue
+        c_key = (conc or "").strip()
+        if int(ctrl or 0) == 1:
+            mapped = _MOV_MAP_1.get(c_key)
+            if mapped:
+                suma(idc, mapped[0], val)
+                if mapped[1]:
+                    caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_key}", c_key[:50], val, "movimiento", None))
+        else:
+            if c_key == "Efectivo":
+                caja(idc)["efectivo"] += val
+            elif c_key in ("Cheques al Dia", "Cheques a Plazo"):
+                caja(idc)["cheques"] += val
+            else:
+                mapped = _MOV_MAP_0.get(c_key)
+                if mapped:
+                    suma(idc, mapped[0], val)
+                    if mapped[1]:
+                        caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_key}", c_key[:50], val, "movimiento", None))
     # faltante (DEBITOCREDITO=0) o sobrante (1) que el legacy carga al funcionario
     for idc, m, dc in r("SELECT ID_CAJA, MONTO, DEBITOCREDITO FROM cta_cte_funcionarios WHERE ID_CAJA BETWEEN %s AND %s"):
         caja(idc)["faltante"] += int(gs(m)) * (1 if not dc else -1)
@@ -2878,9 +2884,8 @@ def limpiar_formato_antiguo(pg, cajas):
         log(f"  cajas_ruta: {n} sesiones del formato antiguo (por cobrador+dia) reemplazadas")
 
 
-def sync_cajas_ruta(pg, my, cajas, resolve):
-    """Una route_session por CAJA/SALIDA (cajas.IDCAJA). Las cajas cerradas llevan su liquidacion con los items
-    de la formula (cobros, otros ingresos, depositos, gastos, devoluciones). Devuelve {idcaja: session_id}."""
+def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
+    """Una route_session por CAJA/SALIDA (cajas.IDCAJA). Con recalc=True reescribe liquidaciones migradas (no nativas)."""
     if not cajas:
         log("  cajas_ruta: sin cajas nuevas")
         return {}
@@ -2912,7 +2917,7 @@ def sync_cajas_ruta(pg, my, cajas, resolve):
 
     liq_de, items = {}, []
     for i, c in cajas.items():
-        if not c["ciere"] or sid_de[i] not in nuevas_sid:
+        if not c["ciere"] or (not recalc and sid_de[i] not in nuevas_sid):
             continue
         d = leg.get(i) or dict(mov={}, items=[], efectivo=0, cheques=0)
         a = autor.get(i, (0, 0, 0, None))
@@ -2931,8 +2936,15 @@ def sync_cajas_ruta(pg, my, cajas, resolve):
                 items.append((uuid.uuid5(NS, f"rliqitem:{tipo}:{iid}"), liq_de[idc], tipo,
                               (txt_keep(num, 50) or str(iid)), None, money(m),
                               uuid.uuid5(NS, f"cli:{txt_keep(cli, 15)}") if txt_keep(cli, 15) else None))
-    existentes = _estados(pg, "route_liquidations", list(liq_de.values()))  # una liquidacion existente no se reescribe
-    liq = [r for r in liq if r[0] not in existentes]
+    if not recalc:
+        existentes = _estados(pg, "route_liquidations", list(liq_de.values()))  # una liquidacion existente no se reescribe
+        liq = [r for r in liq if r[0] not in existentes]
+    else:
+        for ch in _chunks(list(liq_de.values()), 1000):
+            if not DRY_RUN:
+                with pg.cursor() as cur:
+                    cur.execute("DELETE FROM route_liquidation_items WHERE liquidation_id = ANY(%s)", (ch,))
+                pg.commit()
     n_l = upsert(pg, "route_liquidations", ["id", "route_session_id", "efectivo_declarado", "cheques_declarado",
                                             "pagares_declarado", "nc_aplicadas", "descuentos_autorizados",
                                             "efectivo_esperado", "total_cobrado_ar", "estado", "observaciones",
@@ -3057,7 +3069,8 @@ def sync_viajes_y_cajas(pg, my):
     patente_de = sync_camiones(pg, my)
     resolve = make_func_resolver(pg, my)
     cajas, _info = ventana_cajas(pg, my)
-    sesiones = sync_cajas_ruta(pg, my, cajas, resolve)
+    recalc = "--recalc-cajas" in sys.argv
+    sesiones = sync_cajas_ruta(pg, my, cajas, resolve, recalc=recalc)
     sync_viajes(pg, my, cajas, resolve, patente_de, sesiones)
     if cajas:
         set_watermark(pg, "viajes", last_id=max(max(cajas), last_id))

@@ -31,7 +31,8 @@ export default function LiquidacionesPage() {
   const toast = useToast()
   const companyId = user?.tenant_id || user?.id || ""
 
-  const [liquidations, setLiquidations] = useState<RouteLiquidation[]>([])
+  const [liquidations, setLiquidations] = useState<Array<RouteLiquidation & { cobrador_nombre?: string }>>([])
+  const [preAuths, setPreAuths] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const [fecha, setFecha] = useState(today)
   const [selected, setSelected] = useState<RouteLiquidation | null>(null)
@@ -42,19 +43,31 @@ export default function LiquidacionesPage() {
     if (!companyId) return
     setLoading(true)
     try {
-      const sessions = await api.distribuidora.rutaCaja.listSessions({
-        company_id: companyId,
-        fecha,
-      })
-      const liqs: RouteLiquidation[] = []
+      const [sessions, pend] = await Promise.all([
+        api.distribuidora.rutaCaja.listSessions({ company_id: companyId, fecha }),
+        api.distribuidora.rutaCaja.listPendingAuthorizations(companyId).catch(() => ({ preclose_authorizations: [], pending_liquidations: [] })),
+      ])
+      const liqs: Array<RouteLiquidation & { cobrador_nombre?: string }> = []
       for (const s of sessions || []) {
-        if (s.liquidation) liqs.push(s.liquidation)
+        if (s.liquidation) liqs.push({ ...s.liquidation, cobrador_nombre: s.cobrador_nombre })
       }
       setLiquidations(liqs)
+      setPreAuths(pend?.preclose_authorizations || [])
     } catch {
       setLiquidations([])
+      setPreAuths([])
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleApprovePreAuth = async (authId: string) => {
+    try {
+      await api.distribuidora.rutaCaja.approvePrecloseAuth(authId)
+      toast.success("Autorización previa aprobada")
+      load()
+    } catch (e: any) {
+      toast.error(e?.message || "No se pudo aprobar")
     }
   }
 
@@ -96,6 +109,28 @@ export default function LiquidacionesPage() {
         />
       </div>
 
+      {preAuths.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 space-y-2">
+          <h2 className="text-sm font-bold text-amber-900">Autorizaciones previas pendientes ({preAuths.length})</h2>
+          {preAuths.map(a => (
+            <div key={a.id} className="flex items-center justify-between bg-white rounded border p-2.5 text-xs gap-3">
+              <div className="space-y-0.5">
+                <div className="font-semibold">Sesión {String(a.route_session_id).slice(0, 8)}</div>
+                <div className="text-gray-500">
+                  {Object.entries(a.snapshot_montos || {}).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${k}: ${formatPYG(Number(v))}`).join(" · ")}
+                </div>
+              </div>
+              <button
+                onClick={() => handleApprovePreAuth(a.id)}
+                className="px-3 py-1 bg-green-600 text-white rounded font-semibold hover:bg-green-700"
+              >
+                Autorizar
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {loading ? (
         <div className="flex items-center justify-center h-40">
           <Loader2 className="animate-spin text-gray-400 w-7 h-7" />
@@ -110,7 +145,10 @@ export default function LiquidacionesPage() {
             <div key={liq.id} className="rounded-lg border p-4 hover:bg-gray-50 transition">
               <div className="flex items-center justify-between">
                 <div className="space-y-1">
-                  {estadoBadge(liq.estado)}
+                  <div className="flex items-center gap-2">
+                    {estadoBadge(liq.estado)}
+                    {liq.cobrador_nombre && <span className="text-xs font-medium text-gray-600">{liq.cobrador_nombre}</span>}
+                  </div>
                   <div className="grid grid-cols-3 gap-4 mt-2 text-sm">
                     <div>
                       <p className="text-xs text-gray-500">Declarado</p>

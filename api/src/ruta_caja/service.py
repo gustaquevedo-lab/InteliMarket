@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -9,8 +11,15 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.ruta_caja.rendicion import calcular_rendicion
-from api.src.ruta_caja.models import BankDeposit, RouteLiquidation, RouteLiquidationItem, RouteSession
-from api.src.ruta_caja.schemas import BankDepositCreate
+from api.src.ruta_caja.models import (
+    BankDeposit,
+    EmployeeAccountMovement,
+    RouteLiquidation,
+    RouteLiquidationItem,
+    RouteSession,
+    RouteSessionAuthorization,
+)
+from api.src.ruta_caja.schemas import BankDepositCreate, PreCloseAuthRequest
 
 
 async def open_route_session(
@@ -65,7 +74,8 @@ async def list_route_sessions(
     fecha: Optional[date] = None,
     cobrador_id: Optional[str] = None,
     estado: Optional[str] = None,
-) -> list[RouteSession]:
+) -> list[dict]:
+    """Regla 04-14: incluye liquidation (con diferencia) y cobrador_nombre en cada sesión."""
     q = select(RouteSession).where(RouteSession.company_id == company_id)
     if fecha:
         q = q.where(RouteSession.fecha == fecha)
@@ -73,13 +83,180 @@ async def list_route_sessions(
         q = q.where(RouteSession.cobrador_id == cobrador_id)
     if estado:
         q = q.where(RouteSession.estado == estado)
-    result = await db.execute(q)
-    return result.scalars().all()
+    q = q.order_by(RouteSession.opened_at.desc())
+    sessions = list((await db.execute(q)).scalars().all())
+    if not sessions:
+        return []
+
+    sids = [s.id for s in sessions]
+    liqs_by_sid: dict = {}
+    liq_res = await db.execute(select(RouteLiquidation).where(RouteLiquidation.route_session_id.in_(sids)))
+    for l in liq_res.scalars().all():
+        liqs_by_sid[l.route_session_id] = {
+            **{c.key: getattr(l, c.key) for c in l.__table__.columns},
+            "diferencia": diferencia_liquidacion(l),
+        }
+
+    cobs = list({s.cobrador_id for s in sessions if s.cobrador_id})
+    cob_names: dict = {}
+    if cobs:
+        from api.src.auth.models import User
+        u_res = await db.execute(select(User.id, User.nombre).where(User.id.in_(cobs)))
+        cob_names = {r[0]: r[1] for r in u_res.all()}
+
+    out = []
+    for s in sessions:
+        out.append({
+            **{c.key: getattr(s, c.key) for c in s.__table__.columns},
+            "cobrador_nombre": cob_names.get(s.cobrador_id),
+            "liquidation": liqs_by_sid.get(s.id),
+        })
+    return out
 
 
-# tipo de item de la liquidacion -> componente de calcular_rendicion
-_TIPO_COMPONENTE = {"cobro": "cobros", "otro_ingreso": "otros_ingresos", "devolucion": "devoluciones",
-                    "credito": "credito", "deposito": "depositos", "gasto": "gastos"}
+# tipo de item de la liquidacion -> componente de calcular_rendicion (04-06)
+_TIPO_COMPONENTE = {
+    "cobro": "cobros",
+    "cobro_cheque_plazo": "cobros_cheques_plazo",
+    "cobro_cheque_devuelto": "cobros_cheques_devueltos",
+    "cobro_pagare": "cobros_pagares",
+    "otro_ingreso": "otros_ingresos",
+    "devolucion": "devoluciones",
+    "credito": "credito",
+    "deposito": "depositos",
+    "gasto": "gastos",
+    "pagare_entregado": "pagares",
+    "cheque_devuelto": "cheques_devueltos",
+    "pago_proveedor": "pagos_proveedores",
+    "anticipo": "anticipos",
+}
+
+
+def compute_auth_snapshot(
+    items: list,
+    efectivo_declarado: Decimal,
+    pagares_declarado: Decimal,
+    descuentos_autorizados: Decimal,
+) -> tuple[dict, str, bool]:
+    """Reglas 04-09 / 02-16: snapshot determinístico de montos que requieren autorización previa."""
+    def _sum_tipo(t_name: str) -> int:
+        tot = Decimal(0)
+        for it in items:
+            d = it if isinstance(it, dict) else it.model_dump()
+            if d.get("tipo") == t_name:
+                tot += Decimal(str(d.get("monto") or 0))
+        return int(abs(tot))
+
+    snap = {
+        "anticipos": _sum_tipo("anticipo"),
+        "pagares": int(abs(Decimal(str(pagares_declarado or 0)))) + _sum_tipo("pagare_entregado"),
+        "gastos": _sum_tipo("gasto"),
+        "otros_ingresos": _sum_tipo("otro_ingreso"),
+        "pagos_proveedores": _sum_tipo("pago_proveedor"),
+        "descuentos": int(abs(Decimal(str(descuentos_autorizados or 0)))),
+        "efectivo_negativo": int(abs(Decimal(str(efectivo_declarado)))) if Decimal(str(efectivo_declarado or 0)) < 0 else 0,
+    }
+    requiere = any(v > 0 for v in snap.values())
+    digest = hashlib.sha256(json.dumps(snap, sort_keys=True).encode("utf-8")).hexdigest()
+    return snap, digest, requiere
+
+
+async def request_preclose_authorization(
+    db: AsyncSession,
+    company_id: str,
+    session_id: str,
+    user_id: str,
+    data: PreCloseAuthRequest,
+) -> RouteSessionAuthorization:
+    session = await db.get(RouteSession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesión no encontrada")
+    snap = {
+        "anticipos": int(abs(Decimal(str(data.anticipos or 0)))),
+        "pagares": int(abs(Decimal(str(data.pagares or 0)))),
+        "gastos": int(abs(Decimal(str(data.gastos or 0)))),
+        "otros_ingresos": int(abs(Decimal(str(data.otros_ingresos or 0)))),
+        "pagos_proveedores": int(abs(Decimal(str(data.pagos_proveedores or 0)))),
+        "descuentos": int(abs(Decimal(str(data.descuentos or 0)))),
+        "efectivo_negativo": int(abs(Decimal(str(data.efectivo_negativo or 0)))),
+    }
+    digest = hashlib.sha256(json.dumps(snap, sort_keys=True).encode("utf-8")).hexdigest()
+    auth = RouteSessionAuthorization(
+        company_id=company_id,
+        route_session_id=session.id,
+        snapshot_hash=digest,
+        snapshot_montos=snap,
+        estado="pendiente",
+        solicitado_por=user_id,
+        observaciones=data.observaciones,
+    )
+    session.requiere_autorizacion = True
+    db.add(auth)
+    await db.commit()
+    await db.refresh(auth)
+    return auth
+
+
+async def approve_preclose_authorization(
+    db: AsyncSession,
+    auth_id: str,
+    supervisor_id: str,
+    observaciones: str = "",
+) -> RouteSessionAuthorization:
+    auth = await db.get(RouteSessionAuthorization, auth_id)
+    if not auth:
+        raise HTTPException(status_code=404, detail="Autorización no encontrada")
+    if auth.estado != "pendiente":
+        raise HTTPException(status_code=409, detail=f"La autorización ya está '{auth.estado}'")
+    if str(auth.solicitado_por) == str(supervisor_id):
+        raise HTTPException(status_code=403, detail="La autorización previa debe aprobarla otra persona")
+    auth.estado = "autorizada"
+    auth.autorizado_por = supervisor_id
+    auth.autorizado_at = datetime.now(tz=timezone.utc)
+    if observaciones:
+        auth.observaciones = observaciones
+    await db.commit()
+    await db.refresh(auth)
+    return auth
+
+
+async def virtual_close_session(db: AsyncSession, session_id: str) -> dict:
+    """Regla 04-13: precierre / cierre virtual para imprimir la planilla."""
+    session = await db.get(RouteSession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesión no encontrada")
+    session.cierre_virtual_at = datetime.now(tz=timezone.utc)
+    await db.commit()
+    return await get_route_session_detail(db, session_id)
+
+
+async def list_pending_authorizations(db: AsyncSession, company_id: str) -> dict:
+    """Regla 04-14: bandeja de autorizaciones previas y liquidaciones pendientes."""
+    pre = (await db.execute(
+        select(RouteSessionAuthorization)
+        .where(RouteSessionAuthorization.company_id == company_id, RouteSessionAuthorization.estado == "pendiente")
+        .order_by(RouteSessionAuthorization.created_at.desc())
+    )).scalars().all()
+    liq_rows = (await db.execute(
+        select(RouteLiquidation, RouteSession.cobrador_id, RouteSession.fecha)
+        .join(RouteSession, RouteSession.id == RouteLiquidation.route_session_id)
+        .where(RouteSession.company_id == company_id, RouteLiquidation.estado == "pendiente")
+        .order_by(RouteLiquidation.created_at.desc())
+    )).all()
+    return {
+        "preclose_authorizations": [
+            {**{c.key: getattr(a, c.key) for c in a.__table__.columns}} for a in pre
+        ],
+        "pending_liquidations": [
+            {
+                **{c.key: getattr(l, c.key) for c in l.__table__.columns},
+                "diferencia": diferencia_liquidacion(l),
+                "cobrador_id": str(cob_id),
+                "fecha": str(f),
+            }
+            for l, cob_id, f in liq_rows
+        ],
+    }
 
 _MOV_SQL = text("""
     SELECT 'facturas' AS k, COALESCE(SUM(s.total), 0) AS m, COALESCE(SUM(s.total) FILTER (WHERE s.condicion = 'credito'), 0) AS c
@@ -172,12 +349,51 @@ async def close_session(
     descuentos_autorizados: Decimal,
     items: list,
     closed_by: Optional[str] = None,
+    override_supervisor_id: Optional[str] = None,
+    diferencia_aprobada_motivo: Optional[str] = None,
 ) -> RouteLiquidation:
     session = await db.get(RouteSession, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Sesión no encontrada")
     if session.estado != "abierta":
         raise HTTPException(status_code=409, detail="La sesión no está en estado abierta")
+
+    # Regla 04-08: otros ingresos y egresos requieren cuenta contable por línea.
+    for item in items:
+        d = item if isinstance(item, dict) else item.model_dump()
+        if d.get("tipo") in ("otro_ingreso", "gasto") and not (d.get("account_code") or "").strip():
+            raise HTTPException(
+                status_code=400,
+                detail=f"La línea de tipo '{d.get('tipo')}' requiere cuenta contable (account_code)",
+            )
+
+    # Reglas 04-09 / 02-16: autorización previa y hash exacto de montos sensibles.
+    _snap, snap_hash, requiere_auth = compute_auth_snapshot(
+        items, efectivo_declarado, pagares_declarado, descuentos_autorizados
+    )
+    if requiere_auth:
+        auth_res = await db.execute(
+            select(RouteSessionAuthorization)
+            .where(
+                RouteSessionAuthorization.route_session_id == session.id,
+                RouteSessionAuthorization.estado == "autorizada",
+            )
+            .order_by(RouteSessionAuthorization.autorizado_at.desc())
+            .limit(1)
+        )
+        auth = auth_res.scalar_one_or_none()
+        if not auth:
+            raise HTTPException(
+                status_code=400,
+                detail="Requiere autorización previa de supervisor antes de cerrar",
+            )
+        if auth.snapshot_hash != snap_hash:
+            auth.estado = "invalidada"
+            await db.commit()
+            raise HTTPException(
+                status_code=400,
+                detail="El monto originalmente autorizado ya no concuerda; solicite nueva autorización",
+            )
 
     liq = RouteLiquidation(
         route_session_id=session_id,
@@ -186,6 +402,8 @@ async def close_session(
         pagares_declarado=pagares_declarado,
         nc_aplicadas=nc_aplicadas,
         descuentos_autorizados=descuentos_autorizados,
+        diferencia_aprobada_por=override_supervisor_id,
+        diferencia_aprobada_motivo=diferencia_aprobada_motivo,
         estado="pendiente",
     )
     db.add(liq)
@@ -194,14 +412,41 @@ async def close_session(
     for item in items:
         d = item if isinstance(item, dict) else item.model_dump()
         db.add(RouteLiquidationItem(
-            liquidation_id=liq.id, tipo=d["tipo"], numero=d["numero"], banco=d.get("banco"),
-            monto=d["monto"], customer_id=d.get("customer_id"), vencimiento=d.get("vencimiento"),
+            liquidation_id=liq.id,
+            tipo=d["tipo"],
+            numero=d["numero"],
+            banco=d.get("banco"),
+            monto=d["monto"],
+            customer_id=d.get("customer_id"),
+            vencimiento=d.get("vencimiento"),
+            account_code=d.get("account_code"),
+            account_name=d.get("account_name"),
         ))
     await db.flush()
 
     rendicion = calcular_rendicion(await movimientos_sesion(db, session))
     liq.efectivo_esperado = rendicion["total"]
     liq.total_cobrado_ar = rendicion["cobros"]
+
+    # Reglas 04-10 / 05-26: tope configurable de diferencia (default Gs 100.000).
+    diff = abs(diferencia_liquidacion(liq))
+    if diff > Decimal("100000"):
+        max_diff = Decimal("100000")
+        cfg_res = await db.execute(
+            text("SELECT config->>'caja_max_diferencia' FROM companies WHERE id = :cid"),
+            {"cid": str(session.company_id)},
+        )
+        raw_max = cfg_res.scalar_one_or_none()
+        if raw_max is not None and str(raw_max).strip() != "":
+            try:
+                max_diff = Decimal(str(raw_max))
+            except Exception:
+                max_diff = Decimal("100000")
+        if diff > max_diff and not override_supervisor_id:
+            raise HTTPException(
+                status_code=400,
+                detail=f"La diferencia ({int(diff):,}) supera el límite permitido de Gs {int(max_diff):,}; requiere aprobación de supervisor".replace(",", "."),
+            )
 
     session.estado = "cerrada"
     session.closed_by = closed_by
@@ -226,11 +471,28 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
         raise HTTPException(status_code=409, detail="Liquidación ya procesada")
     # faltante o sobrante: lo aprueba un supervisor distinto de quien cerró la caja
     session = await db.get(RouteSession, liq.route_session_id)
-    if diferencia_liquidacion(liq) != 0 and session and session.closed_by and str(session.closed_by) == str(supervisor_id):
+    diff = diferencia_liquidacion(liq)
+    if diff != 0 and session and session.closed_by and str(session.closed_by) == str(supervisor_id):
         raise HTTPException(status_code=403, detail="Un faltante o sobrante lo aprueba otro supervisor, no quien cerró la caja")
     liq.estado = "autorizada"
     liq.supervisor_id = supervisor_id
     liq.fecha_autorizacion = datetime.now(tz=timezone.utc)
+    # Regla 04-12: faltante o sobrante va a la cuenta corriente del empleado.
+    if diff != 0 and session is not None:
+        mov = EmployeeAccountMovement(
+            company_id=session.company_id,
+            employee_user_id=session.cobrador_id,
+            tipo="faltante" if diff < 0 else "sobrante",
+            signo="debito" if diff < 0 else "credito",
+            monto=abs(diff),
+            route_session_id=session.id,
+            liquidation_id=liq.id,
+            concepto=f"{'Faltante' if diff < 0 else 'Sobrante'} cierre de caja {session.fecha}",
+            created_by=supervisor_id,
+        )
+        db.add(mov)
+        await db.flush()
+        liq.employee_account_entry_id = mov.id
     await db.flush()
     await db.commit()
     return liq

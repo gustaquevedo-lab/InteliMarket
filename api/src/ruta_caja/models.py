@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sqlalchemy import Column, String, Date, DateTime, Integer, Numeric, Text, Index
+from sqlalchemy import Boolean, Column, String, Date, DateTime, Integer, Numeric, Text, Index, ForeignKey
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.sql import func
 
@@ -26,6 +26,8 @@ class RouteSession(Base):
     trip_id = Column(UUID(as_uuid=True), nullable=True)
     monto_a_rendir = Column(Numeric(15, 0), nullable=False, default=0, server_default="0")
     observaciones = Column(Text, nullable=True)
+    requiere_autorizacion = Column(Boolean, nullable=False, default=False, server_default="false")
+    cierre_virtual_at = Column(DateTime(timezone=True), nullable=True)
     closed_by = Column(UUID(as_uuid=True), nullable=True)
 
     __table_args__ = (
@@ -48,6 +50,9 @@ class RouteLiquidation(Base):
     total_cobrado_ar = Column(Numeric(18, 0), nullable=False, default=0)
     estado = Column(String(20), nullable=False, default="pendiente")
     supervisor_id = Column(UUID(as_uuid=True), nullable=True)
+    diferencia_aprobada_por = Column(UUID(as_uuid=True), nullable=True)
+    diferencia_aprobada_motivo = Column(Text, nullable=True)
+    employee_account_entry_id = Column(UUID(as_uuid=True), nullable=True)
     observaciones = Column(Text, nullable=True)
     fecha_autorizacion = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -59,12 +64,52 @@ class RouteLiquidationItem(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     liquidation_id = Column(UUID(as_uuid=True), nullable=False)
     # cheque, pagare, cobro, otro_ingreso, deposito, gasto, devolucion, credito
-    tipo = Column(String(20), nullable=False)
+    tipo = Column(String(30), nullable=False)
+    account_code = Column(String(30), nullable=True)
+    account_name = Column(String(150), nullable=True)
     numero = Column(String(50), nullable=False)
     banco = Column(String(100), nullable=True)
     monto = Column(Numeric(18, 0), nullable=False)
     customer_id = Column(UUID(as_uuid=True), nullable=True)
     vencimiento = Column(Date, nullable=True)
+
+
+class RouteSessionAuthorization(Base):
+    """Autorización previa de gastos/anticipos/descuentos antes del cierre de caja (04-09, 02-16)."""
+    __tablename__ = "route_session_authorizations"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    route_session_id = Column(UUID(as_uuid=True), ForeignKey("route_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    snapshot_hash = Column(String(64), nullable=False)
+    snapshot_montos = Column(JSONB, nullable=False)
+    estado = Column(String(20), nullable=False, default="pendiente")  # pendiente | autorizada | invalidada
+    solicitado_por = Column(UUID(as_uuid=True), nullable=False)
+    autorizado_por = Column(UUID(as_uuid=True), nullable=True)
+    autorizado_at = Column(DateTime(timezone=True), nullable=True)
+    observaciones = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class EmployeeAccountMovement(Base):
+    """Cuenta corriente del personal (04-12, 3.1, 3.2): faltantes, sobrantes, anticipos, consumos, cuotas."""
+    __tablename__ = "employee_account_movements"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    employee_user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
+    cedula = Column(String(30), nullable=True)
+    tipo = Column(String(30), nullable=False)  # faltante | sobrante | anticipo | consumo | cuota | tercero | descuento_sueldo
+    signo = Column(String(10), nullable=False)  # debito | credito
+    monto = Column(Numeric(15, 0), nullable=False)
+    route_session_id = Column(UUID(as_uuid=True), nullable=True)
+    liquidation_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+    concepto = Column(Text, nullable=True)
+    referencia = Column(String(100), nullable=True)
+    tercero_nombre = Column(String(150), nullable=True)
+    sueldok_synced = Column(Boolean, nullable=False, default=False, server_default="false")
+    created_by = Column(UUID(as_uuid=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class BankDeposit(Base):

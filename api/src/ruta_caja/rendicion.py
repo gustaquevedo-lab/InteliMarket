@@ -10,11 +10,30 @@ a crédito se cobró en el acto si no dejó saldo, y una de contado puede dejar 
 """
 from api.src.common.money import gs
 
-COMPONENTES = ("facturas", "credito", "cobros", "otros_ingresos", "devoluciones", "depositos", "gastos")
+CONTROL_1_KEYS = (
+    "facturas",
+    "cobros",
+    "cobros_cheques_plazo",
+    "cobros_cheques_devueltos",
+    "cobros_pagares",
+    "otros_ingresos",
+)
+CONTROL_0_DOC_KEYS = (
+    "credito",
+    "devoluciones",
+    "depositos",
+    "gastos",
+    "pagares",
+    "cheques_devueltos",
+    "pagos_proveedores",
+    "anticipos",
+)
+COMPONENTES = CONTROL_1_KEYS + CONTROL_0_DOC_KEYS
 
 
 def calcular_rendicion(mov: dict) -> dict:
     c = {k: int(gs(mov.get(k))) for k in COMPONENTES}
-    c["total"] = (c["facturas"] - c["credito"] + c["cobros"] + c["otros_ingresos"]
-                  - c["devoluciones"] - c["depositos"] - c["gastos"])
+    c["control_1"] = sum(c[k] for k in CONTROL_1_KEYS)
+    c["control_0_docs"] = sum(c[k] for k in CONTROL_0_DOC_KEYS)
+    c["total"] = c["control_1"] - c["control_0_docs"]
     return c

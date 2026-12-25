@@ -28,7 +28,23 @@ const estadoBadge = (estado: string) => {
   )
 }
 
-type ItemForm = { tipo: string; numero: string; banco: string; monto: string; vencimiento: string }
+type ItemForm = { tipo: string; numero: string; banco: string; monto: string; vencimiento: string; account_code: string; account_name: string }
+
+const ITEM_TIPOS = [
+  { value: "cheque", label: "Cheque" },
+  { value: "pagare_entregado", label: "Pagaré entregado" },
+  { value: "cheque_devuelto", label: "Cheque devuelto" },
+  { value: "cobro", label: "Cobro factura" },
+  { value: "cobro_cheque_plazo", label: "Cobro cheque a plazo" },
+  { value: "cobro_cheque_devuelto", label: "Cobro cheque devuelto" },
+  { value: "cobro_pagare", label: "Cobro pagaré" },
+  { value: "otro_ingreso", label: "Otro ingreso (req. cuenta)" },
+  { value: "gasto", label: "Gasto / Otro egreso (req. cuenta)" },
+  { value: "anticipo", label: "Anticipo / Personal" },
+  { value: "pago_proveedor", label: "Pago a proveedor" },
+  { value: "deposito", label: "Depósito / Transferencia" },
+  { value: "devolucion", label: "Devolución / NC" },
+]
 
 export default function RendicionesPage() {
   const { user } = useAuth()
@@ -36,17 +52,20 @@ export default function RendicionesPage() {
   const companyId = user?.tenant_id || user?.id || ""
   const cobradorId = user?.id || ""
 
+  const [sessionsList, setSessionsList] = useState<RouteSession[]>([])
+  const [selectedSessionId, setSelectedSessionId] = useState<string>("")
   const [session, setSession] = useState<RouteSession | null>(null)
   const [loading, setLoading] = useState(true)
   const [showModal, setShowModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [requestingAuth, setRequestingAuth] = useState(false)
 
   const [efectivo, setEfectivo] = useState("")
   const [cheques, setCheques] = useState("")
   const [pagares, setPagares] = useState("")
   const [items, setItems] = useState<ItemForm[]>([])
 
-  const loadSession = async () => {
+  const loadSession = async (targetId?: string) => {
     if (!companyId || !cobradorId) return
     setLoading(true)
     try {
@@ -55,11 +74,16 @@ export default function RendicionesPage() {
         fecha: today,
         cobrador_id: cobradorId,
       })
+      setSessionsList(sessions || [])
       if (sessions && sessions.length > 0) {
-        const detail = await api.distribuidora.rutaCaja.getSession(sessions[0].id)
+        const sid = targetId || selectedSessionId || sessions[0].id
+        const validSid = sessions.some(s => s.id === sid) ? sid : sessions[0].id
+        setSelectedSessionId(validSid)
+        const detail = await api.distribuidora.rutaCaja.getSession(validSid)
         setSession(detail)
       } else {
         setSession(null)
+        setSelectedSessionId("")
       }
     } catch {
       setSession(null)
@@ -70,13 +94,41 @@ export default function RendicionesPage() {
 
   useEffect(() => { loadSession() }, [companyId, cobradorId])
 
-  const addItem = () => setItems(prev => [...prev, { tipo: "cheque", numero: "", banco: "", monto: "", vencimiento: "" }])
+  const addItem = () => setItems(prev => [...prev, { tipo: "cheque", numero: "", banco: "", monto: "", vencimiento: "", account_code: "", account_name: "" }])
   const removeItem = (i: number) => setItems(prev => prev.filter((_, idx) => idx !== i))
   const updateItem = (i: number, field: keyof ItemForm, value: string) =>
     setItems(prev => prev.map((it, idx) => idx === i ? { ...it, [field]: value } : it))
 
+  const handleRequestAuth = async () => {
+    if (!session) return
+    const sumBy = (t: string) => items.filter(it => it.tipo === t).reduce((s, it) => s + (Number(it.monto) || 0), 0)
+    setRequestingAuth(true)
+    try {
+      await api.distribuidora.rutaCaja.requestAuth(session.id, {
+        anticipos: sumBy("anticipo"),
+        pagares: (Number(pagares) || 0) + sumBy("pagare_entregado"),
+        gastos: sumBy("gasto"),
+        otros_ingresos: sumBy("otro_ingreso"),
+        pagos_proveedores: sumBy("pago_proveedor"),
+        descuentos: 0,
+        efectivo_negativo: (Number(efectivo) || 0) < 0 ? Math.abs(Number(efectivo)) : 0,
+      })
+      toast.success("Autorización previa solicitada al supervisor")
+    } catch (e: any) {
+      toast.error(e?.message || "No se pudo solicitar autorización")
+    } finally {
+      setRequestingAuth(false)
+    }
+  }
+
   const handleSubmit = async () => {
     if (!session) return
+    const validItems = items.filter(it => it.numero && it.monto)
+    const missingAcc = validItems.find(it => (it.tipo === "gasto" || it.tipo === "otro_ingreso") && !it.account_code.trim())
+    if (missingAcc) {
+      toast.error(`Falta la cuenta contable en la línea "${missingAcc.tipo}"`)
+      return
+    }
     setSubmitting(true)
     try {
       await api.distribuidora.rutaCaja.closeSession(session.id, {
@@ -85,17 +137,19 @@ export default function RendicionesPage() {
         pagares_declarado: Number(pagares) || 0,
         nc_aplicadas: 0,
         descuentos_autorizados: 0,
-        items: items.filter(it => it.numero && it.monto).map(it => ({
+        items: validItems.map(it => ({
           tipo: it.tipo,
           numero: it.numero,
           banco: it.banco || undefined,
           monto: Number(it.monto),
           vencimiento: it.vencimiento || undefined,
+          account_code: it.account_code.trim() || undefined,
+          account_name: it.account_name.trim() || undefined,
         })),
       })
       toast.success("Rendición enviada al supervisor")
       setShowModal(false)
-      loadSession()
+      loadSession(session.id)
     } catch (e: any) {
       toast.error(e?.message || "Error al rendir")
     } finally {
@@ -116,7 +170,31 @@ export default function RendicionesPage() {
 
   return (
     <div className="max-w-2xl mx-auto p-4 space-y-4">
-      <h1 className="text-xl font-bold">Mi Rendición</h1>
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <h1 className="text-xl font-bold">Mi Rendición</h1>
+        <div className="flex items-center gap-2 print:hidden">
+          {sessionsList.length > 1 && (
+            <select
+              value={selectedSessionId}
+              onChange={e => loadSession(e.target.value)}
+              className="border rounded-lg px-2 py-1 text-sm"
+            >
+              {sessionsList.map((s, idx) => (
+                <option key={s.id} value={s.id}>Caja #{idx + 1} ({s.estado})</option>
+              ))}
+            </select>
+          )}
+          {session && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="border rounded-lg px-3 py-1 text-sm hover:bg-gray-50"
+            >
+              Imprimir Planilla
+            </button>
+          )}
+        </div>
+      </div>
 
       {!session ? (
         <div className="rounded-lg border border-yellow-200 bg-yellow-50 p-4 flex items-start gap-3">
@@ -156,10 +234,20 @@ export default function RendicionesPage() {
             <div className="rounded-lg border p-4 space-y-1 text-sm">
               <p className="font-semibold">Qué tenés que entregar</p>
               {([
-                ["facturas", "+ Facturas de la carga"], ["credito", "− Crédito (queda por cobrar)"],
-                ["cobros", "+ Cobros de deudas"], ["otros_ingresos", "+ Otros ingresos"],
-                ["devoluciones", "− Devoluciones / notas de crédito"], ["depositos", "− Depósitos y transferencias de clientes"],
-                ["gastos", "− Gastos autorizados"],
+                ["facturas", "+ Facturas de la carga"],
+                ["cobros", "+ Cobros de facturas"],
+                ["cobros_cheques_plazo", "+ Cobros cheques a plazo"],
+                ["cobros_cheques_devueltos", "+ Cobros cheques devueltos"],
+                ["cobros_pagares", "+ Cobros pagarés"],
+                ["otros_ingresos", "+ Otros ingresos"],
+                ["credito", "− Facturas firmadas (crédito)"],
+                ["devoluciones", "− Devoluciones / notas de crédito"],
+                ["depositos", "− Depósitos y transferencias de clientes"],
+                ["gastos", "− Gastos / Otros egresos"],
+                ["pagares", "− Pagarés entregados"],
+                ["cheques_devueltos", "− Cheques devueltos"],
+                ["pagos_proveedores", "− Pagos a proveedores"],
+                ["anticipos", "− Anticipos / Personales"],
               ] as const).map(([k, label]) => (
                 <div key={k} className="flex justify-between"><span className="text-gray-600">{label}</span><span>{formatPYG(session.rendicion?.[k])}</span></div>
               ))}
@@ -261,8 +349,9 @@ export default function RendicionesPage() {
                       onChange={e => updateItem(i, "tipo", e.target.value)}
                       className="border rounded px-2 py-1 text-sm"
                     >
-                      <option value="cheque">Cheque</option>
-                      <option value="pagare">Pagaré</option>
+                      {ITEM_TIPOS.map(t => (
+                        <option key={t.value} value={t.value}>{t.label}</option>
+                      ))}
                     </select>
                     <input
                       placeholder="Número"
@@ -295,16 +384,40 @@ export default function RendicionesPage() {
                     onChange={e => updateItem(i, "vencimiento", e.target.value)}
                     className="w-full border rounded px-2 py-1 text-sm"
                   />
+                  {(item.tipo === "gasto" || item.tipo === "otro_ingreso") && (
+                    <div className="flex gap-2">
+                      <input
+                        placeholder="Cuenta contable *"
+                        value={item.account_code}
+                        onChange={e => updateItem(i, "account_code", e.target.value)}
+                        className="w-36 border border-amber-400 rounded px-2 py-1 text-sm"
+                      />
+                      <input
+                        placeholder="Nombre cuenta (opt)"
+                        value={item.account_name}
+                        onChange={e => updateItem(i, "account_name", e.target.value)}
+                        className="flex-1 border rounded px-2 py-1 text-sm"
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
 
-            <div className="flex gap-3 pt-2">
+            <div className="flex gap-2 pt-2">
               <button
                 onClick={() => setShowModal(false)}
-                className="flex-1 border rounded-lg py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                className="border rounded-lg px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
               >
                 Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleRequestAuth}
+                disabled={requestingAuth}
+                className="border border-amber-400 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm font-medium hover:bg-amber-100 disabled:opacity-50"
+              >
+                {requestingAuth ? "..." : "Solicitar Autorización"}
               </button>
               <button
                 onClick={handleSubmit}

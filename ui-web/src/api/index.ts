@@ -4026,8 +4026,16 @@ export const api = {
         client.get<RouteSession[]>('/v1/distribuidora/route-sessions', params as any),
       getSession: (id: string) =>
         client.get<RouteSession>(`/v1/distribuidora/route-sessions/${id}`),
-      closeSession: (id: string, data: { efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; items: Array<{ tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }> }) =>
+      closeSession: (id: string, data: { efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; diferencia_aprobada_motivo?: string; items: Array<{ tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string; account_code?: string; account_name?: string }> }) =>
         client.post<RouteLiquidation>(`/v1/distribuidora/route-sessions/${id}/close`, data),
+      requestAuth: (sessionId: string, data: { anticipos?: number; pagares?: number; gastos?: number; otros_ingresos?: number; pagos_proveedores?: number; descuentos?: number; efectivo_negativo?: number; observaciones?: string }) =>
+        client.post<any>(`/v1/distribuidora/route-sessions/${sessionId}/request-auth`, data),
+      approvePrecloseAuth: (authId: string, observaciones = "") =>
+        client.post<any>(`/v1/distribuidora/route-session-authorizations/${authId}/approve`, { observaciones }),
+      virtualClose: (sessionId: string) =>
+        client.post<RouteSession>(`/v1/distribuidora/route-sessions/${sessionId}/virtual-close`, {}),
+      listPendingAuthorizations: (company_id?: string) =>
+        client.get<{ preclose_authorizations: any[]; pending_liquidations: any[] }>('/v1/distribuidora/route-sessions/pending-authorizations', company_id ? ({ company_id } as any) : undefined),
       getLiquidation: (id: string) =>
         client.get<RouteLiquidation>(`/v1/distribuidora/route-liquidations/${id}`),
       authorizeLiquidation: (id: string) =>
