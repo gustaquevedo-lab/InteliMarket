@@ -758,9 +758,9 @@ export default function Customer360Page() {
       const pctNum = pNorm > 0 && pOf < pNorm ? Math.round(((pNorm - pOf) / pNorm) * 100) : 0
       const pct = pctNum >= 1 ? ` (${pctNum}% OFF)` : ""
       if (priceStyle === 1 && pNorm > 0) {
-        return `${bullet} *${nombre}*: *Gs. ${Math.round(pOf).toLocaleString("es-PY")}* (antes ~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~)${pct}`
+        return `${bullet} *${nombre}*: *${formatPYG(Math.round(pOf))}* (antes ~${formatPYG(Math.round(pNorm))}~)${pct}`
       }
-      return `${bullet} *${nombre}*: ${pNorm > 0 ? `~Gs. ${Math.round(pNorm).toLocaleString("es-PY")}~ ` : ""}*Gs. ${Math.round(pOf).toLocaleString("es-PY")}*${pct}`
+      return `${bullet} *${nombre}*: ${pNorm > 0 ? `~${formatPYG(Math.round(pNorm))}~ ` : ""}*${formatPYG(Math.round(pOf))}*${pct}`
     }
 
     const formatProductLines = () => {
@@ -1126,8 +1126,7 @@ export default function Customer360Page() {
         }
       }
 
-      // 1) Enviar siempre primero vía WhatsApp API Oficial (Meta Cloud) — ExtraBot entrega precios + QR (Extra Club o estándar) a $0
-      let sentViaMeta = false
+      // 1) Enviar vía WhatsApp API Oficial (Meta Cloud) — sin caer silenciosamente a Evolution QR si Meta rechaza el número
       try {
         const metaRes = await api.whatsapp.sendMetaTeExtranamos({
           customer_id: profile.customer.id,
@@ -1136,35 +1135,24 @@ export default function Customer360Page() {
           offer_summary: messageToSend,
         })
         if (metaRes.sent > 0) {
-          sentViaMeta = true
-          const tplUsed = metaRes.items?.[0]?.template || "plantilla oficial"
+          const tplUsed = metaRes.items?.[0]?.template || "te_extranamos_club"
           toast.success(
             "¡Enviado por WhatsApp Oficial (Meta)!",
-            `Plantilla ${tplUsed} enviada (${offerValidityDays || 7} días de validez). Al tocar el botón recibe sus precios y su QR para caja a $0.`
+            `Plantilla ${tplUsed} enviada (${offerValidityDays || 7} días de validez). Al tocar el botón recibe sus precios y compra o pide su QR a $0.`
           )
           setSentSuccess(true)
-        }
-      } catch (metaErr) {
-        console.warn("Meta API Oficial no disponible, usando canal Evolution QR:", metaErr)
-      }
-
-      // 2) Fallback a Evolution QR (si pidió QR adjunto o falló Meta API)
-      if (!sentViaMeta) {
-        const waStatus = await api.whatsapp.getStatus().catch(() => null)
-        if (waStatus && waStatus.connected === false) {
-          toast.error(
-            "WhatsApp Desconectado",
-            `La sesión QR está cerrada (${waStatus.state || "close"}) y Meta API no pudo despachar este envío.`
-          )
           return
         }
-        await api.whatsapp.sendTestMessage({
-          phone: profile.customer.telefono,
-          message: messageToSend,
-          media_url: attachQr && qrDataUrl ? qrDataUrl : undefined,
-        })
-        toast.success("¡Mensaje Enviado por WhatsApp!", `Enviado con éxito${attachQr && qrDataUrl ? " con QR adjunto" : ""} a ${profile.customer.telefono}`)
-        setSentSuccess(true)
+        const errReason = metaRes.errors?.[0]?.reason || "No se pudo entregar la plantilla oficial a este teléfono."
+        toast.error("No se pudo enviar por WhatsApp Oficial", errReason)
+        return
+      } catch (metaErr: any) {
+        console.error("Error enviando por Meta API Oficial:", metaErr)
+        toast.error(
+          "Error en WhatsApp Oficial (Meta)",
+          metaErr?.message || "Verificá la configuración de Meta Cloud API."
+        )
+        return
       }
     } catch (e: any) {
       toast.error(

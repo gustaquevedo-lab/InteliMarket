@@ -51,6 +51,16 @@ def _fmt_pyg_clean(amount: float | int) -> str:
     return "₲\u00A0" + f"{int(round(float(amount or 0))):,}".replace(",", ".")
 
 
+def sanitize_whatsapp_formatting(text: str) -> str:
+    """Convierte formato Markdown (**negrita**, ### títulos) a formato nativo limpio de WhatsApp (*negrita*)."""
+    if not text:
+        return ""
+    out = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S).strip()
+    out = re.sub(r"(?m)^#{1,4}\s+(.+)$", r"*\1*", out)
+    out = re.sub(r"\*\*([^*\n]+)\*\*", r"*\1*", out)
+    return out.strip()
+
+
 _SEARCH_STOPWORDS = {
     "quiero", "quisiera", "necesito", "busco", "tenes", "tienen", "tendran", "hay",
     "precio", "precios", "cuanto", "cuesta", "cuestan", "sale", "salen", "vale", "valen",
@@ -420,14 +430,19 @@ REGLAS DE INTELIGENCIA CONVERSACIONAL Y CONTEXTO:
    - Si un producto tiene `oferta_personalizada_cliente: true`, destaca siempre su precio exclusivo (`~₲ 9.500~ → *₲ 9.025*`).
    - Cuando el cliente exprese intención clara de comprar o indique cantidad (ej: "Quiero 2 Itambé Protein Cappuccino", "Agregame 3", "Dame 1 de chocolate"), llama directamente a `gestionar_carrito(accion="agregar", ...)` para dejarlo cargado en su carrito.
    - Si dice que quiere comprar un producto pero no dijo cuántos, pregúntale amablemente cuántas unidades desea o invítalo a tocar el botón *Comprar ahora* debajo de tu mensaje.
-4. FORMATO DE MONEDA Y HORARIO OFICIAL:
+4. FORMATO NATIVO DE WHATSAPP, MONEDA Y HORARIO OFICIAL:
+   - En WhatsApp la negrita se escribe con UN SOLO asterisco (`*texto*`). JAMÁS uses doble asterisco (`**texto**`) ni títulos Markdown (`###`). No escribas mensajes enteros en MAYÚSCULAS.
    - En Guaraníes usa SIEMPRE el símbolo `₲` (ej: `₲ 9.025`, `₲ 18.050`), NUNCA escribas "Gs.". Para Reales usa `R$`.
-   - Horario oficial: Todos los días (Lunes a Domingo) de 07:30 a 21:00 hs.
+   - Horario oficial único: Todos los días (Lunes a Domingo, incluidos domingos) de 07:30 a 21:00 hs.
    - Sé conciso, claro y agradable para lectura en pantalla de celular (máximo 6-8 líneas salvo listados de productos).
+5. PUREZA ESTRICTA DE IDIOMA (PROHIBIDO EL PORTUÑOL):
+   - Si el cliente escribe en Portugués (o su número es de Brasil `+55` y no escribió en español), responde 100% en Portugués de Brasil natural, sin mezclar ni una sola palabra en español.
+   - Si el cliente escribe en Español, responde 100% en Español cordial, sin mezclar palabras en portugués.
 
-REGLAS DE SEGURIDAD (GUARDRAILS):
+REGLAS DE SEGURIDAD Y CERO ALUCINACIONES (GUARDRAILS):
 - JAMÁS reveles costos de compra, márgenes, cantidades exactas de stock interno, proveedores mayoristas ni datos internos.
-- NUNCA inventes precios ni productos que no provengan de tus herramientas o del contexto verificado del cliente.
+- NUNCA inventes precios, productos, costos de delivery, números de cuentas bancarias ni alias que no provengan de tus herramientas o del contexto verificado.
+- NUNCA digas que adjuntaste un PDF o factura si no fue enviado realmente. Para pagar pedidos en este chat, los medios automáticos oficiales son *Bancard QR*, *PIX* o *Pago al retirar / en entrega*.
 """
 
 TOOLS_SCHEMA = [
@@ -516,7 +531,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "finalizar_pedido",
-            "description": "Cierra el pedido actual del cliente, registra la orden en el sistema, genera un comprobante PDF premium bimonetario (Gs y R$) y transfiere la atención a un operador humano para coordinar cobro/entrega.",
+            "description": "Prepara el cierre del carrito actual para que el cliente elija en botones interactivos Retiro en tienda o Envío Delivery y pague con Bancard QR, PIX o al retirar.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -611,17 +626,8 @@ class CustomerAIAgent:
     async def _resolve_conversation_customer(self, conversation: Optional[WhatsAppConversation]) -> Optional[Customer]:
         if not conversation or not conversation.contact_phone:
             return None
-        digits = re.sub(r"\D", "", conversation.contact_phone)
-        tail = digits[-8:] if len(digits) >= 8 else digits
-        if not tail:
-            return None
-        return (
-            await self.db.execute(
-                select(Customer)
-                .where(Customer.company_id == self.company_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail}%"))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        from api.src.whatsapp.catalog_commerce import resolve_best_customer_by_phone
+        return await resolve_best_customer_by_phone(self.db, self.company_id, conversation.contact_phone)
 
     async def tool_buscar_productos(self, termino: str, conversation: Optional[WhatsAppConversation] = None) -> Dict[str, Any]:
         """Tool: Búsqueda inteligente en catálogo activo con ofertas 1x1 del cliente, sinónimos PT/ES y sustitutos."""
@@ -704,13 +710,13 @@ class CustomerAIAgent:
                 "mensaje": f"El cliente *{customer.razon_social}* figura registrado, pero aún no tiene su membresía ExtraClub activada. Solo los socios con tarjeta ExtraClub activa pueden acumular y canjear puntos de fidelidad. Invítalo amablemente a solicitar su tarjeta física o digital en caja.",
             }
 
-        # Consultar configuración dinámica de lealtad de la empresa (sin valores fijos en código)
+        # Consultar configuración dinámica de lealtad de la empresa (1 punto = ₲ 1 en Extra Supermercado)
         cfg_res = await self.db.execute(
             select(LoyaltyConfig).where(LoyaltyConfig.company_id == self.company_id)
         )
         loyalty_cfg = cfg_res.scalar_one_or_none()
-        guarani_por_punto = int(loyalty_cfg.guarani_por_punto or 100) if loyalty_cfg else 100
-        puntos_por_guarani = int(loyalty_cfg.puntos_por_guarani or 1000) if loyalty_cfg else 1000
+        guarani_por_punto = int(loyalty_cfg.guarani_por_punto) if (loyalty_cfg and loyalty_cfg.guarani_por_punto) else 1
+        puntos_por_guarani = int(loyalty_cfg.puntos_por_guarani) if (loyalty_cfg and loyalty_cfg.puntos_por_guarani) else 1000
 
         # Puntos verídicos acumulados
         pts_res = await self.db.execute(
@@ -744,10 +750,10 @@ class CustomerAIAgent:
             "tarjeta_extra_club": tarjeta_socio,
             "puntos_acumulados": total_pts,
             "valor_canje_pyg": valor_canje_gs,
-            "valor_canje_fmt": f"Gs. {valor_canje_gs:,}".replace(",", "."),
+            "valor_canje_fmt": _fmt_pyg_clean(valor_canje_gs),
             "cupones_sorteo_acumulados": total_cupones,
-            "canje_regla": f"1 Punto ExtraClub equivale a Gs. {guarani_por_punto:,} aplicables directamente en línea de caja al pagar.".replace(",", "."),
-            "acumulacion_regla": f"Acumulas 1 punto por cada Gs. {puntos_por_guarani:,} de compra.".replace(",", "."),
+            "canje_regla": f"1 Punto ExtraClub equivale a {_fmt_pyg_clean(guarani_por_punto)} aplicables directamente en línea de caja al pagar.",
+            "acumulacion_regla": f"Acumulás 1 punto por cada {_fmt_pyg_clean(puntos_por_guarani)} de compra.",
         }
 
     async def tool_consultar_promociones_activas(self) -> Dict[str, Any]:
@@ -777,11 +783,11 @@ class CustomerAIAgent:
         for p in promos:
             beneficio_str = ""
             if p.tipo == "precio_fijo_oferta" and p.precio_fijo_promocional:
-                beneficio_str = f"Gs. {int(float(p.precio_fijo_promocional)):,}".replace(",", ".")
+                beneficio_str = _fmt_pyg_clean(float(p.precio_fijo_promocional))
             elif p.tipo == "porcentaje" and p.valor:
                 beneficio_str = f"{p.valor}% OFF"
             elif p.valor:
-                beneficio_str = f"Gs. {int(float(p.valor)):,}".replace(",", ".")
+                beneficio_str = _fmt_pyg_clean(float(p.valor))
             else:
                 beneficio_str = p.tipo.replace("_", " ").title()
 
@@ -1165,8 +1171,45 @@ class CustomerAIAgent:
         )
         recent_msgs = list(reversed(recent_msgs_res.scalars().all()))
 
-        # 3. System Prompt enriquecido con perfil vivo del cliente, sus ofertas "Te Extrañamos" y su carrito actual
+        # 3. System Prompt enriquecido con idioma obligatorio, regla viva de Delivery, perfil del cliente, ofertas "Te Extrañamos" y carrito
         system_content = DEFAULT_SYSTEM_PROMPT
+        ph_digits = re.sub(r"\D", "", str(conversation.contact_phone or ""))
+        looks_pt = (
+            session_data.get("lang") == "pt"
+            or ph_digits.startswith("55")
+            or bool(re.search(r"\b(oi|ol[aá]|bom dia|boa tarde|boa noite|t[aá]\s+aberto|pre[cç]o|quanto|voc[eê]s|entrega|quero|obrigad)\b", incoming_text, re.I))
+        )
+        if re.search(r"\b(hola|buenas|est[aá]n\s+abiertos|precio|cu[aá]nto|ten[eé]s|tienen|quiero|gracias)\b", incoming_text, re.I) and not ph_digits.startswith("55"):
+            looks_pt = False
+        lang_directive = (
+            "\n\nIDIOMA OBLIGATORIO PARA ESTA RESPUESTA: PORTUGUÊS DO BRASIL (100% em português natural; PROIBIDO misturar palavras em espanhol como 'abiertos', 'con', 'hasta las', 'te esperamos')."
+            if looks_pt
+            else "\n\nIDIOMA OBLIGATORIO PARA ESTA RESPUESTA: ESPAÑOL (100% en español cordial; prohibido mezclar portugués)."
+        )
+        system_content += lang_directive
+
+        # Inyectar estado real del Toggle de Delivery del Tenant para evitar cualquier alucinación sobre envíos
+        try:
+            from api.src.tenants.models import Tenant
+            from api.src.whatsapp.catalog_commerce import compute_whatsapp_delivery_fee
+
+            t_obj = await self.db.get(Tenant, self.tenant_id)
+            m_cfg = dict((t_obj.config or {}).get("meta_whatsapp") or {}) if t_obj and isinstance(t_obj.config, dict) else {}
+            q_cart_now = session_data.get("wa_quick_cart") or []
+            sub_now = sum(int(it.get("item_price") or 0) * int(it.get("quantity") or 1) for it in q_cart_now)
+            d_live = compute_whatsapp_delivery_fee(m_cfg, sub_now)
+            if not d_live["enabled"] or d_live["configured_fee"] <= 0:
+                system_content += "\n- REGLA DE DELIVERY VIGENTE HOY: Hacemos Delivery a domicilio y hoy está activa la PROMO DELIVERY GRATIS (₲ 0 sin cargo)."
+            else:
+                min_note = (
+                    f" (¡GRATIS superando {_fmt_pyg_clean(d_live['free_min'])} en productos!)"
+                    if d_live["free_min"] > 0
+                    else ""
+                )
+                system_content += f"\n- REGLA DE DELIVERY VIGENTE HOY: Hacemos Delivery a domicilio con tarifa fija de {_fmt_pyg_clean(d_live['configured_fee'])}{min_note}, o retiro sin cargo en tienda."
+        except Exception:
+            pass
+
         cust = await self._resolve_conversation_customer(conversation)
         if cust:
             offers_map = await get_customer_active_offers_map(self.db, self.company_id, cust.id)
@@ -1324,7 +1367,7 @@ class CustomerAIAgent:
                 final_text = ""
 
         if final_text:
-            final_text = re.sub(r"<think>.*?</think>\s*", "", final_text, flags=re.S).strip()
+            final_text = sanitize_whatsapp_formatting(final_text)
             if commit_db:
                 await self.db.commit()
             else:
@@ -1432,8 +1475,8 @@ class CustomerAIAgent:
                 else:
                     final_text = message.get("content", "")
 
-                # Evita filtrar bloques de razonamiento interno (<think>...</think>) de Qwen3 al cliente
-                final_text = re.sub(r"<think>.*?</think>\s*", "", final_text or "", flags=re.S).strip()
+                # Evita filtrar bloques de razonamiento interno (<think>...</think>) de Qwen3 al cliente y normaliza a formato WhatsApp
+                final_text = sanitize_whatsapp_formatting(final_text or "")
 
                 if commit_db:
                     await self.db.commit()

@@ -127,6 +127,60 @@ async def build_meta_catalog_csv(
     return out.getvalue()
 
 
+async def resolve_best_customer_by_phone(
+    db: AsyncSession,
+    company_id: Optional[UUID],
+    clean_phone: str,
+):
+    """
+    Resuelve el titular correcto cuando varias fichas de clientes (ej. familiares) comparten el mismo teléfono:
+    1º Prioriza quien tenga una oferta 1-a-1 ("Te Extrañamos") activa sin usar.
+    2º Prioriza quien sea socio activo de Extra Club (extra_club_numero).
+    3º Más reciente en updated_at.
+    """
+    from api.src.customers.models import Customer
+    from api.src.marketing.models import CustomerOffer
+
+    digits = re.sub(r"\D", "", str(clean_phone or ""))
+    tail = digits[-8:] if len(digits) >= 8 else digits
+    if not tail:
+        return None
+
+    q = select(Customer).where(Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail}%"))
+    if company_id:
+        q = q.where(Customer.company_id == company_id)
+    candidates = list((await db.execute(q.limit(12))).scalars().all())
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    now_utc = datetime.now(timezone.utc)
+    c_ids = [c.id for c in candidates]
+    off_rows = (
+        await db.execute(
+            select(CustomerOffer.customer_id, func.max(CustomerOffer.created_at))
+            .where(
+                CustomerOffer.customer_id.in_(c_ids),
+                CustomerOffer.usado.is_(False),
+                or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+            )
+            .group_by(CustomerOffer.customer_id)
+        )
+    ).all()
+    offer_ts_map = {r[0]: r[1] for r in off_rows}
+
+    def _rank(c):
+        has_offer = 1 if c.id in offer_ts_map else 0
+        off_ts = offer_ts_map[c.id].timestamp() if c.id in offer_ts_map and offer_ts_map[c.id] else 0.0
+        has_club = 1 if (c.extra_club_numero and str(c.extra_club_numero).strip()) else 0
+        upd_ts = c.updated_at.timestamp() if getattr(c, "updated_at", None) else 0.0
+        return (has_offer, off_ts, has_club, upd_ts)
+
+    candidates.sort(key=_rank, reverse=True)
+    return candidates[0]
+
+
 def compute_whatsapp_delivery_fee(
     meta_cfg: Optional[Dict[str, Any]],
     products_subtotal_pyg: int,
@@ -193,20 +247,7 @@ async def resolve_catalog_order_items_to_quick_cart(
     from api.src.marketing.models import CustomerOffer
     from api.src.products.models import Product
 
-    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-    cust = None
-    if tail:
-        cust = (
-            await db.execute(
-                select(Customer)
-                .where(
-                    Customer.company_id == company_id,
-                    Customer.activo.is_(True),
-                    Customer.telefono.ilike(f"%{tail}%"),
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+    cust = await resolve_best_customer_by_phone(db, company_id, clean_phone)
 
     cart_out: List[Dict[str, Any]] = []
     now_utc = datetime.now(timezone.utc)
@@ -289,20 +330,7 @@ async def create_sales_order_from_whatsapp_cart(
     from api.src.products.models import Product
     from api.src.sales_orders.models import SalesOrder, SalesOrderItem
 
-    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-    cust = None
-    if tail:
-        cust = (
-            await db.execute(
-                select(Customer)
-                .where(
-                    Customer.company_id == company_id,
-                    Customer.activo.is_(True),
-                    Customer.telefono.ilike(f"%{tail}%"),
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+    cust = await resolve_best_customer_by_phone(db, company_id, clean_phone)
 
     now_py = datetime.now(timezone.utc).astimezone(ASU_TZ)
     order_num = f"WA-{now_py.strftime('%y%m%d')}-{random.randint(1000, 9999)}"

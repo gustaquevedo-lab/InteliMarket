@@ -282,6 +282,9 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
                 )
                 send_r = await meta_cloud_client.send_text_message(phone_digits, msg_txt, cfg_override=meta_cfg)
                 conv = await whatsapp_service.get_or_create_conversation(bg_db, tenant.id, phone_digits, name=cust_name)
+                c_sess = dict(conv.session_data or {})
+                c_sess["pending_payment_ref"] = None
+                c_sess["last_paid_notified_order_id"] = str(order.id)
                 if send_r.get("success"):
                     bg_db.add(WhatsAppMessage(
                         tenant_id=tenant.id,
@@ -309,11 +312,7 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
                         body_text=gps_prompt,
                         cfg_override=meta_cfg,
                     )
-                    c_sess = dict(conv.session_data or {})
                     c_sess["awaiting_post_paid_gps_order_id"] = str(order.id)
-                    c_sess["pending_payment_ref"] = None
-                    conv.session_data = c_sess
-                    flag_modified(conv, "session_data")
                     if gps_r.get("success"):
                         bg_db.add(WhatsAppMessage(
                             tenant_id=tenant.id,
@@ -325,6 +324,8 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
                             sender_type="bot",
                             sender_name="ExtraBot Oficial",
                         ))
+                conv.session_data = c_sess
+                flag_modified(conv, "session_data")
                 await bg_db.commit()
 
             await notify_supervision_new_order(

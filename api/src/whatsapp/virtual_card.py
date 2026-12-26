@@ -321,7 +321,7 @@ async def get_customer_loyalty_summary(db: AsyncSession, company_id: uuid.UUID, 
     cfg = (
         await db.execute(select(LoyaltyConfig).where(LoyaltyConfig.company_id == company_id).limit(1))
     ).scalar_one_or_none()
-    gs_per_pt = int(cfg.guarani_por_punto) if cfg and cfg.guarani_por_punto else 100
+    gs_per_pt = int(cfg.guarani_por_punto) if cfg and cfg.guarani_por_punto else 1
     welcome_pts = int(cfg.bienvenida_puntos) if cfg and cfg.bienvenida_puntos else 50
     net_pts = max(0, int(pts_sum))
     return {

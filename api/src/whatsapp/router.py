@@ -2575,24 +2575,17 @@ async def _resolve_customer_offer_items(
     is_pt: bool,
 ) -> tuple[str, list[dict]]:
     """Construye el mensaje rico de ofertas 1-a-1 vigentes (o promos destacadas) y retorna también los ítems comprables."""
-    from api.src.customers.models import Customer
     from api.src.companies.models import Company
     from api.src.marketing.models import CustomerOffer
     from api.src.products.models import Product
+    from api.src.whatsapp.catalog_commerce import resolve_best_customer_by_phone
 
     now_utc = datetime.now(timezone.utc)
     asu_tz = ZoneInfo("America/Asuncion")
     first_name = (push_name or "Cliente").split(",")[0].split(" ")[0].strip() or "Cliente"
 
     comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none()
-    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-
-    cust = None
-    if tail:
-        q_cust = select(Customer).where(Customer.telefono.ilike(f"%{tail}%"))
-        if comp_id:
-            q_cust = q_cust.where(Customer.company_id == comp_id)
-        cust = (await db.execute(q_cust.limit(1))).scalar_one_or_none()
+    cust = await resolve_best_customer_by_phone(db, comp_id, clean_phone)
 
     if cust and cust.razon_social:
         first_name = cust.razon_social.split(",")[0].split(" ")[0].strip().title() or first_name
@@ -2929,18 +2922,11 @@ async def _handle_meta_extrabot_inbound(
 
     async def _send_customer_qr_for_checkout():
         """Envía el QR listo para caja a $0: Tarjeta Virtual Extra Club si es socio, o QR estándar + invitación gratis a Extra Club si aún no lo es."""
-        from api.src.customers.models import Customer
+        from api.src.whatsapp.catalog_commerce import resolve_best_customer_by_phone
         from api.src.whatsapp.virtual_card import render_checkout_qr_png
 
         comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
-        tail_q = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-        cust_q = (
-            await db.execute(
-                select(Customer)
-                .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_q}%"))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        cust_q = await resolve_best_customer_by_phone(db, comp_id, clean_phone)
 
         # Caso 1: Ya es socio Extra Club -> entregar Tarjeta Virtual QR oficial con saldo de puntos
         if cust_q and cust_q.extra_club_numero:
@@ -3316,9 +3302,14 @@ async def _handle_meta_extrabot_inbound(
 
         if is_paid:
             ord_obj = None
+            already_notified = False
             if p_oid:
                 ord_obj = await db.get(SalesOrder, UUID(str(p_oid)))
                 if ord_obj:
+                    already_notified = (
+                        ord_obj.payment_status == "pagado"
+                        and str(sess.get("last_paid_notified_order_id") or "") == str(ord_obj.id)
+                    )
                     ord_obj.estado = "aprobado" if ord_obj.estado in ("borrador", "pendiente_aprobacion") else ord_obj.estado
                     ord_obj.payment_status = "pagado"
                     ord_obj.payment_method = str(gw or "")
@@ -3328,8 +3319,11 @@ async def _handle_meta_extrabot_inbound(
                     if f"ref={ref}" not in (ord_obj.observaciones or ""):
                         ord_obj.observaciones = f"{ord_obj.observaciones or ''}\n[✅ PAGO {gw} ACREDITADO ref={ref}]".strip()
             sess["pending_payment_ref"] = None
+            if ord_obj:
+                sess["last_paid_notified_order_id"] = str(ord_obj.id)
             needs_post_gps = bool(
-                ord_obj
+                not already_notified
+                and ord_obj
                 and ord_obj.modalidad_entrega == "delivery"
                 and "maps.google.com" not in str(ord_obj.direccion_entrega or "").lower()
             )
@@ -3337,6 +3331,16 @@ async def _handle_meta_extrabot_inbound(
                 sess["awaiting_post_paid_gps_order_id"] = str(ord_obj.id)
             conv.session_data = sess
             flag_modified(conv, "session_data")
+
+            if already_notified:
+                ack_dup = (
+                    f"✅ Seu pagamento do pedido *{p_num}* já está confirmado e nossa equipe já está separando seus produtos! 🛒"
+                    if is_pt
+                    else f"✅ Tu pago del pedido *{p_num}* ya está acreditado y nuestro equipo ya está preparando tu bolsa 🛒"
+                )
+                await _send_and_record(ack_dup)
+                return
+
             ok_txt = (
                 f"✅ *Pagamento confirmado — Pedido {p_num}!*\n\n"
                 f"Recebemos seu pagamento de *{_fmt_pyg_wa(p_tot)}* com sucesso. Nossa equipe já está preparando seu pedido no *Extra Supermercado Mayorista*! 🛒"
@@ -3957,7 +3961,7 @@ async def _handle_meta_extrabot_inbound(
 
     # 1.d Botón vivo Opción C: "⭐ Mis Puntos y Vales" / "⭐ Meus Pontos Extra"
     if btn_id == "btn_my_points" or low in ("puntos", "mis puntos", "meus pontos", "saldo puntos"):
-        from api.src.customers.models import Customer
+        from api.src.whatsapp.catalog_commerce import resolve_best_customer_by_phone
         from api.src.whatsapp.virtual_card import get_customer_loyalty_summary
 
         sess["awaiting_price_query"] = False
@@ -3965,14 +3969,7 @@ async def _handle_meta_extrabot_inbound(
         flag_modified(conv, "session_data")
 
         comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
-        tail_p = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-        cust_p = (
-            await db.execute(
-                select(Customer)
-                .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_p}%"))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        cust_p = await resolve_best_customer_by_phone(db, comp_id, clean_phone)
 
         if not cust_p or not cust_p.extra_club_numero:
             await _deliver_option_c_card()
@@ -4136,14 +4133,8 @@ async def _handle_meta_extrabot_inbound(
 
         # 7.a Si venía de tocar explícitamente "🔎 Consultar precio" o "➕ Sumar producto", resolver ultra-rápido si hay match directo (y no es sustituto que requiera explicación IA)
         if was_explicit_search and "?" not in msg_txt and not reply_to_txt:
-            tail_s = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
-            cust_s = (
-                await db.execute(
-                    select(Customer)
-                    .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_s}%"))
-                    .limit(1)
-                )
-            ).scalar_one_or_none() if tail_s else None
+            from api.src.whatsapp.catalog_commerce import resolve_best_customer_by_phone
+            cust_s = await resolve_best_customer_by_phone(db, comp_id, clean_phone)
             sr = await smart_search_products(db, comp_id, msg_txt, customer_id=cust_s.id if cust_s else None, limit=6)
             if sr.get("status") == "success" and sr.get("productos"):
                 found_items = [
