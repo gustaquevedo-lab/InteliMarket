@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import List, Optional
-from pydantic import BaseModel
+from typing import Annotated, List, Optional
+from uuid import UUID
+from pydantic import BaseModel, BeforeValidator
+
+
+# La base devuelve UUID; las respuestas lo entregan como texto.
+IdStr = Annotated[str, BeforeValidator(lambda v: str(v) if isinstance(v, UUID) else v)]
 
 
 class TripVehicleCreate(BaseModel):
@@ -14,8 +19,8 @@ class TripVehicleCreate(BaseModel):
 
 
 class TripVehicleResponse(BaseModel):
-    id: str
-    company_id: str
+    id: IdStr
+    company_id: IdStr
     patente: str
     descripcion: Optional[str] = None
     max_weight_kg: Decimal
@@ -78,25 +83,25 @@ class KmLlegadaInput(BaseModel):
 
 
 class TripStopItemResponse(BaseModel):
-    id: str
-    stop_id: str
-    sales_order_item_id: str
-    product_id: str
+    id: IdStr
+    stop_id: IdStr
+    sales_order_item_id: IdStr
+    product_id: IdStr
     cantidad_asignada: Decimal
     cantidad_entregada: Decimal
     cantidad_rechazada: Decimal
     cantidad_faltante: Decimal
-    nc_id: Optional[str] = None
+    nc_id: Optional[IdStr] = None
 
     class Config:
         from_attributes = True
 
 
 class TripStopResponse(BaseModel):
-    id: str
-    trip_id: str
-    sales_order_id: str
-    customer_id: str
+    id: IdStr
+    trip_id: IdStr
+    sales_order_id: IdStr
+    customer_id: IdStr
     orden_visita: int
     estado: str
     firmado: bool
@@ -109,14 +114,14 @@ class TripStopResponse(BaseModel):
 
 
 class TripResponse(BaseModel):
-    id: str
-    company_id: str
-    cobrador_id: str
-    chofer_id: Optional[str] = None
+    id: IdStr
+    company_id: IdStr
+    cobrador_id: IdStr
+    chofer_id: Optional[IdStr] = None
     chofer_nombre: Optional[str] = None
-    ayudante_id: Optional[str] = None
+    ayudante_id: Optional[IdStr] = None
     ayudante_nombre: Optional[str] = None
-    warehouse_id: Optional[str] = None
+    warehouse_id: Optional[IdStr] = None
     punto_emision: Optional[str] = None
     patente: str
     fecha: date
@@ -128,8 +133,8 @@ class TripResponse(BaseModel):
     orden_carga_impresa: bool = False
     facturado_at: Optional[datetime] = None
     observaciones: Optional[str] = None
-    route_session_id: Optional[str] = None
-    despachante_id: str
+    route_session_id: Optional[IdStr] = None
+    despachante_id: IdStr
     created_at: datetime
     stops: Optional[List[TripStopResponse]] = None
 

@@ -143,8 +143,21 @@ async def test_sesion_propia_usa_cobros_de_ar_con_zona_asuncion():
     from api.src.ruta_caja import service
     db = _mock_db()
     db.get.return_value = _sesion(legacy_caja_id=None)
-    db.execute.side_effect = [_filas(), MagicMock(scalar=MagicMock(return_value=120000))]
+    db.execute.side_effect = [_filas(), MagicMock(fetchone=MagicMock(return_value=(0, 0))),
+                              MagicMock(scalar=MagicMock(return_value=120000))]
     await service.close_session(db, str(uuid.uuid4()), 120000, 0, 0, 0, 0, [])
-    assert "AT TIME ZONE" in str(db.execute.call_args_list[1][0][0])
+    assert "AT TIME ZONE" in str(db.execute.call_args_list[2][0][0])
     liq_obj = db.add.call_args_list[0][0][0]
     assert liq_obj.efectivo_esperado == 120000
+
+
+@pytest.mark.asyncio
+async def test_sesion_propia_descuenta_lo_que_el_cliente_rechazo():
+    """Contado 50.620 y credito 50.620; rechazos de 10.124 (contado) y 5.000 (credito): se rinden 40.496."""
+    from api.src.ruta_caja import service
+    db = _mock_db()
+    ses = _sesion(legacy_caja_id=None)
+    db.execute.side_effect = [_filas(("facturas", 101240, 50620)), MagicMock(fetchone=MagicMock(return_value=(15124, 5000))),
+                              MagicMock(scalar=MagicMock(return_value=0))]
+    r = service.calcular_rendicion(await service.movimientos_sesion(db, ses))
+    assert (r["credito"], r["devoluciones"], r["total"]) == (45620, 15124, 40496)

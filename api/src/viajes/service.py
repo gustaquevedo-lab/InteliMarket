@@ -622,7 +622,8 @@ async def confirm_trip(db: AsyncSession, trip_id: str, company_id: str) -> Trip:
         )
     )
     vehicle = vehicle_result.scalar_one_or_none()
-    if vehicle and total_weight > vehicle.max_weight_kg:
+    # capacidad 0 = sin dato en el legacy (7 de 28 camiones): no se puede controlar
+    if vehicle and vehicle.max_weight_kg and total_weight > vehicle.max_weight_kg:
         raise HTTPException(
             status_code=400,
             detail=f"Peso total {total_weight}kg excede capacidad {vehicle.max_weight_kg}kg del vehículo",

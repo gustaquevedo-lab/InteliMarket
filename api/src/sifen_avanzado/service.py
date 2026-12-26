@@ -266,7 +266,7 @@ async def get_retention_book(db: AsyncSession, company_id: str, periodo: str) ->
     rows = await db.execute(
         text("""
             SELECT wd.periodo_fiscal, wd.numero_documento,
-                   sp.ruc, sp.nombre as proveedor_nombre,
+                   sp.ruc, sp.razon_social as proveedor_nombre,
                    wd.tipo, wd.base_imponible, wd.tasa, wd.monto_retenido,
                    wd.fecha_emision, wd.cdc
             FROM withholding_documents wd

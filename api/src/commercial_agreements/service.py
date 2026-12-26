@@ -542,10 +542,10 @@ async def get_supplier_price_competitiveness(db: AsyncSession, supplier_id: str)
             SELECT
                 p.id as product_id, p.nombre, p.sku,
                 COALESCE(SUM(CASE WHEN poi.precio_unitario > 0 THEN poi.precio_unitario ELSE NULL END), 0) as ult_precio,
-                (SELECT COALESCE(AVG(poi2.precio_unitario), 0) FROM purchase_order_items poi2
+                (SELECT COALESCE(AVG(ult.precio_unitario), 0) FROM (SELECT poi2.precio_unitario FROM purchase_order_items poi2
                  JOIN purchase_orders po2 ON po2.id = poi2.purchase_order_id
                  WHERE poi2.product_id = p.id AND po2.supplier_id != :sid AND po2.estado NOT IN ('cancelado','borrador')
-                 ORDER BY po2.fecha DESC LIMIT 5) as precio_competencia
+                 ORDER BY po2.fecha DESC LIMIT 5) ult) as precio_competencia
             FROM purchase_order_items poi
             JOIN purchase_orders po ON po.id = poi.purchase_order_id
             JOIN products p ON p.id = poi.product_id

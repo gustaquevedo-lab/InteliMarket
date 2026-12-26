@@ -267,11 +267,11 @@ _MOV_SQL = text("""
         FROM trip_stops ts
         JOIN sales_orders so ON so.id = ts.sales_order_id
         JOIN sales s ON s.id = so.sale_id
-        WHERE ts.route_session_id = :sid
+        WHERE ts.route_session_id = :sid AND (NOT :propia OR s.estado NOT IN ('anulado', 'cancelado'))
         UNION
         SELECT s.id, s.total, s.condicion
         FROM sales s
-        WHERE s.route_session_id = :sid AND s.estado <> 'anulado'
+        WHERE s.route_session_id = :sid AND s.estado <> 'anulado' AND (NOT :propia OR s.estado <> 'cancelado')
     ) s
     UNION ALL
     SELECT i.tipo, COALESCE(SUM(i.monto), 0), 0
@@ -286,21 +286,32 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
     """Componentes de la rendicion de una caja/salida, leidos de las facturas de sus paradas y de los items de su
     liquidacion. Si no hay items de credito (sesion propia, no migrada) el credito son las ventas a credito de la carga
     y los cobros salen de AR de la sesion (o del dia si no tiene sesion)."""
-    rows = (await db.execute(_MOV_SQL, {"sid": str(session.id), "tipos": list(_TIPO_COMPONENTE)})).fetchall()
+    propia = session.legacy_caja_id is None
+    rows = (await db.execute(
+        _MOV_SQL, {"sid": str(session.id), "tipos": list(_TIPO_COMPONENTE), "propia": propia}
+    )).fetchall()
     mov: dict = {}
     credito_ventas = 0
     for k, m, c in rows:
         mov[_TIPO_COMPONENTE.get(k, k)] = Decimal(m or 0)
         if k == "facturas":
             credito_ventas = Decimal(c or 0)
-    if session.legacy_caja_id is None:
+    if propia:
+        # lo rechazado o faltante en la entrega no se le exige al cobrador; el credito va neto de sus devoluciones
+        dev = (await db.execute(text("""
+            SELECT COALESCE(SUM(r.total), 0) AS total,
+                   COALESCE(SUM(r.total) FILTER (WHERE s.condicion = 'credito'), 0) AS de_credito
+            FROM returns r JOIN sales s ON s.id = r.sale_id
+            WHERE r.route_session_id = :sid AND r.estado = 'aprobado' AND s.estado NOT IN ('anulado', 'cancelado')
+        """), {"sid": str(session.id)})).fetchone()
         if not mov.get("credito"):
-            mov["credito"] = credito_ventas
+            mov["credito"] = credito_ventas - Decimal(dev[1] or 0)
+        mov["devoluciones"] = max(Decimal(mov.get("devoluciones") or 0), Decimal(dev[0] or 0))
         if not mov.get("cobros"):
             ar = await db.execute(text("""
                 SELECT COALESCE(SUM(monto_total), 0) FROM receivable_payments
                 WHERE COALESCE(anulado, false) = false
-                  AND forma_pago = 'efectivo'
+                  AND forma_pago IN ('efectivo', 'cheque')
                   AND (
                     route_session_id = :sid
                     OR (
@@ -309,7 +320,7 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
                       AND (created_at AT TIME ZONE 'America/Asuncion')::date = CAST(:fecha AS date)
                     )
                   )
-            """), {"sid": str(session.id), "cobrador_id": str(session.cobrador_id), "fecha": str(session.fecha)})
+            """), {"sid": str(session.id), "cobrador_id": str(session.cobrador_id), "fecha": session.fecha})
             mov["cobros"] = Decimal(ar.scalar() or 0)
     return mov
 
@@ -342,7 +353,7 @@ async def get_route_session_detail(db: AsyncSession, session_id: str) -> dict:
     """)
     ar_result = await db.execute(ar_sql, {
         "cobrador_id": str(session.cobrador_id),
-        "fecha": str(session.fecha),
+        "fecha": session.fecha,
     })
     ar_row = ar_result.fetchone()
     ar_summary = {
