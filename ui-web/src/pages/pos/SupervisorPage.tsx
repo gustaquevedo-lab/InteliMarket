@@ -786,9 +786,12 @@ export default function SupervisorPage() {
         (o) =>
           !o.entregado_at &&
           o.estado !== "cancelado" &&
+          o.estado !== "rechazado" &&
+          o.estado !== "borrador" &&
           o.estado !== "completado" &&
           !o.sale_id &&
-          o.estado !== "listo"
+          o.estado !== "listo" &&
+          (o.payment_status === "pagado" || o.payment_status === "al_retirar")
       ).length
       if (isInitializedWaRef.current && pending > prevWaOrdersRef.current) {
         setAlarmMuted(false)

@@ -57,6 +57,15 @@ function getCustomerPhone(o: SalesOrder): string {
   return m ? m[1] : ""
 }
 
+function isActionableWhatsAppOrder(o: SalesOrder): boolean {
+  if (o.estado === "cancelado" || o.estado === "rechazado") return false
+  // Ignorar carritos abandonados en borrador que nunca confirmaron pago ni retiro en caja
+  if (o.estado === "borrador" && o.payment_status !== "pagado" && o.payment_status !== "al_retirar") {
+    return false
+  }
+  return true
+}
+
 function getPaymentBadge(o: SalesOrder) {
   if (o.payment_status === "pagado") {
     const methodLabel =
@@ -68,13 +77,27 @@ function getPaymentBadge(o: SalesOrder) {
     const ticketSuffix = o.payment_ticket ? ` · Boleta #${o.payment_ticket}` : ""
     return {
       isPaid: true,
+      isAwaitingDigital: false,
       label: `PAGADO · ${methodLabel}${ticketSuffix}`,
       className:
         "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30",
     }
   }
+  if (
+    o.payment_status === "pendiente" &&
+    (o.payment_method === "bancard_qr" || o.payment_method === "plugpay_pix")
+  ) {
+    return {
+      isPaid: false,
+      isAwaitingDigital: true,
+      label: o.payment_method === "plugpay_pix" ? "ESPERANDO PAGO PIX" : "ESPERANDO PAGO QR",
+      className:
+        "bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30",
+    }
+  }
   return {
     isPaid: false,
+    isAwaitingDigital: false,
     label: "COBRAR EN CAJA AL RETIRAR",
     className:
       "bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30",
@@ -117,15 +140,15 @@ export default function WhatsAppPickupOrdersPanel({
         include_items: true,
         limit: 80,
       })
-      const arr = Array.isArray(list) ? list : []
+      const arr = (Array.isArray(list) ? list : []).filter(isActionableWhatsAppOrder)
       setOrders(arr)
       const pendingAction = arr.filter(
         (o) =>
           !o.entregado_at &&
-          o.estado !== "cancelado" &&
           o.estado !== "completado" &&
           !o.sale_id &&
-          o.estado !== "listo"
+          o.estado !== "listo" &&
+          (o.payment_status === "pagado" || o.payment_status === "al_retirar")
       ).length
       onPendingCountChange?.(pendingAction)
     } catch (err: any) {
@@ -816,7 +839,7 @@ export default function WhatsAppPickupOrdersPanel({
                   )}
 
                   {/* Paso 2B: Pedido AL RETIRAR -> Avisar bolsa lista para pagar en caja */}
-                  {!o.entregado_at && !payBadge.isPaid && o.estado !== "listo" && (
+                  {!o.entregado_at && !payBadge.isPaid && !payBadge.isAwaitingDigital && o.estado !== "listo" && (
                     <button
                       type="button"
                       disabled={busy}
