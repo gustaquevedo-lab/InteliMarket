@@ -2377,6 +2377,7 @@ async def get_meta_cloud_status(
         "has_access_token": bool(creds["access_token"]),
         "access_token_masked": _mask_secret(creds["access_token"]),
         "has_app_secret": bool(creds["app_secret"]),
+        "order_alert_phones": str(meta_cfg.get("order_alert_phones") or ""),
         **live_status,
     }
 
@@ -2399,7 +2400,7 @@ async def save_meta_cloud_config(
     t_cfg = dict(tenant.config or {})
     meta_cfg = dict(t_cfg.get("meta_whatsapp") or {})
 
-    for field in ("phone_number_id", "waba_id", "verify_token", "api_version"):
+    for field in ("phone_number_id", "waba_id", "verify_token", "api_version", "order_alert_phones"):
         if field in body and body[field] is not None:
             meta_cfg[field] = str(body[field]).strip()
     for secret_field in ("access_token", "app_secret"):
@@ -2900,12 +2901,29 @@ async def _handle_meta_extrabot_inbound(
         sess["pending_order_numero"] = ord_res["numero"]
         sess["pending_order_total"] = ord_res["total"]
         sess["pending_order_doc"] = ord_res["customer_doc"]
+        sess["pending_order_items_summary"] = ord_res["items_summary"]
+        sess["pending_order_customer_name"] = ord_res["customer_name"]
         sess["pending_order_created_at"] = datetime.now(timezone.utc).isoformat()
         sess["pending_order_confirmed"] = False
         sess["pending_order_reminded"] = False
         sess["awaiting_pix_cpf"] = False
         conv.session_data = sess
         flag_modified(conv, "session_data")
+
+        # Alerta inmediata vía Evolution API ($0) a los números de Supervisión configurados
+        try:
+            from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
+            await notify_supervision_new_order(
+                order_numero=ord_res["numero"],
+                customer_name=ord_res["customer_name"],
+                customer_phone=clean_phone,
+                total_pyg=ord_res["total"],
+                items_summary=ord_res["items_summary"],
+                alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                payment_label="Recién ingresado (eligiendo medio de pago)",
+            )
+        except Exception as alert_err:
+            logger.warning(f"Alerta supervisión falló: {alert_err}")
 
         if is_pt:
             ord_txt = (
@@ -3003,6 +3021,24 @@ async def _handle_meta_extrabot_inbound(
         )
         if pay_res.get("pix_emv"):
             await _send_and_record(str(pay_res["pix_emv"]))
+        try:
+            from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
+            pay_labels = {
+                "bancard_qr": "Bancard QR generado",
+                "plugpay_pix": "PlugPay PIX generado",
+                "efectivo_retiro": "Confirmado · Pago al retirar / contra entrega",
+            }
+            await notify_supervision_new_order(
+                order_numero=str(p_num),
+                customer_name=str(sess.get("pending_order_customer_name") or push_name or clean_phone),
+                customer_phone=clean_phone,
+                total_pyg=p_tot,
+                items_summary=str(sess.get("pending_order_items_summary") or "(ver detalle en /sales-orders)"),
+                alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                payment_label=pay_labels.get(method, method),
+            )
+        except Exception:
+            pass
 
     if btn_id == "btn_pay_bancard_qr":
         await _handle_order_payment("bancard_qr")

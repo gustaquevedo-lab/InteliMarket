@@ -236,7 +236,7 @@ async def create_sales_order_from_whatsapp_cart(
         company_id=company_id,
         customer_id=cust.id if cust else None,
         numero=order_num[:20],
-        estado="pendiente",
+        estado="pendiente_aprobacion",
         prioridad="alta",
         moneda="PYG",
         tipo_cambio=Decimal("1"),
@@ -304,7 +304,8 @@ async def generate_payment_qr_for_order(
     customer_doc: Optional[str] = None,
     is_pt: bool = False,
 ) -> Dict[str, Any]:
-    """Genera cobro dinámico Bancard QR o PlugPay PIX para un pedido de WhatsApp y devuelve PNG + texto."""
+    """Genera cobro dinámico Bancard QR o PlugPay PIX usando sesión aislada (evita conflicto con savepoint del webhook)."""
+    from api.src.db import async_session_factory
     from api.src.sales_orders.models import SalesOrder
     from api.src.whatsapp.virtual_card import render_checkout_qr_png
 
@@ -314,14 +315,15 @@ async def generate_payment_qr_for_order(
         try:
             from api.src.bancard_qr import service as bancard_qr_service
 
-            tx = await bancard_qr_service.generate_qr(
-                db=db,
-                company_id=str(company_id),
-                amount=int(total_pyg),
-                description=f"Pedido {order_numero} Extra Supermercado",
-                punto_emision="WA",
-                cajero_id=None,
-            )
+            async with async_session_factory() as pay_db:
+                tx = await bancard_qr_service.generate_qr(
+                    db=pay_db,
+                    company_id=str(company_id),
+                    amount=int(total_pyg),
+                    description=f"Pedido {order_numero} Extra Supermercado",
+                    punto_emision="WA",
+                    cajero_id=None,
+                )
             qr_str = tx.qr_data or tx.qr_url or ""
             if not qr_str:
                 return {"success": False, "detail": "Bancard no devolvió cadena QR"}
@@ -332,6 +334,7 @@ async def generate_payment_qr_for_order(
                 is_pt=is_pt,
             )
             if order:
+                order.estado = "aprobado"
                 order.observaciones = f"{order.observaciones or ''}\n[Bancard QR] alias={tx.hook_alias} · {_fmt_pyg(total_pyg)}".strip()
                 await db.flush()
             caption = (
@@ -356,19 +359,21 @@ async def generate_payment_qr_for_order(
         try:
             from api.src.plugpay import service as plugpay_service
 
-            pix_res = await plugpay_service.create_pix(
-                db=db,
-                company_id=str(company_id),
-                monto=float(total_pyg),
-                moneda="PYG",
-                customer_cpf=cpf_digits[:11],
-            )
+            async with async_session_factory() as pay_db:
+                pix_res = await plugpay_service.create_pix(
+                    db=pay_db,
+                    company_id=str(company_id),
+                    monto=float(total_pyg),
+                    moneda="PYG",
+                    customer_cpf=cpf_digits[:11],
+                )
             emv = (
                 pix_res.get("qrCode")
                 or pix_res.get("qr_code")
                 or pix_res.get("emv")
                 or pix_res.get("payload")
                 or (pix_res.get("data") or {}).get("qrCode")
+                or (pix_res.get("data") or {}).get("emv")
                 or ""
             )
             ref_id = str(pix_res.get("referenciaInterna") or pix_res.get("reference") or pix_res.get("id") or "")
@@ -381,6 +386,7 @@ async def generate_payment_qr_for_order(
                 is_pt=True,
             )
             if order:
+                order.estado = "aprobado"
                 order.observaciones = f"{order.observaciones or ''}\n[PlugPay PIX] ref={ref_id} · {_fmt_pyg(total_pyg)}".strip()
                 await db.flush()
             caption = (
@@ -405,7 +411,7 @@ async def generate_payment_qr_for_order(
 
     # Pago al retirar / contra entrega
     if order:
-        order.estado = "confirmado"
+        order.estado = "aprobado"
         order.observaciones = f"{order.observaciones or ''}\n[Pago al retirar / contra entrega confirmado vía WhatsApp]".strip()
         await db.flush()
     caption = (
@@ -418,3 +424,54 @@ async def generate_payment_qr_for_order(
         f"Já enviamos sua lista para a equipe do *Extra Supermercado Mayorista*. Avisaremos assim que estiver pronto 🛒"
     )
     return {"success": True, "png_bytes": None, "caption": caption}
+
+
+async def notify_supervision_new_order(
+    order_numero: str,
+    customer_name: str,
+    customer_phone: str,
+    total_pyg: int,
+    items_summary: str,
+    alert_phones_raw: Optional[str],
+    payment_label: str = "Pendiente de elegir medio de pago",
+) -> int:
+    """Notifica vía Evolution API (costo $0) a los números de Supervisión configurados cuando ingresa un pedido WhatsApp."""
+    if not alert_phones_raw or not str(alert_phones_raw).strip():
+        return 0
+    from api.src.whatsapp.evolution_client import evolution_client
+
+    raw_list = re.split(r"[,;\n]+", str(alert_phones_raw))
+    phones: List[str] = []
+    for raw in raw_list:
+        d = re.sub(r"\D", "", raw)
+        if not d or len(d) < 8:
+            continue
+        if d.startswith("09") and len(d) == 10:
+            d = "595" + d[1:]
+        elif len(d) == 9 and d.startswith("9"):
+            d = "595" + d
+        if d not in phones:
+            phones.append(d)
+
+    if not phones:
+        return 0
+
+    now_py = datetime.now(timezone.utc).astimezone(ASU_TZ).strftime("%d/%m %H:%M")
+    msg = (
+        f"🚨 *NUEVO PEDIDO WHATSAPP — {order_numero}*\n"
+        f"🕒 {now_py} hs\n"
+        f"👤 Cliente: *{customer_name}*\n"
+        f"📱 Teléfono: +{re.sub(r'[^0-9]', '', customer_phone)}\n"
+        f"💳 Estado pago: *{payment_label}*\n\n"
+        f"📦 *Detalle:*\n{items_summary}\n\n"
+        f"💰 *Total:* {_fmt_pyg(total_pyg)}\n"
+        f"🔗 Revisar en InteliMarket: https://intelimarket.superextra.com.py/sales-orders"
+    )
+    sent = 0
+    for p in phones:
+        try:
+            await evolution_client.send_text_message(p, msg)
+            sent += 1
+        except Exception as exc:
+            logger.warning(f"No se pudo notificar pedido {order_numero} a supervisión {p}: {exc}")
+    return sent

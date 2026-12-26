@@ -245,6 +245,7 @@ export default function WhatsAppPage() {
     verify_token: "extra_supermercado_meta_verify",
     access_token: "",
     app_secret: "",
+    order_alert_phones: "",
   })
   const [savingMeta, setSavingMeta] = useState(false)
   const [metaTemplates, setMetaTemplates] = useState<any[]>([])
@@ -255,7 +256,10 @@ export default function WhatsAppPage() {
   const [selectedConv, setSelectedConv] = useState<WhatsAppConversation | null>(null)
   const [messages, setMessages] = useState<WhatsAppMessage[]>([])
   const [messagesLoading, setMessagesLoading] = useState<boolean>(false)
-  const [searchConv, setSearchConv] = useState<string>("")
+  const [searchConv, setSearchConv] = useState<string>(() => {
+    const p = new URLSearchParams(window.location.search).get("phone")
+    return p ? p.replace(/\D/g, "") : ""
+  })
   const [replyText, setReplyText] = useState<string>("")
   const [sendingReply, setSendingReply] = useState<boolean>(false)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
@@ -409,6 +413,7 @@ export default function WhatsAppPage() {
         phone_number_id: res?.phone_number_id || prev.phone_number_id,
         waba_id: res?.waba_id || prev.waba_id,
         verify_token: res?.verify_token || prev.verify_token,
+        order_alert_phones: res?.order_alert_phones ?? prev.order_alert_phones,
       }))
       if (res?.configured && res?.waba_id) {
         const tplRes = await api.whatsapp.getMetaTemplates().catch(() => null)
@@ -3198,6 +3203,21 @@ export default function WhatsAppPage() {
                 placeholder="App Secret de Meta Developers"
                 className="input text-xs font-mono"
               />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
+                Números de Supervisión para Alerta de Pedidos WhatsApp (vía Evolution, $0)
+              </label>
+              <input
+                type="text"
+                value={metaForm.order_alert_phones}
+                onChange={(e) => setMetaForm({ ...metaForm, order_alert_phones: e.target.value })}
+                placeholder="Ej: 0994 516360, 0981 123456 (separados por coma)"
+                className="input text-xs font-mono"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Cada vez que ingrese un pedido del Catálogo de WhatsApp o el cliente confirme pago, se envía una alerta automática con el detalle completo a estos números.
+              </p>
             </div>
             <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3 pt-2">
               <div className="text-xs text-slate-500">

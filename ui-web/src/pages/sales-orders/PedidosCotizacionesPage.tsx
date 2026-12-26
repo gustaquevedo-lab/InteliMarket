@@ -18,6 +18,8 @@ import { formatPYG, formatDate } from "../../utils/format"
 ═══════════════════════════════════════════════════════════════════════ */
 const ORDER_STATUS_META: Record<string, { label: string; class: string }> = {
   borrador:             { label: "Borrador",          class: "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700" },
+  pendiente:            { label: "Pendiente",         class: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20" },
+  confirmado:           { label: "Confirmado",        class: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20" },
   pendiente_aprobacion: { label: "Pend. Aprobación",  class: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20" },
   aprobado:             { label: "Aprobado",          class: "bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20" },
   en_preparacion:       { label: "En Preparación",    class: "bg-purple-500/10 text-purple-600 dark:text-purple-400 border border-purple-500/20" },
@@ -57,6 +59,28 @@ export default function PedidosCotizacionesPage() {
   const [orderFilterEstado, setOrderFilterEstado] = useState("todos")
   const [orderFilterPrioridad, setOrderFilterPrioridad] = useState("todos")
   const [viewingOrder, setViewingOrder] = useState<SalesOrder | null>(null)
+  const [loadingOrderDetail, setLoadingOrderDetail] = useState(false)
+
+  const openOrderDetail = async (order: SalesOrder) => {
+    setViewingOrder(order)
+    setLoadingOrderDetail(true)
+    try {
+      const full = await api.salesOrders.get(order.id)
+      setViewingOrder(full)
+    } catch (err: any) {
+      console.error("Error cargando detalle de pedido:", err)
+      toast.error("Error al cargar ítems", err?.message || "No se pudo consultar el detalle completo del pedido.")
+    } finally {
+      setLoadingOrderDetail(false)
+    }
+  }
+
+  const extractOrderPhone = (order: SalesOrder): string => {
+    const cPhone = (order.customer as any)?.telefono || ""
+    if (cPhone) return String(cPhone).replace(/\D/g, "")
+    const m = String(order.observaciones || "").match(/Tel:\s*\+?(\d{8,15})/i)
+    return m ? m[1] : ""
+  }
   const [showCreateOrder, setShowCreateOrder] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
@@ -505,7 +529,7 @@ export default function PedidosCotizacionesPage() {
                         <td className="p-4 text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             <button
-                              onClick={() => setViewingOrder(o)}
+                              onClick={() => openOrderDetail(o)}
                               className="p-2 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition"
                               title="Ver detalle"
                             >
@@ -695,51 +719,82 @@ export default function PedidosCotizacionesPage() {
         </div>
       )}
 
-      {/* ── MODAL VER PEDIDO ── */}
+      {/* ── MODAL VER PEDIDO (CANÓNICO CON ÍTEMS EN VIVO + ACCESO A CHAT WHATSAPP) ── */}
       {viewingOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4" onClick={() => setViewingOrder(null)}>
+          <div
+            className="w-full max-w-xl max-h-[90vh] flex flex-col overflow-hidden bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-6 py-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800">
               <div>
                 <h3 className="font-extrabold text-base text-slate-900 dark:text-white">Detalle de Pedido {viewingOrder.numero}</h3>
                 <p className="text-xs text-slate-400">Estado: {ORDER_STATUS_META[viewingOrder.estado || "borrador"]?.label || viewingOrder.estado}</p>
               </div>
-              <button onClick={() => setViewingOrder(null)} className="text-slate-400 hover:text-slate-600">
+              <button onClick={() => setViewingOrder(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="space-y-3 text-xs">
-              <div className="p-4 bg-slate-50 dark:bg-slate-800/70 rounded-2xl space-y-1">
-                <div className="flex justify-between"><span className="text-slate-400">Cliente:</span><strong className="text-slate-900 dark:text-white">{viewingOrder.customer?.razon_social || "Consumidor"}</strong></div>
-                <div className="flex justify-between"><span className="text-slate-400">RUC:</span><span className="font-mono text-slate-700 dark:text-slate-300">{viewingOrder.customer?.ruc || "-"}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Prioridad:</span><span className="font-bold uppercase text-amber-500">{viewingOrder.prioridad}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Condición:</span><span className="font-bold uppercase text-blue-500">{viewingOrder.condicion}</span></div>
+            <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs">
+              <div className="p-4 bg-slate-50 dark:bg-slate-800/70 rounded-2xl space-y-1.5">
+                <div className="flex justify-between gap-2"><span className="text-slate-400">Cliente:</span><strong className="text-slate-900 dark:text-white text-right">{viewingOrder.customer?.razon_social || "Consumidor Final"}</strong></div>
+                <div className="flex justify-between gap-2"><span className="text-slate-400">RUC / CI:</span><span className="font-mono text-slate-700 dark:text-slate-300">{viewingOrder.customer?.ruc || (viewingOrder.customer as any)?.ci || "-"}</span></div>
+                {extractOrderPhone(viewingOrder) && (
+                  <div className="flex justify-between gap-2"><span className="text-slate-400">WhatsApp:</span><span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">+{extractOrderPhone(viewingOrder)}</span></div>
+                )}
+                <div className="flex justify-between gap-2"><span className="text-slate-400">Prioridad:</span><span className="font-bold uppercase text-amber-500">{viewingOrder.prioridad}</span></div>
+                <div className="flex justify-between gap-2"><span className="text-slate-400">Condición:</span><span className="font-bold uppercase text-blue-500">{viewingOrder.condicion}</span></div>
+                {viewingOrder.observaciones && (
+                  <div className="pt-2 mt-2 border-t border-slate-200/70 dark:border-slate-700/70">
+                    <span className="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">Observaciones / Origen</span>
+                    <p className="text-slate-700 dark:text-slate-300 whitespace-pre-line leading-relaxed">{viewingOrder.observaciones}</p>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-2">
-                <span className="text-[10px] font-bold text-slate-400 uppercase">Productos Solicitados</span>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {(viewingOrder.items || []).map((i, idx) => (
-                    <div key={idx} className="py-2 flex justify-between">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-slate-400 uppercase">Productos Solicitados ({(viewingOrder.items || []).length})</span>
+                  {loadingOrderDetail && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />}
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 px-3">
+                  {(viewingOrder.items || []).map((i: any, idx: number) => (
+                    <div key={idx} className="py-2.5 flex justify-between gap-3">
                       <div>
-                        <p className="font-bold text-slate-900 dark:text-white">{(i as any).product?.nombre || (i as any).producto?.nombre || (i as any).nombre || "Producto"}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">{i.cantidad} un. x {formatPYG(i.precio_unitario || 0)}</p>
+                        <p className="font-bold text-slate-900 dark:text-white">{i.descripcion || i.product?.nombre || i.producto?.nombre || i.nombre || "Producto"}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">{Number(i.cantidad || 0)} un. × {formatPYG(i.precio_unitario || 0)}</p>
                       </div>
-                      <span className="font-mono font-bold text-slate-900 dark:text-white">{formatPYG((i.cantidad || 0) * (i.precio_unitario || 0))}</span>
+                      <span className="font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">{formatPYG(i.total ?? (Number(i.cantidad || 0) * Number(i.precio_unitario || 0)))}</span>
                     </div>
                   ))}
+                  {!loadingOrderDetail && (viewingOrder.items || []).length === 0 && (
+                    <div className="py-4 text-center text-slate-400">Sin ítems registrados en este pedido.</div>
+                  )}
                 </div>
               </div>
 
               <div className="flex justify-between pt-2 border-t border-slate-100 dark:border-slate-800 text-sm font-black">
                 <span>Total Pedido:</span>
-                <span className="font-mono text-amber-500">{formatPYG(viewingOrder.total || 0)}</span>
+                <span className="font-mono text-amber-500 whitespace-nowrap">{formatPYG(viewingOrder.total || 0)}</span>
               </div>
             </div>
 
-            <div className="pt-2 flex justify-end gap-2">
-              <button onClick={() => setViewingOrder(null)} className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                {extractOrderPhone(viewingOrder) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      window.location.href = `/whatsapp?phone=${extractOrderPhone(viewingOrder)}`
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Abrir chat WhatsApp
+                  </button>
+                )}
+              </div>
+              <button onClick={() => setViewingOrder(null)} className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer">
                 Cerrar
               </button>
             </div>
