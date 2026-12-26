@@ -2675,10 +2675,13 @@ def sync_cta_cte_personal(pg, my):
         cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO, CI_NUMERO FROM funcionarios")
         funcs = {}
         for fid, nom, ape, ci in cur.fetchall():
-            if fid is None:
+            if fid is None or not str(fid).strip():
                 continue
+            f_str = str(fid).strip()
+            if f_str.isdigit():
+                f_str = str(int(f_str))
             full_nom = f"{txt_keep(nom, 70) or ''} {txt_keep(ape, 70) or ''}".strip()
-            funcs[str(int(fid))] = (full_nom[:150] or None, txt_keep(ci, 30))
+            funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30))
         cur.execute(
             """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
                       NUMERO, MONTO, OBSERVACION, DEBITOCREDITO, FECHA, FECHAVENCIMIENTO,
@@ -2726,7 +2729,10 @@ def sync_cta_cte_personal(pg, my):
     # 2. Movimientos cta_cte_funcionarios
     mov_rows = []
     for (lid, idfunc, idconc, idcaja, numero, monto, obs, dc, fecha, fvenc, ciere, idper) in cc_rows:
-        ecod = str(int(idfunc)) if idfunc is not None else None
+        ecod = str(idfunc).strip() if idfunc is not None else ""
+        if ecod.isdigit():
+            ecod = str(int(ecod))
+        ecod = ecod or None
         enom, ci = funcs.get(ecod, (None, None)) if ecod else (None, None)
         tipo = concepto_map.get(int(idconc or 0), "anticipo")
         signo = "debito" if int(dc or 0) == 0 else "credito"
