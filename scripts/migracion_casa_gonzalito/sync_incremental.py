@@ -2417,17 +2417,19 @@ def sync_facfirmclie(pg, my):
 
 
 def sync_timbrados_prov(pg, my):
-    """Regla 07-03: timbrados de proveedores con vigencia desde timbprov."""
+    """Regla 07-03: timbrados de proveedores con vigencia desde timbprov (IDPROVEEDOR = proveedor.CODIGO)."""
     hoy = date.today()
     with my.cursor() as cur:
+        cur.execute("SELECT IDPROVEEDOR, CODIGO FROM proveedor")
+        cod_to_id = {txt_keep(cod, 20): idp for (idp, cod) in cur.fetchall() if txt_keep(cod, 20)}
         cur.execute("SELECT Id_TIMBPROV, IDPROVEEDOR, TIMBRADO, FECINICIAL, FECFINAL, INACTIVO FROM timbprov")
         leg = cur.fetchall()
-    sup_valid = {txt_keep(c, 15) for c in legacy_id_set(my, "proveedor", "IDPROVEEDOR")}
     rows = []
-    for (tid, idprov, timb, fini, ffin, inact) in leg:
-        idp = txt_keep(idprov, 15)
+    for (tid, idprov_cod, timb, fini, ffin, inact) in leg:
+        cod = txt_keep(idprov_cod, 20)
         t_str = txt_keep(timb, 20)
-        if not idp or not t_str or idp not in sup_valid:
+        real_idp = cod_to_id.get(cod)
+        if not real_idp or not t_str:
             continue
         fi = safe_dt(fini)
         ff = safe_dt(ffin)
@@ -2436,7 +2438,7 @@ def sync_timbrados_prov(pg, my):
         ff_date = ff.date()
         activo = (not bool(inact)) and (ff_date >= hoy)
         rows.append((
-            uuid.uuid5(NS, f"timbprov:{tid}"), COMPANY_ID, uuid.uuid5(NS, f"prov:{idp}"),
+            uuid.uuid5(NS, f"timbprov:{tid}"), COMPANY_ID, uuid.uuid5(NS, f"prov:{real_idp}"),
             t_str, fi.date() if fi else None, ff_date, activo, int(tid),
         ))
     n = upsert(
@@ -2454,7 +2456,7 @@ def sync_stock_minmax(pg, my, valid_wh):
         "FROM existencia WHERE ID_EXISTENCIA > %s ORDER BY ID_EXISTENCIA LIMIT %s"
     )
     upd = []
-    for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, chunk_size=5000):
+    for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
         for (_pk, id_dep, idprod, smin, smax) in batch:
             cod = txt_keep(idprod, 50)
             if not cod:
