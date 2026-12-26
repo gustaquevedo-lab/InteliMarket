@@ -92,16 +92,7 @@ export default function RbacPage() {
   }, [])
 
   // Lista de usuarios reales del sistema
-  const [users, setUsers] = useState<TenantUser[]>([
-    { id: "u-01", email: "admin@extrasuper.com.py", nombre: "Gustavo Quevedo (Admin)", rol: "admin", telefono: "+595992052200", activo: true, is_superadmin: true, tenant_rol: "admin", role_names: ["Administrador"], created_at: "2026-01-01" },
-    { id: "u-02", email: "nilda.aquino@extrasuper.com.py", nombre: "NILDA AQUINO", rol: "cajera", telefono: "(0983) 555-011", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-10" },
-    { id: "u-03", email: "evelin.herrero@extrasuper.com.py", nombre: "EVELIN HERRERO", rol: "cajera", telefono: "(0983) 555-012", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-10" },
-    { id: "u-04", email: "eduarda@extrasuper.com.py", nombre: "EDUARDA", rol: "cajera", telefono: "(0983) 555-013", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-15" },
-    { id: "u-05", email: "juan.ruiz@extrasuper.com.py", nombre: "JUAN GABRIEL RUIZ", rol: "supervisor", telefono: "(0983) 555-020", activo: true, is_superadmin: false, tenant_rol: "supervisor", role_names: ["Supervisor"], created_at: "2026-01-05" },
-    { id: "u-06", email: "rocio.insaurralde@extrasuper.com.py", nombre: "ROCIO INSAURRALDE", rol: "supervisor", telefono: "(0983) 555-021", activo: true, is_superadmin: false, tenant_rol: "supervisor", role_names: ["Supervisor"], created_at: "2026-01-05" },
-    { id: "u-07", email: "compras@extrasuper.com.py", nombre: "MARCOS DUARTE (Compras)", rol: "compras", telefono: "(0983) 777-101", activo: true, is_superadmin: false, tenant_rol: "compras", role_names: ["Compras"], created_at: "2026-02-01" },
-    { id: "u-08", email: "contabilidad@extrasuper.com.py", nombre: "LIC. CLARA BOGADO (Contadora)", rol: "contador", telefono: "(0983) 777-202", activo: true, is_superadmin: false, tenant_rol: "contador", role_names: ["Contador"], created_at: "2026-02-01" },
-  ])
+  const [users, setUsers] = useState<TenantUser[]>([])
 
   // Modales
   const [showCreateModal, setShowCreateModal] = useState(false)
@@ -125,11 +116,9 @@ export default function RbacPage() {
     setLoading(true)
     try {
       const res = await api.auth.users.list()
-      if (Array.isArray(res) && res.length > 0) {
-        setUsers(res)
-      }
-    } catch {
-      // mantiene datos de fallback si no hay sesión
+      setUsers(Array.isArray(res) ? res : [])
+    } catch (e: any) {
+      toast.error("No se pudieron cargar los usuarios", e?.message)
     } finally {
       setLoading(false)
     }
@@ -438,7 +427,7 @@ export default function RbacPage() {
                   Control de Acceso, Roles & Permisos (RBAC)
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Definición granular de permisos para POS, balanzas, compras, fiscal Sifen y finanzas de Extra Supermercado
+                  Definición granular de permisos para POS, balanzas, compras, fiscal Sifen y finanzas
                 </p>
               </div>
             </div>
@@ -446,7 +435,7 @@ export default function RbacPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado · GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 Roles de la empresa
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 👥 {users.filter(u => u.activo).length} Colaboradores Activos
@@ -1110,7 +1099,7 @@ export default function RbacPage() {
                 <input
                   type="text"
                   required
-                  placeholder="Ej. NILDA AQUINO"
+                  placeholder="Nombre y apellido"
                   value={form.nombre}
                   onChange={e => setForm({ ...form, nombre: e.target.value })}
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-900 dark:text-white outline-none focus:border-emerald-500"

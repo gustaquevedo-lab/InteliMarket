@@ -1,5 +1,6 @@
 """Inteliforce service — API movil para la app unificada con SueldOK"""
 
+from api.src.common.money import gs
 from sqlalchemy import select, text, update, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import date, datetime, timezone, timedelta
@@ -949,10 +950,77 @@ async def checkin(
     return {"ok": True, "visit_id": str(visit.id)}
 
 
+async def get_motivos_no_venta(db: AsyncSession, company_id) -> list[dict]:
+    """Catálogo por empresa (companies.config.motivos_no_venta). Sin catálogo no se exige motivo."""
+    r = await db.execute(
+        text("SELECT config->'motivos_no_venta' FROM companies WHERE id = :id"), {"id": str(company_id)},
+    )
+    return r.scalar_one_or_none() or []
+
+
+def resolver_motivo(catalogo: list[dict], codigo: int | None, notas: str | None) -> dict:
+    """El motivo llega por código; la app ya instalada solo manda notas, así que
+    también vale escribir allí el número o el nombre del motivo."""
+    escrito = (notas or "").strip().lower()
+    for m in catalogo:
+        if codigo is not None:
+            if int(m["codigo"]) == codigo:
+                return m
+        elif escrito in (str(m["codigo"]), m["concepto"].lower()):
+            return m
+    opciones = ", ".join(f"{m['codigo']} {m['concepto']}" for m in catalogo)
+    raise ValueError(f"Falta el motivo de no venta. Elija uno o escriba su número en las notas: {opciones}.")
+
+
+async def reporte_diario(db: AsyncSession, company_id: str, fecha: date) -> list[dict]:
+    """Regla 01-25: visitas y pedidos de la app por vendedor en un día (America/Asuncion)."""
+    r = await db.execute(
+        text("""
+            WITH v AS (
+                SELECT sales_rep_id AS rid,
+                       COUNT(*) AS visitas,
+                       COUNT(*) FILTER (WHERE estado = 'sin_pedido') AS sin_pedido,
+                       MIN(checkin_at) AS primera, MAX(COALESCE(checkout_at, checkin_at)) AS ultima,
+                       array_remove(array_agg(motivo_no_venta), NULL) AS motivos
+                FROM inteliforce_visits
+                WHERE company_id = :cid AND (checkin_at AT TIME ZONE 'America/Asuncion')::date = :f
+                GROUP BY 1
+            ), p AS (
+                SELECT vendedor_codigo AS cod, COUNT(*) AS pedidos,
+                       COUNT(DISTINCT customer_id) AS clientes_con_pedido, SUM(total) AS total_gs
+                FROM sales_orders
+                WHERE company_id = :cid AND origen = 'inteliforce' AND estado <> 'cancelado'
+                  AND (fecha AT TIME ZONE 'America/Asuncion')::date = :f
+                GROUP BY 1
+            )
+            SELECT sr.funcionario_codigo AS vendedor_codigo, sr.nombre,
+                   COALESCE(v.visitas, 0) AS visitas, COALESCE(v.sin_pedido, 0) AS sin_pedido,
+                   v.primera, v.ultima, v.motivos,
+                   COALESCE(p.pedidos, 0) AS pedidos, COALESCE(p.clientes_con_pedido, 0) AS clientes_con_pedido,
+                   COALESCE(p.total_gs, 0) AS total_gs
+            FROM sales_reps sr
+            LEFT JOIN v ON v.rid = sr.id
+            LEFT JOIN p ON p.cod = sr.funcionario_codigo
+            WHERE sr.company_id = :cid AND (v.rid IS NOT NULL OR p.cod IS NOT NULL)
+            ORDER BY sr.nombre
+        """),
+        {"cid": company_id, "f": fecha},
+    )
+    out = []
+    for row in r.mappings().all():
+        d = dict(row)
+        motivos = d.pop("motivos") or []
+        d["motivos"] = {m: motivos.count(m) for m in motivos}
+        d["total_gs"] = int(gs(d["total_gs"]))
+        out.append(d)
+    return out
+
+
 async def checkout(
     db: AsyncSession, visit_id: str, rep: SalesRep,
     lat: float | None, lng: float | None, notas: str | None, estado: str,
     sale_id: str | None = None,
+    motivo_codigo: int | None = None,
 ) -> bool:
     r = await db.execute(
         select(InteliforceVisit).where(
@@ -963,6 +1031,12 @@ async def checkout(
     visit = r.scalar_one_or_none()
     if not visit or visit.estado != "abierta":
         return False
+    if estado == "sin_pedido" and visit.rol != "merchandiser":
+        catalogo = await get_motivos_no_venta(db, visit.company_id)
+        if catalogo:
+            motivo = resolver_motivo(catalogo, motivo_codigo, notas)
+            visit.motivo_no_venta_codigo = int(motivo["codigo"])
+            visit.motivo_no_venta = motivo["concepto"]
     visit.checkout_at = datetime.now(timezone.utc)
     visit.checkout_lat = lat
     visit.checkout_lng = lng

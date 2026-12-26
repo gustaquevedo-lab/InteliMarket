@@ -46,6 +46,7 @@ from api.src.integrated_finance.models import AccountPlan, AccountingPeriod, Acc
 from api.src.sales.models import Sale, SaleItem, SalePayment
 from api.src.financial.models import SupplierInvoice, SupplierInvoicePayment
 from api.src.petty_cash.models import Expense, ExpenseCategory
+from api.src.integrated_finance import libro
 
 
 class PeriodClosedError(Exception):
@@ -203,6 +204,17 @@ class PostingEngine:
         lines = [(c, t, m) for c, t, m in lines if m and m > 0]
         if not lines:
             return False
+
+        # Un solo libro (empresas con roles contables): al libro que leen los informes.
+        if await libro.libro_activo(self.db, self.cid):
+            if referencia_tipo == "receivable_payment":
+                return bool(await libro.asentar_cobro(self.db, referencia_id))
+            if referencia_tipo == "payroll_closing":
+                lines = [(libro.ROL_DE_CUENTA_SUELDOS.get(c, c), t, m) for c, t, m in lines]
+            return bool(await libro.contabilizar(
+                self.db, self.cid, referencia_tipo, referencia_id,
+                lambda: libro.asentar(self.db, self.cid, referencia_tipo, referencia_id, fecha, concepto, lines),
+            ))
 
         total_debe = sum(m for c, t, m in lines if t == "debe")
         total_haber = sum(m for c, t, m in lines if t == "haber")
@@ -535,6 +547,12 @@ async def post_petty_cash_expenses_daily(engine: PostingEngine, desde: date, has
 # ── Orquestador ───────────────────────────────────────────────────────────────
 
 async def run_auto_posting(db: AsyncSession, company_id: str, desde: date, hasta: date) -> dict:
+    # Un solo libro: reintenta lo propio que quedo sin asiento (lo migrado ya trae el suyo).
+    if await libro.libro_activo(db, company_id):
+        res = await libro.contabilizar_pendientes(db, company_id, desde, hasta)
+        await db.commit()
+        return res
+
     engine = PostingEngine(db, company_id)
     await engine.ensure_accounts()
 

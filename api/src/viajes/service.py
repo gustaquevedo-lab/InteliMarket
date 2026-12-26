@@ -516,7 +516,7 @@ async def invoice_trip_batch(
             )
             for it in order_items
         ]
-        fvto = (trip.fecha + timedelta(days=15)) if (order.condicion or "").lower() == "credito" else None
+        fvto = (trip.fecha + timedelta(days=order.plazo_dias or 15)) if (order.condicion or "").lower() == "credito" else None
         sale = await create_sale(
             db,
             SaleCreate(

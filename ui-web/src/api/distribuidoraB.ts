@@ -1,0 +1,62 @@
+// Personal, SueldOK, metas, comisiones y visitas de Distribuidora.
+import { client, COMPANY_ID } from "./index"
+
+const C = `/v1/companies/${COMPANY_ID}`
+const EA = "/v1/employee-accounts"
+
+export interface SaldoPersona { employee_codigo: string; employee_nombre: string; cedula: string; saldo_gs: number; filas: number; desde_ym?: string; hasta_ym?: string }
+export interface Movimiento {
+  id: string; employee_codigo?: string; employee_nombre?: string; tipo: string; signo: "debito" | "credito"; monto: number
+  periodo_ym: string; fecha?: string; fecha_vencimiento?: string; concepto?: string; cerrado: boolean; anulado: boolean
+  contramovimiento_id?: string; anulado_motivo?: string; sueldok_sync_status?: string; sueldok_error?: string
+}
+
+export const personalApi = {
+  saldos: () => client.get<{ saldo_total_gs: number; items: SaldoPersona[] }>(`${EA}/balances`),
+  resumen: (periodo_ym: string, solo_pendientes: boolean) =>
+    client.get<any>(`${EA}/period-summary`, { periodo_ym, solo_pendientes }),
+  extracto: (p: { employee_codigo?: string; cedula?: string; periodo_ym?: string; solo_pendientes?: boolean }) =>
+    client.get<any>(`${EA}/statement`, p),
+  movimientos: (periodo_ym: string) => client.get<Movimiento[]>(`${EA}/movements`, { periodo_ym, limit: 2000 }),
+  alta: (data: Record<string, unknown>) => client.post<any>(`${EA}/movements`, data),
+  anular: (id: string, motivo: string) => client.post<any>(`${EA}/movements/${id}/cancel`, { motivo }),
+  enviarNovedades: (periodo_ym: string, dryRun: boolean) =>
+    client.post<any>(`/v1/sueldok/periods/${periodo_ym}/send-novedades?dry_run=${dryRun}`, {}),
+  recibirCierre: (periodo_ym: string, cierre: Record<string, unknown>) =>
+    client.post<any>(`/v1/sueldok/periods/${periodo_ym}/receive-closing`, cierre),
+}
+
+// Los Decimal llegan como texto desde la API.
+const num = (p: any) => {
+  for (const k of ["venta_gs", "unidades", "meta_gs", "meta_unidades", "pct_gs", "pct_unidades", "umbral_pct", "pct_equipo_cumplio", "monto_gs", "cantidad_unidades"]) {
+    if (p?.[k] != null) p[k] = Number(p[k])
+  }
+  p?.equipo?.forEach(num)
+  return p
+}
+
+export const metasApi = {
+  listReps: () => client.get<any[]>(`${C}/sales-reps`),
+  createRep: (data: unknown) => client.post<any>(`${C}/sales-reps`, data),
+  updateRep: (id: string, data: unknown) => client.put<any>(`/v1/sales-reps/${id}`, data),
+  getRepProgress: (id: string, periodo_inicio: string, periodo_fin: string) =>
+    client.get<any>(`/v1/sales-reps/${id}/progress`, { periodo_inicio, periodo_fin }).then(num),
+  getCascadeStatus: (id: string, periodo_inicio: string, periodo_fin: string) =>
+    client.get<any>(`/v1/sales-reps/${id}/cascade`, { periodo_inicio, periodo_fin }).then(num),
+  suggestTargets: (data: unknown) => client.post<any[]>(`${C}/sales-targets/suggest`, data).then((l) => l.map(num)),
+  publishTargets: (data: unknown) => client.post<{ metas_publicadas: number }>(`${C}/sales-targets/publish`, data),
+}
+
+export const comisionesApi = {
+  base: (periodo_ym: string, dias_mora: number) => client.get<any>("/v1/commissions/monthly-base", { periodo_ym, dias_mora }),
+  simular: (periodo_ym: string, dias_mora: number, modo: string, persist: boolean) =>
+    client.post<any>(`/v1/commissions/simulate-monthly?${new URLSearchParams({ periodo_ym, dias_mora: String(dias_mora), modo, persist: String(persist) })}`, {}),
+  aprobar: (id: string) => client.post<any>(`/v1/commissions/monthly-settlements/${id}/approve`, { aprobacion_dueno_confirmada: true }),
+}
+
+export const visitasApi = {
+  reporteDiario: (fecha: string) => client.get<any[]>("/v1/inteliforce/reports/daily", { fecha }),
+}
+
+/** Fecha de hoy (yyyy-mm-dd) en America/Asuncion. */
+export const hoyPy = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })

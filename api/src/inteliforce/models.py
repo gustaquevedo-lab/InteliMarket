@@ -91,6 +91,8 @@ class InteliforceVisit(Base):
     checkout_lng = Column(Numeric(10, 7))
     sale_id = Column(UUID(as_uuid=True))  # pedido asociado si es vendedor
     notas = Column(Text)
+    motivo_no_venta_codigo = Column(Integer)
+    motivo_no_venta = Column(String(50))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 

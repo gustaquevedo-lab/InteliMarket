@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.integrated_finance import libro
 from api.src.pagares.models import Pagare, PagarePayment
 from api.src.pagares.schemas import PagareCreate, PagarePayInput, PagareProtestInput
 
@@ -30,6 +31,9 @@ class PagareService:
             created_by=uuid.UUID(created_by) if created_by else None,
         )
         self.db.add(pagare)
+        await self.db.flush()
+        if await libro.libro_activo(self.db, pagare.company_id):
+            await libro.asentar_pagare(self.db, pagare.id)
         await self.db.commit()
         await self.db.refresh(pagare)
         return pagare
@@ -77,6 +81,9 @@ class PagareService:
         pagare.saldo_pendiente = pagare.saldo_pendiente - data.monto
         if pagare.saldo_pendiente <= Decimal("0"):
             pagare.estado = "pagado"
+        await self.db.flush()
+        if await libro.libro_activo(self.db, pagare.company_id):
+            await libro.asentar_cobro_pagare(self.db, payment.id)
         await self.db.commit()
         await self.db.refresh(pagare)
         return pagare

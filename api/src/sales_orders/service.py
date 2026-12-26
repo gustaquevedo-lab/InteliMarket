@@ -109,12 +109,32 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
         st.cantidad_reservada = max(0, int(st.cantidad_reservada or 0) - liberar)
 
 
+PLAZOS_DIAS = (8, 15, 30)
+
+
+async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None, plazo_dias: int) -> None:
+    """Regla 01-16: crédito a 8/15/30 días o al plazo propio del cliente."""
+    if (condicion or "").lower() != "credito":
+        raise ValueError("El plazo de pago solo aplica a pedidos a crédito")
+    if plazo_dias in PLAZOS_DIAS:
+        return
+    cuenta = None
+    if customer_id:
+        from api.src.credit_accounts.service import get_credit_account_by_customer
+        cuenta = await get_credit_account_by_customer(db, str(company_id), str(customer_id))
+    if not cuenta or plazo_dias <= 0 or plazo_dias != cuenta.dias_plazo:
+        raise ValueError("Plazo no permitido: usar 8, 15, 30 o los días del cliente")
+
+
 async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
     # Idempotencia por id determinístico (client_op_id) — regla 01-26
     if data.id is not None:
         existing = (await db.execute(select(SalesOrder).where(SalesOrder.id == data.id))).scalar_one_or_none()
         if existing:
             return existing
+
+    if data.plazo_dias is not None:
+        await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias)
 
     # Agregar cantidades por producto para reserva y escalas por cantidad (01-02, 01-04)
     qty_by_product: dict[uuid.UUID, Decimal] = {}
@@ -152,6 +172,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
         moneda=data.moneda,
         tipo_cambio=data.tipo_cambio,
         condicion=data.condicion,
+        plazo_dias=data.plazo_dias,
         fecha_entrega_solicitada=data.fecha_entrega_solicitada,
         observaciones=data.observaciones,
         direccion_entrega=data.direccion_entrega,
@@ -326,6 +347,9 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate) 
 
     if data.customer_id is not None:
         order.customer_id = data.customer_id
+    if data.plazo_dias is not None:
+        await validar_plazo(db, order.company_id, order.customer_id, order.condicion, data.plazo_dias)
+        order.plazo_dias = data.plazo_dias
     if data.fecha_entrega_solicitada is not None:
         order.fecha_entrega_solicitada = data.fecha_entrega_solicitada
     if data.prioridad is not None:
@@ -388,7 +412,9 @@ ORDER_FLOWS = {
 }
 
 
-async def change_order_status(db: AsyncSession, order_id: str, estado: str, motivo: str | None = None) -> SalesOrder | None:
+async def change_order_status(
+    db: AsyncSession, order_id: str, estado: str, motivo: str | None = None, aprobado_por: str | None = None
+) -> SalesOrder | None:
     order = await get_order(db, order_id)
     if not order:
         return None
@@ -403,7 +429,7 @@ async def change_order_status(db: AsyncSession, order_id: str, estado: str, moti
 
     order.estado = estado
     if estado == "aprobado":
-        order.aprobado_por = None
+        order.aprobado_por = uuid.UUID(aprobado_por) if aprobado_por else None
         order.fecha_aprobacion = datetime.now(timezone.utc)
     if estado == "rechazado" and motivo:
         order.rechazado_motivo = motivo

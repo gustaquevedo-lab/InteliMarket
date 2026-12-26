@@ -4372,7 +4372,7 @@ export default function POSPage() {
     try {
       if (lastSaleDraft.saleId) {
         try {
-          await api.sales.cancel(lastSaleDraft.saleId)
+          await api.sales.cancel(lastSaleDraft.saleId, "Vuelta a la venta activa desde caja")
         } catch (cancelErr) {
           console.warn("[POS] No se pudo anular venta en backend al retornar:", cancelErr)
         }

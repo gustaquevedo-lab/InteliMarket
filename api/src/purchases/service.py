@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+import json
 import uuid
 import math
 import logging
@@ -38,6 +39,7 @@ from api.src.purchases.schemas import (
 )
 from api.src.inventory.models import Stock, StockLot, InventoryMovement
 from api.src.financial.models import SupplierInvoice
+from api.src.integrated_finance import libro
 from api.src.products.models import Product
 
 
@@ -1020,30 +1022,33 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
     await db.flush()
 
     # Regla 07-15: asiento contable de compra al recibir
-    try:
-        from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_IVA_CREDITO, ACC_CXP
-        engine = PostingEngine(db, str(company_id))
-        await engine.ensure_accounts()
-        iva_tot = iva_10_tot + iva_5_tot
-        neto_tot = receipt.total - iva_tot
-        lines = []
-        if neto_tot > 0 and ACC_INVENTARIO in engine._accounts:
-            lines.append((ACC_INVENTARIO, "debe", neto_tot))
-        if iva_tot > 0 and ACC_IVA_CREDITO in engine._accounts:
-            lines.append((ACC_IVA_CREDITO, "debe", iva_tot))
-        if receipt.total > 0 and ACC_CXP in engine._accounts:
-            lines.append((ACC_CXP, "haber", receipt.total))
-        if lines and sum(m for _, t, m in lines if t == "debe") == sum(m for _, t, m in lines if t == "haber"):
-            posted = await engine.post(fecha_emision, f"Compra {invoice_num}", "supplier_invoice", inv.id, lines)
-            if posted:
-                je_id = (await db.execute(
-                    text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'supplier_invoice' AND referencia_id = :rid LIMIT 1"),
-                    {"rid": inv.id},
-                )).scalar()
-                if je_id:
-                    inv.journal_entry_id = je_id
-    except Exception as je_err:
-        logger.warning("No se pudo postear asiento de compra %s: %s", inv.id, je_err)
+    if await libro.libro_activo(db, company_id):
+        await libro.asentar_compra(db, inv.id)
+    else:
+        try:
+            from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_IVA_CREDITO, ACC_CXP
+            engine = PostingEngine(db, str(company_id))
+            await engine.ensure_accounts()
+            iva_tot = iva_10_tot + iva_5_tot
+            neto_tot = receipt.total - iva_tot
+            lines = []
+            if neto_tot > 0 and ACC_INVENTARIO in engine._accounts:
+                lines.append((ACC_INVENTARIO, "debe", neto_tot))
+            if iva_tot > 0 and ACC_IVA_CREDITO in engine._accounts:
+                lines.append((ACC_IVA_CREDITO, "debe", iva_tot))
+            if receipt.total > 0 and ACC_CXP in engine._accounts:
+                lines.append((ACC_CXP, "haber", receipt.total))
+            if lines and sum(m for _, t, m in lines if t == "debe") == sum(m for _, t, m in lines if t == "haber"):
+                posted = await engine.post(fecha_emision, f"Compra {invoice_num}", "supplier_invoice", inv.id, lines)
+                if posted:
+                    je_id = (await db.execute(
+                        text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'supplier_invoice' AND referencia_id = :rid LIMIT 1"),
+                        {"rid": inv.id},
+                    )).scalar()
+                    if je_id:
+                        inv.journal_entry_id = je_id
+        except Exception as je_err:
+            logger.warning("No se pudo postear asiento de compra %s: %s", inv.id, je_err)
 
     await db.flush()
     await db.refresh(receipt)
@@ -1061,6 +1066,12 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
         raise ValueError("Recepcion no encontrada")
     if receipt.estado == "cancelado":
         raise ValueError("La recepcion ya esta cancelada")
+
+    if await libro.libro_activo(db, receipt.company_id):
+        for (inv_id,) in (await db.execute(
+            text("SELECT id FROM supplier_invoices WHERE receipt_id = :rid"), {"rid": str(receipt.id)}
+        )).fetchall():
+            await libro.revertir(db, receipt.company_id, "compra", inv_id)
 
     for item in receipt.items:
         qty = round(float(item.cantidad_recibida))
@@ -3599,6 +3610,7 @@ async def create_direct_purchase_invoice(
         + Decimal(str(body.get("total_gravada_10") or 0))
     )
     norm_items = []
+    asiento_lineas: list[dict] = []
     detail_total = Decimal("0")
     iva_10 = Decimal("0")
     iva_5 = Decimal("0")
@@ -3618,12 +3630,15 @@ async def create_direct_purchase_invoice(
         if tipo_comprobante == "nota_credito" and qty > 0:
             qty = -qty
         neto_unit = precio * (Decimal("1") - desc_pct / Decimal("100"))
-        sub = (qty * neto_unit).quantize(Decimal("1"))
+        sub = gs(abs(qty * neto_unit)) * (-1 if qty < 0 else 1)
         detail_total += sub
         if iva_tasa == Decimal("10"):
             iva_10 += iva_incluido(abs(sub), 10) * (-1 if sub < 0 else 1)
         elif iva_tasa == Decimal("5"):
             iva_5 += iva_incluido(abs(sub), 5) * (-1 if sub < 0 else 1)
+        base = sub - iva_incluido(abs(sub), iva_tasa) * (-1 if sub < 0 else 1)
+        cuenta = account_code if is_service else ("mercaderias_exentas" if iva_tasa == 0 else "mercaderias_gravadas")
+        asiento_lineas.append({"cuenta": cuenta, "monto": int(base)})
         norm_items.append({
             "product": prod,
             "product_id": prod.id if prod else None,
@@ -3736,6 +3751,12 @@ async def create_direct_purchase_invoice(
     )
     db.add(inv)
     await db.flush()
+    if await libro.libro_activo(db, inv.company_id):
+        await db.execute(
+            text("UPDATE supplier_invoices SET asiento_lineas = CAST(:l AS jsonb) WHERE id = :i"),
+            {"l": json.dumps(asiento_lineas), "i": str(inv.id)},
+        )
+        await libro.asentar_compra(db, inv.id)
     return {
         "id": str(inv.id),
         "numero_factura": inv.numero_factura,

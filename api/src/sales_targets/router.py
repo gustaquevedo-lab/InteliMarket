@@ -160,6 +160,9 @@ async def suggest_targets(company_id: str, body: SuggestTargetsRequest, db: Asyn
 @router.post("/companies/{company_id}/sales-targets/publish", dependencies=[Depends(require_role("admin"))])
 async def publish_suggested_targets(company_id: str, body: SuggestTargetsRequest, db: AsyncSession = Depends(get_db),
                                      user: dict = Depends(require_auth)):
-    n = await service.publish_suggested_targets(db, company_id, body, user.get("sub"))
+    try:
+        n = await service.publish_suggested_targets(db, company_id, body, user.get("sub"))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     await db.commit()
     return {"metas_publicadas": n}

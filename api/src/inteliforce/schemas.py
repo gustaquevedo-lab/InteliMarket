@@ -249,6 +249,7 @@ class CheckOutRequest(BaseModel):
     lng: Optional[float] = None
     notas: Optional[str] = None
     estado: str = "cerrada"  # cerrada | sin_pedido
+    motivo_codigo: Optional[int] = None
 
 
 class VisitResponse(BaseModel):

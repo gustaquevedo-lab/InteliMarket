@@ -1718,12 +1718,28 @@ async def get_sales_today(db: AsyncSession, company_id: str) -> dict:
     }
 
 
-async def cancel_sale(db: AsyncSession, sale_id: str) -> Sale | None:
+async def cancel_sale(
+    db: AsyncSession, sale_id: str, motivo: str | None = None, usuario_id: str | None = None
+) -> Sale | None:
     sale = await get_sale(db, sale_id)
     if not sale:
         return None
     if sale.estado in ("cancelado", "devuelto"):
         return None
+
+    # Regla 03-22: una factura aprobada por SIFEN no se anula sin su evento de cancelación.
+    if sale.cdc and sale.sifen_estado == "aprobado":
+        from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+        if await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO):
+            raise ValueError(
+                "La factura tiene CDC aprobado: cancelala primero en SIFEN o emití una nota de crédito (devolución)"
+            )
+
+    if motivo:
+        from zoneinfo import ZoneInfo
+        cuando = datetime.now(ZoneInfo("America/Asuncion")).strftime("%d/%m/%Y %H:%M")
+        nota = f"[ANULADA {cuando} por {usuario_id}] {motivo}"
+        sale.observaciones = f"{sale.observaciones}\n{nota}" if sale.observaciones else nota
 
     sale.estado = "cancelado"
     sale.updated_at = datetime.now(timezone.utc)
@@ -1832,6 +1848,9 @@ async def cancel_sale(db: AsyncSession, sale_id: str) -> Sale | None:
     await liberar(db, sale.id)
 
     await db.flush()
+    from api.src.integrated_finance import libro
+    if await libro.libro_activo(db, sale.company_id):
+        await libro.revertir(db, sale.company_id, "venta", sale.id)
     await db.refresh(sale)
     return sale
 

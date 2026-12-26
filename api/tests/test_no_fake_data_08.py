@@ -1,9 +1,13 @@
 """Tests para tarea 0.8 — Sin datos inventados (06-15, 09-21, 10-21, 06-21)."""
 
+import re
+import uuid
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from api.src.shrinkage import service as shrinkage_service
 from api.src.sueldok import service as sueldok_service
@@ -59,8 +63,35 @@ async def test_sueldok_returns_empty_and_no_supermercado_leaks():
 
 def test_labels_and_sifen_have_no_fake_scale_or_export():
     labels = Path("ui-web/src/pages/labels/LabelsPage.tsx").read_text(encoding="utf-8")
-    sifen = Path("ui-web/src/pages/SifenPage.tsx").read_text(encoding="utf-8")
+    # La pantalla que se revisa es la que App.tsx enruta, no una copia muerta
+    app = Path("ui-web/src/App.tsx").read_text(encoding="utf-8")
+    ruta = re.search(r'const SifenPage = lazy\(\(\) => import\("\./(.+?)"\)\)', app).group(1)
+    sifen = Path(f"ui-web/src/{ruta}.tsx").read_text(encoding="utf-8")
     shrink_ui = Path("ui-web/src/pages/shrinkage/ShrinkagePage.tsx").read_text(encoding="utf-8")
     assert "precio * 0.9" not in labels
-    assert "¡Libro IVA Generado!" not in sifen
+    for inventado in ("Libro IVA Generado", "80150377-9", "18545636", "001-011-", "NILDA AQUINO"):
+        assert inventado not in sifen
+    assert not Path("ui-web/src/pages/SifenPage.tsx").exists()
     assert "179819104" not in shrink_ui
+
+
+@pytest.mark.parametrize("permitido,esperado", [(False, 403), (True, 200)])
+def test_paresa_export_requires_permission(monkeypatch, permitido, esperado):
+    from api.src.auth.middleware import require_auth
+    from api.src.db import get_db
+    from api.src.paresa import router as paresa
+    from api.src.rbac import service as rbac_service
+
+    check = AsyncMock(return_value=permitido)
+    monkeypatch.setattr(rbac_service, "check_permission", check)
+    monkeypatch.setattr(paresa.service, "generate_clientes_txt",
+                        AsyncMock(return_value={"filename": "c.txt", "filas": 0, "content": ""}))
+    app = FastAPI()
+    app.include_router(paresa.router)
+    app.dependency_overrides[require_auth] = lambda: {
+        "id": str(uuid.uuid4()), "tenant_id": str(uuid.uuid4()), "company_id": str(uuid.uuid4())}
+    app.dependency_overrides[get_db] = lambda: AsyncMock()
+
+    res = TestClient(app).get("/api/v1/paresa/export/clientes?fmt=json")
+    assert res.status_code == esperado
+    assert check.await_args.args[-1] == "reports:export"

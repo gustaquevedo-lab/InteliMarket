@@ -11,6 +11,8 @@ import { formatPYG } from "../../utils/format"
 
 type TabType = "cuentas" | "mora" | "dunning" | "anticipos" | "aprobaciones"
 
+import ControlesCredito from "./ControlesCredito"
+
 export default function CreditAccountsPage() {
   const [activeTab, setActiveTab] = useState<TabType>("cuentas")
   const [accounts, setAccounts] = useState<CreditAccount[]>([])
@@ -874,6 +876,8 @@ export default function CreditAccountsPage() {
           )}
         </>
       )}
+
+      {activeTab === "aprobaciones" && <ControlesCredito customers={customers} />}
 
       {/* MODAL: Nueva Cuenta de Crédito */}
       {showModal && (

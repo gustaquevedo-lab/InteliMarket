@@ -18,6 +18,11 @@ router = APIRouter(prefix="/api/v1", tags=["commissions"], dependencies=[Depends
 _ADMIN_ROLES = {"admin", "superadmin", "super_admin", "owner", "gerente", "gerente_comercial"}
 
 
+def _solo_admin(user: dict) -> None:
+    if not (user.get("is_superadmin") or (user.get("rol") or "").lower() in _ADMIN_ROLES):
+        raise HTTPException(status_code=403, detail="No autorizado para ver o aprobar liquidaciones de comisión.")
+
+
 @router.post("/commission-rules", response_model=CommissionRuleResponse, status_code=status.HTTP_201_CREATED)
 async def create_rule(body: CommissionRuleCreate, db: AsyncSession = Depends(get_db)):
     return await service.create_rule(db, body)
@@ -96,6 +101,7 @@ async def monthly_base(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
+    _solo_admin(user)
     cid = company_id or user.get("company_id") or "00000000-0000-0000-0000-000000000010"
     try:
         res = await service.get_monthly_commission_base(
@@ -136,6 +142,7 @@ async def simulate_monthly(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
+    _solo_admin(user)
     cid = company_id or user.get("company_id") or "00000000-0000-0000-0000-000000000010"
     try:
         res = await service.simulate_monthly_settlements(
@@ -157,9 +164,7 @@ async def approve_settlement(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
-    rol = (user.get("rol") or "").lower()
-    if not (user.get("is_superadmin") or rol in _ADMIN_ROLES):
-        raise HTTPException(status_code=403, detail="No autorizado para aprobar liquidaciones de comisión.")
+    _solo_admin(user)
     cid = company_id or user.get("company_id") or "00000000-0000-0000-0000-000000000010"
     try:
         res = await service.approve_monthly_settlement(

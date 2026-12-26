@@ -1,5 +1,7 @@
 """Sales API router"""
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +12,7 @@ from api.src.sales.schemas import (
     SaleAddPayment, SaleLinkQuote, SaleLinkOrder, SaleAttachTicket, SaleReopenCustomer, SaleReopenPayment,
 )
 from api.src.sales import service
+from api.src.sales_orders import permisos
 from api.src.events.emitters import emit_sale_completed
 from api.src.email import service as email_service
 from api.src.whatsapp.service import send_message_to_phone, get_wa_template, format_wa_template
@@ -146,6 +149,17 @@ async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo
     await send_message_to_phone(db, sale.company_id, customer_phone, message)
 
 
+async def _asentar_venta(db: AsyncSession, sale) -> None:
+    """Regla 03-10: si el asiento falla la venta queda, pero el error se ve (Consola de Plataforma)."""
+    try:
+        await generate_sale_entry(db, str(sale.id))
+        await db.commit()
+    except Exception:
+        logging.getLogger("intelimarket.sales").exception("No se generó el asiento contable de la venta %s", sale.id)
+        await db.rollback()
+        await db.refresh(sale)
+
+
 async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) -> None:
     """Email de recibo, WhatsApp, asiento contable InteliCont, emision SIFEN
     y webhook. Solo debe dispararse para una venta realmente confirmada — si
@@ -182,10 +196,7 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
     await _send_sale_wa(db, sale, customer_phone)
 
     # Auto-generate InteliCont entry
-    try:
-        await generate_sale_entry(db, str(sale.id))
-    except Exception:
-        pass
+    await _asentar_venta(db, sale)
 
     # Factura electronica. Con Intelifact habilitado para la empresa se emite por el
     # servicio actual (POST /v1/documents); si falla, la venta queda con su estado
@@ -359,8 +370,22 @@ async def sales_today(company_id: str, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/sales/{sale_id}/cancel", response_model=SaleResponse)
-async def cancel_sale(sale_id: str, db: AsyncSession = Depends(get_db)):
-    result = await service.cancel_sale(db, sale_id)
+async def cancel_sale(
+    sale_id: str,
+    motivo: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    motivo = (motivo or "").strip()
+    sale = await service.get_sale(db, sale_id)
+    if sale and await permisos.regla_empresa(db, sale.company_id, permisos.CONTROL_ESTRICTO):
+        await permisos.exigir(db, user, sale.company_id, "sales:cancel")
+        if not motivo:
+            raise HTTPException(status_code=400, detail="Indicá el motivo de la anulación")
+    try:
+        result = await service.cancel_sale(db, sale_id, motivo=motivo or None, usuario_id=str(user["id"]))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo cancelar la venta")
     # Mismo patron que create_sale: comprometer la reversion (stock, credito,
@@ -424,10 +449,7 @@ async def add_payment_to_sale(sale_id: str, body: SaleAddPayment, db: AsyncSessi
         except Exception:
             pass
     # Auto-generate InteliCont entry if not yet created
-    try:
-        await generate_sale_entry(db, str(sale.id))
-    except Exception:
-        pass
+    await _asentar_venta(db, sale)
     # Fire webhook event
     try:
         await send_webhook_async(db, "pago.recibido", {
@@ -450,7 +472,12 @@ async def link_quote(sale_id: str, body: SaleLinkQuote, db: AsyncSession = Depen
 
 
 @router.post("/sales/{sale_id}/link-order")
-async def link_order(sale_id: str, body: SaleLinkOrder, db: AsyncSession = Depends(get_db)):
+async def link_order(
+    sale_id: str, body: SaleLinkOrder, db: AsyncSession = Depends(get_db), user=Depends(require_auth)
+):
+    sale = await service.get_sale(db, sale_id)
+    if sale:
+        await permisos.exigir(db, user, sale.company_id, "orders:manage")
     result = await service.link_order(db, sale_id, str(body.order_id))
     if not result:
         raise HTTPException(status_code=404, detail="Venta o pedido no encontrado")

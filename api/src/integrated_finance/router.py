@@ -19,7 +19,7 @@ from api.src.integrated_finance.schemas import (
     AutoReconcileResult, ConsolidatedDashboard,
     CashReconciliationResponse, PnlReconciliationResponse,
 )
-from api.src.integrated_finance import service, auto_posting, pdf_reports
+from api.src.integrated_finance import service, auto_posting, pdf_reports, libro
 from datetime import date
 from fastapi.responses import StreamingResponse
 from sqlalchemy import text
@@ -606,28 +606,20 @@ async def export_diary(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Regla 09-17: exportación del libro diario por rango a TSV/Excel."""
-    from fastapi.responses import PlainTextResponse
-    from sqlalchemy import text as sa_text
-    cid = uuid.UUID(company_id or user["company_id"])
-    rows = (await db.execute(
-        sa_text("""
-            SELECT COALESCE(e.fecha_doc, e.fecha) AS fecha, e.grupo_comprobante, a.codigo_legacy,
-                   e.concepto, e.tipo, e.monto, e.numero_documento
-            FROM general_ledger_entries e
-            JOIN general_ledger_accounts a ON a.id = e.account_id
-            WHERE e.company_id = :cid AND COALESCE(e.fecha_doc, e.fecha) >= :d AND COALESCE(e.fecha_doc, e.fecha) <= :h
-            ORDER BY COALESCE(e.fecha_doc, e.fecha), e.grupo_comprobante NULLS LAST, e.id
-        """),
-        {"cid": cid, "d": fecha_desde, "h": fecha_hasta},
-    )).fetchall()
-    lines = ["FECHA\tCOMPROBANTE\tCUENTA\tCONCEPTO\tDEBE\tHABER\tDOCUMENTO"]
-    for r in rows:
-        is_d = "debe" in (r.tipo or "").lower()
-        debe = int(r.monto or 0) if is_d else 0
-        haber = 0 if is_d else int(r.monto or 0)
-        lines.append(f"{r.fecha}\t{r.grupo_comprobante or ''}\t{r.codigo_legacy or ''}\t{(r.concepto or '').replace(chr(9), ' ')}\t{debe}\t{haber}\t{r.numero_documento or ''}")
-    return PlainTextResponse(
-        content="\n".join(lines) + "\n",
-        headers={"Content-Disposition": f'attachment; filename="Asientos_{fecha_desde}_{fecha_hasta}.tsv"'},
+    """Regla 09-17: libro diario por rango a Excel."""
+    contenido = await libro.diario_xlsx(db, company_id or user["company_id"], fecha_desde, fecha_hasta)
+    return StreamingResponse(
+        iter([contenido]),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Asientos_{fecha_desde}_{fecha_hasta}.xlsx"'},
     )
+
+
+@router.get("/accounting/pendientes")
+async def list_asientos_pendientes(
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Operaciones que no pudieron asentar (falta una cuenta o el periodo esta cerrado)."""
+    return await libro.listar_pendientes(db, company_id or user["company_id"])

@@ -10,6 +10,8 @@ import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate } from "../../utils/format"
 
+import { ActividadForm, CopiarCicloForm, CobrarRendicionForm } from "./ActividadModals"
+
 type ActiveTab = "actividades" | "rendicion"
 
 interface ActividadItem {
@@ -80,6 +82,11 @@ export default function ActividadesPage() {
   const [loadingPrevia, setLoadingPrevia] = useState(false)
   const [closingRendicion, setClosingRendicion] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
+
+  const [editando, setEditando] = useState<ActividadItem | "nueva" | null>(null)
+  const [copiando, setCopiando] = useState(false)
+  const [cobrando, setCobrando] = useState<RendicionItem | null>(null)
+  const cerrarModales = () => { setEditando(null); setCopiando(false); setCobrando(null) }
 
   // Cargar datos iniciales
   const loadInitialData = useCallback(async () => {
@@ -206,6 +213,12 @@ export default function ActividadesPage() {
           </p>
         </div>
 
+        <button onClick={() => setEditando("nueva")} className="self-start md:self-auto md:ml-auto px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs">
+          Nueva actividad
+        </button>
+        <button onClick={() => setCopiando(true)} className="self-start md:self-auto px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white font-bold text-xs">
+          Copiar ciclo
+        </button>
         <button
           onClick={loadInitialData}
           disabled={loading}
@@ -370,6 +383,7 @@ export default function ActividadesPage() {
                           <td className="py-3.5 px-4">
                             <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
                               {act.nombre}
+                              <button onClick={() => setEditando(act)} className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold">Editar</button>
                             </div>
                             <div className="text-[11px] text-slate-400 flex items-center gap-1 mt-0.5">
                               <span className="px-1.5 py-0.2 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">
@@ -666,6 +680,9 @@ export default function ActividadesPage() {
                               <Download className="w-4 h-4" />
                             )}
                           </button>
+                          {rend.saldo_pendiente > 0 && (
+                            <button onClick={() => setCobrando(rend)} className="ml-2 text-xs font-bold text-emerald-600">Cobrar</button>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -676,6 +693,11 @@ export default function ActividadesPage() {
           </div>
         </div>
       )}
+      {editando && (
+        <ActividadForm actividad={editando === "nueva" ? null : editando} suppliers={suppliers} onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />
+      )}
+      {copiando && <CopiarCicloForm onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />}
+      {cobrando && <CobrarRendicionForm rendicion={cobrando} onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />}
     </div>
   )
 }

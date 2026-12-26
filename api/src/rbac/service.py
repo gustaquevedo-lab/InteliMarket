@@ -222,7 +222,7 @@ async def check_permission(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid
             UserRole.user_id == user_id,
             UserRole.tenant_id == tenant_id,
             Permission.name == permission
-        )
+        ).limit(1)  # dos roles pueden dar el mismo permiso
     )
     if result.scalar_one_or_none():
         return True

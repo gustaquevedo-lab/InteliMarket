@@ -6,6 +6,7 @@ import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,15 @@ _DEFAULT_SIGNO = {
     "bonificacion": "credito",
     "saldo_cobrar": "credito",
 }
+
+
+def hoy_py() -> date:
+    return datetime.now(ZoneInfo("America/Asuncion")).date()
+
+
+# Una anulación deja el original (anulado=true) y su contramovimiento (anulado=false,
+# con contramovimiento_id). Ambos quedan fuera de saldos: si no, se restaba dos veces.
+_VIGENTE = "anulado = false AND contramovimiento_id IS NULL"
 
 
 def compute_installments(monto: int, cuotas: int) -> list[int]:
@@ -62,7 +72,7 @@ def date_to_ym(d: date) -> str:
 
 def validate_vencimiento_not_too_old(venc: date, today: Optional[date] = None) -> None:
     """Regla 10-02: no se admite vencimiento anterior a hoy menos 10 dias."""
-    ref = today or date.today()
+    ref = today or hoy_py()
     if venc < (ref - timedelta(days=10)):
         raise ValueError(
             f"Fecha de vencimiento {venc.isoformat()} no puede ser anterior a {(ref - timedelta(days=10)).isoformat()} (regla 10 dias)."
@@ -118,7 +128,7 @@ async def create_movement(
     if signo not in ("debito", "credito"):
         raise ValueError("signo debe ser 'debito' o 'credito'")
 
-    hoy = date.today()
+    hoy = hoy_py()
     fecha_mov = data.fecha or hoy
     primer_venc = data.fecha_vencimiento or fecha_mov
     if not skip_venc_check and data.tipo in ("anticipo", "consumo", "tercero"):
@@ -281,7 +291,7 @@ async def cancel_movement(
             "terc": row.tercero_nombre,
             "pid": row.periodo_id,
             "ym": row.periodo_ym,
-            "fecha": date.today(),
+            "fecha": hoy_py(),
             "fvenc": row.fecha_vencimiento,
             "orig_id": str(row.id),
             "cby": user_id,
@@ -322,7 +332,7 @@ async def list_movements(
     conds = ["company_id = :cid"]
     params: dict = {"cid": company_id, "lim": limit}
     if not include_anulados:
-        conds.append("anulado = false")
+        conds.append(_VIGENTE)
     if periodo_ym:
         conds.append("periodo_ym = :ym")
         params["ym"] = periodo_ym
@@ -349,7 +359,7 @@ async def list_movements(
                    cuota_numero, cuota_total, plan_id, route_session_id,
                    concepto, referencia, tercero_nombre, cerrado, anulado,
                    anulado_motivo, contramovimiento_id, sueldok_sync_status,
-                   sueldok_synced, created_at
+                   sueldok_synced, sueldok_error, created_at
             FROM employee_account_movements
             WHERE {' AND '.join(conds)}
             ORDER BY COALESCE(fecha_vencimiento, fecha) DESC, created_at DESC
@@ -438,7 +448,7 @@ async def get_period_summary(
             FROM employee_account_movements
             WHERE company_id = :cid
               AND periodo_ym = :ym
-              AND anulado = false
+              AND {_VIGENTE}
               {cerr_filter}
             GROUP BY COALESCE(employee_codigo, '')
             ORDER BY total_debitos_gs DESC
@@ -486,7 +496,7 @@ async def get_period_summary(
 async def get_terceros_summary(db: AsyncSession, company_id: str, periodo_ym: str) -> dict:
     """Resumen de descuentos a favor de terceros (CREDIPORA, VALE EXTRA, CANTINA, etc.)."""
     rows = (await db.execute(
-        text("""
+        text(f"""
             SELECT COALESCE(NULLIF(trim(tercero_nombre), ''), 'SIN_TERCERO') AS tercero,
                    COUNT(*) AS cantidad,
                    COUNT(DISTINCT COALESCE(NULLIF(cedula, ''), employee_codigo)) AS funcionarios,
@@ -494,7 +504,7 @@ async def get_terceros_summary(db: AsyncSession, company_id: str, periodo_ym: st
             FROM employee_account_movements
             WHERE company_id = :cid
               AND periodo_ym = :ym
-              AND anulado = false
+              AND {_VIGENTE}
               AND (tipo = 'tercero' OR NULLIF(trim(tercero_nombre), '') IS NOT NULL)
             GROUP BY 1
             ORDER BY total_gs DESC
@@ -511,3 +521,26 @@ async def get_terceros_summary(db: AsyncSession, company_id: str, periodo_ym: st
         for r in rows
     ]
     return {"periodo_ym": periodo_ym, "total_gs": sum(i["total_gs"] for i in items), "items": items}
+
+
+async def get_balances(db: AsyncSession, company_id: str) -> dict:
+    """Saldo por persona: todo lo no cerrado de todos los períodos (incluye cuotas futuras)."""
+    rows = (await db.execute(
+        text(f"""
+            SELECT
+                COALESCE(employee_codigo, '') AS employee_codigo,
+                COALESCE(MAX(employee_nombre), '') AS employee_nombre,
+                COALESCE(MAX(cedula), '') AS cedula,
+                COALESCE(SUM(CASE WHEN signo='debito' THEN monto ELSE -monto END), 0) AS saldo_gs,
+                COUNT(*) AS filas,
+                MIN(periodo_ym) AS desde_ym,
+                MAX(periodo_ym) AS hasta_ym
+            FROM employee_account_movements
+            WHERE company_id = :cid AND cerrado = false AND {_VIGENTE}
+            GROUP BY COALESCE(employee_codigo, ''), CASE WHEN employee_codigo IS NULL THEN cedula END
+            ORDER BY saldo_gs DESC
+        """),
+        {"cid": company_id},
+    )).mappings().all()
+    items = [{**dict(r), "saldo_gs": int(r["saldo_gs"] or 0), "filas": int(r["filas"] or 0)} for r in rows]
+    return {"saldo_total_gs": sum(i["saldo_gs"] for i in items), "items": items}

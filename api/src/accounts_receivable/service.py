@@ -2151,6 +2151,9 @@ async def void_receivable_payment(
         """),
         {"pid": payment_id, "uid": user_id, "motivo": motivo},
     )
+    from api.src.integrated_finance import libro
+    if await libro.libro_activo(db, company_id):
+        await libro.revertir(db, company_id, "cobro", payment_id)
     await db.commit()
     return {"ok": True, "payment_id": str(payment_id), "reverted_allocations": len(allocs)}
 

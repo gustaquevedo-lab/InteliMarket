@@ -156,6 +156,12 @@ async def sync_commissions(
     return await service.sync_sales_to_payroll(db, config, cid, periodo)
 
 
+def _exigir_rol_sueldos(user) -> None:
+    rol = (user.get("rol") or "").lower() if isinstance(user, dict) else ""
+    if not ((isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")):
+        raise HTTPException(status_code=403, detail="No autorizado para operar períodos de sueldos.")
+
+
 @router.post("/periods/{periodo_ym}/send-novedades")
 async def send_novedades(
     periodo_ym: str,
@@ -164,6 +170,7 @@ async def send_novedades(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
+    _exigir_rol_sueldos(user)
     try:
         res = await service.send_period_novedades(db, _cid(user, company_id), periodo_ym, dry_run=dry_run)
         await db.commit()
@@ -182,9 +189,7 @@ async def receive_closing(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
-    rol = (user.get("rol") or "").lower() if isinstance(user, dict) else ""
-    if not ((isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")):
-        raise HTTPException(status_code=403, detail="No autorizado para cerrar período de sueldos.")
+    _exigir_rol_sueldos(user)
     try:
         uid = user.get("sub") if isinstance(user, dict) else None
         res = await service.receive_period_closing(

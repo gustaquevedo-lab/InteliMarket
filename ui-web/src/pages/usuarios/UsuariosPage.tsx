@@ -28,23 +28,10 @@ export default function UsuariosPage() {
     setLoading(true)
     try {
       const [usersData, rolesData] = await Promise.all([
-        api.auth.users.list().catch(() => []),
+        api.auth.users.list(),
         api.rbac.listRoles().catch(() => [])
       ])
-      if (Array.isArray(usersData) && usersData.length > 0) {
-        setUsers(usersData)
-      } else {
-        // Mock fallback seguro para Extra Supermercado
-        setUsers([
-          { id: "u-01", email: "admin@extrasuper.com.py", nombre: "Gustavo Quevedo (Admin)", rol: "admin", telefono: "+595992052200", activo: true, is_superadmin: true, tenant_rol: "admin", role_names: ["Administrador"], created_at: "2026-01-01" },
-          { id: "u-02", email: "nilda.aquino@extrasuper.com.py", nombre: "NILDA AQUINO", rol: "cajera", telefono: "(0983) 555-011", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-10" },
-          { id: "u-03", email: "evelin.herrero@extrasuper.com.py", nombre: "EVELIN HERRERO", rol: "cajera", telefono: "(0983) 555-012", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-10" },
-          { id: "u-04", email: "eduarda@extrasuper.com.py", nombre: "EDUARDA", rol: "cajera", telefono: "(0983) 555-013", activo: true, is_superadmin: false, tenant_rol: "cajera", role_names: ["Cajera"], created_at: "2026-01-15" },
-          { id: "u-05", email: "juan.ruiz@extrasuper.com.py", nombre: "JUAN GABRIEL RUIZ", rol: "supervisor", telefono: "(0983) 555-020", activo: true, is_superadmin: false, tenant_rol: "supervisor", role_names: ["Supervisor"], created_at: "2026-01-05" },
-          { id: "u-06", email: "compras@extrasuper.com.py", nombre: "MARCOS DUARTE (Compras)", rol: "compras", telefono: "(0983) 777-101", activo: true, is_superadmin: false, tenant_rol: "compras", role_names: ["Compras"], created_at: "2026-02-01" },
-          { id: "u-07", email: "contabilidad@extrasuper.com.py", nombre: "LIC. CLARA BOGADO (Contadora)", rol: "contador", telefono: "(0983) 777-202", activo: true, is_superadmin: false, tenant_rol: "contador", role_names: ["Contador"], created_at: "2026-02-01" },
-        ])
-      }
+      setUsers(Array.isArray(usersData) ? usersData : [])
       setRoles(rolesData || [])
     } catch {
       toast.error("Error", "No se pudieron cargar los usuarios de la base de datos")
@@ -246,7 +233,7 @@ export default function UsuariosPage() {
                   Gestión de Usuarios & Cuentas de Acceso
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Administración de credenciales de cajeras, supervisores, compras y personal administrativo de Extra Supermercado
+                  Administración de credenciales de cajeras, supervisores, compras y personal administrativo
                 </p>
               </div>
             </div>
@@ -254,7 +241,7 @@ export default function UsuariosPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado · GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 Cuentas de la empresa
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 👥 {totalActivos} Cuentas Habilitadas
@@ -302,7 +289,7 @@ export default function UsuariosPage() {
             <span className="text-2xl font-black font-mono text-slate-900 dark:text-white">{totalUsers}</span>
             <span className="text-xs font-mono text-slate-400">cuentas</span>
           </div>
-          <p className="text-[11px] text-slate-400 mt-1">Registrados en Extra Supermercado</p>
+          <p className="text-[11px] text-slate-400 mt-1">Registrados en el sistema</p>
         </div>
 
         <div className="relative overflow-hidden rounded-2xl p-4 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition">
@@ -392,7 +379,7 @@ export default function UsuariosPage() {
               <tr>
                 <th className="p-3.5">Colaborador</th>
                 <th className="p-3.5">Email de Acceso</th>
-                <th className="p-3.5">Rol de Supermercado</th>
+                <th className="p-3.5">Rol</th>
                 <th className="p-3.5 font-mono">Teléfono</th>
                 <th className="p-3.5">Último Acceso</th>
                 <th className="p-3.5 text-center">Estado</th>
@@ -694,7 +681,7 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
 
         <div>
           <label className="text-[11px] font-black uppercase text-slate-500 block mb-1">
-            Rol de Supermercado
+            Rol
             {roles.length === 0 && (
               <span className="ml-1 text-amber-500 normal-case font-normal">(cargando roles...)</span>
             )}

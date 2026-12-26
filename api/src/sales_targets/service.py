@@ -172,6 +172,8 @@ async def _real_sales(
     product_line_id: str | None,
     ex_iva: bool = False,
     exclude_discount_nc: bool = True,
+    cajas_unitarias: bool = False,
+    line_ids: list | None = None,
 ) -> tuple[Decimal, Decimal]:
     hasta_exclusiva = periodo_fin + timedelta(days=1)
     params = {
@@ -182,6 +184,14 @@ async def _real_sales(
     if product_line_id:
         linea_filter = "AND p.linea_id = :linea_id"
         params["linea_id"] = product_line_id
+    unid_linea = ""
+    if line_ids and not product_line_id:
+        unid_linea = "FILTER (WHERE p.linea_id = ANY(:line_ids))"
+        params["line_ids"] = line_ids
+
+    unid_expr = "SIGN(si.total) * si.cantidad"
+    if cajas_unitarias:
+        unid_expr += " * COALESCE(p.caja_unitaria_factor, 0)"
 
     nc_filter = ""
     if exclude_discount_nc:
@@ -201,7 +211,7 @@ async def _real_sales(
     query = text(f"""
         SELECT
             COALESCE(SUM({monto_expr}), 0) AS venta_gs,
-            COALESCE(SUM(SIGN(si.total) * si.cantidad), 0) AS unidades
+            COALESCE(SUM({unid_expr}) {unid_linea}, 0) AS unidades
         FROM sales s
         JOIN sale_items si ON si.sale_id = s.id
         JOIN products p ON p.id = si.product_id
@@ -223,29 +233,29 @@ async def get_rep_progress(db: AsyncSession, rep: SalesRep, periodo_inicio: date
     # fila total (product_line_id IS NULL); si no existe, suma metas por linea
     # (ej. METASVENDEDORES migrado).
     meta_gs, meta_unidades = Decimal("0"), Decimal("0")
+    migradas: list = []  # líneas de las metas migradas del legacy (METASVENDEDORES)
     if rep.funcionario_codigo:
-        target_query = select(
-            func.coalesce(func.sum(SalesTarget.monto_gs), 0),
-            func.coalesce(func.sum(SalesTarget.cantidad_unidades), 0),
-        ).where(
+        query = select(SalesTarget).where(
             SalesTarget.sales_rep_id == rep.id,
             SalesTarget.periodo_inicio == periodo_inicio,
             SalesTarget.periodo_fin == periodo_fin,
         )
         if product_line_id:
-            target_query = target_query.where(SalesTarget.product_line_id == product_line_id)
-            row = (await db.execute(target_query)).first()
-        else:
-            row = (await db.execute(target_query.where(SalesTarget.product_line_id.is_(None)))).first()
-            if not row or (Decimal(row[0] or 0) == 0 and Decimal(row[1] or 0) == 0):
-                row = (await db.execute(target_query.where(SalesTarget.product_line_id.is_not(None)))).first()
-        if row:
-            meta_gs, meta_unidades = Decimal(row[0] or 0), Decimal(row[1] or 0)
+            query = query.where(SalesTarget.product_line_id == product_line_id)
+        filas = list((await db.execute(query)).scalars().all())
+        # Si hay fila total (sin línea) manda esa; si no, se suman las metas por línea.
+        total = [t for t in filas if t.product_line_id is None and (t.monto_gs or t.cantidad_unidades)]
+        usadas = total if (total and not product_line_id) else filas
+        meta_gs = sum((Decimal(t.monto_gs or 0) for t in usadas), Decimal("0"))
+        meta_unidades = sum((Decimal(t.cantidad_unidades or 0) for t in usadas), Decimal("0"))
+        migradas = [t.product_line_id for t in usadas if t.origen == "metasvendedores"]
 
+    # Las metas migradas están en cajas unitarias (08-22) y su avance se mide sin IVA (10-18).
     venta_gs, unidades = (Decimal("0"), Decimal("0"))
     if rep.funcionario_codigo:
         venta_gs, unidades = await _real_sales(
-            db, str(rep.company_id), rep.funcionario_codigo, periodo_inicio, periodo_fin, product_line_id
+            db, str(rep.company_id), rep.funcionario_codigo, periodo_inicio, periodo_fin, product_line_id,
+            ex_iva=bool(migradas), cajas_unitarias=bool(migradas), line_ids=migradas or None,
         )
 
     pct_gs = round((venta_gs / meta_gs) * 100, 1) if meta_gs > 0 else Decimal("0")
@@ -254,10 +264,12 @@ async def get_rep_progress(db: AsyncSession, rep: SalesRep, periodo_inicio: date
     return {
         "sales_rep_id": rep.id, "nombre": rep.nombre,
         "periodo_inicio": str(periodo_inicio), "periodo_fin": str(periodo_fin),
-        "venta_gs": venta_gs, "unidades": unidades,
+        "venta_gs": venta_gs, "unidades": round(unidades, 2),
         "meta_gs": meta_gs, "meta_unidades": meta_unidades,
         "pct_gs": pct_gs, "pct_unidades": pct_unidades,
-        "cumplido": pct_gs >= 100,
+        "cumplido": (pct_gs if meta_gs > 0 else pct_unidades) >= 100,
+        "unidad_medida": "cajas_unitarias" if migradas else "unidades",
+        "sin_iva": bool(migradas),
     }
 
 
@@ -390,6 +402,15 @@ async def publish_suggested_targets(db: AsyncSession, company_id: str, req: Sugg
     """Publica UNA meta total por vendedor (product_line_id=NULL) — simple,
     sin fragmentar por linea. El desglose por linea del preview es solo
     informativo, no se persiste como filas separadas."""
+    ya = (await db.execute(
+        select(func.count()).select_from(SalesTarget).where(
+            SalesTarget.company_id == uuid.UUID(company_id),
+            SalesTarget.periodo_inicio == req.periodo_inicio,
+            SalesTarget.periodo_fin == req.periodo_fin,
+        )
+    )).scalar_one()
+    if ya:
+        raise ValueError(f"Ya hay {ya} metas cargadas para ese período; publicar las taparía.")
     sugeridas = await suggest_targets(db, company_id, req)
     rows = []
     for s in sugeridas:

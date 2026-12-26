@@ -35,10 +35,6 @@ export default function CapacitacionPage() {
                   <span className="text-[10px] font-extrabold tracking-widest text-indigo-400 uppercase bg-indigo-500/10 px-2.5 py-0.5 rounded-md border border-indigo-500/20">
                     GESTIÓN DE TALENTO & CERTIFICACIONES
                   </span>
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Campus Extra Supermercado
-                  </span>
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
                   Capacitación, Onboarding & Certificaciones
@@ -49,39 +45,6 @@ export default function CapacitacionPage() {
               </div>
             </div>
 
-            {/* Micro pills */}
-            <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado Matriz
-              </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                ⭐ Cumplimiento: 94.2%
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Mini KPI Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-800/80">
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Cursos Activos</span>
-            <span className="text-2xl font-extrabold font-mono text-white block">8 Programas</span>
-            <span className="text-[10px] text-indigo-400 font-medium">100% interactivos</span>
-          </div>
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Colaboradores</span>
-            <span className="text-2xl font-extrabold font-mono text-emerald-400 block">42 Asignados</span>
-            <span className="text-[10px] text-emerald-500 font-medium">96% asistencia</span>
-          </div>
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Certificados Vigentes</span>
-            <span className="text-2xl font-extrabold font-mono text-cyan-400 block">38 Empleados</span>
-            <span className="text-[10px] text-cyan-500 font-medium">Carnet INAN al día</span>
-          </div>
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block">Progreso Promedio</span>
-            <span className="text-2xl font-extrabold font-mono text-violet-400 block">87.5%</span>
-            <span className="text-[10px] text-violet-500 font-medium">Evaluaciones aprobadas</span>
           </div>
         </div>
       </div>
@@ -161,28 +124,16 @@ function DashboardTab() {
 
   if (loading) return <div className="flex justify-center py-16"><Spinner /></div>
 
-  const complianceData = data?.compliance_by_area?.length ? data.compliance_by_area : [
-    { area: "Cajas & Punto de Venta", completed: 12, total: 12, pct: 100 },
-    { area: "Carnicería & Desposte", completed: 6, total: 6, pct: 100 },
-    { area: "Panadería & Rotisería", completed: 5, total: 6, pct: 83 },
-    { area: "Verdulería & Frutas", completed: 4, total: 5, pct: 80 },
-    { area: "Salón & Reposición", completed: 11, total: 13, pct: 85 },
-  ]
-
-  const mostAssigned = data?.most_assigned_courses?.length ? data.most_assigned_courses : [
-    { title: "Protocolo de Cobro Ágil & Arqueo Ciego POS", count: 14 },
-    { title: "BPM & Manipulación Higiénica INAN (Carnicería/Rotisería)", count: 12 },
-    { title: "Calibración de Balanzas Systel & Pesables", count: 10 },
-    { title: "Prevención de Roturas, Vencimientos & Mermas", count: 8 },
-  ]
+  const complianceData: any[] = data?.compliance_by_area || []
+  const mostAssigned: any[] = data?.most_assigned_courses || []
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <KpiCard icon={BookOpen} label="Cursos Activos" value={data?.total_courses || 8} color="blue" />
-        <KpiCard icon={Users} label="Asignaciones Activas" value={data?.total_assignments || 42} color="indigo" />
-        <KpiCard icon={GraduationCap} label="Colaboradores Certificados" value={data?.certified_employees || 38} color="green" />
-        <KpiCard icon={Clock} label="En Curso / Pendientes" value={data?.pending_employees || 4} sub={`${data?.avg_progress_pct ?? 87.5}% avance`} color="yellow" />
+        <KpiCard icon={BookOpen} label="Cursos Activos" value={data?.total_courses ?? "-"} color="blue" />
+        <KpiCard icon={Users} label="Asignaciones Activas" value={data?.total_assignments ?? "-"} color="indigo" />
+        <KpiCard icon={GraduationCap} label="Colaboradores Certificados" value={data?.certified_employees ?? "-"} color="green" />
+        <KpiCard icon={Clock} label="En Curso / Pendientes" value={data?.pending_employees ?? "-"} sub={data?.avg_progress_pct != null ? `${data.avg_progress_pct}% avance` : undefined} color="yellow" />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -190,11 +141,11 @@ function DashboardTab() {
           <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
             <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-500" />
-              Cumplimiento por Sección de Supermercado
+              Cumplimiento por sección
             </h3>
-            <span className="text-xs font-mono font-bold text-emerald-500">94.2% global</span>
           </div>
           <div className="space-y-4">
+            {complianceData.length === 0 && <p className="text-xs text-gray-400">Sin datos de cumplimiento.</p>}
             {complianceData.map((a: any, i: number) => (
               <div key={i} className="space-y-1.5">
                 <div className="flex justify-between text-xs font-bold">
@@ -225,6 +176,7 @@ function DashboardTab() {
             <span className="text-xs font-mono text-slate-400">Asignaciones</span>
           </div>
           <div className="space-y-3">
+            {mostAssigned.length === 0 && <p className="text-xs text-gray-400">Sin asignaciones.</p>}
             {mostAssigned.map((c: any, i: number) => (
               <div key={i} className="flex items-center justify-between p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/60 dark:border-slate-700/60 text-xs">
                 <div className="flex items-center gap-2.5">
@@ -242,47 +194,6 @@ function DashboardTab() {
         </div>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
-        <h3 className="text-sm font-black text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
-          <Award className="w-4 h-4 text-indigo-500" />
-          Certificaciones Emitidas Recientemente
-        </h3>
-        <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
-          <table className="w-full text-xs text-left">
-            <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 uppercase text-[10px] font-black tracking-wider">
-              <tr>
-                <th className="p-3.5">Colaborador</th>
-                <th className="p-3.5">Programa / Curso</th>
-                <th className="p-3.5 text-center">Calificación</th>
-                <th className="p-3.5">Fecha Emisión</th>
-                <th className="p-3.5">Vencimiento</th>
-                <th className="p-3.5 text-center">Estado</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {[
-                { name: "NILDA AQUINO", curso: "Protocolo de Cobro Ágil & Arqueo Ciego POS", score: 98, date: "2026-08-15", exp: "2027-08-15", valid: true },
-                { name: "LILIANA CRISTALDO", curso: "BPM & Manipulación Higiénica INAN", score: 95, date: "2026-08-10", exp: "2027-08-10", valid: true },
-                { name: "EVELIN HERRERO", curso: "Calibración de Balanzas Systel & Pesables", score: 96, date: "2026-08-05", exp: "2027-08-05", valid: true },
-                { name: "JESSICA FERRARI", curso: "Facturación Electrónica SIFEN en Terminales", score: 94, date: "2026-08-01", exp: "2027-08-01", valid: true },
-              ].map((c, i) => (
-                <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-850/50 transition">
-                  <td className="p-3.5 font-bold text-slate-900 dark:text-white">{c.name}</td>
-                  <td className="p-3.5 text-slate-600 dark:text-slate-300 font-medium">{c.curso}</td>
-                  <td className="p-3.5 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">{c.score} pts</td>
-                  <td className="p-3.5 text-slate-500 font-mono">{c.date}</td>
-                  <td className="p-3.5 text-slate-500 font-mono">{c.exp}</td>
-                  <td className="p-3.5 text-center">
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700">
-                      VIGENTE
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
     </div>
   )
 }
@@ -297,82 +208,13 @@ function CoursesTab() {
     api.capacitacion.listCourses(COMPANY_ID).then(setCourses).catch(() => {}).finally(() => setLoading(false))
   }, [])
 
-  const defaultCourses = [
-    {
-      id: "c-01",
-      title: "Protocolo de Cobro Ágil & Arqueo Ciego POS",
-      description: "Operación de cajas rápidas, manejo de billetes falsos, POS Bancard/Dinelco y conciliación de turno.",
-      is_mandatory: true,
-      category: "Cajas",
-      area: "salon",
-      position: "Cajera",
-      estimated_minutes: 90,
-      module_count: 5,
-    },
-    {
-      id: "c-02",
-      title: "BPM & Manipulación Higiénica INAN / HACCP",
-      description: "Higiene y sanitización para carnicería, rotisería y fiambrería. Control de temperatura en cámaras frías.",
-      is_mandatory: true,
-      category: "Bromatología",
-      area: "frescos",
-      position: "Carnicero / Rotisero",
-      estimated_minutes: 120,
-      module_count: 6,
-    },
-    {
-      id: "c-03",
-      title: "Calibración de Balanzas Systel & Lectura de Códigos 20",
-      description: "Fijación de tara, cero y etiquetado con prefijo 20 (peso incrustado) para scanner de cajas.",
-      is_mandatory: false,
-      category: "Pesables",
-      area: "verduleria",
-      position: "Pesador",
-      estimated_minutes: 45,
-      module_count: 3,
-    },
-    {
-      id: "c-04",
-      title: "Facturación Electrónica SIFEN & Anulaciones",
-      description: "Generación de KuDE, consulta de CDC y protocolo de contingencia offline ante caídas de la DNIT.",
-      is_mandatory: true,
-      category: "Fiscal",
-      area: "administracion",
-      position: "Supervisor",
-      estimated_minutes: 60,
-      module_count: 4,
-    },
-    {
-      id: "c-05",
-      title: "Prevención de Pérdidas, Fardos & Control de Mermas",
-      description: "Detección de productos dañados, fardos desarmados y rotación FEFO/FIFO en góndola.",
-      is_mandatory: false,
-      category: "Logística",
-      area: "deposito",
-      position: "Repositor",
-      estimated_minutes: 45,
-      module_count: 3,
-    },
-    {
-      id: "c-06",
-      title: "Atención al Cliente Extra & Resolución de Conflictos",
-      description: "Pautas de excelencia en servicio, manejo de reclamos, cambios y devoluciones en mostrador.",
-      is_mandatory: false,
-      category: "Servicio",
-      area: "salon",
-      position: "Atención al Cliente",
-      estimated_minutes: 50,
-      module_count: 3,
-    }
-  ]
-
-  const displayCourses = courses.length > 0 ? courses : defaultCourses
 
   if (loading) return <div className="flex justify-center py-16"><Spinner /></div>
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-      {displayCourses.map((c: any) => (
+      {courses.length === 0 && <p className="text-xs text-gray-400">No hay cursos cargados.</p>}
+      {courses.map((c: any) => (
         <div key={c.id} className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl hover:border-indigo-500/40 hover:shadow-2xl transition flex flex-col justify-between group">
           <div>
             <div className="flex items-start justify-between gap-3 mb-3">
@@ -448,21 +290,12 @@ function AssignmentsTab() {
     )
   }
 
-  const defaultAssignments = [
-    { employee_name: "NILDA AQUINO", course_title: "Protocolo de Cobro Ágil & Arqueo Ciego POS", status: "completed", progress_pct: 100, assigned_at: "2026-08-01", due_date: "2026-08-15" },
-    { employee_name: "LILIANA CRISTALDO", course_title: "BPM & Manipulación Higiénica INAN", status: "completed", progress_pct: 100, assigned_at: "2026-08-01", due_date: "2026-08-15" },
-    { employee_name: "EVELIN HERRERO", course_title: "Calibración de Balanzas Systel & Pesables", status: "completed", progress_pct: 100, assigned_at: "2026-08-01", due_date: "2026-08-15" },
-    { employee_name: "JESSICA FERRARI", course_title: "Facturación Electrónica SIFEN en Terminales", status: "in_progress", progress_pct: 75, assigned_at: "2026-08-10", due_date: "2026-08-30" },
-    { employee_name: "MARISTELA IBARRA", course_title: "Prevención de Roturas & Mermas", status: "in_progress", progress_pct: 60, assigned_at: "2026-08-10", due_date: "2026-08-30" },
-    { employee_name: "ROCIO INSAURRALDE", course_title: "Atención al Cliente Extra", status: "assigned", progress_pct: 20, assigned_at: "2026-08-15", due_date: "2026-08-31" },
-  ]
-
-  const displayList = assignments.length > 0 ? assignments : defaultAssignments
 
   if (loading) return <div className="flex justify-center py-16"><Spinner /></div>
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
+      {assignments.length === 0 && <p className="text-xs text-gray-400">No hay asignaciones.</p>}
       <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
         <table className="w-full text-xs text-left">
           <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 uppercase text-[10px] font-black tracking-wider">
@@ -476,7 +309,7 @@ function AssignmentsTab() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {displayList.map((a: any, i: number) => (
+            {assignments.map((a: any, i: number) => (
               <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-850/50 transition">
                 <td className="p-3.5 font-bold text-slate-900 dark:text-white">{a.employee_name}</td>
                 <td className="p-3.5 text-slate-600 dark:text-slate-300 font-medium">{a.course_title}</td>
@@ -510,19 +343,12 @@ function CertificatesTab() {
     api.capacitacion.listCertificates(COMPANY_ID).then(setCerts).catch(() => {}).finally(() => setLoading(false))
   }, [])
 
-  const defaultCerts = [
-    { employee_name: "NILDA AQUINO", course_title: "Protocolo de Cobro Ágil & Arqueo Ciego POS", score: 98, issued_at: "2026-08-15", expires_at: "2027-08-15", is_valid: true, recertified_at: "2026-08-15" },
-    { employee_name: "LILIANA CRISTALDO", course_title: "BPM & Manipulación Higiénica INAN", score: 95, issued_at: "2026-08-10", expires_at: "2027-08-10", is_valid: true, recertified_at: null },
-    { employee_name: "EVELIN HERRERO", course_title: "Calibración de Balanzas Systel & Pesables", score: 96, issued_at: "2026-08-05", expires_at: "2027-08-05", is_valid: true, recertified_at: null },
-    { employee_name: "JESSICA FERRARI", course_title: "Facturación Electrónica SIFEN en Terminales", score: 94, issued_at: "2026-08-01", expires_at: "2027-08-01", is_valid: true, recertified_at: null },
-  ]
-
-  const displayCerts = certs.length > 0 ? certs : defaultCerts
 
   if (loading) return <div className="flex justify-center py-16"><Spinner /></div>
 
   return (
     <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-6 shadow-xl space-y-4">
+      {certs.length === 0 && <p className="text-xs text-gray-400">No hay certificados emitidos.</p>}
       <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
         <table className="w-full text-xs text-left">
           <thead className="bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 uppercase text-[10px] font-black tracking-wider">
@@ -537,7 +363,7 @@ function CertificatesTab() {
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-            {displayCerts.map((c: any, i: number) => (
+            {certs.map((c: any, i: number) => (
               <tr key={i} className="hover:bg-slate-50 dark:hover:bg-slate-850/50 transition">
                 <td className="p-3.5 font-bold text-slate-900 dark:text-white">{c.employee_name}</td>
                 <td className="p-3.5 text-slate-600 dark:text-slate-300 font-medium">{c.course_title || "—"}</td>

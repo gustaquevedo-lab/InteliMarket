@@ -113,6 +113,8 @@ class RepProgressResponse(BaseModel):
     pct_gs: Decimal
     pct_unidades: Decimal
     cumplido: bool
+    unidad_medida: str = "unidades"
+    sin_iva: bool = False
 
 
 class BaselineResponse(BaseModel):

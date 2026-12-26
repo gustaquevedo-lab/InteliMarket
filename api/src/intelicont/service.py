@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.intelicont.schemas import SYNC_EVENTS
+from api.src.integrated_finance import libro
 
 
 PLAZA_CONTABLE = {
@@ -73,6 +74,10 @@ async def update_sync_config(db: AsyncSession, tenant_id: str, data: dict) -> di
 
 
 async def generate_sale_entry(db: AsyncSession, sale_id: str) -> dict | None:
+    venta = (await db.execute(text("SELECT company_id FROM sales WHERE id = :id"), {"id": sale_id})).mappings().first()
+    if venta and await libro.libro_activo(db, venta["company_id"]):
+        return {"asentado": bool(await libro.asentar_venta(db, sale_id))}
+
     result = await db.execute(
         text("SELECT * FROM sales WHERE id = :id AND estado = 'confirmado'"),
         {"id": sale_id},

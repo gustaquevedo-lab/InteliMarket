@@ -8,6 +8,7 @@ import { api, type CommissionRule, type SalesCommission, type TenantUser } from 
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
+import LiquidacionMensual from "./LiquidacionMensual"
 
 type RuleForm = {
   nombre: string
@@ -46,7 +47,7 @@ export default function CommissionsPage() {
   const toast = useToast()
   const confirm = useConfirm()
 
-  const [activeTab, setActiveTab] = useState<"summary" | "commissions" | "rules">("summary")
+  const [activeTab, setActiveTab] = useState<"summary" | "commissions" | "rules" | "mensual">("summary")
   const [rules, setRules] = useState<CommissionRule[]>([])
   const [commissions, setCommissions] = useState<SalesCommission[]>([])
   const [summary, setSummary] = useState<CommissionSummary[]>([])
@@ -56,7 +57,6 @@ export default function CommissionsPage() {
   const [statusFilter, setStatusFilter] = useState("todos")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [calculating, setCalculating] = useState(false)
 
   // Modales
   const [showRuleModal, setShowRuleModal] = useState(false)
@@ -94,23 +94,6 @@ export default function CommissionsPage() {
     setRefreshing(true)
     await fetchData()
     setRefreshing(false)
-  }
-
-  const handleCalculateBatch = async () => {
-    setCalculating(true)
-    try {
-      const res: any = await (api as any).client.post("/v1/companies/00000000-0000-0000-0000-000000000010/commissions/calculate-batch")
-      if (res?.calculadas > 0) {
-        toast.success("Cálculo Completado", `Se liquidaron ${res.calculadas} comisiones por ${formatPYG(res.monto_total_comisiones)}`)
-      } else {
-        toast.info("Al Día", "Todas las ventas confirmadas ya tienen sus comisiones calculadas")
-      }
-      fetchData()
-    } catch {
-      toast.error("Error", "No se pudo ejecutar el cálculo de comisiones")
-    } finally {
-      setCalculating(false)
-    }
   }
 
   // KPIs
@@ -197,15 +180,6 @@ export default function CommissionsPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
               Recargar
             </button>
-
-            <button
-              onClick={handleCalculateBatch}
-              disabled={calculating}
-              className="px-5 py-2.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-orange-300 hover:from-amber-300 hover:to-orange-200 transition shadow-lg shadow-amber-500/25 flex items-center gap-2"
-            >
-              {calculating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
-              Liquidar Período
-            </button>
           </div>
         </div>
 
@@ -263,6 +237,7 @@ export default function CommissionsPage() {
           { id: "summary", label: "Resumen por Vendedor / Cajero", icon: Users, count: summary.length },
           { id: "commissions", label: "Historial de Comisiones", icon: FileText, count: commissions.length },
           { id: "rules", label: "Reglas de Comisión", icon: Percent, count: rules.length },
+          { id: "mensual", label: "Liquidación Mensual", icon: TrendingUp, count: null },
         ].map((t) => {
           const Icon = t.icon
           const active = activeTab === t.id
@@ -278,15 +253,17 @@ export default function CommissionsPage() {
             >
               <Icon className="w-4 h-4" />
               <span>{t.label}</span>
-              <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+              {t.count != null && <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
                 active ? "bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300" : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
               }`}>
                 {t.count}
-              </span>
+              </span>}
             </button>
           )
         })}
       </div>
+
+      {activeTab === "mensual" && <LiquidacionMensual />}
 
       {/* ══════════════════════ TAB 1: RESUMEN POR VENDEDOR ══════════════════════ */}
       {activeTab === "summary" && (

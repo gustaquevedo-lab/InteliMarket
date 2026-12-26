@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.auth.middleware import require_auth
+from api.src.auth.rbac import require_role
 from api.src.db import get_db
 from api.src.employee_accounts import service
 from api.src.employee_accounts.schemas import (
@@ -15,13 +16,14 @@ from api.src.employee_accounts.schemas import (
     MovementCreate,
 )
 
+_PRIVILEGED_ROLES = {"admin", "superadmin", "super_admin", "owner", "gerente", "gerente_comercial", "supervisor", "tesoreria", "rrhh", "encargado"}
+
+# Saldos y anticipos del personal: un vendedor no los ve ni los carga.
 router = APIRouter(
     prefix="/api/v1/employee-accounts",
     tags=["employee-accounts"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[Depends(require_role(*_PRIVILEGED_ROLES))],
 )
-
-_PRIVILEGED_ROLES = {"admin", "superadmin", "super_admin", "owner", "gerente", "gerente_comercial", "supervisor", "tesoreria", "rrhh", "encargado"}
 
 
 def _company_id_from_user(user: dict, override: Optional[str] = None) -> str:
@@ -100,9 +102,6 @@ async def cancel_movement(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
-    rol = (user.get("rol") or "").lower()
-    if not (user.get("is_superadmin") or rol in _PRIVILEGED_ROLES):
-        raise HTTPException(status_code=403, detail="No autorizado para anular movimientos de cuenta corriente.")
     try:
         res = await service.cancel_movement(
             db, _company_id_from_user(user, company_id), movement_id, body.motivo, user.get("sub"),
@@ -135,6 +134,15 @@ async def employee_statement(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/balances")
+async def balances(
+    company_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    return await service.get_balances(db, _company_id_from_user(user, company_id))
 
 
 @router.get("/period-summary")

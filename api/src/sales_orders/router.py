@@ -1,16 +1,25 @@
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.sales_orders.schemas import SalesOrderCreate, SalesOrderUpdate, SalesOrderResponse, SalesOrderWithItems
-from api.src.sales_orders import service
+from api.src.sales_orders import permisos, service
 
 router = APIRouter(prefix="/api/v1", tags=["sales-orders"], dependencies=[Depends(require_auth)])
 
 
 @router.post("/sales-orders", response_model=SalesOrderResponse, status_code=status.HTTP_201_CREATED)
-async def create_order(body: SalesOrderCreate, db: AsyncSession = Depends(get_db)):
+async def create_order(body: SalesOrderCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    if not body.user_id:
+        body.user_id = uuid.UUID(str(user["id"]))
+    if await permisos.regla_empresa(db, body.company_id, permisos.CONTROL_ESTRICTO):
+        # El cliente no puede saltarse el control de crédito ni crear el pedido ya aprobado.
+        if body.estado not in (None, "borrador", "pendiente_aprobacion"):
+            raise HTTPException(status_code=400, detail="Un pedido nuevo solo puede quedar en borrador o pendiente")
+        body.evaluar_credito = True
     try:
         return await service.create_order(db, body)
     except ValueError as e:
@@ -38,8 +47,21 @@ async def list_orders(
 
 
 @router.put("/sales-orders/{order_id}", response_model=SalesOrderResponse)
-async def update_order(order_id: str, body: SalesOrderUpdate, db: AsyncSession = Depends(get_db)):
-    result = await service.update_order(db, order_id, body)
+async def update_order(
+    order_id: str, body: SalesOrderUpdate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)
+):
+    order = await service.get_order(db, order_id)
+    if order and await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO):
+        # Editar lo ajeno, o un pedido ya retenido, requiere permiso.
+        retenido = order.estado == "pendiente_aprobacion" and (
+            order.retencion_motivo or await permisos.solicitud_de_credito(db, order.id)
+        )
+        if retenido or str(order.user_id) != str(user["id"]):
+            await permisos.exigir(db, user, order.company_id, "orders:manage")
+    try:
+        result = await service.update_order(db, order_id, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo actualizar el pedido")
     return result
@@ -51,8 +73,19 @@ async def change_order_status(
     estado: str = Query(...),
     motivo: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
 ):
-    result = await service.change_order_status(db, order_id, estado, motivo)
+    order = await service.get_order(db, order_id)
+    if not order or estado not in service.ORDER_FLOWS.get(order.estado, []):
+        raise HTTPException(status_code=400, detail="Transición de estado no válida")
+    if await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO):
+        if estado == "aprobado" or (estado == "rechazado" and order.retencion_motivo):
+            if await permisos.resolver_retenido(db, user, order, estado, motivo):
+                await db.refresh(order)
+                return order
+        else:
+            await permisos.exigir(db, user, order.company_id, "orders:manage")
+    result = await service.change_order_status(db, order_id, estado, motivo, aprobado_por=str(user["id"]))
     if not result:
         raise HTTPException(status_code=400, detail="Transición de estado no válida")
     return result
@@ -68,6 +101,15 @@ async def approve_order(
     actor_id = user.get("sub") or aprobado_por
     if not actor_id:
         raise HTTPException(status_code=401, detail="Usuario de sesión requerido")
+    order = await service.get_order(db, order_id)
+    if (
+        order
+        and order.estado == "pendiente_aprobacion"
+        and await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO)
+        and await permisos.resolver_retenido(db, user, order, "aprobado")
+    ):
+        await db.refresh(order)
+        return order
     result = await service.approve_order(db, order_id, str(actor_id))
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo aprobar el pedido")

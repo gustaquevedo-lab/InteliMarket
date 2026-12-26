@@ -92,7 +92,6 @@ export default function SalesPage() {
   const confirm = useConfirm()
 
   const timbradoFacturas = "18545636"
-  const timbradoNC = "18545636"
   const timbradoVencimiento = "31/12/2026"
 
   // Debounce para búsqueda en vivo directamente contra PostgreSQL
@@ -244,15 +243,20 @@ export default function SalesPage() {
 
   const handleAnularVenta = async () => {
     if (!viewingSale) return
+    if (!anularMotivo.trim()) {
+      toast.error("Falta el motivo", "Escribí por qué se anula la venta.")
+      return
+    }
     setAnulando(true)
     try {
-      await api.sales.cancel(viewingSale.id)
-      toast.success("Nota de Crédito Emitida (DNIT)", `NC generada con Timbrado Nº ${timbradoNC} sobre comprobante #${viewingSale.numero}.`)
+      await api.sales.cancel(viewingSale.id, anularMotivo.trim())
+      toast.success("Venta anulada", `Comprobante #${viewingSale.numero}: se repuso el stock y se canceló la deuda. No se emitió nota de crédito.`)
+      setAnularMotivo("")
       setAnularModal(null)
       setViewingSale(null)
       fetchData()
     } catch (err: any) {
-      toast.error("Error al emitir Nota de Crédito", err.message)
+      toast.error("No se pudo anular la venta", err.message)
     } finally {
       setAnulando(false)
     }
@@ -669,7 +673,7 @@ export default function SalesPage() {
                                 setAnularModal(s)
                               }}
                               className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition"
-                              title="Anular comprobante / Emitir Nota de Crédito DNIT"
+                              title="Anular venta"
                             >
                               <RotateCcw className="w-4 h-4" />
                             </button>
@@ -789,20 +793,17 @@ export default function SalesPage() {
               <AlertTriangle className="w-6 h-6 shrink-0" />
               <div>
                 <h3 className="font-black text-base text-slate-900 dark:text-white">
-                  Emitir Nota de Crédito DNIT
+                  Anular venta
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">
-                  Timbrado NC Nº {timbradoNC} · Punto 001-001
-                </span>
               </div>
             </div>
 
             <p className="text-xs text-slate-500">
-              Se emitirá una Nota de Crédito oficial por <strong>{formatPYG(Number(anularModal.total || 0))}</strong> anulando el comprobante <strong>#{anularModal.numero || anularModal.id}</strong>. Esta acción reingresará el stock al inventario.
+              Se anula el comprobante <strong>#{anularModal.numero || anularModal.id}</strong> por <strong>{formatPYG(Number(anularModal.total || 0))}</strong>: vuelve el stock y se cancela la deuda. No emite nota de crédito; para eso cargá una devolución.
             </p>
 
             <div>
-              <label className="text-[10px] font-bold text-slate-400 mb-1 block">Motivo de Devolución / Anulación (Auditoría DNIT)</label>
+              <label className="text-[10px] font-bold text-slate-400 mb-1 block">Motivo de la anulación (obligatorio)</label>
               <input
                 type="text"
                 value={anularMotivo}
@@ -825,7 +826,7 @@ export default function SalesPage() {
                 className="w-1/2 bg-rose-600 hover:bg-rose-700 text-white py-3 rounded-2xl font-bold text-xs shadow-md shadow-rose-600/20 flex items-center justify-center gap-2 transition"
               >
                 {anulando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />}
-                <span>Emitir NC DNIT</span>
+                <span>Anular venta</span>
               </button>
             </div>
           </div>

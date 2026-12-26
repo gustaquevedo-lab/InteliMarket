@@ -75,6 +75,7 @@ class CustomerUpdate(BaseModel):
 
 class CustomerResponse(BaseModel):
     id: UUID
+    aviso: Optional[str] = None
     company_id: UUID
     tipo_persona: str
     tipo: Optional[str] = "cliente"

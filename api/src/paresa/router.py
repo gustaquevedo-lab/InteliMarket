@@ -24,7 +24,7 @@ async def export_paresa(
     modo: str = Query("fecha_cierre"),
     fmt: str = Query("txt"),
     db: AsyncSession = Depends(get_db),
-    user: dict = Depends(require_auth),
+    user: dict = Depends(require_permission("reports:export")),
 ):
     cid = user["company_id"]
     try:

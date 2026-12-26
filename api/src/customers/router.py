@@ -11,6 +11,7 @@ from api.src.rbac.deps import require_permission
 from api.src.rbac import service as rbac_service
 from api.src.customers.schemas import CustomerCreate, CustomerUpdate, CustomerResponse
 from api.src.customers import service
+from api.src.sales_orders import permisos
 
 router = APIRouter(prefix="/api/v1", tags=["customers"], dependencies=[Depends(require_auth)])
 
@@ -21,11 +22,17 @@ async def create_customer(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_permission("customers:write")),
 ):
+    aviso = None
     if body.ruc:
         existing = await service.get_customer_by_ruc(db, str(body.company_id), body.ruc)
         if existing:
-            raise HTTPException(status_code=400, detail="Ya existe un cliente con ese RUC")
-    return await service.create_customer(db, body)
+            # Regla 11-03: en empresas que lo permiten el RUC repetido avisa, no bloquea.
+            if not await permisos.regla_empresa(db, body.company_id, permisos.RUC_REPETIDO):
+                raise HTTPException(status_code=400, detail="Ya existe un cliente con ese RUC")
+            aviso = f"Atención: el RUC {body.ruc} ya está cargado en el cliente {existing.razon_social}"
+    customer = await service.create_customer(db, body)
+    customer.aviso = aviso
+    return customer
 
 
 @router.get("/companies/{company_id}/customers", response_model=list[CustomerResponse])

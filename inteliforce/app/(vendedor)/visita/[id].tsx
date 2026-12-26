@@ -107,6 +107,12 @@ export default function VendedorVisitaScreen() {
   // Estado para el cierre de visita
   const [checkoutNotes, setCheckoutNotes] = useState('');
   const [closingVisit, setClosingVisit] = useState(false);
+  const [motivo, setMotivo] = useState<number | null>(null);
+  const { data: motivos = [] } = useQuery({
+    queryKey: ['motivos-no-venta'],
+    queryFn: () => api.get<{ codigo: number; concepto: string }[]>('/motivos-no-venta'),
+    staleTime: Infinity,
+  });
 
   const handleCheckout = async (conPedido: boolean) => {
     if (conPedido && cart.length === 0) {
@@ -114,6 +120,11 @@ export default function VendedorVisitaScreen() {
         'Sin productos',
         'No puedes cerrar "Con Pedido" si el carrito está vacío. Agrega productos o cierra "Sin Pedido".'
       );
+      return;
+    }
+
+    if (!conPedido && motivos.length > 0 && motivo === null) {
+      Alert.alert('Falta el motivo', 'Elige el motivo de no venta antes de cerrar sin pedido.');
       return;
     }
 
@@ -126,6 +137,7 @@ export default function VendedorVisitaScreen() {
         lng: loc?.longitude ?? 0,
         notas: checkoutNotes.trim() || (conPedido ? 'Visita con pedido completada' : 'Cliente sin pedido'),
         estado: conPedido ? 'cerrada' : 'sin_pedido',
+        motivo_codigo: conPedido ? null : motivo,
       };
 
       await enqueueOrExecute('checkout', payload, async () => {
@@ -134,6 +146,7 @@ export default function VendedorVisitaScreen() {
           lng: payload.lng,
           notas: payload.notas,
           estado: payload.estado,
+          motivo_codigo: payload.motivo_codigo,
         });
       });
 
@@ -496,6 +509,28 @@ export default function VendedorVisitaScreen() {
                   numberOfLines={3}
                   style={{ minHeight: 80, textAlignVertical: 'top' }}
                 />
+
+                {motivos.length > 0 && (
+                  <View style={{ marginTop: 12 }}>
+                    <Text style={[styles.cierreSubtitle, { color: theme.textSecondary }]}>
+                      Motivo de no venta (obligatorio si cierras sin pedido)
+                    </Text>
+                    {motivos.map((m) => (
+                      <TouchableOpacity
+                        key={m.codigo}
+                        onPress={() => setMotivo(m.codigo)}
+                        style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 8 }}
+                      >
+                        <Ionicons
+                          name={motivo === m.codigo ? 'radio-button-on' : 'radio-button-off'}
+                          size={20}
+                          color={motivo === m.codigo ? theme.primary : theme.textMuted}
+                        />
+                        <Text style={{ marginLeft: 8, color: theme.text }}>{m.concepto}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
 
                 <View style={styles.cierreActions}>
                   <Button

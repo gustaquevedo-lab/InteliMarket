@@ -1653,9 +1653,9 @@ function MargenEditorTab() {
   const productsWithMargin = React.useMemo(() => {
     return products.map((p) => {
       const precio = Number(p.precio ?? p.precio_venta ?? 0)
-      const costo = Number(p.costo_promedio ?? p.ultimo_costo ?? p.costo_landed ?? (precio > 0 ? precio * 0.76 : 0))
-      const margenGs = precio - costo
-      const margenPct = precio > 0 ? (margenGs / precio) * 100 : 0
+      const costo = Number(p.costo_promedio || p.ultimo_costo || p.costo_landed || 0)
+      const margenGs = costo > 0 ? precio - costo : NaN
+      const margenPct = precio > 0 ? (margenGs / precio) * 100 : NaN
       return { ...p, precioCalculado: precio, costoCalculado: costo, margenGs, margenPct }
     })
   }, [products])
@@ -1791,12 +1791,12 @@ function MargenEditorTab() {
                         <p className="font-bold text-slate-900 dark:text-white max-w-[240px] truncate">{p.nombre}</p>
                         <p className="text-[10px] text-slate-400 font-mono">{p.sku || p.codigo_barra || `SKU-${p.id.slice(0, 6)}`}</p>
                       </td>
-                      <td className="p-4 text-right font-mono text-slate-500 text-[11px]">{formatPYG(p.costoCalculado)}</td>
+                      <td className="p-4 text-right font-mono text-slate-500 text-[11px]">{p.costoCalculado > 0 ? formatPYG(p.costoCalculado) : "Sin costo"}</td>
                       <td className="p-4 text-right font-mono font-black text-slate-900 dark:text-white">{formatPYG(p.precioCalculado)}</td>
-                      <td className="p-4 text-right font-mono font-bold text-slate-700 dark:text-slate-300">{formatPYG(p.margenGs)}</td>
+                      <td className="p-4 text-right font-mono font-bold text-slate-700 dark:text-slate-300">{p.costoCalculado > 0 ? formatPYG(p.margenGs) : "-"}</td>
                       <td className="p-4 text-center">
                         <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black font-mono ${isLow ? "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" : isHealthy ? "bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20" : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"}`}>
-                          {p.margenPct.toFixed(1)}%
+                          {p.costoCalculado > 0 ? `${p.margenPct.toFixed(1)}%` : "-"}
                         </span>
                       </td>
                       <td className="p-4 text-center">
@@ -1834,8 +1834,8 @@ function MargenEditorTab() {
             </div>
             <div className="space-y-3 text-xs">
               <div className="p-4 bg-slate-50 dark:bg-slate-800/70 rounded-2xl space-y-2">
-                <div className="flex justify-between"><span className="text-slate-400">Costo Base:</span><span className="font-mono font-bold text-slate-900 dark:text-white">{formatPYG(selectedProduct.costoCalculado)}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Precio Actual:</span><span className="font-mono text-slate-500">{formatPYG(selectedProduct.precioCalculado)} ({selectedProduct.margenPct.toFixed(1)}%)</span></div>
+                <div className="flex justify-between"><span className="text-slate-400">Costo Base:</span><span className="font-mono font-bold text-slate-900 dark:text-white">{selectedProduct.costoCalculado > 0 ? formatPYG(selectedProduct.costoCalculado) : "Sin costo"}</span></div>
+                <div className="flex justify-between"><span className="text-slate-400">Precio Actual:</span><span className="font-mono text-slate-500">{formatPYG(selectedProduct.precioCalculado)} {selectedProduct.costoCalculado > 0 ? `(${selectedProduct.margenPct.toFixed(1)}%)` : ""}</span></div>
               </div>
               <div>
                 <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Nuevo Precio de Venta (₲)</label>
@@ -1846,7 +1846,7 @@ function MargenEditorTab() {
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3 text-base font-mono font-black text-emerald-600 dark:text-emerald-400 outline-none"
                 />
               </div>
-              {newPrice > 0 && (
+              {newPrice > 0 && selectedProduct.costoCalculado > 0 && (
                 <div className="p-4 bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-2xl space-y-1">
                   <div className="flex justify-between">
                     <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Margen Simulado:</span>

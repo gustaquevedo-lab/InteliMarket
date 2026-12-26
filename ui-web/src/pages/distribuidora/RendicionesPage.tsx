@@ -3,11 +3,12 @@ import { api } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { RouteSession, RouteLiquidation } from "../../api"
+import { hoyPy } from "../../api/distribuidoraB"
 import {
   Loader2, AlertCircle, CheckCircle, Clock, Eye, Plus, Trash2,
 } from "lucide-react"
 
-const today = new Date().toISOString().split("T")[0]
+const today = hoyPy()
 
 const formatPYG = (n?: number | null) => {
   if (n == null) return "Gs 0"
@@ -128,6 +129,17 @@ export default function RendicionesPage() {
     }
   }
 
+  const handleVirtualClose = async () => {
+    if (!session) return
+    try {
+      const detail = await api.distribuidora.rutaCaja.virtualClose(session.id)
+      setSession(detail)
+      setTimeout(() => window.print(), 300)
+    } catch (e: any) {
+      toast.error(e?.message || "No se pudo hacer el cierre virtual")
+    }
+  }
+
   const handleSubmit = async () => {
     if (!session) return
     const validItems = items.filter(it => it.numero && it.monto)
@@ -215,7 +227,12 @@ export default function RendicionesPage() {
               <span className="font-semibold text-gray-700">Sesión del día</span>
               {estadoBadge(session.estado)}
             </div>
-            <p className="text-xs text-gray-500">Apertura: {new Date(session.opened_at).toLocaleTimeString("es-PY")}</p>
+            <p className="text-xs text-gray-500">Apertura: {new Date(session.opened_at).toLocaleTimeString("es-PY", { timeZone: "America/Asuncion" })}</p>
+            {(session as any).cierre_virtual_at && (
+              <p className="text-xs font-bold text-amber-700">
+                Cierre virtual (no rinde la caja): {new Date((session as any).cierre_virtual_at).toLocaleString("es-PY", { timeZone: "America/Asuncion" })}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -299,6 +316,12 @@ export default function RendicionesPage() {
                 className="border border-blue-600 text-blue-700 px-4 py-3 rounded-lg font-semibold hover:bg-blue-50 transition"
               >
                 + Factura de Servicio
+              </button>
+              <button
+                onClick={handleVirtualClose}
+                className="border border-amber-500 text-amber-700 px-4 py-3 rounded-lg font-semibold hover:bg-amber-50 transition"
+              >
+                Cierre virtual
               </button>
               <button
                 onClick={() => setShowModal(true)}

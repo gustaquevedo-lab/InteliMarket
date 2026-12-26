@@ -13,6 +13,7 @@ from typing import Optional
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.auth.rbac import require_role
 from api.src.inteliforce import service
 from api.src.inteliforce.schemas import (
     AuthExchangeRequest, AuthExchangeResponse, MeResponse,
@@ -422,10 +423,29 @@ async def checkout(
     user=Depends(require_auth),
 ):
     rep = await _current_rep(db, user)
-    ok = await service.checkout(db, visit_id, rep, data.lat, data.lng, data.notas, data.estado)
+    try:
+        ok = await service.checkout(
+            db, visit_id, rep, data.lat, data.lng, data.notas, data.estado, motivo_codigo=data.motivo_codigo,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
     if not ok:
         raise HTTPException(status_code=404, detail="Visita no encontrada o ya cerrada")
     return {"ok": True}
+
+
+@router.get("/motivos-no-venta")
+async def motivos_no_venta(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.get_motivos_no_venta(db, user["company_id"])
+
+
+@router.get("/reports/daily")
+async def reporte_diario(
+    fecha: date,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_role("admin", "gerente", "gerente_comercial", "supervisor", "encargado")),
+):
+    return await service.reporte_diario(db, user["company_id"], fecha)
 
 
 # ── Media (fotos / videos) ────────────────────────────────────────────────────

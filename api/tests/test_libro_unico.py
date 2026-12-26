@@ -1,0 +1,257 @@
+"""Un solo libro: las operaciones propias asientan en general_ledger_entries (sobre SQLite en memoria)."""
+import asyncio
+import uuid
+from datetime import date
+from decimal import Decimal
+from io import BytesIO
+
+from openpyxl import load_workbook
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from api.src.integrated_finance import libro
+
+EMPRESA = "00000000-0000-0000-0000-000000000010"
+
+ROLES = {
+    "efectivo": "1115", "cheques_al_dia": "1116", "cheques_a_plazo": "1121", "pagares": "1122",
+    "factura_firmada": "1124", "cheques_devueltos": "1125", "mercaderias_en_transito_ventas": "1127",
+    "sobrante-faltante": "1131", "mercaderias_exentas": "1211", "mercaderias_gravadas": "1212", "iva": "1213",
+    "ventas_mercaderias_exentas": "3111", "ventas_mercaderias_gravadas": "3112",
+    "costo_de_ventas_exentas": "4232", "costo_de_ventas_gravadas": "4233", "cobros_facturas": "1124",
+    "cobros_cheques_a_plazo": "1121", "cobros_cheques_devueltos": "1125", "cobros_pagares": "1122",
+    "sueldos_y_jornales": "4222", "ips": "2141", "anticipos_personales": "0",
+}
+PLAN = set(ROLES.values()) - {"0"} | {"11117", "2116", "4101", "4301"}
+
+TABLAS = """
+accounting_role_mappings(company_id, role_key, account_code)
+general_ledger_accounts(id, company_id, codigo_legacy, sector, subrubro)
+general_ledger_entries(id, company_id, account_id, numero_documento, fecha, fecha_doc, concepto, monto, tipo,
+    origen_legacy, grupo_comprobante, doc_tipo, doc_id, doc_linea, created_at)
+accounting_pending(company_id, doc_tipo, doc_id, motivo, PRIMARY KEY (company_id, doc_tipo, doc_id))
+accounting_periods(company_id, anio, mes, estado)
+sales(id, company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, base_exenta, route_session_id,
+    trip_id, estado, tipo_comprobante)
+sale_items(id, sale_id, cantidad, costo_unitario, iva_tasa)
+sale_payments(sale_id, forma_pago)
+returns(id, company_id, numero, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion)
+return_items(return_id, sale_item_id, cantidad, total, iva_tasa)
+receivable_payments(id, company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion,
+    bank_account_id, cheque_id, anulado, route_session_id)
+supplier_invoice_payments(id, invoice_id, payment_method, monto, moneda, fecha_pago, bank_account_id, route_session_id)
+supplier_invoices(id, company_id, supplier_id, numero_factura, fecha_emision, total, iva_10, iva_5, moneda,
+    receipt_id, estado, asiento_lineas)
+suppliers(id, cuenta_contable)
+purchase_receipt_items(receipt_id, product_id, cantidad_recibida, costo_unitario)
+products(id, tipo, iva_tasa, cuenta_servicio)
+bank_accounts(id, company_id, account_code)
+bank_deposits(id, company_id, fecha, referencia, bank_account_id, monto_efectivo, monto_menudo, monto_cheques)
+route_sessions(id, company_id, fecha, legacy_caja_id)
+route_liquidations(id, route_session_id, cheques_declarado, efectivo_declarado, efectivo_esperado, estado)
+route_liquidation_items(liquidation_id, tipo, monto, account_code, vencimiento)
+check_events(id, check_id, estado_anterior, estado_nuevo, created_at)
+checks(id, company_id, numero, monto, tipo, es_diferido, bank_deposit_id)
+"""
+
+
+def nuevo() -> str:
+    return str(uuid.uuid4())
+
+
+async def _insert(db, tabla, **v):
+    await db.execute(text(f"INSERT INTO {tabla} ({', '.join(v)}) VALUES ({', '.join(':' + k for k in v)})"), v)
+
+
+def correr(prueba, con_roles=True):
+    async def _run():
+        engine = create_async_engine("sqlite+aiosqlite://")
+        async with engine.begin() as c:
+            for t in TABLAS.replace("\n    ", " ").strip().split("\n"):
+                await c.execute(text(f"CREATE TABLE {t.replace('(', ' (', 1)}"))
+        async with AsyncSession(engine) as db:
+            if con_roles:
+                for k, v in ROLES.items():
+                    await _insert(db, "accounting_role_mappings", company_id=EMPRESA, role_key=k, account_code=v)
+            for code in PLAN:
+                await _insert(db, "general_ledger_accounts", id=f"acc-{code}", company_id=EMPRESA, codigo_legacy=code, sector=code)
+            await prueba(db)
+        await engine.dispose()
+
+    asyncio.run(_run())
+
+
+async def saldos(db, doc_tipo=None) -> dict:
+    """cuenta -> debe - haber."""
+    rows = (await db.execute(text(
+        """SELECT a.codigo_legacy, SUM(CASE WHEN e.tipo = 'debe' THEN e.monto ELSE -e.monto END)
+           FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+           WHERE :t IS NULL OR e.doc_tipo = :t GROUP BY 1"""), {"t": doc_tipo})).fetchall()
+    return {k: int(v) for k, v in rows if v}
+
+
+async def venta(db, total=110000, iva=10000, condicion="contado", sesion=None, sid=None, **extra):
+    sid = sid or nuevo()
+    await _insert(db, "sales", id=sid, company_id=EMPRESA, numero="001-001-1", fecha="2026-12-10", condicion=condicion,
+                  moneda="PYG", total=total, iva_10=iva, iva_5=0, base_exenta=0, route_session_id=sesion,
+                  estado="confirmado", tipo_comprobante="factura", **extra)
+    await _insert(db, "sale_items", sale_id=sid, cantidad=3, costo_unitario=20000, iva_tasa=10)
+    return sid
+
+
+def test_venta_en_reparto_va_a_transito_y_no_se_duplica():
+    async def p(db):
+        sid = await venta(db, sesion=nuevo())
+        assert await libro.asentar_venta(db, sid) is True
+        assert await libro.asentar_venta(db, sid) is False
+        assert await saldos(db) == {"1127": 110000, "3112": -100000, "1213": -10000, "4233": 60000, "1212": -60000}
+        origen = (await db.execute(text("SELECT DISTINCT origen_legacy FROM general_ledger_entries"))).scalars().all()
+        assert origen == ["intelimarket"]
+
+    correr(p)
+
+
+def test_lo_migrado_no_se_vuelve_a_asentar():
+    async def p(db):
+        sid = await venta(db, sid=str(uuid.uuid5(uuid.NAMESPACE_URL, "venta:1")))
+        assert await libro.asentar_venta(db, sid) is False
+        assert await saldos(db) == {}
+
+    correr(p)
+
+
+def test_empresa_sin_roles_no_cambia():
+    async def p(db):
+        sid = await venta(db)
+        assert await libro.asentar_venta(db, sid) is None
+        assert await saldos(db) == {}
+
+    correr(p, con_roles=False)
+
+
+def test_falta_de_cuenta_queda_pendiente_y_no_graba_nada():
+    async def p(db):
+        pago = nuevo()
+        await _insert(db, "receivable_payments", id=pago, company_id=EMPRESA, numero_recibo="R1", fecha="2026-12-10",
+                      forma_pago="tarjeta", monto_total=5000, monto_retencion=0)
+        assert await libro.asentar_cobro(db, pago) is False
+        assert await saldos(db) == {}
+        pend = await libro.listar_pendientes(db, EMPRESA)
+        assert [x["doc_tipo"] for x in pend] == ["cobro"] and "tarjeta" in pend[0]["motivo"]
+
+    correr(p)
+
+
+def test_periodo_cerrado_no_asienta():
+    async def p(db):
+        await _insert(db, "accounting_periods", company_id=EMPRESA, anio=2026, mes=12, estado="cerrado")
+        assert await libro.asentar_venta(db, await venta(db)) is False
+        assert await saldos(db) == {}
+        assert "cerrado" in (await libro.listar_pendientes(db, EMPRESA))[0]["motivo"]
+
+    correr(p)
+
+
+def test_cierre_de_caja_cancela_el_transito_con_devolucion_credito_y_faltante():
+    async def p(db):
+        sesion, liq, dev = nuevo(), nuevo(), nuevo()
+        await _insert(db, "route_sessions", id=sesion, company_id=EMPRESA, fecha="2026-12-10")
+        contado = await venta(db, 110000, 10000, sesion=sesion)
+        await venta(db, 55000, 5000, condicion="credito", sesion=sesion)
+        await _insert(db, "returns", id=dev, company_id=EMPRESA, numero="DEV-1", sale_id=contado, total=11000,
+                      iva_10=1000, iva_5=0, es_descuento=False, estado="aprobado", fecha_aprobacion="2026-12-10")
+        await _insert(db, "return_items", return_id=dev, cantidad=1, total=11000, iva_tasa=10)
+        await libro.asentar_venta(db, contado)
+        await libro.asentar_devolucion(db, dev)
+        # esperado 99.000 (165.000 - 55.000 credito - 11.000 devolucion); entrega 98.000 -> faltante 1.000
+        await _insert(db, "route_liquidations", id=liq, route_session_id=sesion, cheques_declarado=0,
+                      efectivo_declarado=98000, efectivo_esperado=99000, estado="autorizada")
+        await _insert(db, "route_liquidation_items", liquidation_id=liq, tipo="devolucion", monto=11000)
+        assert await libro.asentar_cierre_caja(db, liq) is True, await libro.listar_pendientes(db, EMPRESA)
+        assert await saldos(db, "cierre_caja") == {"1115": 98000, "1124": 55000, "1131": 1000, "1127": -154000}
+        assert "1127" not in await saldos(db)
+        debe, haber = (await db.execute(text(
+            "SELECT SUM(CASE WHEN tipo='debe' THEN monto END), SUM(CASE WHEN tipo='haber' THEN monto END) FROM general_ledger_entries"
+        ))).one()
+        assert debe == haber
+
+    correr(p)
+
+
+def test_deposito_como_el_comprobante_492523_del_legacy():
+    async def p(db):
+        banco, dep = nuevo(), nuevo()
+        await _insert(db, "bank_accounts", id=banco, company_id=EMPRESA, account_code="11117")
+        await _insert(db, "bank_deposits", id=dep, company_id=EMPRESA, fecha="2026-11-03", referencia="6532",
+                      bank_account_id=banco, monto_efectivo=117617499, monto_menudo=0, monto_cheques=72055585)
+        assert await libro.asentar_deposito(db, dep) is True
+        assert await saldos(db) == {"11117": 189673084, "1115": -117617499, "1116": -72055585}
+
+    correr(p)
+
+
+async def _factura(db, productos, total, iva, cuenta="2116"):
+    inv, rec, prov = nuevo(), nuevo(), nuevo()
+    await _insert(db, "suppliers", id=prov, cuenta_contable=cuenta)
+    await _insert(db, "supplier_invoices", id=inv, company_id=EMPRESA, supplier_id=prov, numero_factura="F1",
+                  fecha_emision="2026-11-05", total=total, iva_10=iva, iva_5=0, moneda="PYG", receipt_id=rec, estado="pendiente")
+    for tipo, cta, costo in productos:
+        pid = nuevo()
+        await _insert(db, "products", id=pid, tipo=tipo, iva_tasa=10, cuenta_servicio=cta)
+        await _insert(db, "purchase_receipt_items", receipt_id=rec, product_id=pid, cantidad_recibida=1, costo_unitario=costo)
+    return inv
+
+
+def test_compra_de_mercaderia_y_factura_de_servicio_va_a_gasto():
+    async def p(db):
+        mercaderia = await _factura(db, [("producto", None, 174534688)], 174534688, 15866790)
+        await libro.asentar_compra(db, mercaderia)
+        assert await saldos(db) == {"1212": 158667898, "1213": 15866790, "2116": -174534688}
+        servicio = await _factura(db, [("servicio", "4301", 110000)], 110000, 10000)
+        await libro.asentar_compra(db, servicio)
+        s = await saldos(db)
+        assert s["4301"] == 100000 and s["1212"] == 158667898
+
+    correr(p)
+
+
+def test_anulacion_revierte_y_el_barrido_no_duplica():
+    async def p(db):
+        sid = await venta(db)
+        r = await libro.contabilizar_pendientes(db, EMPRESA, date(2026, 12, 1), date(2026, 12, 31))
+        assert r["venta"] == 1
+        r = await libro.contabilizar_pendientes(db, EMPRESA, date(2026, 12, 1), date(2026, 12, 31))
+        assert r["venta"] == 0 and r["anulaciones"] == 0
+        await db.execute(text("UPDATE sales SET estado = 'cancelado' WHERE id = :i"), {"i": sid})
+        r = await libro.contabilizar_pendientes(db, EMPRESA, date(2026, 12, 1), date(2026, 12, 31))
+        assert r["anulaciones"] == 1
+        assert await saldos(db) == {}
+
+    correr(p)
+
+
+def test_diario_excel_cuadra():
+    async def p(db):
+        await libro.asentar(db, EMPRESA, "x", nuevo(), date(2026, 12, 10), "=2+2", [("1115", "debe", Decimal("10.2")), ("3112", "haber", 11)])
+        ws = load_workbook(BytesIO(await libro.diario_xlsx(db, EMPRESA, date(2026, 12, 1), date(2026, 12, 31)))).active
+        filas = list(ws.iter_rows(values_only=True))
+        assert len(filas) == 4 and filas[-1][6:] == (11, 11)
+        assert filas[1][5] == "'=2+2"
+
+    correr(p)
+
+
+def test_factura_directa_usa_la_cuenta_de_cada_linea_y_la_nota_de_credito_la_invierte():
+    async def p(db):
+        for total, iva, signo in ((110000, 10000, 1), (-110000, -10000, -1)):
+            inv, prov = nuevo(), nuevo()
+            await _insert(db, "suppliers", id=prov, cuenta_contable="2116")
+            await _insert(db, "supplier_invoices", id=inv, company_id=EMPRESA, supplier_id=prov, numero_factura="F9",
+                          fecha_emision="2026-11-05", total=total, iva_10=iva, iva_5=0, moneda="PYG", estado="pendiente",
+                          asiento_lineas='[{"cuenta": "4301", "monto": %d}]' % (signo * 100000))
+            assert await libro.asentar_compra(db, inv) is True
+            if signo == 1:
+                assert await saldos(db) == {"4301": 100000, "1213": 10000, "2116": -110000}
+        assert not any((await saldos(db)).values())
+
+    correr(p)

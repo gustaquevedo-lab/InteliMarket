@@ -1,0 +1,682 @@
+"""Un solo libro (reglas 09-01 a 09-12): las operaciones propias asientan en general_ledger_entries,
+el mismo libro que leen balance, resultados y mayor, con las cuentas de accounting_role_mappings.
+
+Se activa por empresa: solo si tiene roles cargados (Casa Gonzalito). El resto sigue igual que antes.
+
+- origen_legacy = 'intelimarket' (la sincronizacion solo borra 'legacy:*' y 'assiento').
+- Un asiento por documento (doc_tipo, doc_id); reintentar no duplica.
+- Los documentos migrados del legacy (id uuid5) ya tienen su asiento migrado: no se asientan.
+- Si falta una cuenta o el periodo esta cerrado, la operacion sigue y queda en accounting_pending.
+"""
+
+import json
+import logging
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.src.common.money import gs, iva_incluido
+
+logger = logging.getLogger("intelimarket.libro")
+
+TZ = ZoneInfo("America/Asuncion")
+ORIGEN = "intelimarket"
+ESTADOS_VENTA = ("confirmado", "pagado", "completado", "parcial", "pendiente", "devuelto")
+
+# cuentas fijas del cierre de sueldos (10-13) -> rol de relacionglobal
+ROL_DE_CUENTA_SUELDOS = {
+    "4222": "sueldos_y_jornales",
+    "4227": "sueldo_de_personal_superior",
+    "42227": "comisiones_por_ventas",
+    "4224": "aporte_patronal_ips",
+    "1131": "sobrante-faltante",
+    "2141": "ips",
+    "2142": "sueldos_y_jornales_a_pagar",
+}
+
+
+class CuentaFaltante(Exception):
+    pass
+
+
+class PeriodoCerrado(Exception):
+    pass
+
+
+def hoy() -> date:
+    return datetime.now(TZ).date()
+
+
+def _fecha(v) -> date:
+    if v is None:
+        return hoy()
+    if isinstance(v, datetime):
+        return v.astimezone(TZ).date() if v.tzinfo else v.date()
+    if isinstance(v, date):
+        return v
+    return date.fromisoformat(str(v)[:10])
+
+
+def es_migrado(doc_id) -> bool:
+    """La sincronizacion del legacy crea sus ids con uuid5; los propios son uuid4."""
+    return uuid.UUID(str(doc_id)).version == 5
+
+
+async def _filas(db, sql: str, **p):
+    return (await db.execute(text(sql), {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in p.items()})).fetchall()
+
+
+async def _fila(db, sql: str, **p):
+    r = await _filas(db, sql, **p)
+    return r[0] if r else None
+
+
+async def libro_activo(db, company_id) -> bool:
+    if not isinstance(db, AsyncSession):  # sin sesion real no hay libro donde asentar
+        return False
+    try:
+        async with db.begin_nested():
+            return await _fila(db, "SELECT 1 FROM accounting_role_mappings WHERE company_id = :c LIMIT 1", c=company_id) is not None
+    except (OperationalError, ProgrammingError):
+        return False
+
+
+async def contabilizar(db, company_id, doc_tipo: str, doc_id, construir) -> bool | None:
+    """None: la empresa no usa el libro unico. True: asentado. False: ya estaba, o quedo pendiente."""
+    if not await libro_activo(db, company_id):
+        return None
+    try:
+        async with db.begin_nested():
+            posted = await construir()
+    except Exception as e:  # noqa: BLE001 — queda visible en accounting_pending
+        logger.warning("Asiento pendiente %s %s: %s", doc_tipo, doc_id, e)
+        await _filas_sin_retorno(
+            db,
+            """INSERT INTO accounting_pending (company_id, doc_tipo, doc_id, motivo)
+               VALUES (:c, :t, :d, :m)
+               ON CONFLICT (company_id, doc_tipo, doc_id) DO UPDATE SET motivo = excluded.motivo""",
+            c=company_id, t=doc_tipo, d=doc_id, m=str(e)[:500],
+        )
+        return False
+    await _filas_sin_retorno(
+        db, "DELETE FROM accounting_pending WHERE company_id = :c AND doc_tipo = :t AND doc_id = :d",
+        c=company_id, t=doc_tipo, d=doc_id,
+    )
+    return posted
+
+
+async def _filas_sin_retorno(db, sql: str, **p):
+    await db.execute(text(sql), {k: str(v) if isinstance(v, uuid.UUID) else v for k, v in p.items()})
+
+
+async def _codigo(db, company_id, cuenta) -> str:
+    """cuenta = codigo del plan del cliente (solo digitos) o rol(es) de accounting_role_mappings."""
+    claves = (cuenta,) if isinstance(cuenta, str) else cuenta
+    for k in claves:
+        if k.isdigit():
+            return k
+        r = await _fila(db, "SELECT account_code FROM accounting_role_mappings WHERE company_id = :c AND role_key = :k", c=company_id, k=k)
+        if r and r[0] and str(r[0]).strip() not in ("0", "None"):
+            return str(r[0]).strip()
+    raise CuentaFaltante(f"Falta asignar la cuenta del rol '{claves[0]}'")
+
+
+async def asentar(db, company_id, doc_tipo: str, doc_id, fecha, concepto: str, lineas, numero=None) -> bool:
+    """lineas: [(cuenta | rol, 'debe'|'haber', monto)]. Devuelve False si el documento ya tiene asiento."""
+    lineas = [(c, t, int(gs(m))) for c, t, m in lineas if m]
+    if not lineas:
+        return False
+    if any(m < 0 for _, _, m in lineas):
+        lineas = [(c, t if m > 0 else ("haber" if t == "debe" else "debe"), abs(m)) for c, t, m in lineas]
+    debe = sum(m for _, t, m in lineas if t == "debe")
+    haber = sum(m for _, t, m in lineas if t == "haber")
+    if debe != haber:
+        raise ValueError(f"Asiento desbalanceado ({doc_tipo}): debe={debe} haber={haber}")
+    if await existe(db, company_id, doc_tipo, doc_id):
+        return False
+    fecha = _fecha(fecha)
+    p = await _fila(db, "SELECT estado FROM accounting_periods WHERE company_id = :c AND anio = :a AND mes = :m",
+                    c=company_id, a=fecha.year, m=fecha.month)
+    if p and p[0] == "cerrado":
+        raise PeriodoCerrado(f"El período {fecha.month:02d}/{fecha.year} está cerrado")
+
+    filas = []
+    for cuenta, tipo, monto in lineas:
+        codigo = await _codigo(db, company_id, cuenta)
+        acc = await _fila(db, "SELECT id FROM general_ledger_accounts WHERE company_id = :c AND codigo_legacy = :k",
+                          c=company_id, k=codigo)
+        if not acc:
+            raise CuentaFaltante(f"La cuenta {codigo} no existe en el plan de cuentas")
+        filas.append((acc[0], tipo, monto))
+
+    for i, (account_id, tipo, monto) in enumerate(filas):
+        await _filas_sin_retorno(
+            db,
+            """INSERT INTO general_ledger_entries (id, company_id, account_id, numero_documento, fecha, fecha_doc,
+                   concepto, monto, tipo, origen_legacy, doc_tipo, doc_id, doc_linea)
+               VALUES (:id, :c, :a, :n, :f, :f, :con, :m, :t, :o, :dt, :di, :l)""",
+            id=uuid.uuid4(), c=company_id, a=account_id, n=(str(numero)[:20] if numero else None), f=fecha,
+            con=concepto[:300], m=monto, t=tipo, o=ORIGEN, dt=doc_tipo, di=doc_id, l=i,
+        )
+    return True
+
+
+async def existe(db, company_id, doc_tipo, doc_id) -> bool:
+    return await _fila(db, "SELECT 1 FROM general_ledger_entries WHERE company_id = :c AND doc_tipo = :t AND doc_id = :d LIMIT 1",
+                       c=company_id, t=doc_tipo, d=doc_id) is not None
+
+
+async def revertir(db, company_id, doc_tipo, doc_id) -> bool | None:
+    """Anulacion: asiento inverso con fecha de hoy. No toca el original."""
+    async def construir():
+        rows = await _filas(
+            db,
+            """SELECT a.codigo_legacy, e.tipo, e.monto, e.concepto FROM general_ledger_entries e
+               JOIN general_ledger_accounts a ON a.id = e.account_id
+               WHERE e.company_id = :c AND e.doc_tipo = :t AND e.doc_id = :d ORDER BY e.doc_linea""",
+            c=company_id, t=doc_tipo, d=doc_id,
+        )
+        if not rows:
+            # nunca se asento: deja de estar pendiente
+            await _filas_sin_retorno(db, "DELETE FROM accounting_pending WHERE company_id = :c AND doc_tipo = :t AND doc_id = :d",
+                                     c=company_id, t=doc_tipo, d=doc_id)
+            return False
+        return await asentar(db, company_id, f"anulacion_{doc_tipo}", doc_id, hoy(), f"Anulación: {rows[0][3]}",
+                             [(r[0], "haber" if r[1] == "debe" else "debe", r[2]) for r in rows])
+
+    return await contabilizar(db, company_id, f"anulacion_{doc_tipo}", doc_id, construir)
+
+
+async def _banco(db, company_id, bank_account_id) -> str:
+    r = bank_account_id and await _fila(db, "SELECT account_code FROM bank_accounts WHERE id = :i AND company_id = :c",
+                                        i=bank_account_id, c=company_id)
+    if not r or not r[0]:
+        raise CuentaFaltante("La cuenta bancaria no tiene cuenta contable asignada")
+    return str(r[0]).strip()
+
+
+# ── Venta (09-03) ───────────────────────────────────────────────────────────
+
+async def asentar_venta(db, sale_id):
+    s = await _fila(db, """SELECT company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, base_exenta,
+                                  route_session_id, trip_id, estado, tipo_comprobante FROM sales WHERE id = :i""", i=sale_id)
+    if not s or es_migrado(sale_id) or s.estado not in ESTADOS_VENTA or s.tipo_comprobante == "notacredito":
+        return False
+
+    async def construir():
+        if (s.moneda or "PYG") != "PYG":
+            raise CuentaFaltante(f"Venta en {s.moneda}: falta el tratamiento contable de moneda extranjera")
+        total = gs(s.total)
+        iva = gs(s.iva_10) + gs(s.iva_5)
+        exenta = gs(s.base_exenta)
+        if s.route_session_id or s.trip_id:
+            deudora = "mercaderias_en_transito_ventas"
+        elif s.condicion == "credito":
+            deudora = "factura_firmada"
+        else:
+            formas = await _filas(db, "SELECT forma_pago FROM sale_payments WHERE sale_id = :i", i=sale_id)
+            otras = sorted({(f[0] or "").upper() for f in formas} - {"EFECTIVO", ""})
+            if otras:
+                raise CuentaFaltante(f"Venta de mostrador cobrada con {', '.join(otras)}: falta la cuenta del medio")
+            deudora = "efectivo"
+        costo_gravado = costo_exento = Decimal(0)
+        for it in await _filas(db, "SELECT cantidad, costo_unitario, iva_tasa FROM sale_items WHERE sale_id = :i", i=sale_id):
+            c = gs(Decimal(str(it.cantidad or 0)) * Decimal(str(it.costo_unitario or 0)))
+            if Decimal(str(it.iva_tasa if it.iva_tasa is not None else 10)) == 0:
+                costo_exento += c
+            else:
+                costo_gravado += c
+        return await asentar(db, s.company_id, "venta", sale_id, s.fecha, f"Venta {s.numero}", [
+            (deudora, "debe", total),
+            ("ventas_mercaderias_gravadas", "haber", total - iva - exenta),
+            ("ventas_mercaderias_exentas", "haber", exenta),
+            ("iva", "haber", iva),
+            ("costo_de_ventas_gravadas", "debe", costo_gravado),
+            ("mercaderias_gravadas", "haber", costo_gravado),
+            ("costo_de_ventas_exentas", "debe", costo_exento),
+            ("mercaderias_exentas", "haber", costo_exento),
+        ], numero=s.numero)
+
+    return await contabilizar(db, s.company_id, "venta", sale_id, construir)
+
+
+# ── Devolucion / nota de credito (09-06) ────────────────────────────────────
+
+async def asentar_devolucion(db, return_id):
+    r = await _fila(db, """SELECT r.company_id, r.numero, r.sale_id, r.total, r.iva_10, r.iva_5, r.es_descuento, r.estado,
+                                  r.fecha_aprobacion, s.condicion, s.route_session_id, s.trip_id
+                           FROM returns r LEFT JOIN sales s ON s.id = r.sale_id WHERE r.id = :i""", i=return_id)
+    if not r or es_migrado(return_id) or r.estado != "aprobado":
+        return False
+
+    async def construir():
+        total = gs(r.total)
+        iva = gs(r.iva_10) + gs(r.iva_5)
+        items = await _filas(db, """SELECT ri.cantidad, ri.total, ri.iva_tasa, si.costo_unitario FROM return_items ri
+                                    LEFT JOIN sale_items si ON si.id = ri.sale_item_id WHERE ri.return_id = :i""", i=return_id)
+        exenta = costo_g = costo_e = Decimal(0)
+        for it in items:
+            es_exento = Decimal(str(it.iva_tasa if it.iva_tasa is not None else 10)) == 0
+            if es_exento:
+                exenta += gs(it.total)
+            if r.es_descuento:  # descuento: no vuelve mercaderia
+                continue
+            c = gs(Decimal(str(it.cantidad or 0)) * Decimal(str(it.costo_unitario or 0)))
+            if es_exento:
+                costo_e += c
+            else:
+                costo_g += c
+        if not items and not iva:
+            exenta = total
+
+        en_transito = (r.route_session_id or r.trip_id) and not (r.route_session_id and await _fila(
+            db, """SELECT 1 FROM general_ledger_entries e JOIN route_liquidations l ON l.id = e.doc_id
+                   WHERE e.company_id = :c AND e.doc_tipo = 'cierre_caja' AND l.route_session_id = :s LIMIT 1""",
+            c=r.company_id, s=r.route_session_id))
+        if en_transito:
+            acreedora = "mercaderias_en_transito_ventas"
+        else:
+            acreedora = "factura_firmada" if r.condicion == "credito" else "efectivo"
+        return await asentar(db, r.company_id, "devolucion", return_id, r.fecha_aprobacion, f"Devolución {r.numero}", [
+            ("ventas_mercaderias_gravadas", "debe", total - iva - exenta),
+            ("ventas_mercaderias_exentas", "debe", exenta),
+            ("iva", "debe", iva),
+            (acreedora, "haber", total),
+            ("mercaderias_gravadas", "debe", costo_g),
+            ("costo_de_ventas_gravadas", "haber", costo_g),
+            ("mercaderias_exentas", "debe", costo_e),
+            ("costo_de_ventas_exentas", "haber", costo_e),
+        ], numero=r.numero)
+
+    return await contabilizar(db, r.company_id, "devolucion", return_id, construir)
+
+
+# ── Cobro (09-10) ───────────────────────────────────────────────────────────
+
+async def asentar_cobro(db, payment_id):
+    p = await _fila(db, """SELECT company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion, bank_account_id,
+                                  cheque_id, anulado FROM receivable_payments WHERE id = :i""", i=payment_id)
+    if not p or es_migrado(payment_id) or p.anulado:
+        return False
+
+    async def construir():
+        total = gs(p.monto_total)
+        if gs(p.monto_retencion):
+            raise CuentaFaltante("Cobro con retención de IVA: falta asignar la cuenta de retenciones recibidas")
+        forma = (p.forma_pago or "efectivo").lower()
+        if forma == "efectivo":
+            cuenta = "efectivo"
+        elif forma == "cheque":
+            ch = p.cheque_id and await _fila(db, "SELECT es_diferido FROM checks WHERE id = :i", i=p.cheque_id)
+            cuenta = "cheques_a_plazo" if ch and ch[0] else "cheques_al_dia"
+        elif forma == "pagare":
+            cuenta = "pagares"
+        elif forma in ("transferencia", "deposito_bancario", "deposito", "pix", "qr"):
+            cuenta = await _banco(db, p.company_id, p.bank_account_id)
+        else:
+            raise CuentaFaltante(f"Falta la cuenta del medio de cobro '{forma}'")
+        return await asentar(db, p.company_id, "cobro", payment_id, p.fecha, f"Cobro recibo {p.numero_recibo}",
+                             [(cuenta, "debe", total), ("cobros_facturas", "haber", total)], numero=p.numero_recibo)
+
+    return await contabilizar(db, p.company_id, "cobro", payment_id, construir)
+
+
+# ── Pago a proveedor (09-10) ────────────────────────────────────────────────
+
+async def asentar_pago_proveedor(db, payment_id):
+    p = await _fila(db, """SELECT i.company_id, i.numero_factura, p.fecha_pago, p.payment_method, p.monto, p.moneda,
+                                  p.bank_account_id, s.cuenta_contable
+                           FROM supplier_invoice_payments p JOIN supplier_invoices i ON i.id = p.invoice_id
+                           LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE p.id = :i""", i=payment_id)
+    if not p or es_migrado(payment_id):
+        return False
+
+    async def construir():
+        if (p.moneda or "PYG") != "PYG":
+            raise CuentaFaltante(f"Pago en {p.moneda}: falta el tratamiento contable de moneda extranjera")
+        if not p.cuenta_contable:
+            raise CuentaFaltante("El proveedor no tiene cuenta contable")
+        if p.bank_account_id:
+            haber = await _banco(db, p.company_id, p.bank_account_id)
+        elif (p.payment_method or "").lower() == "efectivo":
+            haber = "efectivo"
+        else:
+            raise CuentaFaltante(f"Falta la cuenta del medio de pago '{p.payment_method}'")
+        return await asentar(db, p.company_id, "pago_proveedor", payment_id, p.fecha_pago, f"Pago factura {p.numero_factura}",
+                             [(p.cuenta_contable, "debe", p.monto), (haber, "haber", p.monto)], numero=p.numero_factura)
+
+    return await contabilizar(db, p.company_id, "pago_proveedor", payment_id, construir)
+
+
+# ── Compra (09-07, 07-06) ───────────────────────────────────────────────────
+
+async def asentar_compra(db, invoice_id):
+    i = await _fila(db, """SELECT i.company_id, i.numero_factura, i.fecha_emision, i.total, i.iva_10, i.iva_5, i.moneda,
+                                  i.receipt_id, i.estado, i.asiento_lineas, s.cuenta_contable
+                           FROM supplier_invoices i LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = :i""", i=invoice_id)
+    if not i or es_migrado(invoice_id) or i.estado == "cancelada":
+        return False
+
+    async def construir():
+        if (i.moneda or "PYG") != "PYG":
+            raise CuentaFaltante(f"Factura en {i.moneda}: falta el tratamiento contable de moneda extranjera")
+        if not i.cuenta_contable:
+            raise CuentaFaltante("El proveedor no tiene cuenta contable")
+        if i.asiento_lineas:  # factura directa: la cuenta de cada linea la eligio quien la cargo
+            directas = json.loads(i.asiento_lineas) if isinstance(i.asiento_lineas, str) else i.asiento_lineas
+            return await asentar(db, i.company_id, "compra", invoice_id, i.fecha_emision, f"Compra {i.numero_factura}", [
+                *[(x["cuenta"], "debe", Decimal(str(x["monto"]))) for x in directas],
+                ("iva", "debe", gs(i.iva_10) + gs(i.iva_5)),
+                (i.cuenta_contable, "haber", gs(i.total)),
+            ], numero=i.numero_factura)
+        items = i.receipt_id and await _filas(
+            db, """SELECT ri.cantidad_recibida, ri.costo_unitario, p.tipo, p.iva_tasa, p.cuenta_servicio
+                   FROM purchase_receipt_items ri JOIN products p ON p.id = ri.product_id WHERE ri.receipt_id = :r""",
+            r=i.receipt_id)
+        if not items:
+            raise CuentaFaltante("Factura sin recepción de mercadería: falta la cuenta de gasto")
+        total = gs(i.total)
+        iva = gs(i.iva_10) + gs(i.iva_5)
+        servicios: dict[str, Decimal] = {}
+        exentas = Decimal(0)
+        hay_gravadas = False
+        for it in items:
+            bruto = gs(Decimal(str(it.cantidad_recibida or 0)) * Decimal(str(it.costo_unitario or 0)))
+            tasa = Decimal(str(it.iva_tasa if it.iva_tasa is not None else 10))
+            if it.tipo == "servicio":
+                if not it.cuenta_servicio:
+                    raise CuentaFaltante("Un servicio de la factura no tiene cuenta de gasto")
+                cta = str(it.cuenta_servicio).strip()
+                servicios[cta] = servicios.get(cta, 0) + bruto - (iva_incluido(bruto, tasa) if tasa else 0)
+            elif tasa == 0:
+                exentas += bruto
+            else:
+                hay_gravadas = True
+        resto = total - iva - exentas - sum(servicios.values())
+        gravadas = resto if hay_gravadas else Decimal(0)
+        if not hay_gravadas and resto:  # redondeo de la factura: va a la ultima linea existente
+            if servicios:
+                servicios[list(servicios)[-1]] += resto
+            else:
+                exentas += resto
+        return await asentar(db, i.company_id, "compra", invoice_id, i.fecha_emision, f"Compra {i.numero_factura}", [
+            ("mercaderias_gravadas", "debe", gravadas),
+            ("mercaderias_exentas", "debe", exentas),
+            *[(cta, "debe", m) for cta, m in servicios.items()],
+            ("iva", "debe", iva),
+            (i.cuenta_contable, "haber", total),
+        ], numero=i.numero_factura)
+
+    return await contabilizar(db, i.company_id, "compra", invoice_id, construir)
+
+
+# ── Deposito (09-09) ────────────────────────────────────────────────────────
+
+async def asentar_deposito(db, deposit_id):
+    d = await _fila(db, """SELECT company_id, fecha, referencia, bank_account_id, monto_efectivo, monto_menudo, monto_cheques
+                           FROM bank_deposits WHERE id = :i""", i=deposit_id)
+    if not d or es_migrado(deposit_id):
+        return False
+
+    async def construir():
+        efectivo = gs(d.monto_efectivo) + gs(d.monto_menudo)
+        cheques = gs(d.monto_cheques)
+        return await asentar(db, d.company_id, "deposito", deposit_id, d.fecha, f"Depósito boleta {d.referencia}", [
+            (await _banco(db, d.company_id, d.bank_account_id), "debe", efectivo + cheques),
+            ("efectivo", "haber", efectivo),
+            ("cheques_al_dia", "haber", cheques),
+        ], numero=d.referencia)
+
+    return await contabilizar(db, d.company_id, "deposito", deposit_id, construir)
+
+
+# ── Cierre de caja (09-04, 09-08) ───────────────────────────────────────────
+
+async def asentar_cierre_caja(db, liquidation_id):
+    """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros y pagos
+    registrados en el sistema ya tienen su asiento; aca solo entra lo cargado unicamente en la liquidacion."""
+    liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, s.fecha, s.legacy_caja_id, l.cheques_declarado,
+                                    l.efectivo_declarado, l.efectivo_esperado
+                             FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
+                             WHERE l.id = :i""", i=liquidation_id)
+    if not liq or liq.legacy_caja_id is not None or not await libro_activo(db, liq.company_id):
+        return None if not liq else False
+    cid, sid = liq.company_id, liq.session_id
+
+    ventas = [v for v in await _filas(
+        db, """SELECT id, total, condicion FROM sales WHERE route_session_id = :s AND estado NOT IN ('anulado','cancelado')
+               AND tipo_comprobante <> 'notacredito'""", s=sid) if not es_migrado(v.id)]
+    for v in ventas:
+        await asentar_venta(db, v.id)
+    cobros = await _filas(db, """SELECT id, forma_pago, monto_total FROM receivable_payments
+                                 WHERE route_session_id = :s AND COALESCE(anulado, false) = false""", s=sid)
+    for c in cobros:
+        await asentar_cobro(db, c.id)
+    pagos = await _filas(db, "SELECT id, monto FROM supplier_invoice_payments WHERE route_session_id = :s", s=sid)
+    for p in pagos:
+        await asentar_pago_proveedor(db, p.id)
+
+    async def construir():
+        transito = await _codigo(db, cid, "mercaderias_en_transito_ventas")
+        docs = await _filas(
+            db, """SELECT e.doc_tipo, e.doc_id, e.tipo, e.monto, x.sale_id FROM general_ledger_entries e
+                   JOIN general_ledger_accounts a ON a.id = e.account_id
+                   JOIN (SELECT id, id AS sale_id FROM sales WHERE route_session_id = :s
+                         UNION ALL SELECT r.id, r.sale_id FROM returns r JOIN sales v ON v.id = r.sale_id
+                                   WHERE v.route_session_id = :s) x ON x.id = e.doc_id
+                   WHERE e.company_id = :c AND a.codigo_legacy = :k AND e.doc_tipo IN ('venta','devolucion')""",
+            s=sid, c=cid, k=transito)
+        asentadas = {str(d.doc_id) for d in docs if d.doc_tipo == "venta"}
+        faltan = [v for v in ventas if str(v.id) not in asentadas and gs(v.total)]
+        if faltan:
+            raise CuentaFaltante(f"{len(faltan)} venta(s) de la carga sin asiento")
+        rendir = sum((gs(d.monto) if d.tipo == "debe" else -gs(d.monto)) for d in docs)
+        notas = sum(gs(d.monto) for d in docs if d.doc_tipo == "devolucion")
+
+        items = await _filas(db, "SELECT tipo, monto, account_code, vencimiento FROM route_liquidation_items WHERE liquidation_id = :i",
+                             i=liquidation_id)
+        suma: dict[str, Decimal] = {}
+        for it in items:
+            suma[it.tipo] = suma.get(it.tipo, 0) + gs(it.monto)
+        if suma.get("devolucion", 0) > notas:
+            raise CuentaFaltante("Hay devoluciones en la liquidación sin nota de crédito asentada")
+
+        debe: list = []
+        haber: list = []
+        if "credito" in suma:
+            debe.append(("factura_firmada", suma["credito"]))
+        else:
+            creditos = {str(v.id) for v in ventas if v.condicion == "credito"}
+            debe.append(("factura_firmada", sum(
+                (gs(d.monto) if d.tipo == "debe" else -gs(d.monto)) for d in docs if str(d.sale_id) in creditos)))
+
+        # cuentas que elige quien carga la linea
+        for it in items:
+            if it.tipo not in ("deposito", "gasto", "otro_ingreso", "pago_proveedor") or (it.tipo == "pago_proveedor" and pagos):
+                continue
+            if not it.account_code:
+                raise CuentaFaltante(f"Línea de '{it.tipo}' sin cuenta contable")
+            (haber if it.tipo == "otro_ingreso" else debe).append((str(it.account_code), gs(it.monto)))
+        if pagos:
+            extra = suma.get("pago_proveedor", 0) - sum(gs(p.monto) for p in pagos)
+            if extra > 0:
+                raise CuentaFaltante("La liquidación tiene pagos a proveedor que no están registrados como pago")
+        debe += [(("anticipos_personales", "sobrante-faltante"), suma.get("anticipo", 0)),
+                 ("pagares", suma.get("pagare_entregado", 0)),
+                 ("cheques_devueltos", suma.get("cheque_devuelto", 0))]
+
+        extra = suma.get("cobro", 0) - sum(gs(c.monto_total) for c in cobros)
+        if extra > 0:
+            haber.append(("cobros_facturas", extra))
+        haber += [("cobros_cheques_a_plazo", suma.get("cobro_cheque_plazo", 0)),
+                  ("cobros_cheques_devueltos", suma.get("cobro_cheque_devuelto", 0)),
+                  ("cobros_pagares", suma.get("cobro_pagare", 0))]
+
+        cheques = max(Decimal(0), gs(liq.cheques_declarado) - sum(gs(c.monto_total) for c in cobros if c.forma_pago == "cheque"))
+        plazo = min(cheques, sum(gs(it.monto) for it in items
+                                 if it.tipo == "cheque" and it.vencimiento and _fecha(it.vencimiento) > _fecha(liq.fecha)))
+        debe += [("cheques_a_plazo", plazo), ("cheques_al_dia", cheques - plazo)]
+
+        dif = gs(liq.efectivo_declarado) + gs(liq.cheques_declarado) - gs(liq.efectivo_esperado)
+        if dif < 0:
+            debe.append(("sobrante-faltante", -dif))
+        elif dif > 0:
+            haber.append(("sobrante-faltante", dif))
+        haber.append(("mercaderias_en_transito_ventas", rendir))
+        efectivo = sum(m for _, m in haber) - sum(m for _, m in debe)
+        debe.append(("efectivo", efectivo))  # negativo: asentar() lo pasa al haber
+
+        return await asentar(db, cid, "cierre_caja", liquidation_id, liq.fecha, f"Cierre de caja {liq.fecha}",
+                             [(c, "debe", m) for c, m in debe] + [(c, "haber", m) for c, m in haber])
+
+    return await contabilizar(db, cid, "cierre_caja", liquidation_id, construir)
+
+
+# ── Pagare y cheque ─────────────────────────────────────────────────────────
+
+async def asentar_pagare(db, pagare_id):
+    p = await _fila(db, "SELECT company_id, numero_pagare, fecha_emision, monto_original, receivable_account_id FROM pagares WHERE id = :i",
+                    i=pagare_id)
+    if not p or es_migrado(pagare_id):
+        return False
+
+    async def construir():
+        if not p.receivable_account_id:
+            raise CuentaFaltante("Pagaré sin factura de origen: no se conoce la cuenta a cancelar")
+        return await asentar(db, p.company_id, "pagare", pagare_id, p.fecha_emision, f"Pagaré {p.numero_pagare}",
+                             [("pagares", "debe", p.monto_original), ("factura_firmada", "haber", p.monto_original)],
+                             numero=p.numero_pagare)
+
+    return await contabilizar(db, p.company_id, "pagare", pagare_id, construir)
+
+
+async def asentar_cobro_pagare(db, payment_id):
+    p = await _fila(db, """SELECT g.company_id, g.numero_pagare, x.fecha, x.monto_aplicado FROM pagare_payments x
+                           JOIN pagares g ON g.id = x.pagare_id WHERE x.id = :i""", i=payment_id)
+    if not p or es_migrado(payment_id):
+        return False
+
+    async def construir():
+        return await asentar(db, p.company_id, "cobro_pagare", payment_id, p.fecha, f"Cobro pagaré {p.numero_pagare}",
+                             [("efectivo", "debe", p.monto_aplicado), ("cobros_pagares", "haber", p.monto_aplicado)],
+                             numero=p.numero_pagare)
+
+    return await contabilizar(db, p.company_id, "cobro_pagare", payment_id, construir)
+
+
+async def asentar_cheque_rechazado(db, event_id):
+    e = await _fila(db, """SELECT c.company_id, c.numero, c.monto, c.tipo, c.es_diferido, e.estado_anterior, e.created_at,
+                                  d.bank_account_id
+                           FROM check_events e JOIN checks c ON c.id = e.check_id
+                           LEFT JOIN bank_deposits d ON d.id = c.bank_deposit_id
+                           WHERE e.id = :i AND e.estado_nuevo = 'rechazado'""", i=event_id)
+    if not e or es_migrado(event_id) or e.tipo != "cheque":
+        return False
+
+    async def construir():
+        if e.estado_anterior == "depositado":
+            haber = await _banco(db, e.company_id, e.bank_account_id)
+        else:
+            haber = "cheques_a_plazo" if e.es_diferido else "cheques_al_dia"
+        return await asentar(db, e.company_id, "cheque_rechazado", event_id, e.created_at, f"Cheque devuelto {e.numero}",
+                             [("cheques_devueltos", "debe", e.monto), (haber, "haber", e.monto)], numero=e.numero)
+
+    return await contabilizar(db, e.company_id, "cheque_rechazado", event_id, construir)
+
+
+# ── Barrido: documentos propios sin asiento y anulaciones ───────────────────
+
+async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> dict:
+    """Reintenta todo documento propio del rango sin asiento (tambien los de pantallas que no asientan al grabar)
+    y revierte lo anulado."""
+    rango = {"c": company_id, "d": desde, "h": hasta}
+    dia = "date({} AT TIME ZONE 'America/Asuncion')"
+    if db.get_bind().dialect.name != "postgresql":
+        dia = "date({})"
+    fuentes = (
+        ("venta", asentar_venta, f"SELECT id FROM sales WHERE company_id = :c AND {dia.format('fecha')} BETWEEN :d AND :h"),
+        ("devolucion", asentar_devolucion,
+         f"SELECT id FROM returns WHERE company_id = :c AND estado = 'aprobado' AND {dia.format('fecha_aprobacion')} BETWEEN :d AND :h"),
+        ("compra", asentar_compra, "SELECT id FROM supplier_invoices WHERE company_id = :c AND fecha_emision BETWEEN :d AND :h"),
+        ("cobro", asentar_cobro, "SELECT id FROM receivable_payments WHERE company_id = :c AND fecha BETWEEN :d AND :h"),
+        ("pago_proveedor", asentar_pago_proveedor,
+         """SELECT p.id FROM supplier_invoice_payments p JOIN supplier_invoices i ON i.id = p.invoice_id
+            WHERE i.company_id = :c AND p.fecha_pago BETWEEN :d AND :h"""),
+        ("deposito", asentar_deposito, "SELECT id FROM bank_deposits WHERE company_id = :c AND fecha BETWEEN :d AND :h"),
+        ("cheque_rechazado", asentar_cheque_rechazado,
+         f"""SELECT e.id FROM check_events e JOIN checks k ON k.id = e.check_id
+             WHERE k.company_id = :c AND e.estado_nuevo = 'rechazado' AND {dia.format('e.created_at')} BETWEEN :d AND :h"""),
+        ("cierre_caja", asentar_cierre_caja,
+         """SELECT l.id FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
+            WHERE s.company_id = :c AND l.estado = 'autorizada' AND s.fecha BETWEEN :d AND :h"""),
+    )
+    res: dict = {}
+    for tipo, fn, sql in fuentes:
+        hechos = 0
+        for (doc_id,) in await _filas(db, sql, **rango):
+            if not es_migrado(doc_id) and not await existe(db, company_id, tipo, doc_id):
+                hechos += bool(await fn(db, doc_id))
+        res[tipo] = hechos
+
+    anulados = 0
+    for tipo, sql in (
+        ("venta", "SELECT id FROM sales WHERE company_id = :c AND estado IN ('cancelado','anulado')"),
+        ("cobro", "SELECT id FROM receivable_payments WHERE company_id = :c AND anulado = true"),
+        ("compra", "SELECT id FROM supplier_invoices WHERE company_id = :c AND estado = 'cancelada'"),
+    ):
+        for (doc_id,) in await _filas(
+            db, f"""SELECT x.id FROM ({sql}) x WHERE EXISTS (SELECT 1 FROM general_ledger_entries e
+                    WHERE e.company_id = :c AND e.doc_tipo = :t AND e.doc_id = x.id)""", c=company_id, t=tipo):
+            anulados += bool(await revertir(db, company_id, tipo, doc_id))
+    res["anulaciones"] = anulados
+    res["pendientes"] = len(await listar_pendientes(db, company_id))
+    return res
+
+
+async def listar_pendientes(db, company_id) -> list[dict]:
+    rows = await _filas(db, "SELECT doc_tipo, doc_id, motivo FROM accounting_pending WHERE company_id = :c ORDER BY doc_tipo", c=company_id)
+    return [{"doc_tipo": r.doc_tipo, "doc_id": str(r.doc_id), "motivo": r.motivo} for r in rows]
+
+
+# ── Diario a Excel (09-17) ──────────────────────────────────────────────────
+
+async def diario_xlsx(db, company_id, desde: date, hasta: date) -> bytes:
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    rows = await _filas(
+        db, """SELECT COALESCE(e.fecha_doc, e.fecha) AS fecha, e.grupo_comprobante, e.numero_documento, a.codigo_legacy,
+                      COALESCE(NULLIF(a.subrubro, ''), a.sector) AS cuenta, e.concepto, e.tipo, e.monto
+               FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+               WHERE e.company_id = :c AND COALESCE(e.fecha_doc, e.fecha) BETWEEN :d AND :h
+               ORDER BY 1, e.grupo_comprobante, e.created_at, e.doc_id, e.doc_linea, e.tipo""",
+        c=company_id, d=desde, h=hasta)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Diario"
+    ws.append(["Fecha", "Comprobante", "Documento", "Cuenta", "Nombre", "Concepto", "Debe", "Haber"])
+    td = th = 0
+    for r in rows:
+        debe = int(gs(r.monto)) if "debe" in (r.tipo or "").lower() else 0
+        haber = 0 if debe else int(gs(r.monto))
+        td += debe
+        th += haber
+        textos = [str(v) if v is not None else "" for v in (r.numero_documento, r.codigo_legacy, r.cuenta, r.concepto)]
+        # un concepto que empieza con "=" no debe abrirse como formula
+        textos = ["'" + v if v.startswith(("=", "+", "-", "@")) else v for v in textos]
+        ws.append([_fecha(r.fecha), r.grupo_comprobante, *textos, debe, haber])
+    ws.append(["TOTAL", None, None, None, None, None, td, th])
+    for col, ancho in zip("ABCDEFGH", (12, 13, 16, 10, 24, 60, 16, 16)):
+        ws.column_dimensions[col].width = ancho
+    for fila in ws.iter_rows(min_row=2):
+        fila[0].number_format = "dd/mm/yyyy"
+        fila[6].number_format = fila[7].number_format = "#,##0"
+    buf = BytesIO()
+    wb.save(buf)
+    return buf.getvalue()

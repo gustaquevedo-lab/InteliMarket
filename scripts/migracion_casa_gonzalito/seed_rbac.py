@@ -44,6 +44,9 @@ PERMISSIONS = [
     ("purchases:receive", "Recibir compras de proveedores", "purchases"),
     ("sales:write", "Emitir facturas y notas de crédito", "sales"),
     ("orders:create", "Crear pedidos de venta en campo", "orders"),
+    ("orders:manage", "Cambiar estado de pedidos y editar pedidos ajenos", "orders"),
+    ("viajes:operate", "Armar, confirmar y facturar viajes", "viajes"),
+    ("sales:cancel", "Anular ventas", "sales"),
     ("accounting:write", "Registrar asientos contables y cierres", "accounting"),
     ("users:manage", "Administrar usuarios y roles", "users"),
 ]
@@ -58,7 +61,7 @@ ROLES = {
         [
             "customers:view", "customers:write", "customers:delete", "customers:credit_limit",
             "products:view", "price_lists:write", "credit:approve", "ruta_caja:authorize",
-            "reports:view", "sueldok:view", "orders:create",
+            "reports:view", "sueldok:view", "orders:create", "orders:manage", "viajes:operate", "sales:cancel",
         ],
     ),
     "Supervisor": (
@@ -67,6 +70,7 @@ ROLES = {
         [
             "customers:view", "products:view", "credit:approve",
             "ruta_caja:operate", "ruta_caja:authorize", "reports:view", "orders:create",
+            "orders:manage", "viajes:operate", "sales:cancel",
         ],
     ),
     "Vendedor": (
@@ -77,7 +81,8 @@ ROLES = {
     "Facturación": (
         "Emisión de facturas y notas de crédito",
         False,
-        ["customers:view", "products:view", "sales:write", "reports:view"],
+        ["customers:view", "products:view", "sales:write", "reports:view",
+         "orders:manage", "viajes:operate", "sales:cancel"],
     ),
     "Caja y Tesorería": (
         "Rendición, cierre de caja y depósitos bancarios",
@@ -87,7 +92,8 @@ ROLES = {
     "Depósito": (
         "Recepción, traslados y conteos de mercadería",
         False,
-        ["products:view", "purchases:receive", "inventory:transfer", "inventory:cycle_count"],
+        ["products:view", "purchases:receive", "inventory:transfer", "inventory:cycle_count",
+         "orders:manage", "viajes:operate"],
     ),
     "Compras": (
         "Órdenes de compra, costos y precios",

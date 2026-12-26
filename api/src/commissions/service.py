@@ -483,6 +483,7 @@ async def simulate_monthly_settlements(
         }
         results.append(row_out)
 
+        row_out["settlement_id"] = None
         if persist and rep_id:
             await db.execute(
                 text("""
@@ -493,7 +494,7 @@ async def simulate_monthly_settlements(
                 """),
                 {"cid": company_id, "rid": rep_id, "anho": anho, "mes": mes},
             )
-            await db.execute(
+            insertado = await db.execute(
                 text("""
                     INSERT INTO monthly_commission_settlements
                         (id, company_id, sales_rep_id, periodo_mes, periodo_anho, periodo_inicio, periodo_fin,
@@ -508,6 +509,8 @@ async def simulate_monthly_settlements(
                          :cpct, :fcom, :mcom, :movb, :fmov, :mmov, :bono, :tot,
                          :modo, 'simulacion', true,
                          'Simulación — requiere aprobación explícita del dueño antes de pagar.')
+                    ON CONFLICT (company_id, sales_rep_id, periodo_mes, periodo_anho) DO NOTHING
+                    RETURNING id
                 """),
                 {
                     "cid": company_id, "rid": rep_id, "mes": mes, "anho": anho, "ini": p_ini, "fin": p_fin,
@@ -518,6 +521,9 @@ async def simulate_monthly_settlements(
                     "tot": tot_rep, "modo": modo,
                 },
             )
+            # Sin id: ya hay una liquidación aprobada para ese vendedor y mes; no se pisa.
+            nuevo = insertado.scalar_one_or_none()
+            row_out["settlement_id"] = str(nuevo) if nuevo else None
 
     return {
         "periodo_ym": periodo_ym,
@@ -546,6 +552,8 @@ async def approve_monthly_settlement(
     )).first()
     if not row:
         raise ValueError("Liquidación mensual no encontrada.")
+    if row.estado != "simulacion":
+        raise ValueError(f"La liquidación ya está '{row.estado}'.")
     if row.requiere_aprobacion_dueno and not aprobacion_dueno_confirmada:
         raise ValueError(
             "No se puede aprobar sin aprobación explícita del dueño (aprobacion_dueno_confirmada=true)."

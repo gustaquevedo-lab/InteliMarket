@@ -1,0 +1,202 @@
+"""Permisos de pedidos, viajes y anulación; asiento, clientes y plazo (frente E)."""
+
+import logging
+import uuid
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+from api.src.credit_accounts import service as credito
+from api.src.customers import router as cust_router
+from api.src.customers import service as cust_service
+from api.src.returns import router as ret_router
+from api.src.sales import router as sales_router
+from api.src.sales import service as sales_service
+from api.src.sales_orders import permisos
+from api.src.sales_orders import router as so_router
+from api.src.sales_orders import service as so_service
+from api.src.sales_orders.schemas import SalesOrderCreate
+from api.src.viajes import router as viajes_router
+
+USER = {"id": str(uuid.uuid4()), "sub": str(uuid.uuid4()), "tenant_id": str(uuid.uuid4()), "company_id": str(uuid.uuid4())}
+
+
+def _estricto(monkeypatch, valor=True, permisos_usuario=()):
+    monkeypatch.setattr(permisos, "regla_empresa", AsyncMock(return_value=valor))
+    monkeypatch.setattr(permisos, "get_effective_permissions", AsyncMock(return_value=list(permisos_usuario)))
+
+
+def _resultado(obj):
+    res = MagicMock()
+    res.scalar_one_or_none.return_value = obj
+    return AsyncMock(execute=AsyncMock(return_value=res))
+
+
+def _pedido(**kw):
+    base = dict(id=uuid.uuid4(), company_id=uuid.uuid4(), estado="pendiente_aprobacion",
+                retencion_motivo=None, user_id=uuid.uuid4())
+    return SimpleNamespace(**{**base, **kw})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("nivel,pasa", [(1, False), (2, True)])
+async def test_pedido_retenido_exige_el_nivel_de_la_solicitud(monkeypatch, nivel, pasa):
+    _estricto(monkeypatch, permisos_usuario=["orders:manage"])
+    solicitud = SimpleNamespace(estado="rechazado", nivel_requerido=2)
+    monkeypatch.setattr(permisos, "solicitud_de_credito", AsyncMock(return_value=solicitud))
+    monkeypatch.setattr(credito, "resolve_user_approval_level", AsyncMock(return_value=nivel))
+    if pasa:
+        assert await permisos.resolver_retenido(AsyncMock(), USER, _pedido(), "aprobado") is False
+    else:
+        with pytest.raises(HTTPException) as e:
+            await permisos.resolver_retenido(AsyncMock(), USER, _pedido(), "aprobado")
+        assert e.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_status_aprobado_con_solicitud_pendiente_pasa_por_la_bandeja(monkeypatch):
+    _estricto(monkeypatch, permisos_usuario=["orders:manage"])
+    pedido = _pedido(retencion_motivo="mora")
+    monkeypatch.setattr(so_service, "get_order", AsyncMock(return_value=pedido))
+    monkeypatch.setattr(permisos, "solicitud_de_credito",
+                        AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4(), estado="pendiente")))
+    bandeja = AsyncMock(return_value={"error": "No autorizado: requiere nivel Gerente"})
+    monkeypatch.setattr(credito, "approve_credit_request", bandeja)
+    directo = AsyncMock()
+    monkeypatch.setattr(so_service, "change_order_status", directo)
+    with pytest.raises(HTTPException) as e:
+        await so_router.change_order_status(str(pedido.id), "aprobado", None, AsyncMock(), USER)
+    assert e.value.status_code == 403
+    bandeja.assert_awaited_once()
+    directo.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto,permitido", [(True, False), (False, True)])
+async def test_cambio_de_estado_solo_exige_permiso_en_empresas_estrictas(monkeypatch, estricto, permitido):
+    _estricto(monkeypatch, estricto)
+    pedido = _pedido(estado="aprobado")
+    monkeypatch.setattr(so_service, "get_order", AsyncMock(return_value=pedido))
+    cambio = AsyncMock(return_value=pedido)
+    monkeypatch.setattr(so_service, "change_order_status", cambio)
+    llamada = so_router.change_order_status(str(pedido.id), "en_preparacion", None, AsyncMock(), USER)
+    if permitido:
+        assert await llamada is pedido
+        assert cambio.await_args.kwargs["aprobado_por"] == USER["id"]
+    else:
+        with pytest.raises(HTTPException):
+            await llamada
+        cambio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_crear_pedido_no_permite_nacer_aprobado_ni_saltar_el_credito(monkeypatch):
+    _estricto(monkeypatch)
+    crear = AsyncMock(return_value="ok")
+    monkeypatch.setattr(so_service, "create_order", crear)
+    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=[], estado="aprobado")
+    with pytest.raises(HTTPException):
+        await so_router.create_order(cuerpo, AsyncMock(), USER)
+    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=[], evaluar_credito=False)
+    assert await so_router.create_order(cuerpo, AsyncMock(), USER) == "ok"
+    assert crear.await_args.args[1].evaluar_credito is True
+    assert str(cuerpo.user_id) == USER["id"]
+
+
+@pytest.mark.asyncio
+async def test_viaje_propio_sin_permiso_y_ajeno_bloqueado(monkeypatch):
+    _estricto(monkeypatch)
+    confirmar = AsyncMock(return_value="ok")
+    monkeypatch.setattr(viajes_router.service, "confirm_stop", confirmar)
+    args = (str(uuid.uuid4()), str(uuid.uuid4()), MagicMock(), USER["company_id"])
+    propio = SimpleNamespace(cobrador_id=uuid.UUID(USER["id"]), chofer_id=None)
+    assert await viajes_router.confirm_stop(*args, _resultado(propio), USER) == "ok"
+    ajeno = SimpleNamespace(cobrador_id=uuid.uuid4(), chofer_id=None)
+    with pytest.raises(HTTPException):
+        await viajes_router.confirm_stop(*args, _resultado(ajeno), USER)
+    with pytest.raises(HTTPException):
+        await viajes_router.create_trip(MagicMock(), AsyncMock(), USER)
+    assert confirmar.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("perms,motivo,codigo", [((), "error de carga", 403), (("sales:cancel",), "  ", 400)])
+async def test_anular_exige_permiso_y_motivo(monkeypatch, perms, motivo, codigo):
+    _estricto(monkeypatch, permisos_usuario=perms)
+    monkeypatch.setattr(sales_service, "get_sale", AsyncMock(return_value=SimpleNamespace(company_id=uuid.uuid4())))
+    anular = AsyncMock()
+    monkeypatch.setattr(sales_service, "cancel_sale", anular)
+    with pytest.raises(HTTPException) as e:
+        await sales_router.cancel_sale(str(uuid.uuid4()), motivo, AsyncMock(), USER)
+    assert e.value.status_code == codigo
+    anular.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_no_anula_factura_con_cdc_aprobado(monkeypatch):
+    _estricto(monkeypatch)
+    venta = SimpleNamespace(estado="confirmado", cdc="0" * 44, sifen_estado="aprobado", company_id=uuid.uuid4())
+    monkeypatch.setattr(sales_service, "get_sale", AsyncMock(return_value=venta))
+    with pytest.raises(ValueError, match="CDC"):
+        await sales_service.cancel_sale(AsyncMock(), "x", motivo="m")
+    assert venta.estado == "confirmado"
+
+
+@pytest.mark.asyncio
+async def test_asiento_fallido_queda_registrado_y_no_tumba_la_venta(monkeypatch, caplog):
+    monkeypatch.setattr(sales_router, "generate_sale_entry", AsyncMock(side_effect=RuntimeError("sin cuenta")))
+    db = AsyncMock()
+    with caplog.at_level(logging.ERROR, logger="intelimarket.sales"):
+        await sales_router._asentar_venta(db, SimpleNamespace(id=uuid.uuid4()))
+    assert "asiento" in caplog.text and "sin cuenta" in caplog.text
+    db.rollback.assert_awaited_once()
+    db.refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("movimientos", [True, False])
+async def test_borrar_cliente_con_movimientos_lo_inactiva(monkeypatch, movimientos):
+    _estricto(monkeypatch)
+    cliente = SimpleNamespace(id=uuid.uuid4(), company_id=uuid.uuid4(), activo=True)
+    monkeypatch.setattr(cust_service, "get_customer", AsyncMock(return_value=cliente))
+    monkeypatch.setattr(cust_service, "tiene_movimientos", AsyncMock(return_value=movimientos))
+    db = AsyncMock()
+    assert await cust_service.delete_customer(db, str(cliente.id)) is True
+    assert cliente.activo is (not movimientos)
+    assert db.delete.await_count == (0 if movimientos else 1)
+
+
+@pytest.mark.asyncio
+async def test_ruc_repetido_avisa_solo_si_la_empresa_lo_permite(monkeypatch):
+    monkeypatch.setattr(cust_service, "get_customer_by_ruc",
+                        AsyncMock(return_value=SimpleNamespace(razon_social="Otro")))
+    monkeypatch.setattr(cust_service, "create_customer", AsyncMock(return_value=SimpleNamespace()))
+    cuerpo = SimpleNamespace(ruc="44444401-7", company_id=uuid.uuid4())
+    _estricto(monkeypatch, False)
+    with pytest.raises(HTTPException):
+        await cust_router.create_customer(cuerpo, AsyncMock(), USER)
+    _estricto(monkeypatch, True)
+    assert "44444401-7" in (await cust_router.create_customer(cuerpo, AsyncMock(), USER)).aviso
+
+
+@pytest.mark.asyncio
+async def test_devolucion_exige_nivel_para_aprobar_y_rechazar(monkeypatch):
+    monkeypatch.setattr(credito, "resolve_user_approval_level", AsyncMock(return_value=0))
+    for llamada in (ret_router.approve_return("x", None, AsyncMock(), USER),
+                    ret_router.reject_return("x", None, None, AsyncMock(), USER)):
+        with pytest.raises(HTTPException) as e:
+            await llamada
+        assert e.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_plazo_8_15_30_o_el_del_cliente(monkeypatch):
+    monkeypatch.setattr(credito, "get_credit_account_by_customer",
+                        AsyncMock(return_value=SimpleNamespace(dias_plazo=20)))
+    for dias in (8, 15, 30, 20):
+        await so_service.validar_plazo(AsyncMock(), "c", "cli", "credito", dias)
+    for condicion, dias in (("credito", 45), ("contado", 15)):
+        with pytest.raises(ValueError):
+            await so_service.validar_plazo(AsyncMock(), "c", "cli", condicion, dias)

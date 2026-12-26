@@ -105,6 +105,7 @@ const navGroups: NavGroup[] = [
       { icon: HandCoins, label: "Cuentas por Pagar (AP)", path: "/payments" },
       { icon: Landmark, label: "Cuentas Bancarias", path: "/bancos" },
       { icon: CreditCard, label: "Gestión de Cheques", path: "/cheques" },
+      { icon: FileSpreadsheet, label: "Archivos PARESA", path: "/paresa", permission: "reports:export" },
       { icon: Banknote, label: "Arqueo de Caja", path: "/caja" },
       { icon: Wallet, label: "Líneas de Crédito", path: "/credit-accounts" },
       { icon: ReceiptText, label: "Gastos Operativos", path: "/gastos" },
@@ -125,6 +126,8 @@ const navGroups: NavGroup[] = [
     title: "Recursos Humanos",
     items: [
       { icon: PiggyBank, label: "Nómina & Sueldos (SueldOK)", path: "/sueldok" },
+      { icon: Wallet, label: "Cuenta Corriente del Personal", path: "/personal/cuenta-corriente" },
+      { icon: ClipboardList, label: "Visitas y Pedidos del Día", path: "/personal/visitas-dia" },
     ]
   },
   {

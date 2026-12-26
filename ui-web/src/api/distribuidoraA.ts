@@ -1,0 +1,45 @@
+import { client, downloadAuthenticated, COMPANY_ID } from "./index"
+
+export const rg90Api = {
+  ventas: (p: { fecha_desde: string; fecha_hasta: string }) =>
+    client.get<{ total_registros: number; total_iva_10: number; total_iva_5: number; total_general: number }>("/v1/reports/fiscal/rg90/ventas", p),
+  descargar: (ext: "xlsx" | "zip", p: { fecha_desde: string; fecha_hasta: string }) =>
+    downloadAuthenticated(`/v1/reports/export/rg90/ventas.${ext}`, p, `libro_ventas_rg90_${p.fecha_desde}_${p.fecha_hasta}.${ext}`),
+}
+
+export interface ParesaResumen { filename: string; filas: number; ventas_filas?: number; nc_filas?: number; cajas_total?: number; monto_total?: number }
+
+export const paresaApi = {
+  resumen: (tipo: string, p: { fecha?: string; modo?: string }) =>
+    client.get<ParesaResumen>(`/v1/paresa/export/${tipo}`, { ...p, fmt: "json" }),
+  descargar: (tipo: string, p: { fecha?: string; modo?: string }, filename: string) =>
+    downloadAuthenticated(`/v1/paresa/export/${tipo}`, { ...p, fmt: "txt" }, filename),
+  lotes: () => client.get<any[]>("/v1/paresa/batches"),
+}
+
+export const actividadesAbmApi = {
+  create: (data: Record<string, unknown>) => client.post<{ id: string }>("/v1/actividades", data),
+  update: (id: string, data: Record<string, unknown>) => client.put<{ ok: boolean }>(`/v1/actividades/${id}`, data),
+  copyCycle: (data: { ciclo_origen: string; ciclo_destino: string; vigente_desde: string; vigente_hasta: string }) =>
+    client.post<{ copied: number }>("/v1/actividades/copy-cycle", data),
+  cobrar: (rendicionId: string, monto_cobrado: number) =>
+    client.post<{ estado: string }>(`/v1/actividades/rendiciones/${rendicionId}/cobrar`, { monto_cobrado }),
+}
+
+export const compraDirectaApi = {
+  timbrados: (supplierId: string) => client.get<any[]>(`/v1/purchases/suppliers/${supplierId}/timbrados`),
+  crearTimbrado: (supplierId: string, data: { timbrado: string; fecha_inicio?: string; fecha_fin: string }) =>
+    client.post<any>(`/v1/purchases/suppliers/${supplierId}/timbrados`, data),
+  registrar: (data: Record<string, unknown>) => client.post<{ numero_factura: string; total: number }>("/v1/purchases/direct-invoice", data),
+}
+
+export const creditoControlesApi = {
+  niveles: () => client.get<{ encargado_max: number; gerente_max: number }>("/v1/credit-accounts/approval-tiers/config"),
+  guardarNiveles: (data: { encargado_max: number; gerente_max: number }) =>
+    client.put<{ encargado_max: number; gerente_max: number }>("/v1/credit-accounts/approval-tiers/config", data),
+  suspenderMasivo: (motivo: string, incluir_tipos: string[]) =>
+    client.post<{ afectados: number }>("/v1/credit-accounts/bulk-suspend", { motivo, incluir_tipos }),
+  autorizaciones: (estado?: string) => client.get<any[]>("/v1/checks/authorizations", { estado }),
+  autorizar: (data: Record<string, unknown>) => client.post<any>("/v1/checks/authorizations", { company_id: COMPANY_ID, ...data }),
+  anular: (id: string) => client.delete<any>(`/v1/checks/authorizations/${id}`),
+}

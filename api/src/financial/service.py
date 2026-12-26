@@ -509,6 +509,9 @@ async def register_payment(db: AsyncSession, invoice_id: str, data: SupplierInvo
                 db.add(expense)
 
     await db.flush()
+    from api.src.integrated_finance import libro
+    if await libro.libro_activo(db, invoice.company_id):
+        await libro.asentar_pago_proveedor(db, payment.id)
     await db.refresh(payment)
     await db.refresh(invoice)
     return payment, invoice

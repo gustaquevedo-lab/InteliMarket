@@ -11,6 +11,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.ruta_caja.rendicion import calcular_rendicion
+from api.src.integrated_finance import libro
 from api.src.ruta_caja.models import (
     BankDeposit,
     EmployeeAccountMovement,
@@ -490,6 +491,9 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
     diff = diferencia_liquidacion(liq)
     if diff != 0 and session and session.closed_by and str(session.closed_by) == str(supervisor_id):
         raise HTTPException(status_code=403, detail="Un faltante o sobrante lo aprueba otro supervisor, no quien cerró la caja")
+    if diff != 0 and session and str(session.cobrador_id) == "00000000-0000-0000-0000-000000000000":
+        # carga importada sin cobrador: no hay a quién cargarle el faltante o sobrante (04-12)
+        raise HTTPException(status_code=409, detail="La carga no tiene cobrador asignado: asignalo antes de autorizar una diferencia")
     liq.estado = "autorizada"
     liq.supervisor_id = supervisor_id
     liq.fecha_autorizacion = datetime.now(tz=timezone.utc)
@@ -510,6 +514,8 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
         await db.flush()
         liq.employee_account_entry_id = mov.id
     await db.flush()
+    if session is not None and await libro.libro_activo(db, session.company_id):
+        await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
     return liq
 
@@ -856,35 +862,38 @@ async def create_bank_deposit(db: AsyncSession, data: BankDepositCreate) -> Bank
         )
 
     # Asiento contable balanceado (05-20 / 04-16)
-    try:
-        engine = PostingEngine(db, str(data.company_id))
-        await engine.ensure_accounts()
-        acc_banco = bank_account_code if (bank_account_code and bank_account_code in engine._accounts) else ACC_CAJA
-        acc_ef = "1115" if "1115" in engine._accounts else ACC_CAJA
-        acc_chq = "1116" if "1116" in engine._accounts else ACC_CAJA
-        lines: list[tuple[str, str, Decimal]] = [(acc_banco, "debe", total_dep)]
-        ef_total = monto_efectivo + monto_menudo
-        if ef_total > 0:
-            lines.append((acc_ef, "haber", ef_total))
-        if monto_cheques > 0:
-            lines.append((acc_chq, "haber", monto_cheques))
-        posted = await engine.post(
-            data.fecha,
-            f"Depósito bancario boleta #{ref} - {data.bank_name}",
-            "bank_deposit",
-            deposit.id,
-            lines,
-        )
-        if posted:
-            je_id = (await db.execute(
-                text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'bank_deposit' AND referencia_id = :rid LIMIT 1"),
-                {"rid": deposit.id},
-            )).scalar()
-            if je_id:
-                deposit.journal_entry_id = je_id
-    except Exception:
-        # No ocultar un asiento desbalanceado; solo si no hay plan de cuentas
-        pass
+    if await libro.libro_activo(db, data.company_id):
+        await libro.asentar_deposito(db, deposit.id)
+    else:
+        try:
+            engine = PostingEngine(db, str(data.company_id))
+            await engine.ensure_accounts()
+            acc_banco = bank_account_code if (bank_account_code and bank_account_code in engine._accounts) else ACC_CAJA
+            acc_ef = "1115" if "1115" in engine._accounts else ACC_CAJA
+            acc_chq = "1116" if "1116" in engine._accounts else ACC_CAJA
+            lines: list[tuple[str, str, Decimal]] = [(acc_banco, "debe", total_dep)]
+            ef_total = monto_efectivo + monto_menudo
+            if ef_total > 0:
+                lines.append((acc_ef, "haber", ef_total))
+            if monto_cheques > 0:
+                lines.append((acc_chq, "haber", monto_cheques))
+            posted = await engine.post(
+                data.fecha,
+                f"Depósito bancario boleta #{ref} - {data.bank_name}",
+                "bank_deposit",
+                deposit.id,
+                lines,
+            )
+            if posted:
+                je_id = (await db.execute(
+                    text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'bank_deposit' AND referencia_id = :rid LIMIT 1"),
+                    {"rid": deposit.id},
+                )).scalar()
+                if je_id:
+                    deposit.journal_entry_id = je_id
+        except Exception:
+            # No ocultar un asiento desbalanceado; solo si no hay plan de cuentas
+            pass
 
     await db.flush()
     await db.commit()

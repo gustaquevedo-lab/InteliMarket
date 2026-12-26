@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import re
 
 from api.src.returns.models import Return, ReturnItem
+from api.src.integrated_finance import libro
 from api.src.returns.schemas import ReturnCreate, ReturnApprove
 from api.src.inventory.models import Stock, InventoryMovement
 from api.src.products.models import Product
@@ -595,6 +596,8 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
 
     return_obj.updated_at = datetime.now(timezone.utc)
     await db.flush()
+    if await libro.libro_activo(db, return_obj.company_id):
+        await libro.asentar_devolucion(db, return_obj.id)
     await db.refresh(return_obj)
     setattr(return_obj, "nota_credito_numero", nota_credito_numero)
     setattr(return_obj, "nota_credito_error", nota_credito_error)

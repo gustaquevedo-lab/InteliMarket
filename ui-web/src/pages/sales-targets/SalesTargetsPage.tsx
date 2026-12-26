@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { Target, TrendingUp, Users, Trophy, ChevronLeft, ChevronRight, RefreshCw, Sparkles, UserCog, BookOpen, Search, HelpCircle, ArrowRight } from "lucide-react"
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis, CartesianGrid } from "recharts"
-import { api, SalesRep, RepProgress, CascadeStatus, SuggestedTarget } from "../../api"
+import { SalesRep, RepProgress, CascadeStatus, SuggestedTarget } from "../../api"
+import { metasApi } from "../../api/distribuidoraB"
 import { useAuth } from "../../context/AuthContext"
 import { formatPYG, formatNumber } from "../../utils/format"
 
@@ -94,23 +95,37 @@ function PeriodoSelector({ tipo, setTipo, ref, setRef, label }: { tipo: PeriodoT
   )
 }
 
+// Las metas migradas están en unidades (cajas unitarias) y no tienen monto en guaraníes.
+const enUnidades = (p: any) => Number(p.meta_gs) <= 0 && Number(p.meta_unidades) > 0
+const nombreUnidad = (p: any) => p.unidad_medida === "cajas_unitarias" ? "CU" : "un."
+const avancePct = (p: any) => Number(enUnidades(p) ? p.pct_unidades : p.pct_gs)
+
 function RepRow({ p }: { p: RepProgress }) {
   return (
     <div className="flex items-center gap-3 py-2.5 border-b border-gray-100 dark:border-gray-800 last:border-0">
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium truncate">{p.nombre}</p>
         <div className="flex items-center gap-2 mt-1">
-          <div className="flex-1"><ProgressBar pct={p.pct_gs} cumplido={p.cumplido} /></div>
-          <span className="text-xs font-bold text-gray-500 w-12 text-right">{formatNumber(p.pct_gs, 0)}%</span>
+          <div className="flex-1"><ProgressBar pct={avancePct(p)} cumplido={p.cumplido} /></div>
+          <span className="text-xs font-bold text-gray-500 w-12 text-right">{formatNumber(avancePct(p), 0)}%</span>
         </div>
       </div>
       <div className="text-right w-32">
-        <p className="text-xs font-mono">{formatPYG(p.venta_gs)}</p>
-        <p className="text-[10px] text-gray-400">meta {formatPYG(p.meta_gs)}</p>
+        <p className="text-xs font-mono">{enUnidades(p) ? `${formatNumber(p.unidades, 0)} ${nombreUnidad(p)}` : formatPYG(p.venta_gs)}</p>
+        <p className="text-[10px] text-gray-400">meta {enUnidades(p) ? `${formatNumber(p.meta_unidades, 0)} ${nombreUnidad(p)}` : formatPYG(p.meta_gs)}</p>
       </div>
       {p.cumplido && <Trophy className="w-4 h-4 text-amber-400 flex-shrink-0" />}
     </div>
   )
+}
+
+function totales(lista: any[]) {
+  const unid = lista.every((p) => Number(p.meta_gs) <= 0) && lista.some(enUnidades)
+  const suma = (k: string) => lista.reduce((s, p) => s + Number(p[k]), 0)
+  const real = suma(unid ? "unidades" : "venta_gs")
+  const meta = suma(unid ? "meta_unidades" : "meta_gs")
+  const fmt = (v: number) => unid ? `${formatNumber(v, 0)} ${nombreUnidad(lista[0])}` : formatPYG(v)
+  return { real: fmt(real), meta: fmt(meta), texto: `${fmt(real)} / ${fmt(meta)}`, pct: meta > 0 ? (real / meta) * 100 : 0 }
 }
 
 // ── Vista Vendedor ──────────────────────────────────────────────────────
@@ -121,30 +136,34 @@ function VendedorView({ rep, periodo }: { rep: SalesRep; periodo: { inicio: stri
 
   useEffect(() => {
     setLoading(true)
-    api.salesTargets.getRepProgress(rep.id, periodo.inicio, periodo.fin).then(setProgress).finally(() => setLoading(false))
+    metasApi.getRepProgress(rep.id, periodo.inicio, periodo.fin).then(setProgress).finally(() => setLoading(false))
   }, [rep.id, periodo.inicio, periodo.fin])
 
   if (loading) return <div className="text-center py-12 text-gray-400">Cargando...</div>
   if (!progress) return null
 
-  const falta = Math.max(0, progress.meta_gs - progress.venta_gs)
+  const unid = enUnidades(progress)
+  const meta = unid ? progress.meta_unidades : progress.meta_gs
+  const real = unid ? progress.unidades : progress.venta_gs
+  const fmt = (v: number) => unid ? `${formatNumber(v, 0)} ${nombreUnidad(progress)}` : formatPYG(v)
+  const falta = Math.max(0, meta - real)
   const chartData = [
-    { name: "Alcanzado", value: Math.min(progress.venta_gs, progress.meta_gs) },
+    { name: "Alcanzado", value: Math.min(real, meta) },
     { name: "Falta", value: falta },
   ]
 
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <KpiCard icon={Target} label="Meta del período" value={formatPYG(progress.meta_gs)} />
-        <KpiCard icon={TrendingUp} label="Venta real" value={formatPYG(progress.venta_gs)} color={progress.cumplido ? "emerald-500" : "primary"} />
-        <KpiCard icon={Sparkles} label="Avance" value={`${formatNumber(progress.pct_gs, 1)}%`} sub={progress.cumplido ? "¡Meta cumplida! 🎉" : `Faltan ${formatPYG(falta)}`} color={progress.cumplido ? "emerald-500" : "amber-500"} />
+        <KpiCard icon={Target} label="Meta del período" value={fmt(meta)} />
+        <KpiCard icon={TrendingUp} label="Venta real" value={fmt(real)} sub={progress.sin_iva ? `${formatPYG(progress.venta_gs)} sin IVA` : undefined} color={progress.cumplido ? "emerald-500" : "primary"} />
+        <KpiCard icon={Sparkles} label="Avance" value={`${formatNumber(avancePct(progress), 1)}%`} sub={progress.cumplido ? "Meta cumplida" : `Faltan ${fmt(falta)}`} color={progress.cumplido ? "emerald-500" : "amber-500"} />
       </div>
 
       <div className="card p-6">
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-bold">Tu progreso</h3>
-          <span className="text-xs text-gray-400">{formatNumber(progress.unidades, 0)} / {formatNumber(progress.meta_unidades, 0)} unidades</span>
+          <span className="text-xs text-gray-400">{formatNumber(progress.unidades, 0)} / {formatNumber(progress.meta_unidades, 0)} {progress.unidad_medida === "cajas_unitarias" ? "cajas unitarias" : "unidades"}</span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center">
           <div className="h-56">
@@ -154,19 +173,19 @@ function VendedorView({ rep, periodo }: { rep: SalesRep; periodo: { inicio: stri
                   <Cell fill={progress.cumplido ? "#10b981" : "#6366f1"} />
                   <Cell fill="#e5e7eb" />
                 </Pie>
-                <Tooltip formatter={(v: number) => formatPYG(v)} />
+                <Tooltip formatter={(v: number) => fmt(v)} />
               </PieChart>
             </ResponsiveContainer>
           </div>
           <div>
-            <ProgressBar pct={progress.pct_gs} cumplido={progress.cumplido} />
+            <ProgressBar pct={avancePct(progress)} cumplido={progress.cumplido} />
             <p className="text-sm text-gray-500 mt-3">
-              Llevás vendido <strong>{formatPYG(progress.venta_gs)}</strong> de una meta de <strong>{formatPYG(progress.meta_gs)}</strong>.
+              Llevás vendido <strong>{fmt(real)}</strong> de una meta de <strong>{fmt(meta)}</strong>.
             </p>
             {progress.cumplido ? (
               <p className="text-sm text-emerald-600 font-bold mt-2">¡Superaste tu meta este período!</p>
             ) : (
-              <p className="text-sm text-gray-500 mt-2">Te faltan <strong>{formatPYG(falta)}</strong> para llegar.</p>
+              <p className="text-sm text-gray-500 mt-2">Te faltan <strong>{fmt(falta)}</strong> para llegar.</p>
             )}
           </div>
         </div>
@@ -183,14 +202,13 @@ function SupervisorView({ rep, periodo }: { rep: SalesRep; periodo: { inicio: st
 
   useEffect(() => {
     setLoading(true)
-    api.salesTargets.getCascadeStatus(rep.id, periodo.inicio, periodo.fin).then(setCascade).finally(() => setLoading(false))
+    metasApi.getCascadeStatus(rep.id, periodo.inicio, periodo.fin).then(setCascade).finally(() => setLoading(false))
   }, [rep.id, periodo.inicio, periodo.fin])
 
   if (loading) return <div className="text-center py-12 text-gray-400">Cargando...</div>
   if (!cascade) return null
 
-  const totalVenta = cascade.equipo.reduce((s: number, p: any) => s + Number(p.venta_gs), 0)
-  const totalMeta = cascade.equipo.reduce((s: number, p: any) => s + Number(p.meta_gs), 0)
+  const total = totales(cascade.equipo)
 
   return (
     <div className="space-y-6">
@@ -209,9 +227,9 @@ function SupervisorView({ rep, periodo }: { rep: SalesRep; periodo: { inicio: st
       <div className="card p-6">
         <div className="flex items-center justify-between mb-2">
           <h3 className="font-bold">Total del equipo</h3>
-          <span className="text-xs font-mono text-gray-400">{formatPYG(totalVenta)} / {formatPYG(totalMeta)}</span>
+          <span className="text-xs font-mono text-gray-400">{total.texto}</span>
         </div>
-        <ProgressBar pct={totalMeta > 0 ? (totalVenta / totalMeta) * 100 : 0} cumplido={totalVenta >= totalMeta && totalMeta > 0} />
+        <ProgressBar pct={total.pct} cumplido={total.pct >= 100} />
       </div>
 
       <div className="card p-6">
@@ -219,7 +237,7 @@ function SupervisorView({ rep, periodo }: { rep: SalesRep; periodo: { inicio: st
         {cascade.equipo.length === 0 ? (
           <p className="text-sm text-gray-400 text-center py-6">Todavía no tenés vendedores asignados.</p>
         ) : (
-          [...cascade.equipo].sort((a, b) => b.pct_gs - a.pct_gs).map((p) => <RepRow key={p.sales_rep_id} p={p} />)
+          [...cascade.equipo].sort((a, b) => avancePct(b) - avancePct(a)).map((p) => <RepRow key={p.sales_rep_id} p={p} />)
         )}
       </div>
     </div>
@@ -235,15 +253,14 @@ function GerenteView({ reps, periodo }: { reps: SalesRep[]; periodo: { inicio: s
 
   useEffect(() => {
     setLoading(true)
-    Promise.all(supervisores.map((s) => api.salesTargets.getCascadeStatus(s.id, periodo.inicio, periodo.fin)))
+    Promise.all(supervisores.map((s) => metasApi.getCascadeStatus(s.id, periodo.inicio, periodo.fin)))
       .then(setCascades)
       .finally(() => setLoading(false))
   }, [supervisores.map((s) => s.id).join(","), periodo.inicio, periodo.fin])
 
   if (loading) return <div className="text-center py-12 text-gray-400">Cargando...</div>
 
-  const totalVenta = cascades.reduce((s: number, c: any) => s + c.equipo.reduce((s2: number, p: any) => s2 + Number(p.venta_gs), 0), 0)
-  const totalMeta = cascades.reduce((s: number, c: any) => s + c.equipo.reduce((s2: number, p: any) => s2 + Number(p.meta_gs), 0), 0)
+  const total = totales(cascades.flatMap((c: any) => c.equipo))
   const totalVendedores = cascades.reduce((s, c) => s + c.equipo_total, 0)
   const cumplieron = cascades.reduce((s, c) => s + c.equipo_cumplieron, 0)
   const supervisoresCumplidos = cascades.filter((c) => c.cascada_cumplida).length
@@ -270,10 +287,10 @@ function GerenteView({ reps, periodo }: { reps: SalesRep[]; periodo: { inicio: s
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <KpiCard icon={TrendingUp} label="Venta total" value={formatPYG(totalVenta)} sub={`meta ${formatPYG(totalMeta)}`} />
+        <KpiCard icon={TrendingUp} label="Venta total" value={total.real} sub={`meta ${total.meta}`} />
         <KpiCard icon={Users} label="Vendedores" value={`${cumplieron}/${totalVendedores}`} sub="cumplieron su meta" />
         <KpiCard icon={UserCog} label="Supervisores" value={`${supervisoresCumplidos}/${supervisores.length}`} sub="cascada cumplida" />
-        <KpiCard icon={Sparkles} label="Avance global" value={totalMeta > 0 ? `${formatNumber((totalVenta / totalMeta) * 100, 1)}%` : "—"} />
+        <KpiCard icon={Sparkles} label="Avance global" value={total.pct > 0 ? `${formatNumber(total.pct, 1)}%` : "—"} />
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -450,23 +467,24 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
   const [progresos, setProgresos] = useState<RepProgress[]>([])
   const [loadingResumen, setLoadingResumen] = useState(true)
 
-  const now = new Date()
-  const mesRef = now.getMonth() + 1
-  const periodo = computePeriodo("mensual", now)
+  const [mesElegido, setMesElegido] = useState(new Date())
+  const mesRef = mesElegido.getMonth() + 1
+  const periodo = computePeriodo("mensual", mesElegido)
+  const moverMes = (d: number) => { setSuggestions(null); setPublishMsg(""); setMesElegido(new Date(mesElegido.getFullYear(), mesElegido.getMonth() + d, 1)) }
 
   useEffect(() => {
     if (tab !== "resumen") return
     const vendedores = reps.filter((r) => r.rol === "vendedor" && r.activo)
     setLoadingResumen(true)
-    Promise.all(vendedores.map((r) => api.salesTargets.getRepProgress(r.id, periodo.inicio, periodo.fin)))
-      .then((list) => setProgresos(list.filter((p) => p.meta_gs > 0)))
+    Promise.all(vendedores.map((r) => metasApi.getRepProgress(r.id, periodo.inicio, periodo.fin)))
+      .then((list) => setProgresos(list.filter((p) => p.meta_gs > 0 || p.meta_unidades > 0)))
       .finally(() => setLoadingResumen(false))
   }, [tab, reps.length, periodo.inicio, periodo.fin])
 
   const assignSupervisor = async (repId: string, supervisorId: string | null) => {
     setSaving(repId)
     try {
-      await api.salesTargets.updateRep(repId, { supervisor_id: supervisorId })
+      await metasApi.updateRep(repId, { supervisor_id: supervisorId })
       onReload()
     } finally {
       setSaving(null)
@@ -476,7 +494,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
   const toggleActivo = async (rep: SalesRep) => {
     setSaving(rep.id)
     try {
-      await api.salesTargets.updateRep(rep.id, { activo: !rep.activo })
+      await metasApi.updateRep(rep.id, { activo: !rep.activo })
       onReload()
     } finally {
       setSaving(null)
@@ -487,7 +505,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
     if (!confirm(`¿Convertir a ${rep.nombre} en supervisor? Deja de aparecer como vendedor y va a poder tener vendedores a cargo.`)) return
     setSaving(rep.id)
     try {
-      await api.salesTargets.updateRep(rep.id, { rol: "supervisor", supervisor_id: null })
+      await metasApi.updateRep(rep.id, { rol: "supervisor", supervisor_id: null })
       onReload()
     } finally {
       setSaving(null)
@@ -498,7 +516,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
     if (!newRep.nombre.trim()) return
     setCreating(true)
     try {
-      await api.salesTargets.createRep(newRep)
+      await metasApi.createRep(newRep)
       setNewRep({ nombre: "", rol: "supervisor", rama: "mix" })
       onReload()
     } finally {
@@ -509,7 +527,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
   const runSuggest = async () => {
     setSuggesting(true)
     try {
-      const data = await api.salesTargets.suggestTargets({
+      const data = await metasApi.suggestTargets({
         periodo_tipo: "mensual", periodo_inicio: periodo.inicio, periodo_fin: periodo.fin,
         mes_referencia: mesRef, ajuste_manual_pct: ajuste,
       })
@@ -523,14 +541,14 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
     setPublishing(true)
     setPublishMsg("")
     try {
-      const res = await api.salesTargets.publishTargets({
+      const res = await metasApi.publishTargets({
         periodo_tipo: "mensual", periodo_inicio: periodo.inicio, periodo_fin: periodo.fin,
         mes_referencia: mesRef, ajuste_manual_pct: ajuste,
       })
       setPublishMsg(`${res.metas_publicadas} metas publicadas para ${periodo.label}.`)
       setSuggestions(null)
-    } catch (e) {
-      setPublishMsg("No se pudo publicar (¿ya existen metas para este período?)")
+    } catch (e: any) {
+      setPublishMsg(`No se publicó: ${e?.message || "error"}`)
     } finally {
       setPublishing(false)
     }
@@ -553,12 +571,20 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
         </button>
       </div>
 
+      {(tab === "resumen" || tab === "forecast") && (
+        <div className="flex items-center gap-2">
+          <button onClick={() => moverMes(-1)} className="btn-outline" aria-label="Mes anterior"><ChevronLeft className="w-4 h-4" /></button>
+          <span className="text-sm font-bold capitalize min-w-[160px] text-center">{periodo.label}</span>
+          <button onClick={() => moverMes(1)} className="btn-outline" aria-label="Mes siguiente"><ChevronRight className="w-4 h-4" /></button>
+        </div>
+      )}
+
       {tab === "resumen" && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
             <KpiCard icon={Users} label="Vendedores con meta" value={String(progresos.length)} sub={periodo.label} />
-            <KpiCard icon={Target} label="Meta total" value={formatPYG(progresos.reduce((s, p) => s + Number(p.meta_gs), 0))} />
-            <KpiCard icon={TrendingUp} label="Venta real" value={formatPYG(progresos.reduce((s, p) => s + Number(p.venta_gs), 0))} />
+            <KpiCard icon={Target} label="Meta total" value={totales(progresos).meta} />
+            <KpiCard icon={TrendingUp} label="Venta real" value={totales(progresos).real} />
             <KpiCard icon={Trophy} label="Cumplieron" value={String(progresos.filter((p) => p.cumplido).length)} />
           </div>
           <div className="card p-6">
@@ -568,7 +594,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
             ) : progresos.length === 0 ? (
               <p className="text-center text-gray-400 py-8">Todavía no hay metas publicadas para este período. Andá a la pestaña "Forecast y publicación de metas".</p>
             ) : (
-              [...progresos].sort((a, b) => b.pct_gs - a.pct_gs).map((p) => <RepRow key={p.sales_rep_id} p={p} />)
+              [...progresos].sort((a, b) => avancePct(b) - avancePct(a)).map((p) => <RepRow key={p.sales_rep_id} p={p} />)
             )}
           </div>
         </div>
@@ -698,7 +724,7 @@ function AdminView({ reps, onReload }: { reps: SalesRep[]; onReload: () => void 
                 </button>
               )}
             </div>
-            {publishMsg && <p className="text-sm text-emerald-600 mt-3">{publishMsg}</p>}
+            {publishMsg && <p className={`text-sm mt-3 ${publishMsg.startsWith("No se") ? "text-red-600" : "text-emerald-600"}`}>{publishMsg}</p>}
           </div>
 
           {suggestions && (
@@ -749,7 +775,7 @@ export default function SalesTargetsPage() {
 
   const loadReps = useCallback(() => {
     setLoading(true)
-    api.salesTargets.listReps().then(setReps).finally(() => setLoading(false))
+    metasApi.listReps().then(setReps).finally(() => setLoading(false))
   }, [])
 
   useEffect(() => { loadReps() }, [loadReps])

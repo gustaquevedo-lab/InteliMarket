@@ -401,10 +401,16 @@ async def change_check_status(db: AsyncSession, check_id: str, data: CheckChange
     if data.estado == "rechazado":
         await _reverse_payment_effects(db, str(check.company_id), check)
 
-    db.add(CheckEvent(
+    evento = CheckEvent(
         check_id=check.id, estado_anterior=estado_anterior, estado_nuevo=data.estado,
         motivo=data.motivo, user_id=data.user_id,
-    ))
+    )
+    db.add(evento)
+    if data.estado == "rechazado":
+        from api.src.integrated_finance import libro
+        if await libro.libro_activo(db, check.company_id):
+            await db.flush()
+            await libro.asentar_cheque_rechazado(db, evento.id)
     await db.commit()
     await db.refresh(check)
     return check

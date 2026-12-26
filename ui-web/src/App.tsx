@@ -42,6 +42,8 @@ const CreditAccountsPage = lazy(() => import("./pages/credit-accounts/CreditAcco
 const LogisticsPage = lazy(() => import("./pages/logistics/LogisticsPage"))
 const RiskAgentPage = lazy(() => import("./pages/risk-agent/RiskAgentPage"))
 const SueldokPage = lazy(() => import("./pages/sueldok/SueldokPage"))
+const CuentaPersonalPage = lazy(() => import("./pages/personal/CuentaPersonalPage"))
+const VisitasDiaPage = lazy(() => import("./pages/personal/VisitasDiaPage"))
 const ScalesPage = lazy(() => import("./pages/scales/ScalesPage"))
 const PedidosCotizacionesPage = lazy(() => import("./pages/sales-orders/PedidosCotizacionesPage"))
 const ReturnsPage = lazy(() => import("./pages/returns/ReturnsPage"))
@@ -75,6 +77,7 @@ const BancosPage = lazy(() => import("./pages/bancos/BancosPage"))
 const SupplierContractsPage = lazy(() => import("./pages/supplier-contracts/SupplierContractsPage"))
 const ActividadesPage = lazy(() => import("./pages/actividades/ActividadesPage"))
 const ChequesPage = lazy(() => import("./pages/cheques/ChequesPage"))
+const ParesaPage = lazy(() => import("./pages/paresa/ParesaPage"))
 const PaymentsPage = lazy(() => import("./pages/payments/PaymentsPage"))
 const SupplierLogin = lazy(() => import("./pages/supplier-portal/SupplierLogin"))
 const SupplierDashboard = lazy(() => import("./pages/supplier-portal/SupplierDashboard"))
@@ -331,6 +334,8 @@ function AppRoutes() {
           ["intelicont", <InteliContPage />],
           ["integrations", <Navigate to="/reports?tab=medios_pago" replace />],
           ["sueldok", <SueldokPage />],
+          ["personal/cuenta-corriente", <CuentaPersonalPage />],
+          ["personal/visitas-dia", <VisitasDiaPage />],
           ["promociones", <PromotionsPage />],
           ["cupones", <CapturaCuponesPage />],
           ["marketing/cupones", <CapturaCuponesPage />],
@@ -387,6 +392,7 @@ function AppRoutes() {
         <Route path="supermer" element={<Suspense fallback={<PageLoader />}><FeatureRoute feature="supermercado"><SupermerPage /></FeatureRoute></Suspense>} />
         <Route path="operaciones-salon" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><SalonOperacionesPwaPage /></PermissionRoute></Suspense>} />
         <Route path="conteo-vencimientos" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><ConteoVencimientosPage /></PermissionRoute></Suspense>} />
+        <Route path="paresa" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="reports:export"><ParesaPage /></PermissionRoute></Suspense>} />
         <Route path="deposito" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="purchases:receive"><DepositoRecepcionPage /></PermissionRoute></Suspense>} />
         <Route path="desposte" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><CarniceriaDespostePage /></PermissionRoute></Suspense>} />
         <Route path="frescos" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><VerduleriaFrescosPage /></PermissionRoute></Suspense>} />

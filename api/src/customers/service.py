@@ -3,7 +3,7 @@
 import re
 from datetime import datetime
 
-from sqlalchemy import select, or_, and_, func
+from sqlalchemy import select, or_, and_, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Dict, Any, List
 import uuid
@@ -21,9 +21,9 @@ async def get_customer(db: AsyncSession, customer_id: str) -> Customer | None:
 
 async def get_customer_by_ruc(db: AsyncSession, company_id: str, ruc: str) -> Customer | None:
     result = await db.execute(
-        select(Customer).where(Customer.company_id == company_id, Customer.ruc == ruc)
+        select(Customer).where(Customer.company_id == company_id, Customer.ruc == ruc).limit(1)
     )
-    return result.scalar_one_or_none()
+    return result.scalars().first()
 
 
 async def list_customers(
@@ -177,12 +177,35 @@ async def update_customer(db: AsyncSession, customer_id: str, data: CustomerUpda
     return customer
 
 
+async def tiene_movimientos(db: AsyncSession, customer_id) -> bool:
+    res = await db.execute(
+        text("""
+            SELECT EXISTS (SELECT 1 FROM sales WHERE customer_id = :id)
+                OR EXISTS (SELECT 1 FROM sales_orders WHERE customer_id = :id)
+                OR EXISTS (SELECT 1 FROM accounts_receivable WHERE customer_id = :id)
+                OR EXISTS (SELECT 1 FROM credit_movements WHERE customer_id = :id)
+                OR EXISTS (SELECT 1 FROM checks WHERE customer_id = :id)
+                OR EXISTS (SELECT 1 FROM credit_accounts WHERE customer_id = :id AND saldo_utilizado <> 0)
+        """),
+        {"id": str(customer_id)},
+    )
+    return bool(res.scalar())
+
+
 async def delete_customer(db: AsyncSession, customer_id: str) -> bool:
     customer = await get_customer(db, customer_id)
     if not customer:
         return False
     from api.src.credit_accounts.models import CreditAccount
-    from sqlalchemy import delete
+    from sqlalchemy import delete, update
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+
+    # Regla 11-04: con movimientos no se borra, se inactiva.
+    if await regla_empresa(db, customer.company_id, CONTROL_ESTRICTO) and await tiene_movimientos(db, customer.id):
+        customer.activo = False
+        await db.execute(update(CreditAccount).where(CreditAccount.customer_id == customer.id).values(activo=False))
+        await db.flush()
+        return True
     await db.execute(delete(CreditAccount).where(CreditAccount.customer_id == customer.id))
     await db.delete(customer)
     await db.flush()

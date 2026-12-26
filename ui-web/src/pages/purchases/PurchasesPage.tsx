@@ -1,4 +1,5 @@
 import Supplier360Modal from "./Supplier360Modal"
+import FacturaDirectaModal from "./FacturaDirectaModal"
 import { ProductPriceComparisonModal } from "./ProductPriceComparisonModal"
 import { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import { useNavigate } from "react-router-dom"
@@ -88,6 +89,7 @@ export default function PurchasesPage() {
 
   // Navegación principal
   const [tab, setTab] = useState<MainTab>("asistente_ia")
+  const [facturaDirecta, setFacturaDirecta] = useState(false)
   const [loading, setLoading] = useState(false)
   const [initialLoaded, setInitialLoaded] = useState(false)
 
@@ -2603,6 +2605,8 @@ export default function PurchasesPage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up pb-16 max-w-full overflow-hidden">
+      {facturaDirecta && <FacturaDirectaModal onClose={() => setFacturaDirecta(false)} />}
+
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/90 text-white p-7 border border-indigo-500/20 shadow-2xl shadow-indigo-950/30">
         <div className="absolute top-0 right-0 -mr-20 -mt-20 w-80 h-80 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
@@ -2623,7 +2627,7 @@ export default function PurchasesPage() {
               <div>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="text-[10px] font-extrabold tracking-widest text-indigo-400 uppercase bg-indigo-500/10 px-2.5 py-0.5 rounded-md border border-indigo-500/20">
-                    ABASTECIMIENTO ESTRATÉGICO · CONECTOR REAL NEMUHA
+                    ABASTECIMIENTO ESTRATÉGICO
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
@@ -2634,16 +2638,13 @@ export default function PurchasesPage() {
                   Gestión de Compras & Abastecimiento
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Asistente IA por días de stock, demanda predictiva sobre 11.250 productos y 441 proveedores sincronizados
+                  Asistente IA por días de stock y demanda predictiva
                 </p>
               </div>
             </div>
 
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
-              </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-indigo-300">
                 📦 {suppliers.length} proveedores homologados
               </span>
@@ -2654,6 +2655,14 @@ export default function PurchasesPage() {
           </div>
 
           <div className="flex items-center gap-3 self-start lg:self-auto flex-wrap">
+            <button
+              onClick={() => setFacturaDirecta(true)}
+              className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800/80 border border-slate-700/80 transition flex items-center gap-2 shadow-sm"
+            >
+              <Receipt className="w-3.5 h-3.5 text-slate-400" />
+              Factura directa
+            </button>
+
             <button
               onClick={() => handleOpenReceiptModal()}
               className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-750 border border-slate-700/80 backdrop-blur-md transition flex items-center gap-2 shadow-sm"
