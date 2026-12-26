@@ -2422,7 +2422,7 @@ def sync_timbrados_prov(pg, my):
     with my.cursor() as cur:
         cur.execute("SELECT Id_TIMBPROV, IDPROVEEDOR, TIMBRADO, FECINICIAL, FECFINAL, INACTIVO FROM timbprov")
         leg = cur.fetchall()
-    sup_valid = {txt_keep(c, 15) for c in legacy_id_set(my, "proveedores", "IDPROVEEDOR")}
+    sup_valid = {txt_keep(c, 15) for c in legacy_id_set(my, "proveedor", "IDPROVEEDOR")}
     rows = []
     for (tid, idprov, timb, fini, ffin, inact) in leg:
         idp = txt_keep(idprov, 15)
