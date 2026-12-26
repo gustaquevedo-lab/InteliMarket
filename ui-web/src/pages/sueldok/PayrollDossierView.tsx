@@ -490,6 +490,17 @@ export default function PayrollDossierView({
 
           <button
             type="button"
+            onClick={() => handleSyncFromSueldok(`${new Date().getFullYear()}-13`, true)}
+            disabled={actionLoading === "sync" || loading}
+            className="px-3 py-2 border rounded-lg border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 text-xs font-bold transition flex items-center gap-1.5 shadow-sm disabled:opacity-50"
+            title="Importar planilla de Aguinaldo aprobada desde SueldOK"
+          >
+            <Coins className="w-3.5 h-3.5" />
+            <span>Aguinaldo {new Date().getFullYear()}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setImportModalOpen(true)}
             className="px-3 py-2 border rounded-lg border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 text-xs font-bold transition flex items-center gap-1.5 shadow-sm"
             title="Importar un nuevo período de nómina desde SueldOK"
