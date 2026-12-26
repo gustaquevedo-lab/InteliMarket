@@ -2794,17 +2794,16 @@ def sync_cta_cte_personal(pg, my):
     pg.commit()
 
     # 3. Marcar credit_notes.es_descuento = true para notacredito.DESCUENTO = 1
-    nc_upd = [(uuid.uuid5(NS, f"nc:{nid}"),) for (nid, _d) in nc_desc_ids if nid is not None]
+    nc_upd = [(uuid.uuid5(NS, f"nc:{nid}"), COMPANY_ID) for (nid, _d) in nc_desc_ids if nid is not None]
     with pg.cursor() as cur:
         if nc_upd:
             cur.executemany(
-                "UPDATE credit_notes SET es_descuento = true WHERE id = %s AND company_id = '" + COMPANY_ID + "'",
+                "UPDATE credit_notes SET es_descuento = true WHERE id = %s AND company_id = %s",
                 nc_upd,
             )
-            # Tambien por numero = 'NC' || IDNOTACREDITO en caso de UUID distinto
             cur.executemany(
-                "UPDATE credit_notes SET es_descuento = true WHERE company_id = '" + COMPANY_ID + "' AND numero = %s",
-                [(f"NC{nid}",) for (nid, _d) in nc_desc_ids if nid is not None],
+                "UPDATE credit_notes SET es_descuento = true WHERE company_id = %s AND numero = %s",
+                [(COMPANY_ID, f"NC{nid}") for (nid, _d) in nc_desc_ids if nid is not None],
             )
     pg.commit()
     log(f"  cta_cte_personal: {len(per_rows)} periodos, {len(mov_rows)} movimientos, {len(nc_upd)} NC descuento marcadas")
