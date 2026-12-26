@@ -523,28 +523,34 @@ export default function ReportsPage() {
           ))}
         </div>
 
-        <div className="w-full md:w-auto grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 sm:gap-2">
-          <input
-            type="date"
-            aria-label="Fecha desde"
-            value={fechaDesde}
-            onChange={(e) => {
-              setFechaDesde(e.target.value)
-              setFechaPreset("custom")
-            }}
-            className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
-          <span className="text-xs text-slate-400 font-bold text-center">al</span>
-          <input
-            type="date"
-            aria-label="Fecha hasta"
-            value={fechaHasta}
-            onChange={(e) => {
-              setFechaHasta(e.target.value)
-              setFechaPreset("custom")
-            }}
-            className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-          />
+        <div className="w-full md:w-auto grid grid-cols-1 sm:flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Desde</span>
+            <input
+              type="date"
+              aria-label="Fecha desde"
+              value={fechaDesde}
+              onChange={(e) => {
+                setFechaDesde(e.target.value)
+                setFechaPreset("custom")
+              }}
+              className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
+          <span className="hidden sm:inline text-xs text-slate-400 font-bold text-center">al</span>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Hasta</span>
+            <input
+              type="date"
+              aria-label="Fecha hasta"
+              value={fechaHasta}
+              onChange={(e) => {
+                setFechaHasta(e.target.value)
+                setFechaPreset("custom")
+              }}
+              className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+          </div>
         </div>
       </div>
       )}

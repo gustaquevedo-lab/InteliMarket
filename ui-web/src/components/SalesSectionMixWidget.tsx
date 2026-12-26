@@ -262,19 +262,19 @@ export default function SalesSectionMixWidget() {
         </div>
 
         <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 flex-wrap min-w-0">
-          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto min-w-0">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2 w-full sm:w-auto min-w-0">
             {totalMonto > 0 && (
-              <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+              <span className="self-start sm:self-auto text-xs font-mono font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
                 Total: {formatPYG(totalMonto)}
               </span>
             )}
-            <div className="max-w-full overflow-x-auto no-scrollbar bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+            <div className="w-full sm:w-auto bg-slate-100 dark:bg-slate-800 p-1 rounded-xl grid grid-cols-3 sm:flex items-center gap-1 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
               {(["hoy", "ayer", "7d", "mes", "30d", "custom"] as MixRange[]).map(r => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => setRange(r)}
-                  className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-2 sm:px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap text-center ${
                     range === r
                       ? "bg-indigo-600 text-white"
                       : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700"
@@ -286,22 +286,28 @@ export default function SalesSectionMixWidget() {
             </div>
           </div>
           {range === "custom" && (
-            <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 text-xs w-full sm:w-auto">
-              <input
-                type="date"
-                aria-label="Fecha desde"
-                value={customFrom}
-                onChange={(e) => setCustomFrom(e.target.value)}
-                className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
-              />
-              <span className="text-slate-400 text-center">a</span>
-              <input
-                type="date"
-                aria-label="Fecha hasta"
-                value={customTo}
-                onChange={(e) => setCustomTo(e.target.value)}
-                className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
-              />
+            <div className="grid grid-cols-1 sm:flex items-center gap-1.5 text-xs w-full sm:w-auto">
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Desde</span>
+                <input
+                  type="date"
+                  aria-label="Fecha desde"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="w-full sm:w-auto min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
+                />
+              </div>
+              <span className="hidden sm:inline text-slate-400 text-center">a</span>
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Hasta</span>
+                <input
+                  type="date"
+                  aria-label="Fecha hasta"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="w-full sm:w-auto min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
+                />
+              </div>
             </div>
           )}
         </div>

@@ -627,18 +627,18 @@ export default function Dashboard() {
         </div>
 
         <div className="w-full lg:w-auto flex flex-col items-stretch lg:items-end gap-2.5 min-w-0">
-          <div className="flex items-center gap-2 w-full lg:w-auto min-w-0">
+          <div className="flex items-stretch sm:items-center gap-2 w-full lg:w-auto min-w-0">
             <div
               role="group"
               aria-label="Selector de período"
-              className="flex-1 lg:flex-initial min-w-0 overflow-x-auto no-scrollbar bg-slate-100 dark:bg-slate-700/60 p-1 rounded-xl flex items-center gap-1 border border-slate-200 dark:border-slate-600 text-xs font-bold"
+              className="flex-1 lg:flex-initial min-w-0 bg-slate-100 dark:bg-slate-700/60 p-1 rounded-xl grid grid-cols-3 sm:flex items-center gap-1 border border-slate-200 dark:border-slate-600 text-xs font-bold"
             >
               {(["hoy", "ayer", "7d", "30d", "mes"] as TimeRange[]).map((r) => (
                 <button
                   key={r}
                   type="button"
                   onClick={() => handlePeriodChange(r)}
-                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition-all whitespace-nowrap shrink-0 ${
+                  className={`px-2 sm:px-3 py-1.5 rounded-lg transition-all whitespace-nowrap text-center justify-center ${
                     timeRange === r
                       ? "bg-indigo-600 text-white shadow-xs"
                       : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600"
@@ -650,7 +650,7 @@ export default function Dashboard() {
               <button
                 type="button"
                 onClick={() => setShowCustomPicker(v => !v)}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                className={`px-2 sm:px-3 py-1.5 rounded-lg transition-all flex items-center justify-center gap-1 whitespace-nowrap ${
                   timeRange === "custom"
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600"
@@ -665,7 +665,7 @@ export default function Dashboard() {
               onClick={handleManualRefresh}
               disabled={refreshing}
               aria-label="Actualizar datos en vivo"
-              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors flex items-center justify-center text-xs font-bold border border-slate-200 dark:border-slate-600 shrink-0"
+              className="px-2.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors flex items-center justify-center text-xs font-bold border border-slate-200 dark:border-slate-600 shrink-0"
               title="Actualizar datos en vivo"
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin text-indigo-600" : ""}`} />
@@ -674,22 +674,28 @@ export default function Dashboard() {
 
           {showCustomPicker && (
             <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
-              <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 w-full sm:w-auto">
-                <input
-                  type="date"
-                  aria-label="Fecha desde"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
-                />
-                <span className="text-xs text-slate-400 text-center">a</span>
-                <input
-                  type="date"
-                  aria-label="Fecha hasta"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
-                />
+              <div className="grid grid-cols-1 sm:flex items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Desde</span>
+                  <input
+                    type="date"
+                    aria-label="Fecha desde"
+                    value={customFrom}
+                    onChange={(e) => setCustomFrom(e.target.value)}
+                    className="w-full sm:w-auto min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
+                  />
+                </div>
+                <span className="hidden sm:inline text-xs text-slate-400 text-center">a</span>
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Hasta</span>
+                  <input
+                    type="date"
+                    aria-label="Fecha hasta"
+                    value={customTo}
+                    onChange={(e) => setCustomTo(e.target.value)}
+                    className="w-full sm:w-auto min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
+                  />
+                </div>
               </div>
               <button
                 type="button"

@@ -2014,30 +2014,36 @@ export default function InventoryPage() {
                   </div>
 
                   {/* Rango de fechas exacto */}
-                  <div className="w-full sm:w-auto grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5">
-                    <input
-                      type="date"
-                      name="kardex_fecha_desde"
-                      aria-label="Fecha desde"
-                      value={kardexFechaDesde}
-                      onChange={(e) => {
-                        setKardexFechaDesde(e.target.value)
-                        setKardexPeriodPreset("custom")
-                      }}
-                      className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
-                    />
-                    <span className="text-gray-400 text-xs text-center">–</span>
-                    <input
-                      type="date"
-                      name="kardex_fecha_hasta"
-                      aria-label="Fecha hasta"
-                      value={kardexFechaHasta}
-                      onChange={(e) => {
-                        setKardexFechaHasta(e.target.value)
-                        setKardexPeriodPreset("custom")
-                      }}
-                      className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
-                    />
+                  <div className="w-full sm:w-auto grid grid-cols-1 sm:flex items-center gap-1.5">
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Desde</span>
+                      <input
+                        type="date"
+                        name="kardex_fecha_desde"
+                        aria-label="Fecha desde"
+                        value={kardexFechaDesde}
+                        onChange={(e) => {
+                          setKardexFechaDesde(e.target.value)
+                          setKardexPeriodPreset("custom")
+                        }}
+                        className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
+                      />
+                    </div>
+                    <span className="hidden sm:inline text-gray-400 text-xs text-center">–</span>
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <span className="text-[11px] font-bold text-slate-500 w-12 sm:hidden shrink-0">Hasta</span>
+                      <input
+                        type="date"
+                        name="kardex_fecha_hasta"
+                        aria-label="Fecha hasta"
+                        value={kardexFechaHasta}
+                        onChange={(e) => {
+                          setKardexFechaHasta(e.target.value)
+                          setKardexPeriodPreset("custom")
+                        }}
+                        className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
+                      />
+                    </div>
                   </div>
 
                   {/* Selector de Depósito */}
