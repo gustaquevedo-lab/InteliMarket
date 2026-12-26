@@ -4612,11 +4612,11 @@ async def send_meta_te_extranamos(
             failed_items.append({"customer_id": str(cid_raw), "reason": "Sin teléfono o dado de baja"})
             continue
 
-        digits = re.sub(r"\D", "", cust.telefono)
-        if digits.startswith("09") and len(digits) == 10:
-            digits = "595" + digits[1:]
-        if len(digits) < 8:
-            failed_items.append({"customer_id": str(cust.id), "reason": "Número de teléfono incompleto"})
+        from api.src.customers.service import normalize_whatsapp_phone_e164
+
+        digits = normalize_whatsapp_phone_e164(cust.telefono)
+        if not digits:
+            failed_items.append({"customer_id": str(cust.id), "phone": cust.telefono, "reason": "Número no es un móvil WhatsApp válido (RUC, fijo o incompleto)"})
             continue
 
         lang_code = "pt_BR" if digits.startswith("55") else str(body.get("language") or "es")

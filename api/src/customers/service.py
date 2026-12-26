@@ -129,6 +129,39 @@ def enrich_customer_data(data_dict: dict):
                         break
 
 
+VALID_WA_MOBILE_SQL_REGEX = (
+    r"^(5959[6-9][0-9]{7}|5950+9[6-9][0-9]{7}|0?9[6-9][0-9]{7}"
+    r"|55[1-9][1-9]9?[0-9]{8}|59555[1-9][1-9]9?[0-9]{8}|595679[0-9]{8}"
+    r"|549?[1-9][0-9]{9,10})$"
+)
+
+
+def normalize_whatsapp_phone_e164(raw_phone: str | None) -> str | None:
+    """Normaliza teléfonos móviles PY/BR/AR de frontera (corrigiendo prefijos 59509, 97x, 59555 y 595679) y descarta RUCs/líneas fijas/ceros."""
+    digits = re.sub(r"\D", "", str(raw_phone or ""))
+    if not digits:
+        return None
+    if re.match(r"^5959[6-9][0-9]{7}$", digits):
+        return digits
+    m_py_zero = re.match(r"^5950+(9[6-9][0-9]{7})$", digits)
+    if m_py_zero:
+        return "595" + m_py_zero.group(1)
+    m_py_local = re.match(r"^0?(9[6-9][0-9]{7})$", digits)
+    if m_py_local:
+        return "595" + m_py_local.group(1)
+    if re.match(r"^55[1-9][1-9]9?[0-9]{8}$", digits):
+        return digits
+    m_br_dup = re.match(r"^595(55[1-9][1-9]9?[0-9]{8})$", digits)
+    if m_br_dup:
+        return m_br_dup.group(1)
+    m_br_ms = re.match(r"^595(679[0-9]{8})$", digits)
+    if m_br_ms:
+        return "55" + m_br_ms.group(1)
+    if re.match(r"^549?[1-9][0-9]{9,10}$", digits):
+        return digits
+    return None
+
+
 async def list_customers(
     db: AsyncSession,
     company_id: str,
@@ -209,19 +242,20 @@ async def list_customers(
     if archetype:
         query = query.where(Customer.arquetipo == archetype)
 
-    # Filtro por WhatsApp activo / descartados
+    # Filtro por WhatsApp activo / descartados (exigiendo formato móvil real PY/BR/AR, excluyendo RUCs, fijos y ceros)
+    clean_phone_digits = func.regexp_replace(func.coalesce(Customer.telefono, ""), r"\D", "", "g")
     if whatsapp_only:
         query = query.where(
             and_(
-                Customer.whatsapp_valido.is_(True),
-                func.length(func.trim(func.coalesce(Customer.telefono, ""))) >= 6,
+                Customer.whatsapp_valido.isnot(False),
+                clean_phone_digits.op("~")(VALID_WA_MOBILE_SQL_REGEX),
             )
         )
     elif sin_whatsapp:
         query = query.where(
             or_(
                 Customer.whatsapp_valido.is_(False),
-                func.length(func.trim(func.coalesce(Customer.telefono, ""))) < 6,
+                not_(clean_phone_digits.op("~")(VALID_WA_MOBILE_SQL_REGEX)),
             )
         )
 
