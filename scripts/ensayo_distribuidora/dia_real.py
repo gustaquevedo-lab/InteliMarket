@@ -82,19 +82,26 @@ async def stock_para(items):
     return dem
 
 
-async def pedido(h, fs, its, iva, control, plazo=True):
+def plazo_pactado(f):
+    if f["MODOPAGO"] == 803: return 8   # el celular solo ofrece 8, 15 y 30; el legacy guarda "8 dias" como 803 y le pone 80 al vencimiento
+    return (datetime.date.fromisoformat(f["FECHA_VTO"]) - datetime.date.fromisoformat(f["FECHA"])).days
+
+
+async def pedido(h, fs, its, iva, control):
     """Un pedido por el mismo camino que la oficina. Devuelve el pedido aprobado."""
     f = fs[0]; cred = f["IDTIPO_VENTA"] == 2
-    dias = (datetime.date.fromisoformat(f["FECHA_VTO"]) - datetime.date.fromisoformat(f["FECHA"])).days
-    if f["MODOPAGO"] == 803: dias = 8   # el celular solo ofrece 8, 15 y 30; el legacy guarda "8 dias" como 803 y le pone 80 al vencimiento
+    dias = plazo_pactado(f)
     c = dict(company_id=CID, warehouse_id=u5(f"wh:{f['IDDEPOSITO']}"), customer_id=u5(f"cli:{f['IDCLIENTE']}"), condicion="credito" if cred else "contado",
              usar_precios_servidor=False, items=[dict(product_id=u5(f"prod:{cod(i['IDPRODUCTOS'])}"), cantidad=i["CANTIDAD"], precio_unitario=i["PRECVENTA"],
              descuento_unitario=i["DESCUENTO"], iva_tasa=iva.get(u5(f"prod:{cod(i['IDPRODUCTOS'])}"), 10)) for i in its])
-    if cred and plazo: c["plazo_dias"] = dias
+    if cred: c["plazo_dias"] = dias
     como("adm"); r = await h.post("/api/v1/sales-orders", json=c)
-    if cred and plazo and r.status_code == 400 and "plazo" in r.text.lower():
+    if cred and r.status_code == 400 and "plazo" in r.text.lower():
         cierto(control + " plazo", False, f"cliente {f['IDCLIENTE']}, {dias} dias: {r.text[:120]}"); c.pop("plazo_dias"); r = await h.post("/api/v1/sales-orders", json=c)
-    elif cred and plazo: cierto(control + " plazo", True)
+    elif cred:
+        cierto(control + " plazo", True)
+        reg = await q("SELECT dias_plazo FROM credit_accounts WHERE customer_id=:c", c=c["customer_id"]); reg = (reg[0][0] if reg else 0) or 15
+        if r.status_code == 201: igual("plazo mayor al del cliente pide autorizacion", "plazo" in (r.json().get("retencion_motivo") or "") and r.json()["estado"] == "pendiente_aprobacion", dias > reg, f"cliente {f['IDCLIENTE']}, pide {dias}, tiene {reg}")
     if not cierto(control + " creado", r.status_code == 201, f"cliente {f['IDCLIENTE']}: {r.status_code} {r.text[:250]}"): return None
     return r.json()
 async def aprobar(h, o):
@@ -184,7 +191,7 @@ async def cargas(h, D):
             igual("cortes por sector", sorted(map(sorted, a.values())) == sorted(map(sorted, b.values())), True, f"carga {rid}: {sorted(a)[:4]} contra {sorted(b)[:4]}")
         como("sup"); cu = dict(punto_emision="001", emitir_sifen=False, abrir_caja=True); r = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=cu)
         if not cierto("carga facturada", r.status_code == 200, f"carga {rid}: {r.text[:300]}"): continue
-        cerca("total facturado por carga", r.json()["total_facturado"], tot, tol, f"carga {rid}"); igual("cantidad de facturas por carga (el legacy corta en 19 lineas)", len(r.json()["facturas"]), len(porcarga[rid]), f"carga {rid}, pedido mas largo {max(len(x[2]) for x in hechos[rid])} lineas")
+        cerca("total facturado por carga", r.json()["total_facturado"], tot, tol, f"carga {rid}"); igual("una sola factura por pedido", len(r.json()["facturas"]), len(hechos[rid]), f"carga {rid}, pedido mas largo {max(len(x[2]) for x in hechos[rid])} lineas")
         r2 = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=cu); cierto("repetir no duplica", r2.status_code == 200 and {x["sale_id"] for x in r2.json()["facturas"]} == {x["sale_id"] for x in r.json()["facturas"]}, r2.text[:200])
         for o, fs, its in hechos[rid]:
             v = (await q("SELECT s.total,s.iva_10,s.iva_5 FROM sales s JOIN sales_orders o ON o.sale_id=s.id WHERE o.id=:o", o=o["id"]))[0]
@@ -211,7 +218,7 @@ async def cajas(h, D):
         k = u5(f"ar:{c['IDCTAACOBRAR']}"); r = await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k)
         if r: antes.setdefault(k, int(r[0][0]))
         await q("UPDATE accounts_receivable SET saldo_pendiente=saldo_pendiente+CAST(:m AS int),estado='pendiente' WHERE id=:k", m=ent(c["MONTO"]), k=k)
-    tot_v, nf, notas = {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
+    tot_v, pactado, nf, notas = {}, {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
     for x in D["notas_firmadas"]: notas[x["IDFACVENTA"]] += ent(x["MONTO"])
     liqs, venta, cuentas = [], {}, collections.defaultdict(lambda: collections.Counter())
     primera = next(c["IDCAJA"] for c in G if cob.get(c["IDCAJA"]))
@@ -220,7 +227,7 @@ async def cajas(h, D):
         if facs.get(i):
             os_ = []
             for f in facs[i]:
-                o = await pedido(h, [f], items[f["IDFACVENTAS"]], iva, "pedido de caja", plazo=False)
+                o = await pedido(h, [f], items[f["IDFACVENTAS"]], iva, "pedido de caja")
                 if o: os_.append((o, f)); await aprobar(h, o)
             rs = res.get(i) or [None]; r0 = rs[0]
             cu = dict(company_id=CID, cobrador_id=cobrador, patente=(chapa.get(r0["IDCAMION"]) or "SIN-CAMION")[:15] if r0 else "SIN-CAMION", fecha=c["FECHA"][:10], despachante_id=U["sup"]["id"], warehouse_id=u5(f"wh:{facs[i][0]['IDDEPOSITO']}"), punto_emision="001",
@@ -230,7 +237,7 @@ async def cajas(h, D):
             r = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=dict(punto_emision="001", emitir_sifen=False, abrir_caja=True))
             if not cierto("carga de la caja facturada", r.status_code == 200, f"caja {i}: {r.text[:300]}"): continue
             sid = r.json()["route_session_id"]
-            for o, f in os_: venta[f["NUMFAC"]], tt = (await q("SELECT s.id::text,s.total FROM sales_orders o JOIN sales s ON s.id=o.sale_id WHERE o.id=:o", o=o["id"]))[0]; tot_v[venta[f["NUMFAC"]]] = int(tt)
+            for o, f in os_: venta[f["NUMFAC"]], tt = (await q("SELECT s.id::text,s.total FROM sales_orders o JOIN sales s ON s.id=o.sale_id WHERE o.id=:o", o=o["id"]))[0]; tot_v[venta[f["NUMFAC"]]] = int(tt); pactado[f["NUMFAC"]] = plazo_pactado(f)
             if r0:
                 p = lambda s: s.replace("{trip_id}", t["id"]); a = await h.post(p(RUTA["confirmar"]))
                 if a.status_code == 409: cierto("camion con exceso de peso: avisa y deja aceptar", "excede" in a.text); a = await h.post(p(RUTA["confirmar"]) + "&aceptar_exceso=true")
@@ -259,7 +266,7 @@ async def cajas(h, D):
             if v:
                 tipo = "de factura a credito" if ya else "de factura contado"
                 fx = nf[x["NUMERO"]]; cerca(f"monto firmado {tipo}", int(v[0][0]) - (notas[fx["IDFACVENTAS"]] if ya else 0), ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det); hoy = (await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]
-                igual("vencimiento de la firmada, factura contado" if not ya else "vencimiento de la firmada, factura a credito (decision)", (v[0][1] - hoy).days if v[0][1] else None, (datetime.date.fromisoformat(x["FECHA_VENCIMIENTO"][:10]) - datetime.date.fromisoformat(x["FECHA"][:10])).days, f"{det} {tipo} (dias desde la firma)")
+                igual("vencimiento de la firmada, factura contado" if not ya else "vencimiento de la firmada al plazo pactado, factura a credito", (v[0][1] - hoy).days if v[0][1] else None, pactado[x["NUMERO"]] if ya else (datetime.date.fromisoformat(x["FECHA_VENCIMIENTO"][:10]) - datetime.date.fromisoformat(x["FECHA"][:10])).days, f"{det} {tipo} (dias desde la firma)")
         for x in cob.get(i, []):   # 05-04
             r = await h.post(f"/api/v1/companies/{CID}/accounts-receivable/payments", json=dict(customer_id=u5(f"cli:{x['IDCLIENTES']}"), monto_total=ent(x["MONTO"]), forma_pago="efectivo", route_session_id=sid, cobrador_id=cobrador, allocations=[dict(accounts_receivable_id=u5(f"ar:{x['IDCTAACOBRAR']}"), monto=ent(x["MONTO"]))]))
             cierto("cobro registrado", r.status_code in (200, 201), f"caja {i} cuenta {x['IDCTAACOBRAR']}: {r.status_code} {r.text[:200]}")

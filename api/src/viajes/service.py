@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import select, delete, func, text
@@ -27,6 +28,7 @@ from api.src.delivery_notes.service import DeliveryNoteService
 from api.src.delivery_notes.schemas import DeliveryNoteCreate
 
 logger = logging.getLogger(__name__)
+ASUNCION = ZoneInfo("America/Asuncion")
 
 
 async def list_vehicles(db: AsyncSession, company_id: str) -> List[TripVehicle]:
@@ -430,7 +432,7 @@ async def invoice_trip_batch(
     from api.src.sales.models import Sale
     from api.src.sales.schemas import SaleCreate, SaleItemInput
     from api.src.sales.service import create_sale
-    from api.src.sales_orders.service import release_stock_for_order
+    from api.src.sales_orders.service import plazo_del_cliente, release_stock_for_order
     from api.src.ruta_caja.service import open_route_session
     from api.src.ruta_caja.models import RouteSession
 
@@ -520,7 +522,11 @@ async def invoice_trip_batch(
             )
             for it in order_items
         ]
-        fvto = (trip.fecha + timedelta(days=order.plazo_dias or 15)) if (order.condicion or "").lower() == "credito" else None
+        fvto = None
+        if (order.condicion or "").lower() == "credito":
+            # El plazo corre desde la fecha de la factura (hoy), no desde la fecha del viaje.
+            plazo = order.plazo_dias or await plazo_del_cliente(db, order.company_id, order.customer_id)
+            fvto = datetime.now(ASUNCION).date() + timedelta(days=plazo)
         sale = await create_sale(
             db,
             SaleCreate(

@@ -9,6 +9,7 @@ import { type Sale, type Customer, api } from "../../api"
 import { formatPYG } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
 import { ivaIncluido } from "../../utils/money"
+import { RENGLONES_POR_HOJA, lineaFactura, paginarFactura, sumaColumnas, type Columnas } from "../../utils/facturaPaginas"
 
 interface FacturaA4ModalProps {
   sale: Sale
@@ -107,7 +108,26 @@ function numeroALetras(monto: number): string {
 }
 
 // 40 ítems por hoja A4 aprovechan con exactitud el formato estándar SET y permiten hasta 40 renglones por página
-const ITEMS_PER_PAGE = 40
+// En la tabla los importes van sin el símbolo: cada uno tiene que entrar en un solo renglón.
+const gsTabla = (n: number) => formatPYG(n).replace("₲", "").trim()
+
+function FilaTransporte({ texto, valores, borde }: { texto: string; valores: Columnas; borde: string }) {
+  const celda = "py-0 px-1 border-r border-black text-right font-mono text-[7.5px] leading-[15.5px]"
+  return (
+    <tr
+      style={{ backgroundColor: "#f3f4f6", color: "#000000", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}
+      className={`h-[15.5px] font-bold ${borde} border-black text-[7.5px]`}
+    >
+      <td className={celda}></td>
+      <td className={celda}></td>
+      <td className="py-0 px-1.5 border-r border-black uppercase text-[7.5px] leading-[15.5px]">{texto}</td>
+      <td className={celda}></td>
+      <td className={celda}>{gsTabla(valores.exenta)}</td>
+      <td className={celda}>{gsTabla(valores.iva5)}</td>
+      <td className="py-0 px-1 text-right font-mono text-[7.5px] leading-[15.5px]">{gsTabla(valores.iva10)}</td>
+    </tr>
+  )
+}
 
 export default function FacturaA4Modal({
   sale,
@@ -194,25 +214,8 @@ export default function FacturaA4Modal({
 
   // Desglose oficial de IVA y Columnas de Ventas (Exenta, 5%, 10%)
   const desglose = useMemo(() => {
-    let subtotalExenta = 0
-    let subtotal5 = 0
-    let subtotal10 = 0
-
-    items.forEach((item: any) => {
-      const cant = Number(item.cantidad || 1)
-      const pu = Number(item.precio_unitario || item.precio || 0)
-      const desc = Number(item.descuento_monto || 0)
-      const totalLinea = Number(item.total !== undefined ? item.total : (cant * pu - desc))
-      const tasa = Number(item.iva_tasa !== undefined ? item.iva_tasa : 10)
-
-      if (tasa === 0) {
-        subtotalExenta += totalLinea
-      } else if (tasa === 5) {
-        subtotal5 += totalLinea
-      } else {
-        subtotal10 += totalLinea
-      }
-    })
+    const hojas = paginarFactura(items)
+    const { exenta: subtotalExenta, iva5: subtotal5, iva10: subtotal10 } = hojas[hojas.length - 1].sale
 
     const totalFactura = Number(sale.total || (subtotalExenta + subtotal5 + subtotal10))
     // La factura imprime el IVA guardado en la venta; el cálculo (al más próximo, DNIT) es solo respaldo.
@@ -229,59 +232,10 @@ export default function FacturaA4Modal({
       iva10,
       totalIva,
     }
-  }, [items, sale.total])
+  }, [items, sale.total, sale.iva_5, sale.iva_10])
 
-  // Paginación oficial multi-hoja con arrastre tributario (TRANSPORTE SET)
-  const pagesData = useMemo(() => {
-    if (!items || items.length === 0) {
-      return [{
-        pageIndex: 0,
-        pageNumber: 1,
-        totalPages: 1,
-        items: [],
-        carryOverIn: 0,
-        pageTotal: 0,
-        carryOverOut: 0,
-        isFirstPage: true,
-        isLastPage: true,
-      }]
-    }
-
-    const totalPages = Math.ceil(items.length / ITEMS_PER_PAGE) || 1
-    const pages = []
-    let cumulative = 0
-
-    for (let pIdx = 0; pIdx < totalPages; pIdx++) {
-      const start = pIdx * ITEMS_PER_PAGE
-      const end = start + ITEMS_PER_PAGE
-      const pageItems = items.slice(start, end)
-
-      const carryOverIn = cumulative
-      const pageTotal = pageItems.reduce((acc: number, it: any) => {
-        const cant = Number(it.cantidad || 1)
-        const pu = Number(it.precio_unitario || it.precio || 0)
-        const desc = Number(it.descuento_monto || 0)
-        return acc + Number(it.total !== undefined ? it.total : (cant * pu - desc))
-      }, 0)
-
-      cumulative += pageTotal
-      const carryOverOut = cumulative
-
-      pages.push({
-        pageIndex: pIdx,
-        pageNumber: pIdx + 1,
-        totalPages,
-        items: pageItems,
-        carryOverIn,
-        pageTotal,
-        carryOverOut,
-        isFirstPage: pIdx === 0,
-        isLastPage: pIdx === totalPages - 1,
-      })
-    }
-
-    return pages
-  }, [items])
+  // Una sola factura en las hojas que haga falta, con transporte entre hojas
+  const pagesData = useMemo(() => paginarFactura(items), [items])
 
   // Impresión aislada fiel al 100% del CSS
   const handlePrint = (mode: "a4" | "ticket" = "a4") => {
@@ -548,7 +502,7 @@ export default function FacturaA4Modal({
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {items.length} ítems · 40 líneas estándar por hoja · Foliado oficial
+                {items.length} ítems · {RENGLONES_POR_HOJA} renglones por hoja · Foliado oficial
               </p>
             </div>
           </div>
@@ -601,7 +555,7 @@ export default function FacturaA4Modal({
           <div ref={printContainerRef} id="facturas-print-container" className="w-full flex flex-col items-center gap-6">
             {pagesData.map((page) => (
               <div
-                key={`page-${page.pageNumber}`}
+                key={`page-${page.numero}`}
                 className="factura-a4-page bg-white text-black w-[210mm] min-h-[297mm] max-h-[297mm] p-[6mm_8mm] shadow-2xl border border-slate-300 font-sans text-xs flex flex-col justify-between"
                 style={{
                   boxSizing: "border-box",
@@ -645,7 +599,7 @@ export default function FacturaA4Modal({
 
                     {/* Lado Derecho: Recuadro Oficial Timbrado SET con Foliado (sin solapamiento) */}
                     <div className="col-span-4 border-2 border-black rounded p-1 text-center flex flex-col justify-center bg-gray-50">
-                      {page.totalPages > 1 && (
+                      {page.hojas > 1 && (
                         <div
                           style={{
                             backgroundColor: "#000000",
@@ -655,7 +609,7 @@ export default function FacturaA4Modal({
                           }}
                           className="font-black text-[8px] py-0.5 px-2 mb-1 rounded uppercase tracking-wider text-center"
                         >
-                          HOJA {page.pageNumber} DE {page.totalPages}
+                          HOJA {page.numero} DE {page.hojas}
                         </div>
                       )}
                       <div className="text-[8.5px] font-bold leading-tight">TIMBRADO Nº {numTimbrado}</div>
@@ -690,6 +644,12 @@ export default function FacturaA4Modal({
                         <span className="font-mono">
                           {formatFechaFacturaPY(sale.fecha || sale.created_at)}
                         </span>
+                        {isCredito && sale.fecha_vencimiento && (
+                          <>
+                            <span className="font-bold ml-3">Vencimiento: </span>
+                            <span className="font-mono">{sale.fecha_vencimiento.slice(0, 10).split("-").reverse().join("/")}</span>
+                          </>
+                        )}
                       </div>
                       <div className="col-span-5 flex items-center justify-end gap-3">
                         <span className="font-bold">Condición:</span>
@@ -731,9 +691,9 @@ export default function FacturaA4Modal({
                     </div>
                   </div>
 
-                  {/* ── 3. TABLA OFICIAL DE ÍTEMS Y MERCADERÍAS (25 RENGLONES POR HOJA) ── */}
+                  {/* ── 3. TABLA OFICIAL DE ÍTEMS Y MERCADERÍAS ── */}
                   <div className="mt-1.5 border border-black rounded overflow-hidden">
-                    <table className="w-full text-[8.5px] border-collapse">
+                    <table className="w-full table-fixed text-[8.5px] border-collapse">
                       <thead>
                         <tr
                           style={{
@@ -745,46 +705,26 @@ export default function FacturaA4Modal({
                           className="border-b border-black font-bold text-center"
                         >
                           <th className="py-1 px-1 border-r border-black w-[6%]">CANT.</th>
-                          <th className="py-1 px-1 border-r border-black w-[14%]">CÓDIGO</th>
-                          <th className="py-1 px-1.5 border-r border-black text-left w-[44%]">
+                          <th className="py-1 px-1 border-r border-black w-[13%]">CÓDIGO</th>
+                          <th className="py-1 px-1.5 border-r border-black text-left w-[37%]">
                             DESCRIPCIÓN DE MERCADERÍAS Y/O SERVICIOS
                           </th>
-                          <th className="py-1 px-1 border-r border-black text-right w-[12%]">
+                          <th className="py-1 px-1 border-r border-black text-right w-[10%]">
                             PRECIO UNIT.
                           </th>
-                          <th className="py-1 px-1 border-r border-black text-right w-[8%]">
+                          <th className="py-1 px-1 border-r border-black text-right w-[11%]">
                             EXENTAS
                           </th>
-                          <th className="py-1 px-1 border-r border-black text-right w-[8%]">
+                          <th className="py-1 px-1 border-r border-black text-right w-[11%]">
                             5%
                           </th>
-                          <th className="py-1 px-1 text-right w-[8%]">10%</th>
+                          <th className="py-1 px-1 text-right w-[12%]">10%</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-gray-200">
                         {/* Apertura por transporte */}
-                        {!page.isFirstPage && (
-                          <tr
-                            style={{
-                              backgroundColor: "#fef3c7",
-                              color: "#78350f",
-                              WebkitPrintColorAdjust: "exact",
-                              printColorAdjust: "exact",
-                            }}
-                            className="h-[15.5px] font-bold border-b border-black text-[7.5px]"
-                          >
-                            <td className="py-0 px-1 border-r border-black text-center font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black font-mono text-[7.5px] text-center">TRANSP.</td>
-                            <td className="py-0 px-1.5 border-r border-black uppercase text-[7.5px]">
-                              *** VIENEN DEL FOLIO ANTERIOR (HOJA {page.pageNumber - 1}) ***
-                            </td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 text-right font-mono font-bold text-[7.5px]">
-                              {formatPYG(page.carryOverIn)}
-                            </td>
-                          </tr>
+                        {!page.primera && (
+                          <FilaTransporte texto={`Transporte de la hoja ${page.numero - 1}`} valores={page.entra} borde="border-b" />
                         )}
 
                         {loadingItems ? (
@@ -804,13 +744,10 @@ export default function FacturaA4Modal({
                           page.items.map((item: any, idx: number) => {
                             const cant = Number(item.cantidad || 1)
                             const pu = Number(item.precio_unitario || item.precio || 0)
-                            const desc = Number(item.descuento_monto || 0)
-                            const lineTotal = Number(item.total !== undefined ? item.total : (cant * pu - desc))
-                            const tasa = Number(item.iva_tasa !== undefined ? item.iva_tasa : 10)
-
-                            const exenta = tasa === 0 ? lineTotal : 0
-                            const v5 = tasa === 5 ? lineTotal : 0
-                            const v10 = tasa === 10 || tasa > 5 ? lineTotal : 0
+                            const { total: lineTotal, columna } = lineaFactura(item)
+                            const exenta = columna === "exenta" ? lineTotal : 0
+                            const v5 = columna === "iva5" ? lineTotal : 0
+                            const v10 = columna === "iva10" ? lineTotal : 0
 
                             const itemCode =
                               item.codigo_barra ||
@@ -824,44 +761,38 @@ export default function FacturaA4Modal({
                             const itemDesc = item.descripcion || item.product_name || "Producto"
 
                             return (
-                              <tr key={`item-${page.pageNumber}-${idx}`} className="h-[15.5px] hover:bg-gray-50/50 text-[7.5px]">
+                              <tr key={`item-${page.numero}-${idx}`} className="h-[15.5px] hover:bg-gray-50/50 text-[7.5px]">
                                 <td className="py-0 px-1 border-r border-black text-center font-mono font-bold text-black text-[7.5px] leading-[15.5px]">
                                   {cant}
                                 </td>
-                                <td className="py-0 px-1 border-r border-black font-mono text-[7.5px] text-black font-bold tracking-tighter leading-[15.5px] text-center truncate max-w-[95px]" title={itemCode}>
+                                <td className="py-0 px-1 border-r border-black font-mono text-[7.5px] text-black font-bold tracking-tighter leading-[15.5px] text-center truncate" title={itemCode}>
                                   {itemCode}
                                 </td>
-                                <td className="py-0 px-1.5 border-r border-black uppercase font-bold text-black truncate max-w-[280px] leading-[15.5px] tracking-tight" title={itemDesc}>
+                                <td className="py-0 px-1.5 border-r border-black uppercase font-bold text-black truncate leading-[15.5px] tracking-tight" title={itemDesc}>
                                   {itemDesc}
                                 </td>
                                 <td className="py-0 px-1 border-r border-black text-right font-mono font-semibold text-black text-[7.5px] tabular-nums leading-[15.5px]">
-                                  {formatPYG(pu)}
+                                  {gsTabla(pu)}
                                 </td>
                                 <td className="py-0 px-1 border-r border-black text-right font-mono font-semibold text-black text-[7.5px] tabular-nums leading-[15.5px]">
-                                  {exenta > 0 ? formatPYG(exenta) : "0"}
+                                  {gsTabla(exenta)}
                                 </td>
                                 <td className="py-0 px-1 border-r border-black text-right font-mono font-semibold text-black text-[7.5px] tabular-nums leading-[15.5px]">
-                                  {v5 > 0 ? formatPYG(v5) : "0"}
+                                  {gsTabla(v5)}
                                 </td>
                                 <td className="py-0 px-1 text-right font-mono font-bold text-black text-[7.5px] tabular-nums leading-[15.5px]">
-                                  {v10 > 0 ? formatPYG(v10) : "0"}
+                                  {gsTabla(v10)}
                                 </td>
                               </tr>
                             )
                           })
                         )}
 
-                        {/* Renglones en blanco para completar exactamente los 40 renglones por página */}
+                        {/* Renglones en blanco hasta completar la hoja */}
                         {Array.from({
-                          length: Math.max(
-                            0,
-                            ITEMS_PER_PAGE -
-                              page.items.length -
-                              (!page.isFirstPage ? 1 : 0) -
-                              (!page.isLastPage ? 1 : 0)
-                          ),
+                          length: page.enBlanco,
                         }).map((_, blankIdx) => (
-                          <tr key={`blank-${page.pageNumber}-${blankIdx}`} className="h-[15.5px]">
+                          <tr key={`blank-${page.numero}-${blankIdx}`} className="h-[15.5px] text-[7.5px] leading-[15.5px]">
                             <td className="py-0 px-1 border-r border-black text-center text-transparent select-none">&nbsp;</td>
                             <td className="py-0 px-1 border-r border-black text-transparent select-none">&nbsp;</td>
                             <td className="py-0 px-1.5 border-r border-black text-transparent select-none">&nbsp;</td>
@@ -873,66 +804,37 @@ export default function FacturaA4Modal({
                         ))}
 
                         {/* Fila de arrastre al folio siguiente */}
-                        {!page.isLastPage && (
-                          <tr
-                            style={{
-                              backgroundColor: "#fef3c7",
-                              color: "#78350f",
-                              WebkitPrintColorAdjust: "exact",
-                              printColorAdjust: "exact",
-                            }}
-                            className="h-[15.5px] font-bold border-t border-black text-[7.5px]"
-                          >
-                            <td className="py-0 px-1 border-r border-black text-center font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black font-mono text-[7.5px] text-center">TRANSP.</td>
-                            <td className="py-0 px-1.5 border-r border-black uppercase text-[7.5px]">
-                              *** VAN AL FOLIO SIGUIENTE (HOJA {page.pageNumber + 1}) ***
-                            </td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 border-r border-black text-right font-mono text-[7.5px]">—</td>
-                            <td className="py-0 px-1 text-right font-mono font-bold text-[7.5px]">
-                              {formatPYG(page.carryOverOut)}
-                            </td>
-                          </tr>
+                        {!page.ultima && (
+                          <FilaTransporte texto={`Transporte a la hoja ${page.numero + 1}`} valores={page.sale} borde="border-t" />
                         )}
                       </tbody>
+                      <tfoot>
+                        <tr
+                          style={{ backgroundColor: "#f3f4f6", WebkitPrintColorAdjust: "exact", printColorAdjust: "exact" }}
+                          className="border-t border-black font-bold text-[8px]"
+                        >
+                          <td colSpan={4} className="py-0.5 px-1.5 border-r border-black text-right">
+                            {page.ultima
+                              ? "SUBTOTALES GENERALES:"
+                              : `ACUMULADO HASTA LA HOJA ${page.numero} (GS. ${gsTabla(sumaColumnas(page.sale))}):`}
+                          </td>
+                          <td className="py-0.5 px-1 border-r border-black text-right font-mono">{gsTabla(page.sale.exenta)}</td>
+                          <td className="py-0.5 px-1 border-r border-black text-right font-mono">{gsTabla(page.sale.iva5)}</td>
+                          <td className="py-0.5 px-1 text-right font-mono">{gsTabla(page.sale.iva10)}</td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
 
-                  {/* ── 4. SUBTOTALES POR TASA ── */}
-                  <div
-                    style={{
-                      backgroundColor: "#f9fafb",
-                      color: "#000000",
-                      WebkitPrintColorAdjust: "exact",
-                      printColorAdjust: "exact",
-                    }}
-                    className="border-x border-b border-black rounded-b grid grid-cols-12 text-[9px] font-bold"
-                  >
-                    <div className="col-span-8 py-0.5 px-2 border-r border-black text-right">
-                      {page.isLastPage ? "SUBTOTALES GENERALES:" : `SUBTOTAL ACUMULADO HOJA ${page.pageNumber}:`}
-                    </div>
-                    <div className="col-span-1 py-0.5 px-1 border-r border-black text-right font-mono">
-                      {page.isLastPage ? formatPYG(desglose.subtotalExenta) : "—"}
-                    </div>
-                    <div className="col-span-1 py-0.5 px-1 border-r border-black text-right font-mono">
-                      {page.isLastPage ? formatPYG(desglose.subtotal5) : "—"}
-                    </div>
-                    <div className="col-span-2 py-0.5 px-1 text-right font-mono">
-                      {page.isLastPage ? formatPYG(desglose.subtotal10) : formatPYG(page.carryOverOut)}
-                    </div>
-                  </div>
-
                   {/* ── 5. TOTAL A PAGAR EN NÚMEROS Y EN LETRAS ── */}
-                  {page.isLastPage ? (
+                  {page.ultima ? (
                     <div className="mt-1 border-2 border-black rounded p-1 bg-white space-y-0.5">
                       <div className="flex items-center justify-between">
                         <div className="text-[9px] text-gray-700">
                           <span className="font-bold">TOTAL A PAGAR EN GUARANÍES:</span>
                         </div>
                         <div className="font-mono font-black text-sm text-black">
-                          Gs. {formatPYG(desglose.totalFactura)}
+                          Gs. {gsTabla(desglose.totalFactura)}
                         </div>
                       </div>
                       <div className="text-[8.5px] border-t border-gray-300 pt-0.5">
@@ -944,12 +846,12 @@ export default function FacturaA4Modal({
                     </div>
                   ) : (
                     <div className="mt-1 border border-dashed border-gray-400 rounded p-1 bg-gray-50 text-center text-[8.5px] text-gray-600 font-bold">
-                      PASA A LA HOJA {page.pageNumber + 1} DE {page.totalPages} · TOTALIZACIÓN Y LIQUIDACIÓN EN LA ÚLTIMA HOJA
+                      PASA A LA HOJA {page.numero + 1} DE {page.hojas} · TOTALIZACIÓN Y LIQUIDACIÓN EN LA ÚLTIMA HOJA
                     </div>
                   )}
 
                   {/* ── 6. LIQUIDACIÓN DEL IVA (DNIT / SET) ── */}
-                  {page.isLastPage ? (
+                  {page.ultima ? (
                     <div
                       style={{
                         backgroundColor: "#f9fafb",
@@ -964,20 +866,20 @@ export default function FacturaA4Modal({
                       </div>
                       <div className="col-span-3">
                         <span className="font-semibold">(5%): </span>
-                        <span className="font-mono font-bold">Gs. {formatPYG(desglose.iva5)}</span>
+                        <span className="font-mono font-bold">Gs. {gsTabla(desglose.iva5)}</span>
                       </div>
                       <div className="col-span-3">
                         <span className="font-semibold">(10%): </span>
-                        <span className="font-mono font-bold">Gs. {formatPYG(desglose.iva10)}</span>
+                        <span className="font-mono font-bold">Gs. {gsTabla(desglose.iva10)}</span>
                       </div>
                       <div className="col-span-3 text-right">
                         <span className="font-bold">TOTAL I.V.A.: </span>
-                        <span className="font-mono font-black">Gs. {formatPYG(desglose.totalIva)}</span>
+                        <span className="font-mono font-black">Gs. {gsTabla(desglose.totalIva)}</span>
                       </div>
                     </div>
                   ) : (
                     <div className="mt-1 border border-gray-300 rounded p-1 text-[8px] text-center text-gray-400 italic">
-                      Liquidación del I.V.A. consolidada al cierre en la Hoja {page.totalPages}
+                      Liquidación del I.V.A. consolidada al cierre en la Hoja {page.hojas}
                     </div>
                   )}
                 </div>
@@ -989,7 +891,7 @@ export default function FacturaA4Modal({
                       <p className="font-bold uppercase tracking-wider text-black">
                         ORIGINAL: Comprador &nbsp;·&nbsp; DUPLICADO: Archivo Tributario &nbsp;
                         <span className="font-mono text-gray-600">
-                          (Hoja {page.pageNumber} de {page.totalPages})
+                          (Hoja {page.numero} de {page.hojas})
                         </span>
                       </p>
                       <p className="text-gray-500">
@@ -1002,7 +904,7 @@ export default function FacturaA4Modal({
                   </div>
 
                   {/* Control SIFEN si existe CDC */}
-                  {sale.cdc && page.isLastPage && (
+                  {sale.cdc && page.ultima && (
                     <div className="mt-0.5 p-1 bg-blue-50 border border-blue-200 rounded flex items-center justify-between text-[7.5px]">
                       <div>
                         <span className="font-bold text-blue-900">CDC SIFEN: </span>

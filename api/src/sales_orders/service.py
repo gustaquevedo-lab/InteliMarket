@@ -12,6 +12,7 @@ from api.src.customers.models import Customer
 from api.src.products.models import Product
 from api.src.inventory.models import Stock
 from api.src.distribuidora.pricing_policy import resolve_customer_product_prices
+from api.src.sales_orders import permisos
 
 RESERVED_STATES = ("borrador", "pendiente_aprobacion", "aprobado", "en_preparacion", "listo")
 
@@ -111,6 +112,76 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
 
 PLAZOS_DIAS = (8, 15, 30)
 PLAZO_MAX_OFICINA = 90
+PLAZO_DEFAULT = 15
+
+
+async def plazo_del_cliente(db: AsyncSession, company_id, customer_id) -> int:
+    """Días de crédito registrados en la cuenta del cliente; 15 si no tiene ninguno cargado (regla 02-17)."""
+    if not customer_id:
+        return PLAZO_DEFAULT
+    from api.src.credit_accounts.service import get_credit_account_by_customer
+    cuenta = await get_credit_account_by_customer(db, str(company_id), str(customer_id))
+    return int(cuenta.dias_plazo) if cuenta and cuenta.dias_plazo and cuenta.dias_plazo > 0 else PLAZO_DEFAULT
+
+
+async def controlar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None,
+                          pedido: int | None) -> tuple[int | None, dict | None]:
+    """Plazo del pedido en empresas con control estricto: el registrado del cliente, o uno mayor si lo autorizan.
+
+    Devuelve (plazo, retención). La retención es None cuando el plazo no pasa del registrado."""
+    if (condicion or "").lower() != "credito":
+        if pedido is not None:
+            raise ValueError("El plazo de pago solo aplica a pedidos a crédito")
+        return None, None
+    registrado = await plazo_del_cliente(db, company_id, customer_id)
+    plazo = registrado if pedido is None else pedido
+    if plazo != registrado and not 1 <= plazo <= PLAZO_MAX_OFICINA:
+        raise ValueError(f"El plazo debe estar entre 1 y {PLAZO_MAX_OFICINA} días")
+    if plazo <= registrado:
+        return plazo, None
+    return plazo, {
+        "codigo": "plazo",
+        "mensaje": f"Pide {plazo} días de plazo; el cliente tiene {registrado}",
+        "plazo_pedido": plazo,
+        "plazo_cliente": registrado,
+    }
+
+
+async def _retener(db: AsyncSession, order: SalesOrder, codigo: str, det: dict, check: dict) -> None:
+    """Deja el pedido pendiente y lo pone en la bandeja de aprobación con el nivel que corresponde."""
+    from api.src.credit_accounts.service import (
+        compute_required_approval_level,
+        create_approval_request,
+        get_approval_tiers_config,
+    )
+    order.estado = "pendiente_aprobacion"
+    motivos = [m.strip() for m in (order.retencion_motivo or "").split(",") if m.strip()]
+    if codigo not in motivos:
+        order.retencion_motivo = ", ".join([*motivos, codigo])
+    clave = "plazo" if codigo == "plazo" else "credito"
+    if isinstance(order.retencion_detalle, dict):
+        order.retencion_detalle = {**order.retencion_detalle, clave: det}
+    elif isinstance(order.retencion_detalle, list):
+        order.retencion_detalle = order.retencion_detalle + [{clave: det}]
+    else:
+        order.retencion_detalle = det
+
+    tiers = await get_approval_tiers_config(db, str(order.company_id))
+    exposicion = Decimal(str(check.get("saldo_utilizado") or 0)) + order.total
+    await create_approval_request(
+        db,
+        order.company_id,
+        sale_id=None,
+        order_id=order.id,
+        customer_id=order.customer_id,
+        credit_account_id=check.get("credit_account_id"),
+        monto=order.total,
+        limite_credito=check.get("limite_credito") or Decimal("0"),
+        saldo_disponible=check.get("saldo_disponible") or Decimal("0"),
+        motivo=codigo,
+        detalle=det,
+        nivel_requerido=compute_required_approval_level(exposicion, check.get("tipo_credito"), tiers),
+    )
 
 
 async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None, plazo_dias: int,
@@ -136,7 +207,11 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         if existing:
             return existing
 
-    if data.plazo_dias is not None:
+    plazo_dias, retencion_plazo = data.plazo_dias, None
+    if await permisos.regla_empresa(db, data.company_id, permisos.CONTROL_ESTRICTO):
+        plazo_dias, retencion_plazo = await controlar_plazo(
+            db, data.company_id, data.customer_id, data.condicion, data.plazo_dias)
+    elif data.plazo_dias is not None:
         await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias, plazo_libre)
 
     # Agregar cantidades por producto para reserva y escalas por cantidad (01-02, 01-04)
@@ -175,7 +250,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         moneda=data.moneda,
         tipo_cambio=data.tipo_cambio,
         condicion=data.condicion,
-        plazo_dias=data.plazo_dias,
+        plazo_dias=plazo_dias,
         fecha_entrega_solicitada=data.fecha_entrega_solicitada,
         observaciones=data.observaciones,
         direccion_entrega=data.direccion_entrega,
@@ -237,53 +312,25 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
 
     # Control único de crédito y contado (reglas 02-01, 02-04, 02-06, 02-08, 05-15)
     # Si el pedido no pasa, queda retenido con reserva de stock intacta y entra a la cola de aprobación.
-    if data.evaluar_credito and order.customer_id:
-        from api.src.credit_accounts.service import (
-            evaluate_credit_control,
-            get_approval_tiers_config,
-            compute_required_approval_level,
-            create_approval_request,
-        )
+    if order.customer_id and (data.evaluar_credito or retencion_plazo):
+        from api.src.credit_accounts.service import evaluate_credit_control
         check = await evaluate_credit_control(
             db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total
         )
-        if not check.get("ok"):
-            order.estado = "pendiente_aprobacion"
-            prev_motivos = [m.strip() for m in (order.retencion_motivo or "").split(",") if m.strip()]
+        if data.evaluar_credito and not check.get("ok"):
             codigo = check.get("codigo") or "credito"
-            if codigo not in prev_motivos:
-                prev_motivos.append(codigo)
-                order.retencion_motivo = ", ".join(prev_motivos)
-            credito_det = {
+            await _retener(db, order, codigo, {
                 "codigo": codigo,
                 "mensaje": check.get("mensaje") or "Retenido por control de crédito",
                 "tipo_credito": check.get("tipo_credito"),
                 "condicion": order.condicion,
-            }
-            if isinstance(order.retencion_detalle, dict):
-                order.retencion_detalle = {**order.retencion_detalle, "credito": credito_det}
-            elif isinstance(order.retencion_detalle, list):
-                order.retencion_detalle = order.retencion_detalle + [{"credito": credito_det}]
-            else:
-                order.retencion_detalle = credito_det
-
-            tiers = await get_approval_tiers_config(db, str(data.company_id))
-            exposicion = Decimal(str(check.get("saldo_utilizado") or 0)) + order.total
-            nivel_req = compute_required_approval_level(exposicion, check.get("tipo_credito"), tiers)
-            await create_approval_request(
-                db,
-                data.company_id,
-                sale_id=None,
-                order_id=order.id,
-                customer_id=order.customer_id,
-                credit_account_id=check.get("credit_account_id"),
-                monto=order.total,
-                limite_credito=check.get("limite_credito") or Decimal("0"),
-                saldo_disponible=check.get("saldo_disponible") or Decimal("0"),
-                motivo=codigo,
-                detalle=credito_det,
-                nivel_requerido=nivel_req,
-            )
+            }, check)
+        if retencion_plazo:
+            if data.evaluar_credito and not check.get("ok"):
+                # La bandeja muestra un solo mensaje: que se vean los dos motivos.
+                previo = check.get("mensaje") or "Retenido por control de crédito"
+                retencion_plazo["mensaje"] = f"{previo}. {retencion_plazo['mensaje']}"
+            await _retener(db, order, "plazo", retencion_plazo, check)
 
     await db.commit()
     await db.refresh(order)
@@ -350,9 +397,15 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
 
     if data.customer_id is not None:
         order.customer_id = data.customer_id
-    if data.plazo_dias is not None:
-        await validar_plazo(db, order.company_id, order.customer_id, order.condicion, data.plazo_dias, plazo_libre)
-        order.plazo_dias = data.plazo_dias
+    retencion_plazo = None
+    if data.plazo_dias is not None or data.customer_id is not None:
+        if await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO):
+            # Al cambiar de cliente sin escribir plazo, vale el registrado del cliente nuevo.
+            order.plazo_dias, retencion_plazo = await controlar_plazo(
+                db, order.company_id, order.customer_id, order.condicion, data.plazo_dias)
+        elif data.plazo_dias is not None:
+            await validar_plazo(db, order.company_id, order.customer_id, order.condicion, data.plazo_dias, plazo_libre)
+            order.plazo_dias = data.plazo_dias
     if data.fecha_entrega_solicitada is not None:
         order.fecha_entrega_solicitada = data.fecha_entrega_solicitada
     if data.prioridad is not None:
@@ -395,6 +448,12 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
         order.iva_10 = iva_10
         order.iva_5 = iva_5
         order.total = subtotal - descuento_total
+
+    if retencion_plazo:
+        from api.src.credit_accounts.service import evaluate_credit_control
+        check = await evaluate_credit_control(
+            db, str(order.company_id), str(order.customer_id), order.condicion, order.total)
+        await _retener(db, order, "plazo", retencion_plazo, check)
 
     order.updated_at = datetime.now(timezone.utc)
     await db.commit()

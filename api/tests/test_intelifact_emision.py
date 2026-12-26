@@ -81,6 +81,13 @@ def test_documento_credito_sin_plazo_usa_15():
     assert doc["creditTermDays"] == 15
 
 
+def test_documento_credito_de_noche_no_pierde_un_dia():
+    from datetime import date, datetime, timezone
+    venta = {**VENTA, "condicion": "credito", "fecha": datetime(2026, 11, 4, 1, tzinfo=timezone.utc),  # 3/11 22:00
+             "fecha_vencimiento": date(2026, 11, 11)}
+    assert em.armar_documento(venta, ITEMS, None, ("001", "001"), None)["creditTermDays"] == 8
+
+
 def test_item_exento_y_descuento_por_unidad():
     items = [{"codigo": "L", "descripcion": "Libro", "cantidad": 4, "precio_unitario": 10000, "descuento_monto": 2000, "iva_tasa": 0, "total": 38000}]
     doc = em.armar_documento({**VENTA, "total": 38000}, items, None, ("001", "001"), None)

@@ -116,7 +116,7 @@ def armar_documento(venta: dict, items: list[dict], cliente: dict | None, punto:
         doc["operationCondition"] = 2
         fvto = venta.get("fecha_vencimiento")
         if fvto is not None:
-            dias_fvto = (fvto - fecha.date()).days if hasattr(fvto, "year") else None
+            dias_fvto = (fvto - fecha.astimezone(TZ).date()).days if hasattr(fvto, "year") else None
             doc["creditTermDays"] = int(dias_fvto) if (dias_fvto and dias_fvto > 0) else int(plazo_dias or PLAZO_DEFAULT)
         else:
             doc["creditTermDays"] = int(plazo_dias or PLAZO_DEFAULT)
@@ -240,7 +240,7 @@ async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     if venta["customer_id"]:
         c = (await db.execute(text(
             "SELECT c.razon_social, c.ruc, c.ci, a.dias_plazo FROM customers c "
-            "LEFT JOIN customer_accounts a ON a.customer_id = c.id AND a.activo WHERE c.id = :id LIMIT 1"),
+            "LEFT JOIN credit_accounts a ON a.customer_id = c.id AND a.activo WHERE c.id = :id LIMIT 1"),
             {"id": str(venta["customer_id"])})).mappings().first()
         if c:
             cliente, plazo = dict(c), c["dias_plazo"]

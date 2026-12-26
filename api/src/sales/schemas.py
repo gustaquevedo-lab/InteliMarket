@@ -77,6 +77,7 @@ class SaleResponse(BaseModel):
     numero: str
     numero_interno: Optional[str] = None
     fecha: datetime
+    fecha_vencimiento: Optional[date] = None
     tipo_comprobante: str
     condicion: str
     moneda: str

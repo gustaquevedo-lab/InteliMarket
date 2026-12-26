@@ -279,6 +279,35 @@ async def test_invoice_trip_batch_opens_session_links_stops_and_is_idempotent():
     assert len(res2["facturas"]) == 1
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plazo_pedido, dias", [(32, 32), (None, 20)])
+async def test_factura_vence_al_plazo_del_pedido_o_del_cliente(plazo_pedido, dias):
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    from api.src.viajes.service import invoice_trip_batch
+
+    cid, uid = uuid.uuid4(), uuid.uuid4()
+    trip = Trip(id=uuid.uuid4(), company_id=cid, cobrador_id=uuid.uuid4(), patente="CH1",
+                fecha=date(2026, 1, 1), estado="armando", route_session_id=None, facturado_at=None)
+    order = SalesOrder(id=uuid.uuid4(), company_id=cid, customer_id=uuid.uuid4(), numero="PV-1", condicion="credito",
+                       plazo_dias=plazo_pedido, total=Decimal("1000"), sale_id=None, estado="aprobado")
+    stop = TripStop(id=uuid.uuid4(), trip_id=trip.id, sales_order_id=order.id, orden_visita=1)
+    item = SalesOrderItem(id=uuid.uuid4(), order_id=order.id, product_id=uuid.uuid4(), cantidad=Decimal("1"),
+                          precio_unitario=Decimal("1000"), descuento_pct=Decimal("0"), iva_tasa=Decimal("10"), total=Decimal("1000"))
+    db = AsyncMock()
+    db.execute.side_effect = [_res_scalar(trip), _res_list([stop]), _res_scalar(order), _res_list([item])]
+    venta = Sale(id=uuid.uuid4(), company_id=cid, numero="1", total=Decimal("1000"))
+    with patch("api.src.viajes.service.validate_trip_batch", return_value={"ok": True, "total_monto": 1000}), \
+         patch("api.src.sales_orders.service.release_stock_for_order"), \
+         patch("api.src.credit_accounts.service.get_credit_account_by_customer", return_value=SimpleNamespace(dias_plazo=20)), \
+         patch("api.src.sales.service.create_sale", return_value=venta) as crear, \
+         patch("api.src.intelicont.service.generate_sale_entry"):
+        await invoice_trip_batch(db, str(trip.id), str(cid), str(uid), BatchInvoiceRequest(abrir_caja=False, emitir_sifen=False))
+    hoy = datetime.now(ZoneInfo("America/Asuncion")).date()
+    assert crear.call_args.args[1].fecha_vencimiento == hoy + timedelta(days=dias)
+
+
 # ── 03-06 / 03-12: numeración fiscal y sin fallback legacy SIFEN ─────────────
 
 @pytest.mark.asyncio

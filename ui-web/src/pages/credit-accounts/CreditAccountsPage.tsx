@@ -857,7 +857,8 @@ export default function CreditAccountsPage() {
                       <div key={req.id} className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/30 bg-amber-50/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                           <div className="font-bold text-sm text-gray-900 dark:text-white">{req.customer_nombre || "Cliente"}</div>
-                          <div className="text-xs text-gray-500 mt-0.5">Monto de la Venta: <span className="font-mono font-bold text-amber-600">{formatPYG(req.monto_solicitado)}</span></div>
+                          <div className="text-xs text-gray-500 mt-0.5">Monto de la Venta: <span className="font-mono font-bold text-amber-600">{formatPYG(req.monto)}</span></div>
+                          {req.motivo && <div className="text-xs text-amber-700 dark:text-amber-300 mt-1">{req.motivo}</div>}
                         </div>
                         <div className="flex gap-2">
                           <button onClick={() => handleApprove(req.id)} disabled={approvingId === req.id} className="btn-primary text-xs">

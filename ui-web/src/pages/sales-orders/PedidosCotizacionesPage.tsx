@@ -758,6 +758,7 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
   const [prioridad, setPrioridad] = useState("normal")
   const [condicion, setCondicion] = useState("contado")
   const [plazo, setPlazo] = useState("15")
+  const [plazoCliente, setPlazoCliente] = useState(15)
   const [fechaEntrega, setFechaEntrega] = useState("")
   const [observaciones, setObservaciones] = useState("")
   const [items, setItems] = useState<Array<{ product_id: string; nombre: string; cantidad: number; precio_unitario: number; iva_tasa: number }>>([])
@@ -769,12 +770,21 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
 
   const subtotal = items.reduce((acc, i) => acc + i.cantidad * i.precio_unitario, 0)
 
+  // El plazo arranca en el registrado del cliente; uno mayor necesita autorización.
+  useEffect(() => {
+    let vigente = true
+    const usar = (dias: number) => { if (vigente) { setPlazoCliente(dias); setPlazo(String(dias)) } }
+    usar(15)
+    if (selectedCust) api.creditAccounts.getByCustomer(selectedCust.id).then(c => usar(c?.dias_plazo || 15)).catch(() => {})
+    return () => { vigente = false }
+  }, [selectedCust?.id])
+
   const handleSubmit = async () => {
     if (!selectedCust) { toast.error("Error", "Seleccioná un cliente comercial"); return }
     if (items.length === 0) { toast.error("Error", "Agregá al menos un producto"); return }
     setSaving(true)
     try {
-      await api.salesOrders.create({
+      const pedido = await api.salesOrders.create({
         customer_id: selectedCust.id,
         prioridad,
         condicion,
@@ -788,7 +798,8 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
           iva_tasa: i.iva_tasa,
         })),
       })
-      toast.success("Pedido emitido", "El pedido de venta fue registrado con éxito")
+      if (pedido?.estado === "pendiente_aprobacion") toast.warning("Pedido pendiente", "Quedó registrado y espera autorización")
+      else toast.success("Pedido emitido", "El pedido de venta fue registrado con éxito")
       onClose()
       onCreated()
     } catch (err: any) {
@@ -855,7 +866,12 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
             <option value="credito">Crédito</option>
           </select>
           {condicion === "credito" && (
-            <input type="number" min={1} max={90} value={plazo} onChange={e => setPlazo(e.target.value)} aria-label="Plazo en días" title="Plazo en días" className="mt-1 w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
+            <>
+              <input type="number" min={1} max={90} value={plazo} onChange={e => setPlazo(e.target.value)} aria-label="Plazo en días" title="Plazo en días" className="mt-1 w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
+              <p className={`mt-1 text-[10px] ${Number(plazo) > plazoCliente ? "text-amber-600 font-bold" : "text-slate-400"}`}>
+                {Number(plazo) > plazoCliente ? `El cliente tiene ${plazoCliente} días: va a pedir autorización` : `Días. Plazo del cliente: ${plazoCliente}`}
+              </p>
+            </>
           )}
         </div>
         <div>

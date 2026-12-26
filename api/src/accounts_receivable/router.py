@@ -593,7 +593,7 @@ async def create_signed_invoice_endpoint(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_permission("ruta_caja:operate")),
 ):
-    """Convierte una venta (contado o crédito) en factura firmada a 15 días (05-03)."""
+    """Convierte una venta (contado o crédito) en factura firmada, al plazo de la factura o del cliente (05-03)."""
     res = await service.create_signed_invoice(db, user["company_id"], body, user)
     if "error" in res:
         raise HTTPException(status_code=res.get("status", 400), detail=res["error"])

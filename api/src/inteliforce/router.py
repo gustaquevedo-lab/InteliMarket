@@ -303,6 +303,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         warehouse_id=warehouse.id,
         customer_id=data.customer_id,
         condicion=data.condicion,
+        plazo_dias=data.plazo_dias,
         items=items,
         observaciones=data.observaciones or f"Pedido tomado en campo por {rep.nombre}",
         vendedor_id=rep.user_id,

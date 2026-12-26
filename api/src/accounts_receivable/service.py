@@ -3,6 +3,7 @@ import logging
 from decimal import Decimal
 from datetime import datetime, timezone, date, timedelta
 import uuid
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -2161,10 +2162,12 @@ async def void_receivable_payment(
 async def create_signed_invoice(
     db: AsyncSession, company_id: str, data, user: dict
 ) -> dict:
-    """Regla 05-03: convierte una factura (contado o crédito) en factura firmada a 15 días."""
+    """Regla 05-03: convierte una factura (contado o crédito) en factura firmada.
+
+    Vence con la factura si ya tenía vencimiento; si no, al plazo registrado del cliente."""
     sale_res = await db.execute(
         text("""
-            SELECT id, customer_id, numero, total, condicion, fecha, estado
+            SELECT id, customer_id, numero, total, condicion, fecha, fecha_vencimiento, estado
             FROM sales
             WHERE id = :sid AND company_id = :cid
         """),
@@ -2208,8 +2211,12 @@ async def create_signed_invoice(
         if lvl < 1:
             return {"error": "Se requiere nivel Encargado o superior para excepción de factura firmada", "status": 403}
 
-    fecha_emision = sale.fecha.date() if hasattr(sale.fecha, "date") and sale.fecha else date.today()
-    fecha_vencimiento = fecha_emision + timedelta(days=15)
+    tz = ZoneInfo("America/Asuncion")
+    fecha_emision = (sale.fecha.astimezone(tz) if sale.fecha else datetime.now(tz)).date()
+    fecha_vencimiento = sale.fecha_vencimiento
+    if not fecha_vencimiento:
+        from api.src.sales_orders.service import plazo_del_cliente
+        fecha_vencimiento = fecha_emision + timedelta(days=await plazo_del_cliente(db, company_id, sale.customer_id))
     ar_id = uuid.uuid4()
     cobrador_id = getattr(data, "cobrador_id", None) or user.get("id")
     notas = (

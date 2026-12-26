@@ -190,19 +190,22 @@ async def test_void_payment_blocks_closed_session_and_reverts_open():
 
 
 @pytest.mark.asyncio
-async def test_signed_invoice_enforces_authorization_and_15_day_due_date():
+async def test_signed_invoice_enforces_authorization_and_customer_term(monkeypatch):
     db = AsyncMock()
     sale_id = uuid.uuid4()
     cust_id = uuid.uuid4()
     executed: list[tuple[str, dict]] = []
+    vence = {"factura": None}
+    from api.src.credit_accounts import service as credito
+    monkeypatch.setattr(credito, "get_credit_account_by_customer", AsyncMock(return_value=SimpleNamespace(dias_plazo=20)))
 
     async def _exec_unauth(stmt, params=None):
         sql = str(stmt)
         if "FROM sales" in sql:
             return _first_result(SimpleNamespace(
                 id=sale_id, customer_id=cust_id, numero="001-001-0000001",
-                total=Decimal("100000"), condicion="contado",
-                fecha=datetime(2026, 12, 20, tzinfo=timezone.utc), estado="confirmado",
+                total=Decimal("100000"), condicion="contado", fecha_vencimiento=vence["factura"],
+                fecha=datetime(2026, 12, 21, 1, tzinfo=timezone.utc), estado="confirmado",  # 22:00 del 20 en Asunción
             ))
         if "FROM accounts_receivable" in sql:
             return _first_result(None)
@@ -223,8 +226,8 @@ async def test_signed_invoice_enforces_authorization_and_15_day_due_date():
         if "FROM sales" in sql:
             return _first_result(SimpleNamespace(
                 id=sale_id, customer_id=cust_id, numero="001-001-0000001",
-                total=Decimal("100000"), condicion="contado",
-                fecha=datetime(2026, 12, 20, tzinfo=timezone.utc), estado="confirmado",
+                total=Decimal("100000"), condicion="contado", fecha_vencimiento=vence["factura"],
+                fecha=datetime(2026, 12, 21, 1, tzinfo=timezone.utc), estado="confirmado",  # 22:00 del 20 en Asunción
             ))
         if "FROM accounts_receivable" in sql:
             return _first_result(None)
@@ -239,7 +242,13 @@ async def test_signed_invoice_enforces_authorization_and_15_day_due_date():
         db, "00000000-0000-0000-0000-000000000010", data, {"id": str(uuid.uuid4()), "tenant_id": str(uuid.uuid4())}
     )
     assert res_ok["tipo"] == "factura_firmada"
-    assert res_ok["fecha_vencimiento"] == "2027-01-04"  # +15 days
+    assert res_ok["fecha_vencimiento"] == "2027-01-09"  # 20 días: el plazo registrado del cliente
+
+    vence["factura"] = date(2027, 2, 3)  # factura con vencimiento propio: manda ese
+    res_fac = await ar_service.create_signed_invoice(
+        db, "00000000-0000-0000-0000-000000000010", data, {"id": str(uuid.uuid4()), "tenant_id": str(uuid.uuid4())}
+    )
+    assert res_fac["fecha_vencimiento"] == "2027-02-03"
 
 
 @pytest.mark.asyncio

@@ -212,3 +212,53 @@ async def test_oficina_escribe_el_plazo(monkeypatch):
     for dias, libre in ((0, True), (91, True), (32, False)):
         with pytest.raises(ValueError):
             await so_service.validar_plazo(AsyncMock(), "c", "cli", "credito", dias, libre=libre)
+
+
+@pytest.mark.asyncio
+async def test_plazo_registrado_o_autorizado(monkeypatch):
+    """Vale el plazo registrado del cliente; uno mayor lo tiene que autorizar alguien en ese pedido."""
+    cuenta = AsyncMock(return_value=SimpleNamespace(dias_plazo=20))
+    monkeypatch.setattr(credito, "get_credit_account_by_customer", cuenta)
+    controlar = so_service.controlar_plazo
+    assert await controlar(AsyncMock(), "c", "cli", "credito", None) == (20, None)
+    assert await controlar(AsyncMock(), "c", "cli", "credito", 8) == (8, None)
+    plazo, ret = await controlar(AsyncMock(), "c", "cli", "credito", 32)
+    assert plazo == 32 and ret["codigo"] == "plazo" and ret["plazo_cliente"] == 20
+    assert await controlar(AsyncMock(), "c", "cli", "contado", None) == (None, None)
+    for condicion, dias in (("credito", 0), ("credito", 91), ("contado", 15)):
+        with pytest.raises(ValueError):
+            await controlar(AsyncMock(), "c", "cli", condicion, dias)
+    cuenta.return_value = SimpleNamespace(dias_plazo=0)  # 0 = sin plazo cargado
+    assert await controlar(AsyncMock(), "c", "cli", "credito", None) == (15, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credito_ok", [True, False])
+async def test_pedido_con_plazo_mayor_queda_en_la_bandeja(monkeypatch, credito_ok):
+    from decimal import Decimal
+    from api.src.sales_orders.schemas import SalesOrderCreate
+    monkeypatch.setattr(credito, "get_credit_account_by_customer", AsyncMock(return_value=SimpleNamespace(dias_plazo=15)))
+    monkeypatch.setattr(credito, "evaluate_credit_control", AsyncMock(return_value={
+        "ok": credito_ok, "codigo": "limite", "mensaje": "Supera el límite", "tipo_credito": "S", "saldo_utilizado": Decimal(0)}))
+    monkeypatch.setattr(credito, "get_approval_tiers_config", AsyncMock(return_value=None))
+    solicitud = AsyncMock()
+    monkeypatch.setattr(credito, "create_approval_request", solicitud)
+    monkeypatch.setattr(so_service.permisos, "regla_empresa", AsyncMock(return_value=True))
+    monkeypatch.setattr(so_service, "generate_order_number", AsyncMock(return_value="PV-1"))
+    db = AsyncMock()
+    db.add = MagicMock()
+
+    def datos(plazo):
+        return SalesOrderCreate(company_id=uuid.uuid4(), customer_id=uuid.uuid4(), condicion="credito", plazo_dias=plazo,
+                                usar_precios_servidor=False, estado="aprobado",
+                                items=[{"product_id": uuid.uuid4(), "cantidad": 1, "precio_unitario": 1000, "iva_tasa": 10}])
+
+    # Ni la oficina se salta la autorización.
+    o = await so_service.create_order(db, datos(30), plazo_libre=True)
+    assert o.plazo_dias == 30 and o.estado == "pendiente_aprobacion" and "plazo" in o.retencion_motivo
+    ultimo = solicitud.call_args.kwargs
+    assert ultimo["motivo"] == "plazo" and "30 días" in ultimo["detalle"]["mensaje"]
+    assert ("Supera el límite" in ultimo["detalle"]["mensaje"]) is (not credito_ok)
+    if credito_ok:
+        o = await so_service.create_order(db, datos(None))
+        assert o.plazo_dias == 15 and o.estado == "aprobado"

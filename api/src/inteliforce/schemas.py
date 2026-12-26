@@ -167,6 +167,7 @@ class MobileOrderItem(BaseModel):
 class MobileOrderCreate(BaseModel):
     customer_id: uuid.UUID
     condicion: str = "contado"
+    plazo_dias: Optional[int] = None  # vacío = el registrado del cliente; uno mayor queda pendiente de aprobación
     items: list[MobileOrderItem]
     observaciones: Optional[str] = None
     credit_authorization_id: Optional[uuid.UUID] = None

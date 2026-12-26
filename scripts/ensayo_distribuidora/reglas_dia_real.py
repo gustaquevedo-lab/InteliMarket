@@ -8,9 +8,7 @@ from zoneinfo import ZoneInfo
 CONOCIDAS = {
     "precio lista 5": (1, "1 venta de 2.400 unidades que el legacy cobró a precio de lista 1"),
     "precio lista 0": (1, "1 precio 1 % menor sin regla encontrada en el legacy"),
-    "cantidad de facturas por carga (el legacy corta en 19 lineas)": (18, "el legacy parte la factura cada 19 líneas e InteliMarket hace una sola: decisión del dueño"),
     "monto firmado de factura a credito": (2, "2 firmadas con nota de crédito hecha en otra caja"),
-    "vencimiento de la firmada, factura a credito (decision)": (59, "el legacy vence siempre a 15 días de la rendición e InteliMarket al plazo pactado: decisión del dueño"),
 }
 CARGA = ["pedidos por carga", "pedido creado", "pedido aprobado", "viaje creado", "pedidos en la carga", "monto de la carga", "peso de la carga", "productos de la carga", "cantidad por producto"]
 HOJA = ["orden de carga responde", "productos de la carga", "cantidad por producto", "cajas y unidades por producto", "cortes por sector"]
@@ -18,16 +16,16 @@ CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del
 REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], "Comparar el disponible de cada producto con el del legacy el mismo día."),
     "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5"], "Aplicar los precios especiales por cliente (01-05)."),
-    "01-18": ("cargas", ["pedido creado", "pedido plazo", "total del pedido"], "Cargarlo una vez desde la pantalla de oficina: la prueba usa el precio del legacy y no pasa por la pantalla."),
+    "01-18": ("cargas", ["pedido creado", "pedido plazo", "plazo mayor al del cliente pide autorizacion", "total del pedido"], "Cargarlo una vez desde la pantalla de oficina: la prueba usa el precio del legacy y no pasa por la pantalla."),
     "03-01": ("cargas", CARGA, ""),
     "03-04": ("cargas", HOJA, "Que una persona imprima la hoja y la compare con la del legacy."),
-    "03-05": ("cargas", ["carga facturada", "total facturado por carga", "total de cada factura", "IVA de cada factura", "repetir no duplica", "cantidad de facturas por carga (el legacy corta en 19 lineas)"], ""),
+    "03-05": ("cargas", ["carga facturada", "total facturado por carga", "total de cada factura", "IVA de cada factura", "repetir no duplica", "una sola factura por pedido"], ""),
     "04-01": ("cargas", CARGA, ""),
     "04-02": ("cargas", HOJA + ["peso de la carga", "carga facturada"], "Que una persona imprima el consolidado y lo compare; la numeración fiscal se prueba al salir en vivo."),
     "04-04": ("cajas", ["camion acepta la carga", "salida registrada", "llegada registrada", "camion, chofer, ayudante y km", "un registro de camion por caja"], ""),
     "04-08": ("cajas", ["caja cerrada", "diferencia de caja", "importe por concepto en cada caja", "rendicion autorizada", "autorizacion previa"], "Cargar una caja completa desde la pantalla: la prueba entra directo al sistema."),
     "04-15": ("cajas", CIERRE, ""),
-    "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "vencimiento de la firmada, factura contado", "vencimiento de la firmada, factura a credito (decision)"], ""),
+    "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "vencimiento de la firmada, factura contado", "vencimiento de la firmada al plazo pactado, factura a credito"], ""),
     "05-04": ("cajas", ["cobro registrado", "saldo de la cuenta despues del cobro", "importe por concepto en cada caja"], ""),
     "05-22": ("cajas", CIERRE, ""),
 }
