@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from typing import Optional, Dict, Any, List, Tuple
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, or_, desc
+from sqlalchemy import case, select, func, or_, desc
 from sqlalchemy.orm.attributes import flag_modified
 
 from api.src.config import get_settings
@@ -203,28 +203,39 @@ async def smart_search_products(
 
     candidates: List[Product] = []
     if tokens:
-        or_clauses = []
+        token_conds = []
+        score_terms = []
         for t in tokens[:6]:
-            variants = _TOKEN_SYNONYMS.get(t, [t])
-            # También probar variante sin espacio/con espacio en unidades ej. 250ml <-> 250 ml
+            variants = list(_TOKEN_SYNONYMS.get(t, [t]))
+            # Probar variante con espacio en unidades ej. 250ml <-> 250 ml (sin número suelto para no ensuciar)
             m_u = re.match(r"^(\d+(?:\.\d+)?)(ml|l|lt|gr|g|kg)$", t)
             if m_u:
-                variants = list(dict.fromkeys(variants + [f"{m_u.group(1)} {m_u.group(2)}", m_u.group(1)]))
+                spaced_u = f"{m_u.group(1)} {m_u.group(2)}"
+                if spaced_u not in variants:
+                    variants.append(spaced_u)
+            t_clauses = []
             for v in variants:
-                or_clauses.append(norm_col.ilike(f"%{v}%"))
-                or_clauses.append(Product.sku.ilike(f"%{v}%"))
-                or_clauses.append(Product.codigo_barra.ilike(f"%{v}%"))
+                t_clauses.append(norm_col.ilike(f"%{v}%"))
+                t_clauses.append(Product.sku.ilike(f"%{v}%"))
+                t_clauses.append(Product.codigo_barra.ilike(f"%{v}%"))
+            t_or = or_(*t_clauses)
+            token_conds.append(t_or)
+            score_terms.append(case((t_or, 1), else_=0))
 
-        if or_clauses:
+        if token_conds:
+            sql_hits = score_terms[0]
+            for st_expr in score_terms[1:]:
+                sql_hits = sql_hits + st_expr
             stmt = (
                 select(Product)
                 .where(
                     Product.company_id == company_id,
                     Product.activo.is_(True),
                     Product.precio_venta > 0,
-                    or_(*or_clauses),
+                    or_(*token_conds),
                 )
-                .limit(120)
+                .order_by(desc(sql_hits), Product.precio_venta.asc())
+                .limit(60)
             )
             candidates = list((await db.execute(stmt)).scalars().all())
 
