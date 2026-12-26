@@ -3045,6 +3045,9 @@ async def _handle_meta_extrabot_inbound(
 
         sess["pending_order_confirmed"] = True
         sess["awaiting_pix_cpf"] = False
+        if pay_res.get("gateway"):
+            sess["pending_payment_gateway"] = pay_res["gateway"]
+            sess["pending_payment_ref"] = pay_res.get("reference")
         conv.session_data = sess
         flag_modified(conv, "session_data")
 
@@ -3058,9 +3061,40 @@ async def _handle_meta_extrabot_inbound(
             )
             media_id = up.get("media_id") if up.get("success") else None
 
+        if method == "bancard_qr":
+            post_pay_btns = (
+                [
+                    {"id": "btn_verify_payment", "title": "✅ Já paguei"},
+                    {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Trocar p/ PIX"},
+                    {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada"},
+                ]
+                if is_pt
+                else [
+                    {"id": "btn_verify_payment", "title": "✅ Ya pagué"},
+                    {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Cambiar a PIX"},
+                    {"id": "btn_pay_cash_pickup", "title": "💵 Pagar al retirar"},
+                ]
+            )
+        elif method == "plugpay_pix":
+            post_pay_btns = (
+                [
+                    {"id": "btn_verify_payment", "title": "✅ Já paguei"},
+                    {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                    {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada"},
+                ]
+                if is_pt
+                else [
+                    {"id": "btn_verify_payment", "title": "✅ Ya pagué"},
+                    {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                    {"id": "btn_pay_cash_pickup", "title": "💵 Pagar al retirar"},
+                ]
+            )
+        else:
+            post_pay_btns = [{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}]
+
         await _send_and_record(
             pay_res["caption"],
-            buttons=[{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}],
+            buttons=post_pay_btns,
             header_image_media_id=media_id,
         )
         if pay_res.get("pix_emv"):
@@ -3083,6 +3117,85 @@ async def _handle_meta_extrabot_inbound(
             )
         except Exception:
             pass
+
+    if btn_id == "btn_verify_payment" or (
+        not btn_id
+        and sess.get("pending_payment_ref")
+        and re.match(r"^\s*(ya pagu[eé]|j[aá] paguei|pagado|pago realizado|transferido)\s*[!.]*\s*$", low)
+    ):
+        from api.src.db import async_session_factory
+        from api.src.sales_orders.models import SalesOrder
+        from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
+
+        gw = sess.get("pending_payment_gateway")
+        ref = sess.get("pending_payment_ref")
+        p_num = sess.get("pending_order_numero") or ""
+        p_oid = sess.get("pending_order_id")
+        p_tot = int(sess.get("pending_order_total") or 0)
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        is_paid = False
+        if gw == "bancard_qr" and ref:
+            from api.src.bancard_qr import service as bancard_qr_service
+            async with async_session_factory() as chk_db:
+                tx = await bancard_qr_service.get_by_hook_alias(chk_db, str(comp_id), str(ref))
+                is_paid = bool(tx and tx.status == "confirmed")
+        elif gw == "plugpay_pix" and ref:
+            from api.src.plugpay import service as plugpay_service
+            try:
+                async with async_session_factory() as chk_db:
+                    st_pix = await plugpay_service.get_pix_status(chk_db, str(comp_id), str(ref))
+                    code_p = st_pix.get("status") if isinstance(st_pix, dict) else None
+                    if code_p is None and isinstance(st_pix, dict):
+                        code_p = st_pix.get("Status")
+                    is_paid = code_p == 1 or str(code_p).lower() in ("1", "approved", "paid", "confirmed")
+            except Exception as chk_err:
+                logger.warning(f"Error consultando estado PIX {ref}: {chk_err}")
+
+        if is_paid:
+            if p_oid:
+                ord_obj = await db.get(SalesOrder, UUID(str(p_oid)))
+                if ord_obj:
+                    ord_obj.estado = "aprobado"
+                    ord_obj.observaciones = f"{ord_obj.observaciones or ''}\n[✅ PAGO {gw} ACREDITADO ref={ref}]".strip()
+            sess["pending_payment_ref"] = None
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+            ok_txt = (
+                f"✅ *Pagamento confirmado — Pedido {p_num}!*\n\n"
+                f"Recebemos seu pagamento de *{_fmt_pyg_wa(p_tot)}* com sucesso. Nossa equipe já está preparando seu pedido no *Extra Supermercado Mayorista*! 🛒"
+                if is_pt
+                else f"✅ *¡Pago acreditado — Pedido {p_num}!*\n\n"
+                f"Recibimos tu pago de *{_fmt_pyg_wa(p_tot)}* con éxito. Nuestro equipo ya está preparando tu pedido en *Extra Supermercado Mayorista* 🛒"
+            )
+            await _send_and_record(ok_txt, buttons=[{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}])
+            try:
+                await notify_supervision_new_order(
+                    order_numero=str(p_num),
+                    customer_name=str(sess.get("pending_order_customer_name") or push_name or clean_phone),
+                    customer_phone=clean_phone,
+                    total_pyg=p_tot,
+                    items_summary=str(sess.get("pending_order_items_summary") or ""),
+                    alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                    payment_label=f"✅ PAGO ACREDITADO ({gw} · {ref})",
+                )
+            except Exception:
+                pass
+            return
+
+        wait_txt = (
+            f"⏳ *Ainda aguardando confirmação bancária do pedido {p_num}*\n\n"
+            f"Assim que finalizar o pagamento no seu app bancário, aguarde alguns segundos e toque novamente em *✅ Já paguei* abaixo:"
+            if is_pt
+            else f"⏳ *Todavía aguardando acreditación bancaria del pedido {p_num}*\n\n"
+            f"Apenas completes la transferencia en tu app bancaria, aguardá unos segundos y volvé a tocar *✅ Ya pagué* abajo:"
+        )
+        retry_btns = [
+            {"id": "btn_verify_payment", "title": "✅ Já paguei" if is_pt else "✅ Ya pagué"},
+            {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada" if is_pt else "💵 Pagar al retirar"},
+            {"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"},
+        ]
+        await _send_and_record(wait_txt, buttons=retry_btns)
+        return
 
     if btn_id == "btn_pay_bancard_qr":
         await _handle_order_payment("bancard_qr")

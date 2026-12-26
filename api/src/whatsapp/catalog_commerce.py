@@ -340,7 +340,7 @@ async def generate_payment_qr_for_order(
     """Genera cobro dinámico Bancard QR o PlugPay PIX usando sesión aislada (evita conflicto con savepoint del webhook)."""
     from api.src.db import async_session_factory
     from api.src.sales_orders.models import SalesOrder
-    from api.src.whatsapp.virtual_card import render_checkout_qr_png
+    from api.src.whatsapp.virtual_card import render_payment_qr_png
 
     order = await db.get(SalesOrder, UUID(str(order_id)))
 
@@ -357,15 +357,24 @@ async def generate_payment_qr_for_order(
                     punto_emision="WA",
                     cajero_id=None,
                 )
-            qr_str = tx.qr_data or tx.qr_url or ""
-            if not qr_str:
-                return {"success": False, "detail": "Bancard no devolvió cadena QR"}
-            png_bytes = render_checkout_qr_png(
-                nombre=f"BANCARD QR · {order_numero}",
-                documento=_fmt_pyg(total_pyg),
-                qr_payload=qr_str,
-                is_pt=is_pt,
-            )
+            qr_str = (tx.qr_data or "").strip()
+            png_bytes = None
+            if qr_str:
+                png_bytes = render_payment_qr_png(
+                    gateway_title="PAGO CON BANCARD QR",
+                    order_numero=order_numero,
+                    amount_display=_fmt_pyg(total_pyg),
+                    qr_payload=qr_str,
+                    is_pt=is_pt,
+                )
+            elif tx.qr_url:
+                import httpx
+                async with httpx.AsyncClient(timeout=10.0) as h_client:
+                    r_img = await h_client.get(tx.qr_url)
+                    if r_img.status_code == 200:
+                        png_bytes = r_img.content
+            if not png_bytes:
+                return {"success": False, "detail": "Bancard no devolvió imagen ni cadena QR"}
             if order:
                 order.estado = "aprobado"
                 order.observaciones = f"{order.observaciones or ''}\n[Bancard QR] alias={tx.hook_alias} · {_fmt_pyg(total_pyg)}".strip()
@@ -373,14 +382,21 @@ async def generate_payment_qr_for_order(
             caption = (
                 f"💳 *Bancard QR — Pedido {order_numero}*\n"
                 f"💰 Monto exacto: *{_fmt_pyg(total_pyg)}*\n\n"
-                f"Escaneá este QR desde tu app bancaria de Paraguay para pagar al instante.\n"
-                f"_Apenas se acredite, preparamos tu pedido y te avisamos por acá._"
+                f"Escaneá este QR desde cualquier app bancaria o billetera de Paraguay para pagar al instante.\n"
+                f"_Cuando completes el pago, tocá *✅ Ya pagué* abajo para confirmarlo en segundos._"
                 if not is_pt
                 else f"💳 *Bancard QR — Pedido {order_numero}*\n"
                 f"💰 Valor exato: *{_fmt_pyg(total_pyg)}*\n\n"
-                f"Escaneie este QR no seu app bancário do Paraguai para pagar na hora."
+                f"Escaneie este QR no seu app bancário do Paraguai e toque em *✅ Já paguei* abaixo."
             )
-            return {"success": True, "png_bytes": png_bytes, "caption": caption, "hook_alias": tx.hook_alias}
+            return {
+                "success": True,
+                "png_bytes": png_bytes,
+                "caption": caption,
+                "hook_alias": tx.hook_alias,
+                "gateway": "bancard_qr",
+                "reference": tx.hook_alias,
+            }
         except Exception as exc:
             logger.warning(f"Error generando Bancard QR para pedido {order_numero}: {exc}")
             return {"success": False, "detail": str(exc)}
@@ -390,7 +406,7 @@ async def generate_payment_qr_for_order(
         if len(cpf_digits) < 11:
             return {"success": False, "needs_cpf": True}
         try:
-            from api.src.plugpay import service as plugpay_service
+            from api.src.plugpay import service as plugpay_service, transactions_service as plugpay_tx_service
 
             async with async_session_factory() as pay_db:
                 pix_res = await plugpay_service.create_pix(
@@ -400,42 +416,83 @@ async def generate_payment_qr_for_order(
                     moneda="PYG",
                     customer_cpf=cpf_digits[:11],
                 )
+                val_brl_raw = pix_res.get("valueBRL") or pix_res.get("value_brl")
+                try:
+                    val_brl = float(val_brl_raw) if val_brl_raw is not None else None
+                except (ValueError, TypeError):
+                    val_brl = None
+                try:
+                    await plugpay_tx_service.log_transaction(
+                        pay_db,
+                        str(company_id),
+                        sale_id=None,
+                        customer_id=str(order.customer_id) if order and order.customer_id else None,
+                        tipo_operacion="pix",
+                        id_transacao=str(pix_res.get("IdTransacao") or pix_res.get("idTransacao") or ""),
+                        referencia_interna=pix_res.get("referenciaInterna"),
+                        qr_code_id=pix_res.get("qrCodeId"),
+                        qr_code_string_image=pix_res.get("qrCodeStringImage"),
+                        moneda_origen="PYG",
+                        monto_origen=float(total_pyg),
+                        value_brl=val_brl,
+                        exitosa=True,
+                        raw_response=pix_res,
+                    )
+                except Exception as log_exc:
+                    logger.warning(f"No se pudo registrar log PlugPay PIX WhatsApp: {log_exc}")
+
             emv = (
-                pix_res.get("qrCode")
+                pix_res.get("qrCodeCopiaCola")
+                or pix_res.get("qrCode")
                 or pix_res.get("qr_code")
                 or pix_res.get("emv")
                 or pix_res.get("payload")
+                or (pix_res.get("data") or {}).get("qrCodeCopiaCola")
                 or (pix_res.get("data") or {}).get("qrCode")
-                or (pix_res.get("data") or {}).get("emv")
                 or ""
             )
-            ref_id = str(pix_res.get("referenciaInterna") or pix_res.get("reference") or pix_res.get("id") or "")
-            if not emv:
-                return {"success": False, "detail": "PlugPay no devolvió código PIX"}
-            png_bytes = render_checkout_qr_png(
-                nombre=f"PIX PLUGPAY · {order_numero}",
-                documento=_fmt_pyg(total_pyg),
-                qr_payload=str(emv),
-                is_pt=True,
+            b64_img = pix_res.get("qrCodeStringImage") or (pix_res.get("data") or {}).get("qrCodeStringImage")
+            ref_id = str(pix_res.get("referenciaInterna") or pix_res.get("reference") or pix_res.get("IdTransacao") or "")
+            if not emv and not b64_img:
+                return {"success": False, "detail": "PlugPay no devolvió código PIX (qrCodeCopiaCola)"}
+
+            brl_fmt = (
+                f"R$ {val_brl:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+                if val_brl is not None
+                else None
+            )
+            png_bytes = render_payment_qr_png(
+                gateway_title="PAGAMENTO PIX BRASIL" if is_pt else "PAGO CON PIX BRASIL",
+                order_numero=order_numero,
+                amount_display=brl_fmt or _fmt_pyg(total_pyg),
+                sub_amount_display=f"Equivalente a {_fmt_pyg(total_pyg)}" if brl_fmt else None,
+                qr_payload=str(emv or ""),
+                fallback_qr_base64=b64_img,
+                is_pt=is_pt,
             )
             if order:
                 order.estado = "aprobado"
-                order.observaciones = f"{order.observaciones or ''}\n[PlugPay PIX] ref={ref_id} · {_fmt_pyg(total_pyg)}".strip()
+                brl_note = f" ({brl_fmt})" if brl_fmt else ""
+                order.observaciones = f"{order.observaciones or ''}\n[PlugPay PIX] ref={ref_id} · {_fmt_pyg(total_pyg)}{brl_note}".strip()
                 await db.flush()
+            amt_line = f"*{brl_fmt}* ({_fmt_pyg(total_pyg)})" if brl_fmt else f"*{_fmt_pyg(total_pyg)}*"
             caption = (
                 f"🇧🇷 *PIX PlugPay — Pedido {order_numero}*\n"
-                f"💰 Total: *{_fmt_pyg(total_pyg)}*\n\n"
-                f"Escaneie o QR acima ou copie o código *PIX Copia e Cola* que enviamos logo abaixo 👇"
+                f"💰 Valor: {amt_line}\n\n"
+                f"Escaneie o QR acima ou copie o código *PIX Copia e Cola* logo abaixo 👇\n"
+                f"_Após pagar, toque em *✅ Já paguei* para confirmar na hora._"
                 if is_pt
                 else f"🇧🇷 *PIX PlugPay — Pedido {order_numero}*\n"
-                f"💰 Total: *{_fmt_pyg(total_pyg)}*\n\n"
-                f"Escaneá el QR de arriba o copiá el código *PIX Copia y Pega* que te mandamos abajo 👇"
+                f"💰 Monto: {amt_line}\n\n"
+                f"Escaneá el QR de arriba o copiá el código *PIX Copia y Pega* que te enviamos abajo 👇\n"
+                f"_Cuando completes el pago, tocá *✅ Ya pagué* para confirmarlo al instante._"
             )
             return {
                 "success": True,
                 "png_bytes": png_bytes,
                 "caption": caption,
-                "pix_emv": str(emv),
+                "pix_emv": str(emv) if emv else None,
+                "gateway": "plugpay_pix",
                 "reference": ref_id,
             }
         except Exception as exc:

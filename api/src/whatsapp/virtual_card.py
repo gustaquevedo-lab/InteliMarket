@@ -115,17 +115,29 @@ def _get_mascot_rgba() -> Optional[Image.Image]:
     return crop
 
 
-def _build_qr_pil(uuid_text: str, target_px: int = 555) -> Image.Image:
-    """Dibuja el QR módulo por módulo en píxeles enteros (#000000 sobre #FFFFFF) con corrección H."""
+def _build_qr_pil(
+    uuid_text: str,
+    target_px: int = 555,
+    preserve_case: bool = False,
+    error_level: str = "H",
+) -> Image.Image:
+    """Dibuja el QR módulo por módulo en píxeles enteros (#000000 sobre #FFFFFF).
+    IMPORTANTE: preserve_case=True es obligatorio para cadenas EMVCo de Bancard QR y PIX (CRC16 sensible a mayúsculas)."""
     import qrcode
 
+    err_const = (
+        qrcode.constants.ERROR_CORRECT_M
+        if str(error_level).upper() == "M"
+        else qrcode.constants.ERROR_CORRECT_H
+    )
     qr = qrcode.QRCode(
         version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        error_correction=err_const,
         box_size=1,
         border=0,
     )
-    qr.add_data(uuid_text.strip().lower())
+    clean_payload = uuid_text.strip() if preserve_case else uuid_text.strip().lower()
+    qr.add_data(clean_payload)
     qr.make(fit=True)
     matrix = qr.get_matrix()
     n = len(matrix)
@@ -509,12 +521,12 @@ def render_checkout_qr_png(
             pass
 
     title = "QR DE DESCONTOS NO CAIXA" if is_pt else "QR DE DESCUENTOS EN CAJA"
-    f_title = _fit_text(draw, title, "bold", 26, 18, W - 80)
+    f_title, title = _fit_text(draw, title, "bold", 26, 18, W - 80)
     tw = draw.textlength(title, font=f_title)
     draw.text(((W - tw) / 2, 184), title, font=f_title, fill=NAVY_BG)
 
-    # QR de alto contraste centrado
-    qr_img = _build_qr_pil(qr_payload, target_px=470)
+    # QR de alto contraste centrado (preservando mayúsculas/minúsculas exactas)
+    qr_img = _build_qr_pil(qr_payload, target_px=470, preserve_case=True)
     qx = (W - qr_img.width) // 2
     qy = 232
     draw.rounded_rectangle((qx - 18, qy - 18, qx + qr_img.width + 18, qy + qr_img.height + 18), radius=24, fill=(248, 250, 252, 255), outline=(226, 232, 240, 255), width=3)
@@ -522,7 +534,7 @@ def render_checkout_qr_png(
 
     # Nombre y documento del cliente
     clean_name = (nombre or "Cliente Extra").strip().upper()
-    f_name = _fit_text(draw, clean_name, "bold", 28, 18, W - 80)
+    f_name, clean_name = _fit_text(draw, clean_name, "bold", 28, 18, W - 80)
     nw = draw.textlength(clean_name, font=f_name)
     draw.text(((W - nw) / 2, 742), clean_name, font=f_name, fill=NAVY_BG)
 
@@ -535,6 +547,92 @@ def render_checkout_qr_png(
     f_foot = _fnt("regular", 18)
     fw = draw.textlength(foot, font=f_foot)
     draw.text(((W - fw) / 2, 832), foot, font=f_foot, fill=(100, 116, 139, 255))
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
+def render_payment_qr_png(
+    gateway_title: str,
+    order_numero: str,
+    amount_display: str,
+    qr_payload: str,
+    sub_amount_display: Optional[str] = None,
+    fallback_qr_base64: Optional[str] = None,
+    is_pt: bool = False,
+) -> bytes:
+    """Renderiza tarjeta oficial de pago QR (Bancard QR / PlugPay PIX) preservando el EMVCo exacto."""
+    import base64
+
+    W, H = 760, 940
+    img = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    draw.rectangle((0, 0, W, 150), fill=NAVY_BG)
+    draw.rectangle((0, 150, W, 162), fill=ORANGE)
+
+    logo_path = next((p for p in _LOGO_CANDIDATES if p.exists()), None)
+    if logo_path:
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            logo.thumbnail((220, 74), Image.Resampling.LANCZOS)
+            pill_w = logo.width + 36
+            pill_h = logo.height + 20
+            px0 = (W - pill_w) // 2
+            draw.rounded_rectangle((px0, 26, px0 + pill_w, 26 + pill_h), radius=16, fill=WHITE)
+            img.paste(logo, (px0 + 18, 26 + 10), logo)
+        except Exception:
+            pass
+
+    f_title, fitted_title = _fit_text(draw, gateway_title.upper(), "bold", 28, 18, W - 80)
+    tw = draw.textlength(fitted_title, font=f_title)
+    draw.text(((W - tw) / 2, 184), fitted_title, font=f_title, fill=NAVY_BG)
+
+    if qr_payload and qr_payload.strip():
+        qr_img = _build_qr_pil(qr_payload.strip(), target_px=490, preserve_case=True, error_level="M")
+    elif fallback_qr_base64:
+        b64_clean = fallback_qr_base64.split(",")[-1].strip()
+        qr_img = Image.open(io.BytesIO(base64.b64decode(b64_clean))).convert("RGB")
+        qr_img = qr_img.resize((490, 490), Image.Resampling.NEAREST)
+    else:
+        raise ValueError("Sin datos QR para renderizar")
+
+    qx = (W - qr_img.width) // 2
+    qy = 236
+    draw.rounded_rectangle(
+        (qx - 20, qy - 20, qx + qr_img.width + 20, qy + qr_img.height + 20),
+        radius=24,
+        fill=(248, 250, 252, 255),
+        outline=(203, 213, 225, 255),
+        width=3,
+    )
+    img.paste(qr_img, (qx, qy))
+
+    f_amt, fitted_amt = _fit_text(draw, amount_display, "bold", 40, 24, W - 80)
+    aw = draw.textlength(fitted_amt, font=f_amt)
+    draw.text(((W - aw) / 2, 760), fitted_amt, font=f_amt, fill=NAVY_BG)
+
+    y_ord = 814
+    if sub_amount_display:
+        f_sub = _fnt("bold", 22)
+        sw = draw.textlength(sub_amount_display, font=f_sub)
+        draw.text(((W - sw) / 2, 810), sub_amount_display, font=f_sub, fill=(71, 85, 105, 255))
+        y_ord = 844
+
+    ord_txt = f"PEDIDO: {order_numero}"
+    f_ord = _fnt("bold", 22)
+    ow = draw.textlength(ord_txt, font=f_ord)
+    draw.text(((W - ow) / 2, y_ord), ord_txt, font=f_ord, fill=ORANGE)
+
+    foot = (
+        "Escaneie no seu aplicativo bancário • Extra Supermercado"
+        if is_pt
+        else "Escaneá desde tu app bancaria • Extra Supermercado"
+    )
+    f_foot = _fnt("regular", 18)
+    fw = draw.textlength(foot, font=f_foot)
+    draw.text(((W - fw) / 2, 892), foot, font=f_foot, fill=(100, 116, 139, 255))
 
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
