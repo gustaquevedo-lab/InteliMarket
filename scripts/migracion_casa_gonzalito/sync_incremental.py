@@ -36,7 +36,7 @@ import sys
 import time
 import uuid
 from datetime import datetime, date, timedelta, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
 import pymysql
@@ -3592,6 +3592,7 @@ def main():
         "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
         "relacionglobal": lambda: sync_relacionglobal(pg, my),
         "contab_ventana": lambda: sync_contabilidad_ventana(pg, my),
+        "cta_cte_personal": lambda: sync_cta_cte_personal(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
