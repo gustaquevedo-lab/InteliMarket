@@ -126,6 +126,27 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
                         val_unit = Decimal(0)
 
                     valor_total = gs(unidades * val_unit)
+                    if valoriza_modo == "descuento_repartido" and valor_total > 0:
+                        # Regla 08-13: bonificación prorrateada como descuento entre las líneas enfocadas
+                        matching_idxs = [idx for idx, l in enumerate(lineas) if l["product_id"] in prod_set]
+                        total_base_imp = sum(
+                            Decimal(str(lineas[idx]["precio"])) * Decimal(str(lineas[idx]["cantidad"]))
+                            for idx in matching_idxs
+                        )
+                        if total_base_imp > 0:
+                            for idx in matching_idxs:
+                                l = lineas[idx]
+                                cant_l = Decimal(str(l["cantidad"]))
+                                imp_l = Decimal(str(l["precio"])) * cant_l
+                                share = gs(valor_total * (imp_l / total_base_imp))
+                                desc_u = gs(share / cant_l) if cant_l > 0 else Decimal(0)
+                                ofertas_por_linea[idx].append({
+                                    "actividad_id": act["id"],
+                                    "descuento_unitario": desc_u,
+                                    "vigente_hasta": act.get("vigente_hasta", "9999-12-31"),
+                                    "valor": share,
+                                })
+                        continue
                     bonificaciones_aplicadas.append({
                         "product_id": prod_boni,
                         "actividad_id": act["id"],

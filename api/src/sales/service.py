@@ -1012,6 +1012,24 @@ async def finalize_approved_credit_sale(db: AsyncSession, request) -> Sale:
         ],
     )
     await _deduct_stock_for_sale(db, sale, deduct_data)
+    # Regla 08-14: descontar presupuesto de actividades al aprobar venta retenida por crédito
+    if any(getattr(i, "actividad_id", None) for i in items):
+        try:
+            from api.src.actividades.service import consumir as consumir_actividad
+            for i in items:
+                if getattr(i, "actividad_id", None) and (i.descuento_monto or 0) > 0:
+                    await consumir_actividad(
+                        db,
+                        company_id=sale.company_id,
+                        actividad_id=i.actividad_id,
+                        sale_id=sale.id,
+                        sale_item_id=i.id,
+                        descuento_monto=i.descuento_monto,
+                        unidades_bonificadas=Decimal("0"),
+                        valor=i.descuento_monto,
+                    )
+        except Exception as act_err:
+            logger.warning("No se pudo descontar presupuesto de actividad en venta %s: %s", sale.id, act_err)
     puntos_ganados = 0  # sin fidelización en esta vertical
 
     await db.flush()

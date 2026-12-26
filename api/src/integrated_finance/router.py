@@ -400,11 +400,11 @@ async def list_accounting_entries(
 
 @router.post("/accounting/entries", response_model=AccountingEntryResponse, status_code=status.HTTP_201_CREATED)
 async def post_accounting_entry(body: AccountingEntryCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    await _require_ledger_role(db, user)
-    result = await service.post_accounting_entry(db, body, user["id"])
-    if "error" in result:
-        raise HTTPException(status_code=400, detail=result["error"])
-    return result["entry"]
+    """Regla 09-05: no se permite grabar una línea contable suelta sin balancear."""
+    raise HTTPException(
+        status_code=400,
+        detail="No se permite registrar una línea contable suelta. Utilice POST /accounting/entries/manual con asiento balanceado (Debe == Haber).",
+    )
 
 
 @router.post("/accounting/entries/manual", response_model=ManualEntryResponse, status_code=status.HTTP_201_CREATED)
@@ -561,3 +561,73 @@ async def get_pnl_reconciliation(company_id: str = Query(), period_id: str = Que
     if "error" in result:
         raise HTTPException(status_code=404, detail=result["error"])
     return result
+
+
+@router.get("/accounting/ledger", response_model=dict)
+async def get_ledger(
+    account_code: str = Query(...),
+    fecha_desde: date = Query(...),
+    fecha_hasta: date = Query(...),
+    use_fecha_doc: bool = Query(True),
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_ledger_by_account(
+        db, company_id or user["company_id"], account_code, fecha_desde, fecha_hasta, use_fecha_doc=use_fecha_doc
+    )
+
+
+@router.get("/accounting/balance-sheet", response_model=dict)
+async def get_balance_sheet(
+    fecha_corte: date = Query(...),
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_balance_sheet(db, company_id or user["company_id"], fecha_corte)
+
+
+@router.get("/accounting/reconciliation", response_model=dict)
+async def get_control_reconciliation(
+    fecha_corte: date = Query(...),
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_control_reconciliation(db, company_id or user["company_id"], fecha_corte)
+
+
+@router.get("/accounting/diary/export")
+async def export_diary(
+    fecha_desde: date = Query(...),
+    fecha_hasta: date = Query(...),
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 09-17: exportación del libro diario por rango a TSV/Excel."""
+    from fastapi.responses import PlainTextResponse
+    from sqlalchemy import text as sa_text
+    cid = uuid.UUID(company_id or user["company_id"])
+    rows = (await db.execute(
+        sa_text("""
+            SELECT COALESCE(e.fecha_doc, e.fecha) AS fecha, e.grupo_comprobante, a.codigo_legacy,
+                   e.concepto, e.tipo, e.monto, e.numero_documento
+            FROM general_ledger_entries e
+            JOIN general_ledger_accounts a ON a.id = e.account_id
+            WHERE e.company_id = :cid AND COALESCE(e.fecha_doc, e.fecha) >= :d AND COALESCE(e.fecha_doc, e.fecha) <= :h
+            ORDER BY COALESCE(e.fecha_doc, e.fecha), e.grupo_comprobante NULLS LAST, e.id
+        """),
+        {"cid": cid, "d": fecha_desde, "h": fecha_hasta},
+    )).fetchall()
+    lines = ["FECHA\tCOMPROBANTE\tCUENTA\tCONCEPTO\tDEBE\tHABER\tDOCUMENTO"]
+    for r in rows:
+        is_d = "debe" in (r.tipo or "").lower()
+        debe = int(r.monto or 0) if is_d else 0
+        haber = 0 if is_d else int(r.monto or 0)
+        lines.append(f"{r.fecha}\t{r.grupo_comprobante or ''}\t{r.codigo_legacy or ''}\t{(r.concepto or '').replace(chr(9), ' ')}\t{debe}\t{haber}\t{r.numero_documento or ''}")
+    return PlainTextResponse(
+        content="\n".join(lines) + "\n",
+        headers={"Content-Disposition": f'attachment; filename="Asientos_{fecha_desde}_{fecha_hasta}.tsv"'},
+    )

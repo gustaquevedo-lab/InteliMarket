@@ -1120,3 +1120,59 @@ async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = 
     }
 
 
+async def get_fiscal_rg90_ventas(
+    db: AsyncSession,
+    company_id: str,
+    fecha_desde: Optional[date] = None,
+    fecha_hasta: Optional[date] = None,
+    punto_emision: Optional[str] = None,
+) -> dict:
+    """Regla 09-21: Libro Ventas IVA formato RG90 (Marangatú)."""
+    params: dict = {"cid": company_id}
+    where = ["v.company_id = :cid", "v.estado <> 'anulado'"]
+    if fecha_desde:
+        where.append("(v.fecha AT TIME ZONE 'America/Asuncion')::date >= :desde")
+        params["desde"] = fecha_desde
+    if fecha_hasta:
+        where.append("(v.fecha AT TIME ZONE 'America/Asuncion')::date <= :hasta")
+        params["hasta"] = fecha_hasta
+    if punto_emision:
+        where.append("v.numero LIKE :pe")
+        params["pe"] = f"%-{punto_emision}-%"
+    rows = list(await _exec(
+        db,
+        f"""
+        SELECT
+            (v.fecha AT TIME ZONE 'America/Asuncion')::date AS fecha,
+            v.tipo_comprobante,
+            v.numero,
+            COALESCE(v.condicion, 'contado') AS condicion,
+            COALESCE(c.ruc, '44444401-7') AS ruc,
+            COALESCE(c.razon_social, 'SIN NOMBRE') AS razon_social,
+            v.cdc,
+            COALESCE(v.base_gravada_10, 0) + COALESCE(v.iva_10, 0) AS gravada_10_iva_inc,
+            COALESCE(v.base_gravada_5, 0) + COALESCE(v.iva_5, 0) AS gravada_5_iva_inc,
+            COALESCE(v.base_exenta, 0) AS exenta,
+            COALESCE(v.iva_10, 0) AS iva_10,
+            COALESCE(v.iva_5, 0) AS iva_5,
+            COALESCE(v.total, 0) AS total
+        FROM sales v
+        LEFT JOIN customers c ON c.id = v.customer_id
+        WHERE {' AND '.join(where)}
+        ORDER BY v.fecha, v.numero
+        LIMIT 25000
+        """,
+        params,
+    ))
+    return {
+        "fecha_desde": str(fecha_desde) if fecha_desde else None,
+        "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
+        "punto_emision": punto_emision,
+        "total_registros": len(rows),
+        "total_iva_10": float(sum(float(r["iva_10"] or 0) for r in rows)),
+        "total_iva_5": float(sum(float(r["iva_5"] or 0) for r in rows)),
+        "total_general": float(sum(float(r["total"] or 0) for r in rows)),
+        "items": [dict(r) for r in rows],
+    }
+
+

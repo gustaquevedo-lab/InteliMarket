@@ -31,7 +31,10 @@ class Actividad(Base):
     alcance_ids = Column(ARRAY(UUID(as_uuid=True)), nullable=False, server_default=text("'{}'::uuid[]"))
     presupuesto = Column(Numeric(15, 0), nullable=False, default=0)
     consumido = Column(Numeric(15, 0), nullable=False, default=0, server_default=text("0"))
-    valoriza_bonificacion = Column(String(20), nullable=False, default="lista", server_default=text("'lista'"))  # lista | costo
+    valoriza_bonificacion = Column(String(20), nullable=False, default="lista", server_default=text("'lista'"))  # lista | costo | descuento_repartido
+    participacion = Column(Numeric(5, 2), nullable=False, default=100, server_default=text("100"))
+    attrib = Column(Integer, nullable=False, default=0, server_default=text("0"))
+    referencia_proveedor = Column(String(80), nullable=True)
     cuenta_contable = Column(Text, nullable=True)
     activa = Column(Boolean, nullable=False, default=True, server_default=text("true"))
     created_at = Column(DateTime(timezone=True), server_default=func.now())

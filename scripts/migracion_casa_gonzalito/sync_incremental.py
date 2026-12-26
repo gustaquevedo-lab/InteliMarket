@@ -2547,6 +2547,167 @@ def sync_kardex(pg, my, valid_wh):
     log(f"  kardex: {total} movimientos sincronizados desde {desde}")
 
 
+def sync_paresa_maestros(pg, my):
+    """Reglas 08-01..08-09, 11-08: CODISAP, cuenta servicio, ramo/subramo/zparruta, equipos de frio y division de rutas."""
+    with my.cursor() as cur:
+        cur.execute("SELECT CODIGO, CODISAP, CODCTASERVICIO FROM productos WHERE CODISAP IS NOT NULL OR CODCTASERVICIO IS NOT NULL")
+        prod_rows = cur.fetchall()
+        cur.execute("SELECT CODRAMO, DESCRIPCION FROM ramo")
+        ramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
+        cur.execute("SELECT CODSUB, DESCRIPCION FROM subramo")
+        subramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
+        cur.execute("SELECT CODLOC, DESCRIPCION FROM zparesalocalidad")
+        locs = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
+        cur.execute("SELECT IDCLIENTES, CODRAMO, CODSUB, LOCALIDAD FROM clientes")
+        cli_base = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
+        cur.execute("SELECT CODICLIE, PARCLIE, CODFUNC, IDZONA, IDLOCALIDAD FROM zparruta WHERE IDDIVISION = 2")
+        zpar = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
+        cur.execute("SELECT IDMATERIALES, IDCLIENTE, CODBARRA, IDTIPOMAT, MARCA, NOSERIE, FECHAENT, CODIFUNC, LOGO FROM material")
+        mats = cur.fetchall()
+        cur.execute("SELECT IDRUTA, IDDIVISION FROM rutas")
+        rutas_div = cur.fetchall()
+
+    if DRY_RUN:
+        log(f"  paresa_maestros (DRY_RUN): prod={len(prod_rows)} zpar={len(zpar)} mat={len(mats)}")
+        return
+
+    with pg.cursor() as cur:
+        p_upd = [
+            (txt_keep(sap, 40), txt_keep(cta, 30), uuid.uuid5(NS, f"prod:{txt_keep(cod, 50)}"))
+            for (cod, sap, cta) in prod_rows if txt_keep(cod, 50)
+        ]
+        if p_upd:
+            cur.executemany("UPDATE products SET codisap = %s, cuenta_servicio = %s WHERE id = %s", p_upd)
+
+        c_upd = []
+        for idc, (c_ramo, c_sub, _loc) in cli_base.items():
+            zp = zpar.get(idc)
+            parclie = txt_keep(zp[0], 20) if zp else None
+            vfunc = txt_keep(zp[1], 20) if zp else None
+            idzona = str(zp[2]).strip() if (zp and zp[2] is not None) else None
+            idloc = str(zp[3]).strip() if (zp and zp[3] is not None) else None
+            cr = str(c_ramo).strip() if c_ramo is not None else None
+            cs = str(c_sub).strip() if c_sub is not None else None
+            c_upd.append((
+                idc, cr, ramos.get(cr) if cr else None, cs, subramos.get(cs) if cs else None,
+                idloc, locs.get(idloc) if idloc else None, parclie, vfunc, idzona,
+                uuid.uuid5(NS, f"cli:{idc}"),
+            ))
+        if c_upd:
+            cur.executemany(
+                """UPDATE customers SET codigo_legacy=%s, cod_ramo=%s, ramo_nombre=%s,
+                   cod_subramo=%s, subramo_nombre=%s, paresa_localidad_cod=%s, paresa_localidad=%s,
+                   paresa_parclie=%s, paresa_vendedor_cod=%s, paresa_zona_cod=%s
+                   WHERE id = %s""",
+                c_upd,
+            )
+
+        r_upd = [(int(div or 0), uuid.uuid5(NS, f"ruta:{idr}")) for (idr, div) in rutas_div if idr is not None]
+        if r_upd:
+            cur.executemany("UPDATE sales_routes SET division_id = %s WHERE id = %s", r_upd)
+    pg.commit()
+
+    mat_rows = []
+    for (mid, idcli, cbar, tipomat, marca, serie, fent, codfunc, logo) in mats:
+        idc = txt_keep(idcli, 15)
+        cod_int = f"{txt_keep(serie, 40) or ''}{txt_keep(cbar, 40) or ''}".strip()[:80] or str(mid)
+        fe = safe_dt(fent)
+        mat_rows.append((
+            uuid.uuid5(NS, f"mat:{mid}"), COMPANY_ID, int(mid),
+            uuid.uuid5(NS, f"cli:{idc}") if idc else None,
+            cod_int, txt_keep(cbar, 80), txt_keep(serie, 80),
+            str(tipomat) if tipomat is not None else None,
+            txt_keep(marca, 80), txt_keep(logo, 80),
+            fe.date() if fe else None, txt_keep(codfunc, 20), True,
+        ))
+    n_mat = upsert(
+        pg, "customer_cold_equipment",
+        ["id", "company_id", "legacy_id", "customer_id", "codigo_interno", "codigo_barra",
+         "numero_serie", "tipo_equipo", "marca", "logo", "fecha_entrega", "funcionario_codigo", "activo"],
+        mat_rows,
+    )
+    log(f"  paresa_maestros: {len(p_upd)} prod CODISAP, {len(c_upd)} clientes, {n_mat} equipos de frio, {len(r_upd)} rutas")
+
+
+def sync_relacionglobal(pg, my):
+    """Regla 09-13: relacionglobal -> accounting_role_mappings y proveedor.IDCUENTA -> suppliers.cuenta_contable."""
+    with my.cursor() as cur:
+        cur.execute("SELECT ID, REFERENCIA, IDCUENTA FROM relacionglobal")
+        rg = cur.fetchall()
+        cur.execute("SELECT IDPROVEEDOR, IDCUENTA FROM proveedor WHERE IDCUENTA IS NOT NULL")
+        provs = cur.fetchall()
+    if DRY_RUN:
+        log(f"  relacionglobal (DRY_RUN): {len(rg)} roles, {len(provs)} cuentas proveedor")
+        return
+    with pg.cursor() as cur:
+        for (rid, ref, idcta) in rg:
+            rk = (txt_keep(ref, 80) or f"role_{rid}").lower().replace(" ", "_").replace("/", "_")
+            cur.execute(
+                """INSERT INTO accounting_role_mappings (company_id, role_key, descripcion, account_code, legacy_id)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (company_id, role_key) DO UPDATE
+                   SET descripcion = EXCLUDED.descripcion, account_code = EXCLUDED.account_code, legacy_id = EXCLUDED.legacy_id""",
+                (COMPANY_ID, rk, txt_keep(ref, 150), str(idcta), int(rid)),
+            )
+        p_upd = [(str(cta), uuid.uuid5(NS, f"prov:{idp}")) for (idp, cta) in provs if idp is not None and cta]
+        if p_upd:
+            cur.executemany("UPDATE suppliers SET cuenta_contable = %s WHERE id = %s", p_upd)
+    pg.commit()
+    log(f"  relacionglobal: {len(rg)} roles contables, {len(p_upd)} cuentas de proveedor")
+
+
+def sync_contabilidad_ventana(pg, my):
+    """Reglas 09-01, 09-02, 09-15: resincroniza assiento en ventana (altas, cambios, bajas) con GROUPO y FECHADOC."""
+    desde = os.getenv("CONTAB_DESDE", "2026-10-01")
+    with pg.cursor() as cur:
+        cur.execute("SELECT codigo_legacy, id FROM general_ledger_accounts WHERE company_id = %s", (COMPANY_ID,))
+        acc_map = {str(k).strip(): v for (k, v) in cur.fetchall() if k is not None}
+    with my.cursor() as cur:
+        cur.execute(
+            "SELECT IDASIENTO, IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, GROUPO "
+            "FROM assiento WHERE FECHA >= %s ORDER BY IDASIENTO",
+            (desde,),
+        )
+        leg_rows = cur.fetchall()
+    if DRY_RUN:
+        log(f"  contab_ventana (DRY_RUN): {len(leg_rows)} lineas desde {desde}")
+        return
+    rows = []
+    leg_ids = []
+    for (ida, idcta, idcaja, ndoc, fdoc, conc, monto, fecha, dh, grupo) in leg_rows:
+        acc_id = acc_map.get(str(idcta).strip()) if idcta is not None else None
+        if not acc_id:
+            continue
+        fe = safe_dt(fecha)
+        fd = safe_dt(fdoc)
+        if not fe:
+            continue
+        lid = int(ida)
+        leg_ids.append(lid)
+        rows.append((
+            uuid.uuid5(NS, f"asiento:{lid}"), COMPANY_ID, acc_id,
+            txt_keep(ndoc, 50), fe.date(), fd.date() if fd else fe.date(),
+            txt_keep(conc, 255), money(monto), "debe" if not dh else "haber",
+            f"legacy:{lid}", int(grupo) if grupo is not None else None,
+            int(idcaja) if idcaja is not None else None, lid,
+        ))
+    # Borrar y reinsertar la ventana para reflejar bajas exactas del legacy (09-02)
+    with pg.cursor() as cur:
+        cur.execute(
+            "DELETE FROM general_ledger_entries WHERE company_id = %s AND fecha >= %s AND (origen_legacy LIKE 'legacy:%%' OR legacy_id IS NOT NULL)",
+            (COMPANY_ID, desde),
+        )
+        deleted = cur.rowcount
+    pg.commit()
+    n = upsert(
+        pg, "general_ledger_entries",
+        ["id", "company_id", "account_id", "numero_documento", "fecha", "fecha_doc",
+         "concepto", "monto", "tipo", "origen_legacy", "grupo_comprobante", "legacy_caja_id", "legacy_id"],
+        rows,
+    )
+    log(f"  contab_ventana: {n} lineas sincronizadas desde {desde} ({deleted} previas reemplazadas)")
+
+
 # ----------------------------------------------------------------------------
 # Post-proceso: recalcular IVA solo de las ventas/notas/compras tocadas esta corrida
 # ----------------------------------------------------------------------------
@@ -3280,6 +3441,9 @@ def main():
         "timbrados_prov": lambda: sync_timbrados_prov(pg, my),
         "stock_minmax": None,
         "kardex": None,
+        "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
+        "relacionglobal": lambda: sync_relacionglobal(pg, my),
+        "contab_ventana": lambda: sync_contabilidad_ventana(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
@@ -3328,6 +3492,12 @@ def main():
         sync_stock_minmax(pg, my, valid_wh)
     if ONLY == "kardex":
         sync_kardex(pg, my, valid_wh)
+    if ONLY == "paresa_maestros":
+        sync_paresa_maestros(pg, my)
+    if ONLY == "relacionglobal":
+        sync_relacionglobal(pg, my)
+    if ONLY == "contab_ventana":
+        sync_contabilidad_ventana(pg, my)
     if not ONLY or ONLY == "precios":
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":

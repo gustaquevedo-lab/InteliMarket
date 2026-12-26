@@ -203,6 +203,182 @@ async def exportar_excel_rendicion(
     )
 
 
+@router.post("/rendiciones/{rendicion_id}/cobrar")
+async def cobrar_rendicion_endpoint(
+    rendicion_id: str,
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 08-20: registra la aplicación de la NC del proveedor contra la rendición."""
+    from decimal import Decimal
+    from sqlalchemy import text as sa_text
+    monto = Decimal(str(body.get("monto_cobrado") or 0))
+    if monto <= 0:
+        raise HTTPException(status_code=400, detail="El monto cobrado debe ser mayor a 0")
+    res = await db.execute(
+        sa_text("""
+            UPDATE actividad_rendiciones
+            SET cobrado = COALESCE(cobrado, 0) + :monto,
+                estado = CASE WHEN COALESCE(cobrado, 0) + :monto >= COALESCE(total_rendicion, monto, 0) THEN 'conciliada' ELSE estado END,
+                updated_at = NOW()
+            WHERE id = :rid AND company_id = :cid
+            RETURNING id, total_rendicion, cobrado, estado
+        """),
+        {"monto": float(monto), "rid": uuid.UUID(rendicion_id), "cid": _get_cid(user)},
+    )
+    row = res.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Rendición no encontrada")
+    await db.commit()
+    return dict(row._mapping)
+
+
+@router.post("")
+async def create_actividad_endpoint(
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 08-15: alta de actividad comercial con tramos."""
+    from datetime import date, datetime
+    from decimal import Decimal
+    from api.src.actividades.models import ActividadTramo
+    cid = _get_cid(user)
+    ciclo = str(body.get("ciclo") or "").strip()
+    if len(ciclo) != 6 or not ciclo.isdigit():
+        raise HTTPException(status_code=400, detail="El ciclo debe tener formato AAAAMM")
+    if ciclo < datetime.now().strftime("%Y%m"):
+        raise HTTPException(status_code=400, detail="No se puede crear una actividad en un ciclo pasado")
+    ref = (body.get("referencia_proveedor") or "").strip() or None
+    if ref:
+        dup = (await db.execute(
+            select(Actividad.id).where(Actividad.company_id == cid, Actividad.referencia_proveedor == ref)
+        )).scalar_one_or_none()
+        if dup:
+            raise HTTPException(status_code=409, detail=f"La referencia de proveedor '{ref}' ya existe")
+    act = Actividad(
+        company_id=cid,
+        nombre=(body.get("nombre") or "").strip(),
+        supplier_id=uuid.UUID(str(body["supplier_id"])),
+        ciclo=ciclo,
+        vigente_desde=date.fromisoformat(str(body["vigente_desde"])),
+        vigente_hasta=date.fromisoformat(str(body["vigente_hasta"])),
+        tipo=body.get("tipo", "escala"),
+        alcance=body.get("alcance", "productos"),
+        alcance_ids=[uuid.UUID(str(x)) for x in (body.get("alcance_ids") or [])],
+        presupuesto=Decimal(str(body.get("presupuesto") or 0)),
+        valoriza_bonificacion=body.get("valoriza_bonificacion", "lista"),
+        participacion=Decimal(str(body.get("participacion", 100))),
+        attrib=int(body.get("attrib") or 0),
+        referencia_proveedor=ref,
+        cuenta_contable=body.get("cuenta_contable"),
+        activa=bool(body.get("activa", True)),
+    )
+    db.add(act)
+    await db.flush()
+    for t in (body.get("tramos") or []):
+        db.add(ActividadTramo(
+            actividad_id=act.id,
+            desde_cantidad=Decimal(str(t.get("desde_cantidad", 1))),
+            porcentaje=Decimal(str(t["porcentaje"])) if t.get("porcentaje") is not None else None,
+            cada=Decimal(str(t["cada"])) if t.get("cada") is not None else None,
+            bonifica=Decimal(str(t["bonifica"])) if t.get("bonifica") is not None else None,
+            producto_bonificado_id=uuid.UUID(str(t["producto_bonificado_id"])) if t.get("producto_bonificado_id") else None,
+            tope=Decimal(str(t["tope"])) if t.get("tope") is not None else None,
+        ))
+    await db.commit()
+    return {"id": str(act.id), "nombre": act.nombre, "ciclo": act.ciclo}
+
+
+@router.put("/{actividad_id}")
+async def update_actividad_endpoint(
+    actividad_id: str,
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 08-15: edición de actividad comercial."""
+    from datetime import date
+    from decimal import Decimal
+    cid = _get_cid(user)
+    res = await db.execute(select(Actividad).where(Actividad.id == uuid.UUID(actividad_id), Actividad.company_id == cid))
+    act = res.scalar_one_or_none()
+    if not act:
+        raise HTTPException(status_code=404, detail="Actividad no encontrada")
+    for field in ("nombre", "tipo", "alcance", "valoriza_bonificacion", "cuenta_contable", "referencia_proveedor"):
+        if field in body:
+            setattr(act, field, body[field])
+    for df in ("vigente_desde", "vigente_hasta"):
+        if field_val := body.get(df):
+            setattr(act, df, date.fromisoformat(str(field_val)))
+    for nf in ("presupuesto", "participacion"):
+        if nf in body and body[nf] is not None:
+            setattr(act, nf, Decimal(str(body[nf])))
+    if "attrib" in body:
+        act.attrib = int(body["attrib"] or 0)
+    if "activa" in body:
+        act.activa = bool(body["activa"])
+    await db.commit()
+    return {"id": str(act.id), "ok": True}
+
+
+@router.post("/copy-cycle")
+async def copy_cycle_endpoint(
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 08-15: copia actividades activas y sus tramos al ciclo siguiente."""
+    from datetime import date
+    from api.src.actividades.models import ActividadTramo
+    cid = _get_cid(user)
+    origen = str(body["ciclo_origen"])
+    destino = str(body["ciclo_destino"])
+    v_desde = date.fromisoformat(str(body["vigente_desde"]))
+    v_hasta = date.fromisoformat(str(body["vigente_hasta"]))
+    res = await db.execute(
+        select(Actividad)
+        .options(selectinload(Actividad.tramos))
+        .where(Actividad.company_id == cid, Actividad.ciclo == origen, Actividad.activa == True)
+    )
+    copied = 0
+    for src in res.scalars().all():
+        n_act = Actividad(
+            company_id=cid,
+            nombre=src.nombre,
+            supplier_id=src.supplier_id,
+            ciclo=destino,
+            vigente_desde=v_desde,
+            vigente_hasta=v_hasta,
+            tipo=src.tipo,
+            alcance=src.alcance,
+            alcance_ids=list(src.alcance_ids or []),
+            presupuesto=src.presupuesto,
+            consumido=0,
+            valoriza_bonificacion=src.valoriza_bonificacion,
+            participacion=src.participacion,
+            attrib=src.attrib,
+            cuenta_contable=src.cuenta_contable,
+            activa=True,
+        )
+        db.add(n_act)
+        await db.flush()
+        for t in (src.tramos or []):
+            db.add(ActividadTramo(
+                actividad_id=n_act.id,
+                desde_cantidad=t.desde_cantidad,
+                porcentaje=t.porcentaje,
+                cada=t.cada,
+                bonifica=t.bonifica,
+                producto_bonificado_id=t.producto_bonificado_id,
+                tope=t.tope,
+            ))
+        copied += 1
+    await db.commit()
+    return {"ciclo_origen": origen, "ciclo_destino": destino, "copied": copied}
+
+
 @router.get("/{actividad_id}")
 async def get_actividad(
     actividad_id: str,
