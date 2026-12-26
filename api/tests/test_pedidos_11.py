@@ -100,7 +100,7 @@ def test_inteliforce_uses_sales_orders_and_sales_dedup_checks_id_and_customer():
     assert "resolve_customer_product_prices" in if_router
 
     sales_svc = Path("api/src/sales/service.py").read_text(encoding="utf-8")
-    assert "if data.items and data.id is None:" in sales_svc
+    assert "if data.items and data.id is None and data.trip_id is None:" in sales_svc
     assert "Sale.customer_id == data.customer_id" in sales_svc
 
     # Dos client_op_id distintos generan UUID distintos aunque el contenido sea igual

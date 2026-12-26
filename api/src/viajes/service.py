@@ -20,7 +20,7 @@ from api.src.viajes.schemas import (
     TripVehicleCreate,
 )
 from api.src.sales_orders.models import SalesOrder, SalesOrderItem
-from api.src.products.models import Product, ProductCategory
+from api.src.products.models import Product
 from api.src.customers.models import Customer
 from api.src.inventory.models import Stock
 from api.src.delivery_notes.service import DeliveryNoteService
@@ -331,8 +331,12 @@ async def get_trip_romaneo(
         for it in items:
             prod = (await db.execute(select(Product).where(Product.id == it.product_id))).scalar_one_or_none()
             sector = "General"
-            if prod and prod.categoria_id:
-                cat_nom = (await db.execute(select(ProductCategory.nombre).where(ProductCategory.id == prod.categoria_id))).scalar_one_or_none()
+            if prod:
+                # Sector del depósito según la línea del producto (LINEAS.SECTOR del legacy); si no tiene, la categoría.
+                cat_nom = (await db.execute(text(
+                    "SELECT COALESCE((SELECT NULLIF(TRIM(pl.sector), '') FROM products p JOIN product_lines pl ON pl.id = p.linea_id "
+                    "WHERE p.id = :p), (SELECT nombre FROM product_categories WHERE id = :c))"
+                ), {"p": prod.id, "c": prod.categoria_id})).scalar_one_or_none()
                 if cat_nom:
                     sector = cat_nom
             cant = Decimal(str(it.cantidad or 0))
@@ -594,7 +598,7 @@ async def invoice_trip_batch(
     }
 
 
-async def confirm_trip(db: AsyncSession, trip_id: str, company_id: str) -> Trip:
+async def confirm_trip(db: AsyncSession, trip_id: str, company_id: str, aceptar_exceso: bool = False) -> Trip:
     trip = await _get_trip_or_404(db, trip_id, company_id)
 
     # Calcular peso total
@@ -623,9 +627,10 @@ async def confirm_trip(db: AsyncSession, trip_id: str, company_id: str) -> Trip:
     )
     vehicle = vehicle_result.scalar_one_or_none()
     # capacidad 0 = sin dato en el legacy (7 de 28 camiones): no se puede controlar
-    if vehicle and vehicle.max_weight_kg and total_weight > vehicle.max_weight_kg:
+    # El legacy no controla el peso y esas cargas salen: se avisa y quien despacha puede aceptarlo.
+    if vehicle and vehicle.max_weight_kg and total_weight > vehicle.max_weight_kg and not aceptar_exceso:
         raise HTTPException(
-            status_code=400,
+            status_code=409,
             detail=f"Peso total {total_weight}kg excede capacidad {vehicle.max_weight_kg}kg del vehículo",
         )
 

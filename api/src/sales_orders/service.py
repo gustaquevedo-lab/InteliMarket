@@ -110,13 +110,16 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
 
 
 PLAZOS_DIAS = (8, 15, 30)
+PLAZO_MAX_OFICINA = 90
 
 
-async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None, plazo_dias: int) -> None:
-    """Regla 01-16: crédito a 8/15/30 días o al plazo propio del cliente."""
+async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None, plazo_dias: int,
+                        libre: bool = False) -> None:
+    """Regla 01-16: crédito a 8/15/30 días o al plazo propio del cliente; la oficina (`libre`) escribe cualquier plazo
+    hasta 90 días, como en Pedidos.exe (32 y 45 días son de uso diario)."""
     if (condicion or "").lower() != "credito":
         raise ValueError("El plazo de pago solo aplica a pedidos a crédito")
-    if plazo_dias in PLAZOS_DIAS:
+    if plazo_dias in PLAZOS_DIAS or (libre and 1 <= plazo_dias <= PLAZO_MAX_OFICINA):
         return
     cuenta = None
     if customer_id:
@@ -126,7 +129,7 @@ async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: st
         raise ValueError("Plazo no permitido: usar 8, 15, 30 o los días del cliente")
 
 
-async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
+async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bool = False) -> SalesOrder:
     # Idempotencia por id determinístico (client_op_id) — regla 01-26
     if data.id is not None:
         existing = (await db.execute(select(SalesOrder).where(SalesOrder.id == data.id))).scalar_one_or_none()
@@ -134,7 +137,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate) -> SalesOrder:
             return existing
 
     if data.plazo_dias is not None:
-        await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias)
+        await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias, plazo_libre)
 
     # Agregar cantidades por producto para reserva y escalas por cantidad (01-02, 01-04)
     qty_by_product: dict[uuid.UUID, Decimal] = {}
@@ -340,7 +343,7 @@ async def list_orders(
     return orders
 
 
-async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate) -> SalesOrder | None:
+async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, plazo_libre: bool = False) -> SalesOrder | None:
     order = await get_order(db, order_id)
     if not order or order.estado not in ("borrador", "pendiente_aprobacion"):
         return None
@@ -348,7 +351,7 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate) 
     if data.customer_id is not None:
         order.customer_id = data.customer_id
     if data.plazo_dias is not None:
-        await validar_plazo(db, order.company_id, order.customer_id, order.condicion, data.plazo_dias)
+        await validar_plazo(db, order.company_id, order.customer_id, order.condicion, data.plazo_dias, plazo_libre)
         order.plazo_dias = data.plazo_dias
     if data.fecha_entrega_solicitada is not None:
         order.fecha_entrega_solicitada = data.fecha_entrega_solicitada

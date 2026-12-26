@@ -218,7 +218,9 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
     # 2. Previene que se descuente stock de productos múltiples veces.
     # 3. Previene comprobantes fantasmas en el arqueo y punteo de caja.
     # Regla 01-26: si viene ID determinístico (client_op_id), omitir dedup por contenido.
-    if data.items and data.id is None:
+    # Las cargas de reparto ya son idempotentes por viaje y pedido: dos pedidos iguales del mismo cliente
+    # son dos facturas (cargas 175059/175060 del 23-dic en el legacy).
+    if data.items and data.id is None and data.trip_id is None:
         exp_subtotal = Decimal("0")
         exp_descuento = Decimal("0")
         for it in data.items:

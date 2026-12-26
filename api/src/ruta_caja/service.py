@@ -992,7 +992,19 @@ async def create_global_closing(
     grupo = int(max_g) + 1
 
     liq_ids = [str(r.id) for r in liqs]
-    dep_ids = list({str(r.bank_deposit_id) for r in liqs if r.bank_deposit_id})
+    dep_ids = {str(r.bank_deposit_id) for r in liqs if r.bank_deposit_id}
+    # Una caja apunta a una sola boleta, pero el grupo lleva varias (efectivo y una por tanda de cheques):
+    # entran también las del día que no están atadas a ninguna caja ni a otro cierre.
+    # shortcut: bank_deposits no guarda sucursal; si otra sucursal cierra el mismo día con boletas sueltas, agregar la columna.
+    sueltos = await db.execute(
+        text("""
+            SELECT id FROM bank_deposits
+            WHERE company_id = :cid AND fecha = :fecha AND global_closing_id IS NULL
+              AND route_liquidation_ids = '[]'::jsonb AND cash_session_ids = '[]'::jsonb
+        """),
+        {"cid": company_id, "fecha": fecha},
+    )
+    dep_ids = sorted(dep_ids | {str(r.id) for r in sueltos.fetchall()})
     total_ef = sum(Decimal(str(r.efectivo_declarado or 0)) for r in liqs)
     total_chq = sum(Decimal(str(r.cheques_declarado or 0)) for r in liqs)
     total_dep = Decimal(0)

@@ -757,6 +757,7 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
   const [custSearch, setCustSearch] = useState("")
   const [prioridad, setPrioridad] = useState("normal")
   const [condicion, setCondicion] = useState("contado")
+  const [plazo, setPlazo] = useState("15")
   const [fechaEntrega, setFechaEntrega] = useState("")
   const [observaciones, setObservaciones] = useState("")
   const [items, setItems] = useState<Array<{ product_id: string; nombre: string; cantidad: number; precio_unitario: number; iva_tasa: number }>>([])
@@ -777,6 +778,7 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
         customer_id: selectedCust.id,
         prioridad,
         condicion,
+        plazo_dias: condicion === "credito" ? Number(plazo) : undefined,
         fecha_entrega_estimada: fechaEntrega || undefined,
         observaciones,
         items: items.map(i => ({
@@ -852,6 +854,9 @@ function OrderForm({ customers, products, onClose, onCreated }: any) {
             <option value="contado">Contado</option>
             <option value="credito">Crédito</option>
           </select>
+          {condicion === "credito" && (
+            <input type="number" min={1} max={90} value={plazo} onChange={e => setPlazo(e.target.value)} aria-label="Plazo en días" title="Plazo en días" className="mt-1 w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
+          )}
         </div>
         <div>
           <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Fecha Entrega</label>

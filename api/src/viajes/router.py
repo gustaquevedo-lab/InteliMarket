@@ -154,11 +154,12 @@ async def invoice_trip_batch(
 async def confirm_trip(
     trip_id: str,
     company_id: str,
+    aceptar_exceso: bool = False,
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_auth),
 ):
     await _operar(db, current_user)
-    return await service.confirm_trip(db, trip_id, company_id)
+    return await service.confirm_trip(db, trip_id, company_id, aceptar_exceso)
 
 
 @router.post("/{trip_id}/salida", response_model=TripResponse)

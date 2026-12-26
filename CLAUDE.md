@@ -16,13 +16,14 @@
 
 ## Plan vigente de Casa Gonzalito
 
-**Panel de control del dueño:** `PANEL_CASA_GONZALITO.html` (raíz, no se sube a GitHub). Dice, proceso por proceso, qué hace el
-legacy y cómo está InteliMarket. Es lo que guía el desarrollo:
+**Centro de control:** `PANEL_CASA_GONZALITO.html` (raíz, no se sube a GitHub): hoja de ruta, avance, prompt de cada proceso y
+bitácora. Se maneja con `python3 docs/legacy-gonzalito/tablero/centro.py` (`--help` para todo):
 
-- Elegir la tarea según su sección «Qué sigue». Al terminar, actualizar cada proceso tocado, también si empeoró:
-  `python3 docs/legacy-gonzalito/tablero/generar.py 04-15 probado "evidencia" "lo que falta"`.
+- `siguiente` da la próxima tarea con su prompt completo; `tarea 04-15`, la de un proceso.
+- `empezar 04-15 "quién"` antes de tocar nada; `cerrar 04-15 ESTADO --quien --que --como --evidencia --falta --commit` al terminar,
+  también si empeoró. Trabajo que no cambia estados: `nota`.
 - «probado» exige comparación con datos reales del legacy; «ensayado», haber corrido en la copia. Que haya código o pasen las
-  pruebas con simulaciones es solo «programado».
-- Los pasos y las decisiones se editan en `docs/legacy-gonzalito/tablero/estado.json`. No editar el HTML a mano.
+  pruebas con simulaciones es solo «programado». Si el proceso tiene prueba automática, el estado lo pone ella.
+- Fases y decisiones están en `estado.json`. No editar el HTML ni `bitacora.jsonl` a mano.
 
 Antes de trabajar en Distribuidora, leer `PLAN_CASA_GONZALITO.md` (raíz del repo): tareas en orden, reglas, accesos y rutas al análisis del legacy.

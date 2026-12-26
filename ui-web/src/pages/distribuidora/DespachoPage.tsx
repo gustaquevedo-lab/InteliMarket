@@ -298,23 +298,25 @@ export default function DespachoPage() {
       const vehicle = getVehicle(t)
       if (!vehicle) return false
       const totalKg = (tripStops[t.id] || []).reduce((s, o) => s + (o.peso_kg || 0), 0)
-      return totalKg > vehicle.max_weight_kg
+      return vehicle.max_weight_kg > 0 && totalKg > vehicle.max_weight_kg
     })
   }
 
   async function confirmDespacho() {
+    const exceso = hasOverweight()
+    if (exceso && !window.confirm("Hay un camión con más peso que su capacidad. ¿Despachar igual?")) return
     setConfirming(true)
     setError(null)
     try {
       for (const trip of trips) {
         const stops = tripStops[trip.id] || []
-        if (stops.length === 0) continue
+        if (stops.length === 0 || trip.facturado_at) continue
         await api.distribuidora.viajes.updateTripStops(
           trip.id,
           stops.map((o, i) => ({ sales_order_id: o.id, customer_id: o.customer_id, orden_visita: i + 1 })),
           companyId,
         )
-        await api.distribuidora.viajes.confirmTrip(trip.id, companyId)
+        await api.distribuidora.viajes.confirmTrip(trip.id, companyId, exceso)
       }
       await loadAll()
     } catch (e: any) {
@@ -438,13 +440,13 @@ export default function DespachoPage() {
           </button>
           <button
             onClick={confirmDespacho}
-            disabled={confirming || overweight || trips.length === 0}
+            disabled={confirming || trips.length === 0}
             className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50 hover:bg-blue-700 transition-colors"
           >
             {confirming ? (
               "Confirmando..."
             ) : overweight ? (
-              <><AlertTriangle className="h-4 w-4" /> Sobrepeso</>
+              <><AlertTriangle className="h-4 w-4" /> Despachar con sobrepeso</>
             ) : (
               <><Check className="h-4 w-4" /> Confirmar despacho</>
             )}

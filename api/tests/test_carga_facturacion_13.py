@@ -309,3 +309,28 @@ async def test_reserve_fiscal_number_sequence_and_no_legacy_sifen():
          patch("api.src.sifen.service.send_sale_to_sifen") as mock_legacy_sifen:
         await fire_sale_side_effects(db, sale, "factura")
     mock_legacy_sifen.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_camion_con_exceso_avisa_y_se_puede_aceptar():
+    from fastapi import HTTPException
+    from api.src.viajes.models import TripVehicle
+    from api.src.viajes.service import confirm_trip
+
+    cid = uuid.uuid4()
+    trip = Trip(id=uuid.uuid4(), company_id=cid, cobrador_id=uuid.uuid4(), patente="HBV116",
+                fecha=date(2026, 12, 23), estado="armando", despachante_id=uuid.uuid4())
+    stop = TripStop(id=uuid.uuid4(), trip_id=trip.id, sales_order_id=uuid.uuid4(), customer_id=uuid.uuid4(), orden_visita=1)
+    camion = TripVehicle(company_id=cid, patente="HBV116", max_weight_kg=Decimal("1800"))
+    peso = MagicMock()
+    peso.scalar.return_value = Decimal("3545.69")
+    for aceptar in (False, True):
+        db = AsyncMock()
+        db.execute.side_effect = [_res_list([stop]), peso, _res_scalar(camion)]
+        with patch("api.src.viajes.service._get_trip_or_404", return_value=trip):
+            if aceptar:
+                assert (await confirm_trip(db, str(trip.id), str(cid), aceptar_exceso=True)).estado == "listo"
+            else:
+                with pytest.raises(HTTPException) as e:
+                    await confirm_trip(db, str(trip.id), str(cid))
+                assert e.value.status_code == 409

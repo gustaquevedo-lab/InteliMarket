@@ -1,0 +1,319 @@
+"""Repite en la COPIA un dia real del legacy y compara resultado por resultado. No toca la base en uso: corta toda conexion que no sea 127.0.0.1:5455.
+  python ../dia_real.py cargas dia.json salida.json     pedidos, precios, reserva, carga, orden de carga y factura (fac_resumen del dia)
+  python ../dia_real.py cajas  dia.json salida.json     viajes, firmadas, cobros, rendicion y cierre global (el grupo elegido)
+Cada parte usa su propia base (ENSAYO_DB) para correr a la vez. Los pedidos se rehacen desde las facturas: el legacy borra el pedido al facturar."""
+import asyncio, collections, datetime, json, math, os, socket, sys, traceback, uuid
+PARTE, ENTRADA, SALIDA = sys.argv[1:4]; BASE = os.getenv("ENSAYO_DB", "intelimarket")
+os.environ.update(DATABASE_URL=f"postgresql+asyncpg://intelimarket@127.0.0.1:5455/{BASE}", JWT_SECRET_KEY="ensayo-" + "x" * 40, APP_SECRET_KEY="ensayo-" + "y" * 40,
+                  APP_ENV="development", APP_DEBUG="false", REDIS_URL="redis://127.0.0.1:1/0", GEMINI_API_KEY="", SUELDOK_API_KEY="")
+_c, _g = socket.socket.connect, socket.getaddrinfo
+def con(self, a):
+    if isinstance(a, tuple) and a[:2] != ("127.0.0.1", 5455): raise OSError(f"ensayo: red bloqueada {a}")
+    return _c(self, a)
+def gai(h, *a, **k):
+    if h not in ("127.0.0.1", None): raise OSError(f"ensayo: red bloqueada {h}")
+    return _g(h, *a, **k)
+socket.socket.connect, socket.getaddrinfo = con, gai
+sys.path.insert(0, ".")
+import logging; logging.basicConfig(level=logging.ERROR); logging.getLogger("sqlalchemy").setLevel(logging.CRITICAL)
+import httpx
+from sqlalchemy import text
+from api.src.main import app
+from api.src.db import async_session_factory as S
+if os.getenv("ENSAYO_PERFIL"):
+    import time, atexit
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+    T = collections.defaultdict(lambda: [0, 0.0]); T0 = time.time()
+    event.listen(Engine, "before_cursor_execute", lambda c, cu, st, p, x, m: setattr(x, "_t", time.time()))
+    def _fin(c, cu, st, p, x, m): t = T[" ".join(st.split())[:210]]; t[0] += 1; t[1] += time.time() - x._t
+    event.listen(Engine, "after_cursor_execute", _fin)
+    atexit.register(lambda: (print("SQL", round(sum(t[1] for t in T.values()), 1), "de", round(time.time() - T0, 1), "s"), [print(f"SQL {t[1]:6.1f}s {t[0]:6d}x {k}") for k, t in sorted(T.items(), key=lambda x: -x[1][1])[:16]]))
+from api.src.auth.middleware import get_current_user, require_auth
+CID, TID = "00000000-0000-0000-0000-000000000010", "00000000-0000-0000-0000-000000000001"
+NS = None
+act, U, C = {}, {}, collections.defaultdict(lambda: dict(n=0, mal=[]))   # C: controles
+async def quien(): return dict(act)
+app.dependency_overrides[get_current_user] = quien
+if require_auth is not get_current_user: app.dependency_overrides[require_auth] = quien
+def como(k): act.clear(); act.update(U[k])
+def igual(control, im, leg, det=""):
+    c = C[control]; c["n"] += 1
+    if im != leg: c["mal"].append(f"{det}: InteliMarket {im}, legacy {leg}")
+    return im == leg
+def cerca(control, im, leg, tol, det=""):
+    """Igual salvo el redondeo: la regla del dueno redondea cada linea hacia arriba; el legacy, el total."""
+    if im != leg and abs(im - leg) <= tol: C[control + " (con redondeo)"]["n"] += 1; igual(control, leg, leg, det); return True
+    return igual(control, im, leg, det)
+def partidas(l): return 2 * sum(1 for i in l if i["CANTIDAD"] % 1)   # lineas por peso
+def cierto(control, cond, det=""):
+    c = C[control]; c["n"] += 1
+    if not cond: c["mal"].append(str(det)[:400])
+    return bool(cond)
+async def q(sql, **p):
+    async with S() as db:
+        r = await db.execute(text(sql), p); rows = r.fetchall() if r.returns_rows else []; await db.commit(); return rows
+def u5(t): return str(uuid.uuid5(NS, t))
+def ent(v): return int(math.ceil(round(float(v or 0), 6)))
+def grupo(l, k):
+    o = collections.OrderedDict()
+    for x in l: o.setdefault(k(x), []).append(x)
+    return o
+def cod(v): return str(v).strip()
+
+
+async def base():
+    global NS
+    import re
+    NS = uuid.UUID(re.search(r"^NS = uuid\.UUID\([\"'](.+?)[\"']\)", open("scripts/migracion_casa_gonzalito/sync_incremental.py").read(), re.M)[1])
+    for k, rol in (("vend", "vendedor"), ("sup", "supervisor"), ("ger", "gerente_comercial"), ("adm", "admin"), ("dir", "super_admin")):
+        r = (await q("SELECT id,rol FROM users WHERE rol=:r AND activo ORDER BY id LIMIT 1", r=rol))[0]
+        U[k] = dict(id=str(r[0]), sub=str(r[0]), rol=r[1], is_superadmin=False, tenant_id=TID, company_id=CID)
+
+
+async def stock_para(items):
+    """Devuelve al deposito lo que el legacy vendio despues de la foto: la mercaderia estaba el dia que se repite."""
+    dem = collections.Counter()
+    for i in items: dem[(u5(f"wh:{i['IDDEPOSITO']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}"))] += ent(i["CANTIDAD"])
+    for (w, p), n in dem.items():
+        await q("UPDATE stock SET cantidad=GREATEST(cantidad,0)+CAST(:n AS int) WHERE warehouse_id=:w AND product_id=:p", n=n, w=w, p=p)
+        if not await q("SELECT 1 FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p):
+            await q("INSERT INTO stock(id,warehouse_id,product_id,cantidad,cantidad_reservada) VALUES(gen_random_uuid(),:w,:p,:n,0)", n=n, w=w, p=p)
+    return dem
+
+
+async def pedido(h, fs, its, iva, control, plazo=True):
+    """Un pedido por el mismo camino que la oficina. Devuelve el pedido aprobado."""
+    f = fs[0]; cred = f["IDTIPO_VENTA"] == 2
+    dias = (datetime.date.fromisoformat(f["FECHA_VTO"]) - datetime.date.fromisoformat(f["FECHA"])).days
+    if f["MODOPAGO"] == 803: dias = 8   # el celular solo ofrece 8, 15 y 30; el legacy guarda "8 dias" como 803 y le pone 80 al vencimiento
+    c = dict(company_id=CID, warehouse_id=u5(f"wh:{f['IDDEPOSITO']}"), customer_id=u5(f"cli:{f['IDCLIENTE']}"), condicion="credito" if cred else "contado",
+             usar_precios_servidor=False, items=[dict(product_id=u5(f"prod:{cod(i['IDPRODUCTOS'])}"), cantidad=i["CANTIDAD"], precio_unitario=i["PRECVENTA"],
+             descuento_unitario=i["DESCUENTO"], iva_tasa=iva.get(u5(f"prod:{cod(i['IDPRODUCTOS'])}"), 10)) for i in its])
+    if cred and plazo: c["plazo_dias"] = dias
+    como("adm"); r = await h.post("/api/v1/sales-orders", json=c)
+    if cred and plazo and r.status_code == 400 and "plazo" in r.text.lower():
+        cierto(control + " plazo", False, f"cliente {f['IDCLIENTE']}, {dias} dias: {r.text[:120]}"); c.pop("plazo_dias"); r = await h.post("/api/v1/sales-orders", json=c)
+    elif cred and plazo: cierto(control + " plazo", True)
+    if not cierto(control + " creado", r.status_code == 201, f"cliente {f['IDCLIENTE']}: {r.status_code} {r.text[:250]}"): return None
+    return r.json()
+async def aprobar(h, o):
+    e = o["estado"]
+    for paso in {"borrador": ("pendiente_aprobacion", "aprobado"), "pendiente_aprobacion": ("aprobado",)}.get(e, ()):
+        como("adm"); r = await h.post(f"/api/v1/sales-orders/{o['id']}/status?estado={paso}")
+        if r.status_code == 403 and "Director" in r.text: como("dir"); r = await h.post(f"/api/v1/sales-orders/{o['id']}/status?estado={paso}")
+        if r.status_code != 200: return cierto("pedido aprobado", False, r.text[:250])
+    return cierto("pedido aprobado", True)
+
+
+async def viaje(h, cuerpo, pedidos):
+    V = "/api/v1/distribuidora"; como("sup")
+    r = await h.post(RUTA["crear"], json=cuerpo)
+    if not cierto("viaje creado", r.status_code == 201, r.text[:250]): return None
+    t = r.json()["id"]
+    r = await h.patch(RUTA["paradas"].replace("{trip_id}", t), json=dict(stops=[dict(sales_order_id=o["id"], customer_id=o["customer_id"], orden_visita=n) for n, o in enumerate(pedidos, 1)]))
+    if not cierto("pedidos en la carga", r.status_code == 200, r.text[:300]): return None
+    return r.json()
+RUTA = {}
+
+
+async def cargas(h, D):
+    iva = {str(r[0]): float(r[1]) for r in await q("SELECT id,iva_tasa FROM products WHERE iva_tasa IS NOT NULL")}
+    prod = {cod(p["CODIGO"]): p for p in D["productos"]}
+    ids = {c["IDFACRESUMEN"] for c in D["cargas"]}; F = [f for f in D["facturas"] if f["IDRESUMEN"] in ids]; fid = {f["IDFACVENTAS"] for f in F}
+    items = grupo([i for i in D["items"] if i["IDVENTAS"] in fid], lambda i: i["IDVENTAS"])
+    # 01-03 precio de lista por cliente
+    from api.src.distribuidora.pricing_policy import resolve_customer_product_prices as precios
+    pol = {str(r[0]): r[1] for r in await q("SELECT id,precio_politica FROM customers")}; porlista = collections.Counter(); alt = collections.defaultdict(set); [alt[str(a[k])].add(d) for a in D["precioalt"] for k in a if "CLI" in k.upper() for d in [v for n_, v in a.items() if "DESCUENTO" in n_.upper() and v]]; tabla = {cod(p["CODIGO"]): p for p in D["precios"]}
+    def medio(p, x):
+        t = tabla.get(p, {}); return any(abs(float(t.get(f"PRECIO{n}") or 0) * (100 + float(prod[p]["IMPUESTO"])) / 100 - (x - .5)) < 1e-3 for n in range(1, 8))
+    async with S() as db:
+        for f in F:
+            cant = collections.Counter()
+            for i in items[f["IDFACVENTAS"]]: cant[uuid.UUID(u5(f"prod:{cod(i['IDPRODUCTOS'])}"))] += i["CANTIDAD"]
+            res = await precios(db, CID, u5(f"cli:{f['IDCLIENTE']}"), cant)
+            for i in items[f["IDFACVENTAS"]]:
+                l = pol.get(u5(f"cli:{f['IDCLIENTE']}")); x = int(res.get(uuid.UUID(u5(f"prod:{cod(i['IDPRODUCTOS'])}")), 0)); par = x - ent(i["PRECVENTA"]) == 1 and medio(cod(i["IDPRODUCTOS"]), x)
+                if par: porlista["mitad"] += 1   # el neto con IVA termina justo en ,5: el legacy redondea al par y la regla del dueno es hacia arriba
+                if not par and x != ent(i["PRECVENTA"]) and any(abs(x * (1 + sg * float(a) / 100) - i["PRECVENTA"]) <= 1 for a in alt.get(str(f["IDCLIENTE"]), ()) for sg in (1, -1)):
+                    porlista["alt"] += 1; continue
+                igual(f"precio lista {l}", x - par, ent(i["PRECVENTA"]), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])} x{i['CANTIDAD']:g}")
+    C["precio con mitad exacta (+1 por la regla de redondeo)"]["n"] = porlista["mitad"]
+    if porlista["alt"]: C["precio especial por cliente (regla 01-05, falta programar)"]["n"] = porlista["alt"]
+    malas = set()   # el propio legacy sumo mal: total distinto de la suma de sus lineas
+    for f in F:
+        s_ = sum((i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] for i in items[f["IDFACVENTAS"]])
+        if abs(s_ - f["MONTO"]) > 5: malas.add(f["IDFACVENTAS"]); C["factura mal sumada en el legacy (se compara contra sus lineas)"]["n"] += 1; f["MONTO"] = ent(s_); [i.update(IMPUESTO=(i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] * float(prod[cod(i["IDPRODUCTOS"])]["IMPUESTO"]) / (100 + float(prod[cod(i["IDPRODUCTOS"])]["IMPUESTO"]))) for i in items[f["IDFACVENTAS"]]]
+    dem = await stock_para([i for l in items.values() for i in l])
+    foto = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
+    porcarga = grupo(F, lambda f: f["IDRESUMEN"]); resumen = grupo(D["item_resumen"], lambda i: i["ID_RESUMEN"]); hechos = {}
+    for c in D["cargas"]:
+        rid = c["IDFACRESUMEN"]; gs = grupo(porcarga[rid], lambda f: (f["IDCLIENTE"], f["MODOPAGO"])); hechos[rid] = []
+        if len(gs) != c["PEDIDOS"]: gs = grupo(porcarga[rid], lambda f: f["IDCLIENTE"])
+        igual("pedidos por carga", len(gs), c["PEDIDOS"], f"carga {rid}")
+        for fs in gs.values():
+            its = [i for f in fs for i in items[f["IDFACVENTAS"]]]; o = await pedido(h, fs, its, iva, "pedido")
+            if not o: continue
+            cerca("total del pedido", int(float(o["total"])), sum(ent(f["MONTO"]) for f in fs), partidas(its), f"carga {rid} cliente {fs[0]['IDCLIENTE']} " + " ".join(f"{cod(i['IDPRODUCTOS'])}:{i['CANTIDAD']}x{i['PRECVENTA']}-{i['DESCUENTO']}" for i in its if i["CANTIDAD"] % 1)); hechos[rid].append((o, fs, its))
+    # 01-02 reserva
+    ahora = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
+    for k, n in dem.items(): igual("reserva sube lo pedido y el stock no se mueve", (ahora[k][0] - foto[k][0], ahora[k][1] - foto[k][1]), (0, n), f"producto {k[1][:8]}")
+    for c in D["cargas"]:
+        rid = c["IDFACRESUMEN"]
+        for o, *_ in hechos[rid]: await aprobar(h, o)
+        fun = U["vend"]["id"]
+        t = await viaje(h, dict(company_id=CID, cobrador_id=fun, patente="REPETIR", fecha=D["fecha"], despachante_id=U["sup"]["id"], warehouse_id=u5(f"wh:{c['DEPOSITO']}"), punto_emision="001"), [o for o, *_ in hechos[rid]])
+        if not t: continue
+        F_ = porcarga[rid]; tot, tol = sum(ent(f["MONTO"]) for f in F_), partidas([i for f in F_ for i in items[f["IDFACVENTAS"]]])
+        cerca("monto de la carga", int(float(t["total_monto"] or 0)), tot, tol, f"carga {rid}")
+        cerca("peso de la carga", round(float(t.get("peso_total_kg") or 0), 1), round(float(c["PESO"]), 1), .11, f"carga {rid}")
+        r = await h.get(RUTA["romaneo"].replace("{trip_id}", t["id"])); 
+        if cierto("orden de carga responde", r.status_code == 200, r.text[:250]):
+            im, sec = {}, {}
+            for s in r.json()["sectores"]:
+                for p in s["productos"]: im[p["product_id"]] = p; sec[p["product_id"]] = s["sector"]
+            lg = collections.Counter(); ls = {}
+            for i in resumen[rid]: lg[cod(i["IDPRODUCTO"])] += i["CANTIDAD"]; ls[u5(f"prod:{cod(i['IDPRODUCTO'])}")] = cod(i["SECTOR"])
+            igual("productos de la carga", len(im), len(lg), f"carga {rid}")
+            for p, n in lg.items():
+                x = im.get(u5(f"prod:{p}"))
+                if not igual("cantidad por producto", x and x["cantidad_total"], n, f"carga {rid} producto {p}"): continue
+                cc = int(prod[p]["CANT_CAJA"] or 0) if p in prod else 0; cj = int(n // cc) if cc > 1 else 0
+                igual("cajas y unidades por producto", (x["cajas"], round(x["unidades_sueltas"], 2)), (cj, round(n - cj * cc, 2)), f"carga {rid} producto {p} x{n:g}, {cc} por caja")
+            a = grupo(sec, lambda p: sec[p]); b = grupo([p for p in ls if p in sec], lambda p: ls[p])
+            igual("cortes por sector", sorted(map(sorted, a.values())) == sorted(map(sorted, b.values())), True, f"carga {rid}: {sorted(a)[:4]} contra {sorted(b)[:4]}")
+        como("sup"); cu = dict(punto_emision="001", emitir_sifen=False, abrir_caja=True); r = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=cu)
+        if not cierto("carga facturada", r.status_code == 200, f"carga {rid}: {r.text[:300]}"): continue
+        cerca("total facturado por carga", r.json()["total_facturado"], tot, tol, f"carga {rid}"); igual("cantidad de facturas por carga (el legacy corta en 19 lineas)", len(r.json()["facturas"]), len(porcarga[rid]), f"carga {rid}, pedido mas largo {max(len(x[2]) for x in hechos[rid])} lineas")
+        r2 = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=cu); cierto("repetir no duplica", r2.status_code == 200 and {x["sale_id"] for x in r2.json()["facturas"]} == {x["sale_id"] for x in r.json()["facturas"]}, r2.text[:200])
+        for o, fs, its in hechos[rid]:
+            v = (await q("SELECT s.total,s.iva_10,s.iva_5 FROM sales s JOIN sales_orders o ON o.sale_id=s.id WHERE o.id=:o", o=o["id"]))[0]
+            cerca("total de cada factura", int(v[0]), sum(ent(f["MONTO"]) for f in fs), partidas(its), f"carga {rid} cliente {fs[0]['IDCLIENTE']}")
+            cerca("IVA de cada factura", int((v[1] or 0) + (v[2] or 0)), int(round(sum(i["IMPUESTO"] for i in its))), len(its) + 1, f"carga {rid} cliente {fs[0]['IDCLIENTE']}")
+    fin = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
+    for k, n in dem.items(): igual("facturar baja el stock y libera la reserva", (foto[k][0] - fin[k][0], fin[k][1] - foto[k][1]), (n, 0), f"producto {k[1][:8]}")
+
+
+CONCEPTO = {"cobros facturas": "cobro", "cobros cheques a plazo": "cobro_cheque_plazo", "cobros cheques devueltos": "cobro_cheque_devuelto", "cobros pagares": "cobro_pagare", "otros ingresos": "otro_ingreso",
+            "factura firmada": "credito", "devoluciones": "devolucion", "otros egresos": "gasto", "pagares": "pagare_entregado", "cheques devueltos": "cheque_devuelto", "pagosproveedores": "pago_proveedor", "anticipos/personales": "anticipo"}
+async def cajas(h, D):
+    iva = {str(r[0]): float(r[1]) for r in await q("SELECT id,iva_tasa FROM products WHERE iva_tasa IS NOT NULL")}
+    G = D["cajas_grupo"]; ig = {c["IDCAJA"] for c in G}; F = [f for f in D["facturas"] if f["ID_CAJA"] in ig]; fid = {f["IDFACVENTAS"] for f in F}
+    items = grupo([i for i in D["items"] if i["IDVENTAS"] in fid], lambda i: i["IDVENTAS"]); await stock_para([i for l in items.values() for i in l])
+    chapa = {c["IDCAMIONES"]: c["CHAPA"] for c in D["camiones"]}; por = lambda k, c: grupo(D[k], lambda x: x[c])
+    facs, movs, res, firm, cob = grupo(F, lambda f: f["ID_CAJA"]), por("movimiento", "IDCAJA"), por("rescamion", "IDCAJA"), por("firmadas", "ID_CAJA"), por("cobros", "ID_CAJAS")
+    usuarios = [str(r[0]) for r in await q("SELECT id FROM users WHERE activo ORDER BY id")]; assert len(usuarios) >= len(G)
+    aut = {u5(f"cli:{f['CODICLIE']}") for f in D["firmantes"]}; im = {str(r[0]) for r in await q("SELECT id FROM customers WHERE factura_firmada_autorizada")}
+    igual("lista de clientes que firman", len(im & aut), len(aut), "autorizados"); cierto("lista de clientes que firman", not im - aut, f"{len(im - aut)} de mas")
+    # los cobros del grupo ya estaban aplicados en la foto: se devuelve el saldo para volver a cobrarlos
+    antes = {}
+    for c in D["cobros"]:
+        k = u5(f"ar:{c['IDCTAACOBRAR']}"); r = await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k)
+        if r: antes.setdefault(k, int(r[0][0]))
+        await q("UPDATE accounts_receivable SET saldo_pendiente=saldo_pendiente+CAST(:m AS int),estado='pendiente' WHERE id=:k", m=ent(c["MONTO"]), k=k)
+    tot_v, nf, notas = {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
+    for x in D["notas_firmadas"]: notas[x["IDFACVENTA"]] += ent(x["MONTO"])
+    liqs, venta, cuentas = [], {}, collections.defaultdict(lambda: collections.Counter())
+    primera = next(c["IDCAJA"] for c in G if cob.get(c["IDCAJA"]))
+    for n, c in enumerate(sorted(G, key=lambda c: c["IDCAJA"] == primera)):   # la que prueba el bloqueo va ultima
+        i, cobrador = c["IDCAJA"], usuarios[n]; sid = None
+        if facs.get(i):
+            os_ = []
+            for f in facs[i]:
+                o = await pedido(h, [f], items[f["IDFACVENTAS"]], iva, "pedido de caja", plazo=False)
+                if o: os_.append((o, f)); await aprobar(h, o)
+            rs = res.get(i) or [None]; r0 = rs[0]
+            cu = dict(company_id=CID, cobrador_id=cobrador, patente=(chapa.get(r0["IDCAMION"]) or "SIN-CAMION")[:15] if r0 else "SIN-CAMION", fecha=c["FECHA"][:10], despachante_id=U["sup"]["id"], warehouse_id=u5(f"wh:{facs[i][0]['IDDEPOSITO']}"), punto_emision="001",
+                      **(dict(chofer_nombre=cod(r0["IDCHOFER"]), ayudante_nombre=cod(r0["IDADJUDANTE"])) if r0 else {}))
+            t = await viaje(h, cu, [o for o, _ in os_])
+            if not t: continue
+            r = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=dict(punto_emision="001", emitir_sifen=False, abrir_caja=True))
+            if not cierto("carga de la caja facturada", r.status_code == 200, f"caja {i}: {r.text[:300]}"): continue
+            sid = r.json()["route_session_id"]
+            for o, f in os_: venta[f["NUMFAC"]], tt = (await q("SELECT s.id::text,s.total FROM sales_orders o JOIN sales s ON s.id=o.sale_id WHERE o.id=:o", o=o["id"]))[0]; tot_v[venta[f["NUMFAC"]]] = int(tt)
+            if r0:
+                p = lambda s: s.replace("{trip_id}", t["id"]); a = await h.post(p(RUTA["confirmar"]))
+                if a.status_code == 409: cierto("camion con exceso de peso: avisa y deja aceptar", "excede" in a.text); a = await h.post(p(RUTA["confirmar"]) + "&aceptar_exceso=true")
+                if cierto("camion acepta la carga", a.status_code == 200, f"caja {i}: {a.text[:200]}"):
+                    a = await h.post(p(RUTA["salida"]), json=dict(km_salida=int(r0["KILOMSALIDA"]))); cierto("salida registrada", a.status_code == 200, a.text[:200]); act.clear(); act.update(U["vend"], id=cobrador, sub=cobrador)
+                    for s in await q("SELECT id FROM trip_stops WHERE trip_id=:t", t=t["id"]):
+                        its = await q("SELECT id,cantidad_asignada FROM trip_stop_items WHERE stop_id=:s", s=s[0]); a = await h.post(p(RUTA["entregar"]).replace("{stop_id}", str(s[0])), json=dict(firmado=True, items=[dict(stop_item_id=str(x[0]), cantidad_entregada=float(x[1]), cantidad_rechazada=0, cantidad_faltante=0) for x in its]))
+                        cierto("entrega confirmada", a.status_code == 200, a.text[:200])
+                    como("sup"); a = await h.post(p(RUTA["llegada"]), json=dict(km_llegada=int(rs[-1]["KILOMLLEGADA"]))); cierto("llegada registrada", a.status_code == 200, a.text[:200])
+                    v = (await q("SELECT patente,chofer_nombre,ayudante_nombre,km_salida,km_llegada FROM trips WHERE id=:t", t=t["id"]))[0]
+                    igual("camion, chofer, ayudante y km", tuple(v), (cu["patente"], cu["chofer_nombre"], cu["ayudante_nombre"], int(r0["KILOMSALIDA"]), int(rs[-1]["KILOMLLEGADA"])), f"caja {i}")
+                cierto("un registro de camion por caja", len({x["IDCAMION"] for x in rs}) == 1, f"caja {i}: el legacy anoto {len(rs)} camiones")
+        else:
+            como("sup"); r = await h.post("/api/v1/distribuidora/route-sessions", json=dict(company_id=CID, cobrador_id=cobrador, fecha=c["FECHA"][:10], created_by=U["sup"]["id"]))
+            if not cierto("caja sin carga abierta", r.status_code == 200, f"caja {i}: {r.text[:200]}"): continue
+            sid = r.json()["id"]
+        como("adm")
+        for x in firm.get(i, []):   # 05-03
+            s = venta.get(x["NUMERO"]); det = f"caja {i} factura {x['NUMERO']:.0f}"
+            if not cierto("firmada con su factura", s, det): continue
+            ya = await q("SELECT 1 FROM accounts_receivable WHERE sale_id=:s", s=s)
+            if not ya:
+                r = await h.post(f"/api/v1/companies/{CID}/accounts-receivable/signed-invoices", json=dict(sale_id=s, monto=min(ent(x["MONTO"]), tot_v[s]), route_session_id=sid))
+                cierto("firmada aceptada", r.status_code in (200, 201), f"{det}: {r.text[:200]}")
+            v = await q("SELECT monto_original,fecha_vencimiento FROM accounts_receivable WHERE sale_id=:s", s=s)
+            if v:
+                tipo = "de factura a credito" if ya else "de factura contado"
+                fx = nf[x["NUMERO"]]; cerca(f"monto firmado {tipo}", int(v[0][0]) - (notas[fx["IDFACVENTAS"]] if ya else 0), ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det); hoy = (await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]
+                igual("vencimiento de la firmada, factura contado" if not ya else "vencimiento de la firmada, factura a credito (decision)", (v[0][1] - hoy).days if v[0][1] else None, (datetime.date.fromisoformat(x["FECHA_VENCIMIENTO"][:10]) - datetime.date.fromisoformat(x["FECHA"][:10])).days, f"{det} {tipo} (dias desde la firma)")
+        for x in cob.get(i, []):   # 05-04
+            r = await h.post(f"/api/v1/companies/{CID}/accounts-receivable/payments", json=dict(customer_id=u5(f"cli:{x['IDCLIENTES']}"), monto_total=ent(x["MONTO"]), forma_pago="efectivo", route_session_id=sid, cobrador_id=cobrador, allocations=[dict(accounts_receivable_id=u5(f"ar:{x['IDCTAACOBRAR']}"), monto=ent(x["MONTO"]))]))
+            cierto("cobro registrado", r.status_code in (200, 201), f"caja {i} cuenta {x['IDCTAACOBRAR']}: {r.status_code} {r.text[:200]}")
+        its, tot, snap = [], collections.Counter(), collections.Counter()
+        for m in movs.get(i, []):
+            k = m["CONCEPTO"].strip().lower(); tot[(m["CONTROL"], k)] += ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])); cuentas["legacy"][(m["CONTROL"], m["CONCEPTO"].strip())] += int(round(m["MONTO"]))
+            if k in CONCEPTO and CONCEPTO[k] != "cobro": its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"]), **({"account_code": "4299"} if CONCEPTO[k] in ("gasto", "otro_ingreso") else {})))
+        for x in its: snap[x["tipo"]] += x["monto"]
+        ef, ch = tot[(0, "efectivo")], tot[(0, "cheques al dia")] + tot[(0, "cheques a plazo")]
+        if i == primera:   # 04-15 / 05-22: con una caja abierta con movimientos no se cierra
+            como("adm"); r = await h.post("/api/v1/distribuidora/treasury/global-close", json=dict(company_id=CID, fecha=c["FECHA"][:10], sucursal="1", route_liquidation_ids=liqs))
+            cierto("con caja abierta con movimientos no cierra", r.status_code == 400 and "abierta" in r.text, f"{r.status_code} {r.text[:200]}")
+        como("sup"); A = dict(anticipos=snap["anticipo"], pagares=snap["pagare_entregado"], gastos=snap["gasto"], otros_ingresos=snap["otro_ingreso"], pagos_proveedores=snap["pago_proveedor"], efectivo_negativo=-min(ef, 0))
+        if any(A.values()):
+            r = await h.post(f"/api/v1/distribuidora/route-sessions/{sid}/request-auth", json=A); ok = r.status_code == 200; como("ger")
+            if ok: r = await h.post(f"/api/v1/distribuidora/route-session-authorizations/{r.json()['id']}/approve"); ok = r.status_code == 200
+            cierto("autorizacion previa", ok, f"caja {i}: {r.text[:200]}")
+        como("adm"); r = await h.post(f"/api/v1/distribuidora/route-sessions/{sid}/close", json=dict(efectivo_declarado=ef, cheques_declarado=ch, items=its, diferencia_aprobada_motivo="repeticion"))
+        if not cierto("caja cerrada", r.status_code == 200, f"caja {i}: {r.text[:300]}"): continue
+        L = r.json(); dl = ef + ch - (sum(v for (k, _), v in tot.items() if k == 1) - sum(v for (k, n_), v in tot.items() if k == 0 and n_ not in ("efectivo", "cheques al dia", "cheques a plazo")))
+        tol = partidas([z for f in facs.get(i, []) for z in items[f["IDFACVENTAS"]]]); cerca("diferencia de caja", int(float(L["diferencia"])), dl, tol, f"caja {i}")
+        r = (await h.get(f"/api/v1/distribuidora/route-sessions/{sid}")).json()["rendicion"]
+        for k, v in dict(facturas="Mercaderias en Transito Ventas", cobros="Cobros Facturas", credito="Factura Firmada", devoluciones="Devoluciones", gastos="Otros Egresos", otros_ingresos="Otros Ingresos", anticipos="Anticipos/Personales", pagos_proveedores="PagosProveedores", cobros_cheques_plazo="Cobros Cheques a Plazo", pagares="Pagares").items():
+            cerca("importe por concepto en cada caja", r[k], sum(b for (_, a), b in tot.items() if a == v.lower()), tol, f"caja {i} {v}"); cuentas["im"][v] += r[k]
+        cuentas["im"]["Efectivo"] += int(float(L["efectivo_declarado"])); cuentas["im"]["Cheques"] += int(float(L["cheques_declarado"])); como("ger")
+        r = await h.post(f"/api/v1/distribuidora/route-liquidations/{L['id']}/authorize")
+        if cierto("rendicion autorizada", r.status_code == 200, f"caja {i}: {r.text[:200]}"): liqs.append(L["id"])
+    hoy_s = {k: int((await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k))[0][0]) for k in antes}
+    for k, v in antes.items(): igual("saldo de la cuenta despues del cobro", hoy_s[k], v, f"cuenta {k[:8]}")
+    lf = sorted((-1 if x["DEBITOCREDITO"] == 0 else 1) * ent(x["MONTO"]) for x in D["funcionarios"] if (x["OBSERVACION"] or "").strip().lower() in ("faltante", "sobrante"))
+    igual("faltantes y sobrantes al empleado (sin los de 1 a 5 Gs. del redondeo por peso)", sorted(int(r[0]) for r in await q("SELECT CASE WHEN tipo='faltante' THEN -monto ELSE monto END FROM employee_account_movements WHERE tipo IN ('faltante','sobrante') AND liquidation_id=ANY(CAST(:l AS uuid[])) AND monto>5", l=liqs)), [x for x in lf if abs(x) > 5], "grupo")
+    como("adm"); ba = (await q("SELECT id FROM bank_accounts WHERE company_id=:c AND activo LIMIT 1", c=CID))[0][0]
+    for n, x in enumerate(d for d in D["depositos"] if d["TOTALCHEQUES"] + d["TOTALEFECTIVO"] > 0):
+        r = await h.post("/api/v1/distribuidora/treasury/bank-deposit", json=dict(company_id=CID, fecha=D["fecha"], bank_account_id=str(ba), bank_name="Interfisa", account_number=str(x["NUMCUENTA"]), monto_efectivo=ent(x["TOTALEFECTIVO"]), monto_cheques=ent(x["TOTALCHEQUES"]), referencia=str(x["NOBOLETA"]), route_liquidation_ids=liqs if n == 0 else [], created_by=U["ger"]["id"]))
+        cierto("deposito registrado", r.status_code == 200, r.text[:250])
+    r = await h.post("/api/v1/distribuidora/treasury/global-close", json=dict(company_id=CID, fecha=D["fecha"], sucursal="1", route_liquidation_ids=liqs))
+    if cierto("cierre global", r.status_code == 200, r.text[:300]):
+        g = r.json(); lg = cuentas["legacy"]; igual("cajas del grupo", len(g["route_liquidation_ids"]), len(G), "grupo")
+        igual("efectivo del grupo", g["total_efectivo"], lg[(0, "Efectivo")], "grupo"); igual("cheques del grupo", g["total_cheques"], lg[(0, "Cheques al Dia")] + lg[(0, "Cheques a Plazo")], "grupo")
+        igual("depositado del grupo", g["total_depositado"], ent(sum(x["TOTALEFECTIVO"] + x["TOTALCHEQUES"] for x in D["depositos"])), "grupo")
+        r = await h.post("/api/v1/distribuidora/treasury/global-close", json=dict(company_id=CID, fecha=D["fecha"], sucursal="1", route_liquidation_ids=liqs)); cierto("una caja no entra en dos cierres", r.status_code == 400, r.text[:200])
+        for (k, v), m in lg.items():
+            if v in cuentas["im"] and v != "Efectivo": cerca("total por concepto del grupo", cuentas["im"][v], m, partidas(D["items"]), v)
+
+
+async def main():
+    await base(); D = json.load(open(ENTRADA)); P = app.openapi()["paths"]; v = [p for p in P if "/trips" in p or "/viajes" in p]
+    fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
+    RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
+        await {"cargas": cargas, "cajas": cajas}[PARTE](h, D)
+err = None
+try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
+except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)
+json.dump({"parte": PARTE, "error": err, "controles": {k: {"n": c["n"], "mal": len(c["mal"]), "ejemplos": c["mal"][:5]} for k, c in C.items()}}, open(SALIDA, "w"), ensure_ascii=False, indent=1)
+for k, c in C.items(): print(f"{'OK   ' if not c['mal'] else 'DIFER'} {k}: {c['n'] - len(c['mal'])} de {c['n']}" + "".join(f"\n        {m[:260]}" for m in c["mal"][:3]))
+print("ERROR", err) if err else print("COMPLETO")

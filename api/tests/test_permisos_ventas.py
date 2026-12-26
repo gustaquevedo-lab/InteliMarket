@@ -201,3 +201,14 @@ async def test_plazo_8_15_30_o_el_del_cliente(monkeypatch):
     for condicion, dias in (("credito", 45), ("contado", 15)):
         with pytest.raises(ValueError):
             await so_service.validar_plazo(AsyncMock(), "c", "cli", condicion, dias)
+
+
+@pytest.mark.asyncio
+async def test_oficina_escribe_el_plazo(monkeypatch):
+    """32 y 45 días son de uso diario en Pedidos.exe; el vendedor sigue con 8/15/30."""
+    monkeypatch.setattr(credito, "get_credit_account_by_customer", AsyncMock(return_value=None))
+    for dias in (1, 32, 45, 90):
+        await so_service.validar_plazo(AsyncMock(), "c", "cli", "credito", dias, libre=True)
+    for dias, libre in ((0, True), (91, True), (32, False)):
+        with pytest.raises(ValueError):
+            await so_service.validar_plazo(AsyncMock(), "c", "cli", "credito", dias, libre=libre)

@@ -11,6 +11,10 @@ from api.src.sales_orders import permisos, service
 router = APIRouter(prefix="/api/v1", tags=["sales-orders"], dependencies=[Depends(require_auth)])
 
 
+async def _plazo_libre(db: AsyncSession, user: dict, body) -> bool:
+    return body.plazo_dias is not None and await permisos.tiene_permiso(db, user, "orders:manage")
+
+
 @router.post("/sales-orders", response_model=SalesOrderResponse, status_code=status.HTTP_201_CREATED)
 async def create_order(body: SalesOrderCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     if not body.user_id:
@@ -21,7 +25,7 @@ async def create_order(body: SalesOrderCreate, db: AsyncSession = Depends(get_db
             raise HTTPException(status_code=400, detail="Un pedido nuevo solo puede quedar en borrador o pendiente")
         body.evaluar_credito = True
     try:
-        return await service.create_order(db, body)
+        return await service.create_order(db, body, plazo_libre=await _plazo_libre(db, user, body))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -59,7 +63,7 @@ async def update_order(
         if retenido or str(order.user_id) != str(user["id"]):
             await permisos.exigir(db, user, order.company_id, "orders:manage")
     try:
-        result = await service.update_order(db, order_id, body)
+        result = await service.update_order(db, order_id, body, plazo_libre=await _plazo_libre(db, user, body))
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not result:

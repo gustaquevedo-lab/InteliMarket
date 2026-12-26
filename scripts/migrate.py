@@ -823,6 +823,12 @@ CREATE INDEX IF NOT EXISTS ix_purchase_order_items_po ON purchase_order_items (p
 CREATE INDEX IF NOT EXISTS ix_purchase_order_items_product ON purchase_order_items (product_id);
 CREATE INDEX IF NOT EXISTS ix_stock_product ON stock (product_id);
 CREATE INDEX IF NOT EXISTS ix_sales_own_numero ON sales (company_id, created_at DESC) WHERE numero ~ '^[0-9]{8}-[A-Z0-9]{3}-[0-9]+$';
+CREATE INDEX IF NOT EXISTS ix_sales_company_numero_interno ON sales (company_id, (CAST(numero_interno AS INTEGER))) WHERE numero_interno IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_sales_orders_pv_seq ON sales_orders (company_id, (CAST(split_part(numero, '-', 3) AS BIGINT))) WHERE numero ~ '^PV-[0-9]{8}-[0-9]+$';
+CREATE INDEX IF NOT EXISTS ix_sales_trip ON sales (trip_id) WHERE trip_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS ix_trip_stop_items_stop ON trip_stop_items (stop_id);
+CREATE INDEX IF NOT EXISTS ix_trip_stops_order ON trip_stops (sales_order_id);
+CREATE INDEX IF NOT EXISTS ix_returns_route_session ON returns (route_session_id) WHERE route_session_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_supplier_invoices_receipt ON supplier_invoices (receipt_id);
 CREATE INDEX IF NOT EXISTS ix_supplier_invoices_po ON supplier_invoices (purchase_order_id);
 CREATE INDEX IF NOT EXISTS ix_supplier_invoices_company_estado_venc ON supplier_invoices (company_id, estado, fecha_vencimiento);

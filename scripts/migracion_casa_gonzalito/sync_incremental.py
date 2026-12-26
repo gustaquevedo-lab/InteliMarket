@@ -342,6 +342,17 @@ def sync_categorias(pg, my):
     return {str(cid): uuid.uuid5(NS, f"cat:{cid}") for (cid, _n) in rows}
 
 
+def sync_lineas(pg, my):
+    """LINEAS (982 filas) con el sector del depósito que ordena la carga."""
+    with my.cursor() as cur:
+        cur.execute("SELECT IDLINEAS, NOMBRE, INACTIVO, SECTOR FROM lineas")
+        rows = [r for r in cur.fetchall() if txt(r[1])]
+    out = [(uuid.uuid5(NS, f"linea:{i}"), COMPANY_ID, str(i), txt(nom)[:150], not bool(ina), txt_keep(sec, 20)) for i, nom, ina, sec in rows]
+    n = upsert(pg, "product_lines", ["id", "company_id", "codigo_legacy", "nombre", "activo", "sector"], out)
+    log(f"  lineas: {n} filas")
+    return {i: uuid.uuid5(NS, f"linea:{i}") for i, *_ in rows}
+
+
 def sync_depositos(pg, my):
     rows = [(DEFAULT_WH_ID, COMPANY_ID, "PRAL", "Depósito Principal", "principal", True)]
     valid = {DEFAULT_WH_ID}
@@ -393,11 +404,12 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     last_id, last_ts = get_watermark(pg, "productos")
     since = last_ts or datetime(2000, 1, 1)
     sup_map = sup_map or {}
+    linea_map = sync_lineas(pg, my)
     with my.cursor() as cur:
-        # Detectar dinámicamente si existe la columna de peso en la tabla productos de Columbia
+        # El peso de la carga del legacy (Resumen.exe) es CANTIDAD * PESO_LIQUIDO.
         cur.execute("SHOW COLUMNS FROM productos LIKE 'PESO%'")
-        peso_col_rows = cur.fetchall()
-        peso_col_name = peso_col_rows[0][0] if peso_col_rows else None
+        pesos = [r[0] for r in cur.fetchall()]
+        peso_col_name = "PESO_LIQUIDO" if "PESO_LIQUIDO" in pesos else (pesos[0] if pesos else None)
 
     peso_expr = peso_col_name if peso_col_name else "NULL as PESO"
 
@@ -407,10 +419,10 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
         for row in batch:
             if full:
                 (_pk, codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto) = row
             else:
                 (codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto) = row
             cod = txt_keep(codigo, 50)
             if not cod:
                 continue
@@ -435,13 +447,18 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
             rows.append((pid, COMPANY_ID, cat_id, supplier_id, cod,
                          txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
                          "servicio" if servicio == 1 else "producto",
-                         not bool(inactivo), costo_prom, costo_ultimo, peso_kg, unidades_por_caja, caja_unitaria_factor))
+                         not bool(inactivo), costo_prom, costo_ultimo, peso_kg, unidades_por_caja, caja_unitaria_factor,
+                         cat_id, linea_map.get(id_linea), impuesto if impuesto in (0, 5, 10) else 10))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
         n = upsert(pg, "products", ["id", "company_id", "category_id", "supplier_id", "sku", "codigo_barra",
                                      "nombre", "tipo", "activo", "costo_promedio", "ultimo_costo",
-                                     "peso_kg", "unidades_por_caja", "caja_unitaria_factor"], rows)
+                                     "peso_kg", "unidades_por_caja", "caja_unitaria_factor",
+                                     # el sistema lee categoria_id; category_id queda por las consultas viejas
+                                     "categoria_id", "linea_id",
+                                     # la tasa cambia en el legacy; antes quedaba la de la carga inicial
+                                     "iva_tasa"], rows)
         if not DRY_RUN and prod_ids:
             with pg.cursor() as cur:
                 cur.execute(
@@ -458,7 +475,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     if full:
         sql = (
             f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr} "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO "
             f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -472,7 +489,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr} "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO "
             f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
             (since,),
         )
