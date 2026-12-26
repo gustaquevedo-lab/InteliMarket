@@ -1697,7 +1697,7 @@ async def sync_payroll_dossier_from_sueldok(
             await db.delete(existing)
             await db.flush()
         created = await create_payroll_dossier(db, company_id, create_payload, user_id=user_id)
-        return await enrich_dossier_with_payment_orders(db, created)
+        return created
 
     approved = data.get("approvedPayroll")
     if not approved:
