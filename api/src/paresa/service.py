@@ -170,8 +170,8 @@ async def generate_venta_txt(
           AND NOT EXISTS (
               SELECT 1 FROM credit_notes cn
               WHERE cn.company_id = s.company_id
-                AND ('NC' || cn.numero = s.numero OR cn.numero = s.numero)
-                AND COALESCE(cn.es_descuento, false) = true
+                AND cn.es_descuento = true
+                AND (cn.numero = s.numero OR (s.numero LIKE 'NC%' AND cn.numero = substr(s.numero, 3)))
           )
           AND COALESCE(p.unidades_por_caja, 0) > 0
           AND COALESCE(p.tipo, 'producto') <> 'servicio'

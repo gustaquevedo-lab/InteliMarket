@@ -190,8 +190,8 @@ async def _real_sales(
               s.total < 0 AND EXISTS (
                   SELECT 1 FROM credit_notes cn
                   WHERE cn.company_id = s.company_id
-                    AND (cn.sale_id = s.id OR 'NC' || cn.numero = s.numero OR cn.numero = s.numero)
-                    AND COALESCE(cn.es_descuento, false) = true
+                    AND cn.es_descuento = true
+                    AND (cn.sale_id = s.id OR cn.numero = s.numero OR (s.numero LIKE 'NC%' AND cn.numero = substr(s.numero, 3)))
               )
           )
         """

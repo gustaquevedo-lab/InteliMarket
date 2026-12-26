@@ -222,7 +222,11 @@ async def get_monthly_commission_base(
                                   THEN ABS(s.total) ELSE 0 END), 0) AS devoluciones_con_iva
             FROM sales s
             LEFT JOIN sales_reps sr ON sr.company_id = s.company_id AND sr.funcionario_codigo = trim(s.vendedor_codigo)
-            LEFT JOIN credit_notes cn ON cn.company_id = s.company_id AND ('NC' || cn.numero = s.numero OR cn.numero = s.numero) AND s.total < 0
+            LEFT JOIN (
+                SELECT DISTINCT numero, true AS es_descuento
+                FROM credit_notes
+                WHERE company_id = :cid AND es_descuento = true
+            ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
             WHERE s.company_id = :cid
               AND s.estado <> 'anulado'
               AND s.fecha >= :ini AND s.fecha < :fin_excl
@@ -358,7 +362,11 @@ async def get_monthly_commission_base(
                 JOIN products p ON p.id = si.product_id
                 LEFT JOIN suppliers sup ON sup.id = p.supplier_id
                 LEFT JOIN product_lines pl ON pl.id = p.linea_id
-                LEFT JOIN credit_notes cn ON cn.company_id = s.company_id AND ('NC' || cn.numero = s.numero OR cn.numero = s.numero) AND s.total < 0
+                LEFT JOIN (
+                SELECT DISTINCT numero, true AS es_descuento
+                FROM credit_notes
+                WHERE company_id = :cid AND es_descuento = true
+            ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
                 WHERE s.company_id = :cid
                   AND s.estado <> 'anulado'
                   AND s.fecha >= :ini AND s.fecha < :fin_excl
