@@ -3853,9 +3853,13 @@ async def get_arqueo_diario(db: AsyncSession, company_id: str, fecha_desde: date
         m_ef_usd_gs = m_ef_usd * tasa_usd
         m_efectivo_total_gs = m_ef_pyg + m_ef_brl_gs + m_ef_usd_gs
 
-        # TOTALES GENERALES DE LA CAJA (Efectivo + No Efectivo)
-        # Total Rendido = Efectivo recibido + Vouchers no efectivo
-        monto_rendido_total = m_efectivo_total_gs + no_efectivo_pyg
+        # TOTALES GENERALES DE LA CAJA (Efectivo + Comprobantes Físicos Auditados)
+        va = recon.get("vouchers_audit") if recon else None
+        dif_vouchers_gs = float(va.get("diferencia_vouchers_gs") or 0) if (va and va.get("auditado")) else 0.0
+        no_efectivo_fisico_pyg = no_efectivo_pyg + dif_vouchers_gs
+
+        # Total Rendido = Efectivo físico + Comprobantes físicos auditados (no_efectivo_pyg + dif_vouchers_gs)
+        monto_rendido_total = m_efectivo_total_gs + no_efectivo_fisico_pyg
 
         # Total Esperado = Total neto a justificar en cierre = Efectivo neto esperado en gaveta (restando drops) + No efectivo
         if recon:
@@ -3927,6 +3931,7 @@ async def get_arqueo_diario(db: AsyncSession, company_id: str, fecha_desde: date
             "monto_pix": m_plugpay_pix + m_bancard_pix + m_dinelco_pix,
             "monto_tarjeta": m_bancard_deb + m_bancard_cred + m_dinelco_deb + m_dinelco_cred,
             "monto_total": monto_rendido_total,
+            "diferencia_vouchers_gs": dif_vouchers_gs,
             "diferencia": diferencia_gs,
             "diferencia_usd": float(count.diferencia_usd or 0),
             "diferencia_brl": float(count.diferencia_brl or 0),

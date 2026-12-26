@@ -134,6 +134,18 @@ def generate_arqueo_diario_pdf(company: dict, sessiones: list[dict], fecha_desde
                 "is_deduction": is_ded,
             })
 
+    # Incluir columna de diferencia de comprobantes físicos (vouchers) si hubo faltantes/discrepancias
+    tot_dif_vouchers = sum(s.get("diferencia_vouchers_gs") or 0 for s in sessiones)
+    if any(abs(s.get("diferencia_vouchers_gs") or 0) > 0 for s in sessiones):
+        active_channels.append({
+            "field": "diferencia_vouchers_gs",
+            "label": "Dif. Vouchers",
+            "currency": "PYG",
+            "total": tot_dif_vouchers,
+            "is_deduction": False,
+            "is_signed": True,
+        })
+
     # Si por alguna razón no hubiera ningún medio (período vacío), al menos dejamos Efectivo PYG
     if not active_channels:
         active_channels.append({
@@ -216,6 +228,14 @@ def generate_arqueo_diario_pdf(company: dict, sessiones: list[dict], fecha_desde
             tot_usd = sum(s.get("monto_efectivo_usd") or 0 for s in sessiones)
             tot_usd_gs = sum(s.get("monto_efectivo_usd_gs") or 0 for s in sessiones)
             v_str = f"US$ {tot_usd:,.2f} (₲ {_fmt_val(tot_usd_gs)})"
+        elif ch.get("is_signed"):
+            v_str = _fmt_dif(ch["total"])
+            color_val = "#DC2626" if ch["total"] < 0 else ("#059669" if ch["total"] > 0 else "#0F172A")
+            res_medios_cells.append(
+                Paragraph(f"<font size=5.5 color='#64748B'>{ch['label']}:</font> "
+                          f"<font size=6.2 color='{color_val}'><b>{v_str}</b></font>", styles["Normal"])
+            )
+            continue
         elif ch.get("is_deduction"):
             v_str = f"-{_fmt_gs(ch['total'])}"
         else:
@@ -348,6 +368,13 @@ def generate_arqueo_diario_pdf(company: dict, sessiones: list[dict], fecha_desde
                     c_p = Paragraph(f"<b>US$ {val_usd:,.2f}</b><br/><font size=4.8 color='#64748B'>(₲ {_fmt_val(val_gs)})</font>", t_cell_num)
                 else:
                     c_p = Paragraph("—", t_cell_center)
+            elif ch.get("is_signed"):
+                v = s.get(f_key) or 0
+                if abs(v) > 0:
+                    c_col = "#DC2626" if v < 0 else "#059669"
+                    c_p = Paragraph(f"<font color='{c_col}'><b>{_fmt_dif(v)}</b></font>", t_cell_num)
+                else:
+                    c_p = Paragraph("—", t_cell_center)
             elif is_deduction:
                 v = s.get(f_key) or 0
                 if v > 0:
@@ -394,6 +421,10 @@ def generate_arqueo_diario_pdf(company: dict, sessiones: list[dict], fecha_desde
             tot_usd = sum(s.get("monto_efectivo_usd") or 0 for s in sessiones)
             tot_usd_gs = sum(s.get("monto_efectivo_usd_gs") or 0 for s in sessiones)
             p_tot = Paragraph(f"<b>US$ {tot_usd:,.2f}</b><br/><font size=4.8 color='#64748B'>(₲ {_fmt_val(tot_usd_gs)})</font>", t_cell_head_r)
+        elif ch.get("is_signed"):
+            tot_val = sum(s.get(f_key) or 0 for s in sessiones)
+            c_col = "#DC2626" if tot_val < 0 else ("#059669" if tot_val > 0 else "#0F172A")
+            p_tot = Paragraph(f"<font color='{c_col}'><b>{_fmt_dif(tot_val)}</b></font>", t_cell_head_r)
         elif is_deduction:
             tot_drop = sum(s.get(f_key) or 0 for s in sessiones)
             p_tot = Paragraph(f"<font color='#DC2626'><b>-{_fmt_val(tot_drop)}</b></font>", t_cell_head_r) if tot_drop > 0 else Paragraph("0", t_cell_head_r)
