@@ -4524,12 +4524,87 @@ async def send_meta_te_extranamos(
     raw_summary = str(body.get("offer_summary") or "").strip()
     auto_activate = bool(body.get("auto_activate_offers"))
     auto_products_count = max(1, min(5, int(body.get("auto_products_count") or 2)))
-    auto_discount_pct = max(2.0, min(40.0, float(body.get("auto_discount_pct") or 10.0)))
+    auto_discount_pct = max(2.0, min(60.0, float(body.get("auto_discount_pct") or 10.0)))
+    raw_selected_offers = body.get("selected_offers") if isinstance(body.get("selected_offers"), list) else []
+    dry_run = bool(body.get("dry_run"))
+
+    # Pre-validación estricta de la lista de productos elegidos (antes de enviar cualquier plantilla Meta)
+    validated_selected_offers: list[dict] = []
+    if raw_selected_offers:
+        from api.src.products.models import Product
+
+        seen_pids: set[str] = set()
+        for idx_item, raw_item in enumerate(raw_selected_offers):
+            if not isinstance(raw_item, dict) or not raw_item.get("product_id"):
+                raise HTTPException(status_code=400, detail=f"Producto inválido en la fila #{idx_item + 1}")
+            try:
+                pid_uuid = UUID(str(raw_item["product_id"]))
+            except Exception:
+                raise HTTPException(status_code=400, detail=f"UUID de producto inválido en la fila #{idx_item + 1}")
+            if str(pid_uuid) in seen_pids:
+                continue
+            seen_pids.add(str(pid_uuid))
+
+            prod = await db.get(Product, pid_uuid)
+            if not prod or not prod.activo:
+                raise HTTPException(status_code=400, detail=f"El producto seleccionado no existe o está inactivo")
+
+            precio_normal = float(prod.precio_venta or 0)
+            if precio_normal <= 0:
+                raise HTTPException(status_code=400, detail=f"El producto '{prod.nombre}' no tiene precio de venta válido")
+
+            item_tipo = str(raw_item.get("tipo") or "descuento_porcentaje").strip()
+            if item_tipo not in ("descuento_porcentaje", "precio_fijo"):
+                item_tipo = "descuento_porcentaje"
+
+            try:
+                item_valor = float(raw_item.get("valor") or 0)
+            except Exception:
+                item_valor = 0.0
+            if item_valor <= 0:
+                raise HTTPException(status_code=400, detail=f"Indicá un descuento o precio válido para '{prod.nombre}'")
+
+            base_cost = max(float(prod.ultimo_costo or 0), float(prod.costo_promedio or 0))
+            safety_floor = round(max(base_cost * 1.05, 500.0) if base_cost > 0 else (precio_normal * 0.5))
+
+            if item_tipo == "precio_fijo":
+                if item_valor >= precio_normal:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"El precio oferta de '{prod.nombre}' (₲ {item_valor:,.0f}) debe ser menor al precio normal (₲ {precio_normal:,.0f})",
+                    )
+                eff_price = max(item_valor, safety_floor)
+            else:
+                if item_valor > 80:
+                    raise HTTPException(status_code=400, detail=f"El descuento en '{prod.nombre}' no puede superar 80%")
+                eff_price = max(round(precio_normal * (1.0 - item_valor / 100.0)), safety_floor)
+
+            real_pct = ((precio_normal - eff_price) / precio_normal) * 100.0
+            if real_pct < 2.0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"Margen insuficiente en '{prod.nombre}': precio normal ₲ {precio_normal:,.0f}, "
+                        f"piso seguro (+5%) ₲ {safety_floor:,.0f}. Elegí otro producto con al menos 2% de margen disponible."
+                    ),
+                )
+
+            validated_selected_offers.append({
+                "product_id": str(pid_uuid),
+                "nombre": prod.nombre,
+                "tipo": item_tipo,
+                "valor": item_valor,
+                "effective_price": eff_price,
+                "effective_pct": round(real_pct, 1),
+            })
 
     def _clean_tpl_param(txt: str, fallback: str) -> str:
         cleaned = re.sub(r"[\r\n\t]+", " · ", str(txt or "")).strip()
         cleaned = re.sub(r"\s{2,}", " ", cleaned)
         return (cleaned or fallback)[:240]
+
+    seen_phones_in_batch: set[str] = set()
+    skipped_duplicate_phones = 0
 
     for cid_raw in customer_ids:
         cust = await db.get(Customer, UUID(str(cid_raw)))
@@ -4540,16 +4615,50 @@ async def send_meta_te_extranamos(
         digits = re.sub(r"\D", "", cust.telefono)
         if digits.startswith("09") and len(digits) == 10:
             digits = "595" + digits[1:]
+        if len(digits) < 8:
+            failed_items.append({"customer_id": str(cust.id), "reason": "Número de teléfono incompleto"})
+            continue
+
         lang_code = "pt_BR" if digits.startswith("55") else str(body.get("language") or "es")
         first_name = (cust.razon_social or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
 
-        # Auto-activación de ofertas personalizadas según canasta habitual (respetando margen mínimo y promos activas)
+        # Activación de ofertas: Modo A (Lista de productos elegidos) o Modo B (Canasta habitual automática)
         activated_for_cust = 0
-        if auto_activate and cust.company_id:
+        if validated_selected_offers and cust.company_id:
+            from api.src.customer360.service import create_personalized_offer
+
+            for sel_off in validated_selected_offers:
+                try:
+                    desc_txt = (
+                        f"Oferta exclusiva para {first_name}: ₲ {sel_off['effective_price']:,.0f} (-{sel_off['effective_pct']:g}%)."
+                        if lang_code == "pt_BR"
+                        else f"Oferta exclusiva para {first_name}: ₲ {sel_off['effective_price']:,.0f} (-{sel_off['effective_pct']:g}%)."
+                    )
+                    async with db.begin_nested():
+                        await create_personalized_offer(
+                            db=db,
+                            company_id=str(cust.company_id),
+                            customer_id=str(cust.id),
+                            product_id=sel_off["product_id"],
+                            titulo=(
+                                f"Oferta Especial: {sel_off['nombre']}"
+                                if lang_code == "pt_BR"
+                                else f"Promo Te Extrañamos: {sel_off['nombre']}"
+                            )[:200],
+                            descripcion=desc_txt,
+                            tipo=sel_off["tipo"],
+                            valor=float(sel_off["valor"]),
+                            dias_validez=dias_validez,
+                            commit=False,
+                        )
+                    activated_for_cust += 1
+                except Exception as sel_err:
+                    logger.warning(f"Oferta elegida omitida p/ cliente {cust.id} prod {sel_off['product_id']}: {sel_err}")
+        elif auto_activate and cust.company_id:
             try:
                 from api.src.customer360.service import (
                     check_product_promo_and_margin,
-                    create_customer_offer,
+                    create_personalized_offer,
                 )
                 from api.src.sales.models import Sale, SaleItem
                 from api.src.products.models import Product
@@ -4579,12 +4688,16 @@ async def send_meta_te_extranamos(
                         if pcheck.get("has_active_promo"):
                             continue
                         async with db.begin_nested():
-                            await create_customer_offer(
+                            await create_personalized_offer(
                                 db=db,
                                 company_id=str(cust.company_id),
                                 customer_id=str(cust.id),
                                 product_id=str(prod_id),
-                                titulo=f"Oferta Especial: {prod_name}" if lang_code == "pt_BR" else f"Promo Exclusiva: {prod_name}",
+                                titulo=(
+                                    f"Oferta Especial: {prod_name}"
+                                    if lang_code == "pt_BR"
+                                    else f"Promo Exclusiva: {prod_name}"
+                                )[:200],
                                 descripcion=(
                                     f"Desconto exclusivo de {auto_discount_pct:g}% OFF para {first_name}."
                                     if lang_code == "pt_BR"
@@ -4593,12 +4706,28 @@ async def send_meta_te_extranamos(
                                 tipo="descuento_porcentaje",
                                 valor=auto_discount_pct,
                                 dias_validez=dias_validez,
+                                commit=False,
                             )
                         activated_for_cust += 1
                     except Exception:
                         continue
             except Exception as auto_err:
                 logger.warning(f"Auto-activación lote omitida para {cust.id}: {auto_err}")
+
+        # Evitar cobrar doble plantilla si dos fichas (ej. familia o RUC duplicado) comparten el mismo número WhatsApp
+        if digits in seen_phones_in_batch:
+            skipped_duplicate_phones += 1
+            sent_items.append({
+                "customer_id": str(cust.id),
+                "phone": digits,
+                "language": lang_code,
+                "template": "dedup_same_phone",
+                "message_id": None,
+                "activated_offers": activated_for_cust,
+                "deduplicated_phone": True,
+            })
+            continue
+        seen_phones_in_batch.add(digits)
 
         offers_cnt = (
             await db.execute(
@@ -4610,6 +4739,19 @@ async def send_meta_te_extranamos(
             )
         ).scalar() or 0
         count_param = str(max(1, int(offers_cnt)))
+
+        if dry_run:
+            sent_items.append({
+                "customer_id": str(cust.id),
+                "phone": digits,
+                "language": lang_code,
+                "template": requested_tpl or "te_extranamos_club",
+                "message_id": "dry_run",
+                "activated_offers": activated_for_cust,
+                "active_offers_total": int(offers_cnt),
+                "dry_run": True,
+            })
+            continue
 
         used_template = "te_extranamos_club"
         res = {"success": False}
@@ -4709,8 +4851,18 @@ async def send_meta_te_extranamos(
         else:
             failed_items.append({"customer_id": str(cust.id), "phone": digits, "reason": res.get("detail")})
 
-    await db.commit()
-    return {"sent": len(sent_items), "failed": len(failed_items), "items": sent_items, "errors": failed_items}
+    if dry_run:
+        await db.rollback()
+    else:
+        await db.commit()
+    return {
+        "sent": len(sent_items),
+        "failed": len(failed_items),
+        "deduplicated_phones": skipped_duplicate_phones,
+        "dry_run": dry_run,
+        "items": sent_items,
+        "errors": failed_items,
+    }
 
 
 @router.get("/meta/campaigns-analytics")

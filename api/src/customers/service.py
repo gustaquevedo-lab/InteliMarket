@@ -142,6 +142,8 @@ async def list_customers(
     country: str | None = None,
     extra_club_only: bool = False,
     has_offers_only: bool = False,
+    without_active_offers: bool = False,
+    exclude_recent_offer_days: int | None = None,
     whatsapp_only: bool = False,
     sin_whatsapp: bool = False,
     inactivos_dias: int | None = None,
@@ -244,16 +246,63 @@ async def list_customers(
             not_(Customer.id.in_(active_recent_subq)),
         )
 
-    # Filtro de Clientes con ofertas activas en caja
-    if has_offers_only:
+    # Filtro de Clientes con ofertas activas en caja (o inverso: sin ofertas vigentes)
+    if has_offers_only or without_active_offers:
         from api.src.marketing.models import CustomerOffer
         from datetime import timezone
         now_utc = datetime.now(timezone.utc)
         offers_subq = select(CustomerOffer.customer_id).where(
+            CustomerOffer.company_id == company_id,
+            CustomerOffer.customer_id.isnot(None),
             CustomerOffer.usado.is_(False),
-            or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc)
+            or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
         ).distinct()
-        query = query.where(Customer.id.in_(offers_subq))
+        if has_offers_only:
+            query = query.where(Customer.id.in_(offers_subq))
+        elif without_active_offers:
+            query = query.where(not_(Customer.id.in_(offers_subq)))
+
+    # Filtro anti-repetición: excluir clientes que recibieron ofertas o plantillas en los últimos N días
+    if exclude_recent_offer_days and exclude_recent_offer_days > 0:
+        from datetime import timedelta, timezone
+        from api.src.marketing.models import CustomerOffer
+        from api.src.whatsapp.models import WhatsAppMessage, WhatsAppConversation, MessageDirection, MessageStatus
+
+        cutoff_recent = datetime.now(timezone.utc) - timedelta(days=int(exclude_recent_offer_days))
+        recent_offers_subq = select(CustomerOffer.customer_id).where(
+            CustomerOffer.company_id == company_id,
+            CustomerOffer.customer_id.isnot(None),
+            func.coalesce(CustomerOffer.valido_desde, CustomerOffer.created_at) >= cutoff_recent,
+        ).distinct()
+        query = query.where(not_(Customer.id.in_(recent_offers_subq)))
+
+        wa_recent_rows = (
+            await db.execute(
+                select(WhatsAppConversation.contact_phone)
+                .join(WhatsAppMessage, WhatsAppMessage.conversation_id == WhatsAppConversation.id)
+                .where(
+                    WhatsAppMessage.direction == MessageDirection.outbound,
+                    WhatsAppMessage.status != MessageStatus.failed,
+                    WhatsAppMessage.created_at >= cutoff_recent,
+                    or_(
+                        WhatsAppMessage.sender_name == "Campaña Te Extrañamos",
+                        WhatsAppMessage.content.ilike("[Plantilla %"),
+                    ),
+                )
+                .distinct()
+            )
+        ).scalars().all()
+        recent_tails = list({
+            re.sub(r"\D", "", str(ph or ""))[-8:]
+            for ph in wa_recent_rows
+            if len(re.sub(r"\D", "", str(ph or ""))) >= 8
+        })
+        if recent_tails:
+            cust_phone_tail = func.right(
+                func.regexp_replace(func.coalesce(Customer.telefono, ""), r"\D", "", "g"),
+                8,
+            )
+            query = query.where(not_(cust_phone_tail.in_(recent_tails)))
 
     if updated_since is not None:
         query = query.where(Customer.updated_at >= updated_since).order_by(Customer.updated_at.asc())

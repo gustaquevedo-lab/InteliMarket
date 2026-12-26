@@ -2721,7 +2721,25 @@ export const api = {
     dashboard: () => client.get<any>("/v1/supermer/inventory/dashboard"),
   },
   customers: {
-    list: (params?: { search?: string; tipo?: string; activo?: boolean; exclude_proveedores?: boolean; updated_since?: string; country?: string; extra_club_only?: boolean; has_offers_only?: boolean; whatsapp_only?: boolean; sin_whatsapp?: boolean; inactivos_dias?: number; archetype?: string; limit?: number; offset?: number }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
+    list: (params?: {
+      search?: string
+      tipo?: string
+      activo?: boolean
+      exclude_proveedores?: boolean
+      updated_since?: string
+      country?: string
+      extra_club_only?: boolean
+      has_offers_only?: boolean
+      without_active_offers?: boolean
+      exclude_recent_offer_days?: number
+      whatsapp_only?: boolean
+      sin_whatsapp?: boolean
+      inactivos_dias?: number
+      archetype?: string
+      sort_by?: string
+      limit?: number
+      offset?: number
+    }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
     get: (id: string) => client.get<Customer>(`/v1/customers/${id}`),
     get360: (id: string) => client.get<any>(`/v1/customer360/profile/${id}`),
     lookupRuc: (doc: string) => client.get<{ ruc: string; ci: string; dv: string; nombre: string; razon_social: string; telefono?: string; email?: string; encontrado_en_db: boolean; fuente: string }>(`/v1/customers/lookup-ruc/${doc}`),
@@ -3262,8 +3280,14 @@ export const api = {
       auto_activate_offers?: boolean
       auto_products_count?: number
       auto_discount_pct?: number
+      selected_offers?: Array<{
+        product_id: string
+        tipo: "descuento_porcentaje" | "precio_fijo"
+        valor: number
+      }>
+      dry_run?: boolean
     }) =>
-      client.post<{ sent: number; failed: number; items: any[]; errors: any[] }>("/v1/whatsapp/meta/te-extranamos", data),
+      client.post<{ sent: number; failed: number; deduplicated_phones?: number; dry_run?: boolean; items: any[]; errors: any[] }>("/v1/whatsapp/meta/te-extranamos", data),
     getMetaCampaignsAnalytics: (days: number = 30) =>
       client.get<{
         kpis: {

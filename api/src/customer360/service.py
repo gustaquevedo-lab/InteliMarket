@@ -1286,6 +1286,7 @@ async def create_personalized_offer(
     tipo: str,
     valor: float,
     dias_validez: int = 7,
+    commit: bool = True,
 ) -> dict:
     """Crea una oferta 1-a-1 en marketing_customer_offers con blindaje matemático anti-pérdida."""
     from api.src.marketing.models import CustomerOffer
@@ -1312,7 +1313,7 @@ async def create_personalized_offer(
         if discount_val < safety_floor:
             # Blindaje estricto: nunca por debajo de costo + 5%
             discount_val = safety_floor
-            descripcion = f"{descripcion} [Ajustado a piso seguro anti-pérdida: Gs. {safety_floor:,.0f}]"
+            descripcion = f"{descripcion} [Ajustado a piso seguro anti-pérdida: ₲ {safety_floor:,.0f}]"
         final_offer_price = discount_val
     elif tipo == "descuento_porcentaje":
         calculated_price = precio_normal * (1.0 - (discount_val / 100.0))
@@ -1332,7 +1333,7 @@ async def create_personalized_offer(
         if real_discount_pct < 2.0:
             raise ValueError(
                 f"Margen insuficiente en '{product.nombre}': el piso seguro de costo "
-                f"(Gs. {safety_floor:,.0f}) solo permite {max(0.0, round(real_discount_pct, 1))}% de descuento (mínimo: 2%)."
+                f"(₲ {safety_floor:,.0f}) solo permite {max(0.0, round(real_discount_pct, 1))}% de descuento (mínimo: 2%)."
             )
 
     from zoneinfo import ZoneInfo
@@ -1360,21 +1361,25 @@ async def create_personalized_offer(
     for prev_off in prev_res.scalars().all():
         prev_off.valido_hasta = now - timedelta(seconds=1)
 
+    safe_titulo = (titulo or f"Promo: {product.nombre}")[:200]
     offer = CustomerOffer(
         company_id=comp_uuid,
         customer_id=cust_uuid,
         product_id=p_uuid,
-        titulo=titulo,
+        titulo=safe_titulo,
         descripcion=descripcion,
-        tipo=tipo,
+        tipo=tipo[:20],
         valor=discount_val,
         valido_desde=now,
         valido_hasta=valido_hasta,
         usado=False,
     )
     db.add(offer)
-    await db.commit()
-    await db.refresh(offer)
+    if commit:
+        await db.commit()
+        await db.refresh(offer)
+    else:
+        await db.flush()
 
     margen_pct = round(((final_offer_price - base_cost) / final_offer_price * 100.0), 1) if final_offer_price > 0 else 0.0
     promo_check = await check_product_promo_and_margin(db, company_id, str(p_uuid), proposed_price=final_offer_price)

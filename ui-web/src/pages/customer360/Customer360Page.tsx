@@ -122,6 +122,8 @@ export default function Customer360Page() {
 
   // Filtros Avanzados y de Comportamiento
   const [behaviorFilter, setBehaviorFilter] = useState<BehaviorFilter>("todos")
+  const [withoutActiveOffers, setWithoutActiveOffers] = useState<boolean>(false)
+  const [excludeRecentDays, setExcludeRecentDays] = useState<number | null>(null)
   const [selectedArchetypeFilter, setSelectedArchetypeFilter] = useState<string>("")
   const [showFilterPanel, setShowFilterPanel] = useState<boolean>(false)
   const [sortBy, setSortBy] = useState<"reciente" | "gasto" | "compras" | "inactividad">("reciente")
@@ -153,11 +155,28 @@ export default function Customer360Page() {
   const [creatingArchetype, setCreatingArchetype] = useState<boolean>(false)
   const [reanalyzingBatch, setReanalyzingBatch] = useState<boolean>(false)
   const [bulkSelectedIds, setBulkSelectedIds] = useState<string[]>([])
+  const [bulkSelectedPool, setBulkSelectedPool] = useState<Record<string, Customer>>({})
+  const [bulkTargetCount, setBulkTargetCount] = useState<number>(100)
+  const [selectingTopN, setSelectingTopN] = useState<boolean>(false)
   const [showBulkModal, setShowBulkModal] = useState<boolean>(false)
   const [bulkMsg, setBulkMsg] = useState<string>("{Hola|Buenas|¡Qué tal!} {nombre}{, ¿cómo estás?|!} Te {escribimos|contactamos|avisamos} desde Extra Supermercado porque {habilitamos precios especiales para vos|tenés beneficios exclusivos esta semana|preparamos descuentos en tus productos habituales}. {Pasando por caja con tu cédula ya se aplican directo.|Solo mencioná tu cédula al pagar y listo.|Al pasar por caja informá tu documento para aprovecharlos.}")
+  const [bulkMetaSummary, setBulkMetaSummary] = useState<string>("")
   const [bulkSending, setBulkSending] = useState<boolean>(false)
   const [bulkUseMetaOfficial, setBulkUseMetaOfficial] = useState<boolean>(true)
   const [bulkValidityDays, setBulkValidityDays] = useState<number>(7)
+  const [bulkOfferStrategy, setBulkOfferStrategy] = useState<"selected_products" | "auto_basket" | "none">("selected_products")
+  const [bulkCatalogSearch, setBulkCatalogSearch] = useState<string>("")
+  const [bulkCatalogResults, setBulkCatalogResults] = useState<Product[]>([])
+  const [searchingBulkCatalog, setSearchingBulkCatalog] = useState<boolean>(false)
+  const [bulkSelectedProducts, setBulkSelectedProducts] = useState<Array<{
+    product_id: string
+    nombre: string
+    codigo_barra?: string
+    precio_normal: number
+    costo: number
+    tipo: "descuento_porcentaje" | "precio_fijo"
+    valor: number
+  }>>([])
   const [bulkAutoOffers, setBulkAutoOffers] = useState<boolean>(true)
   const [bulkAutoProductsCount, setBulkAutoProductsCount] = useState<number>(2)
   const [bulkAutoDiscountPct, setBulkAutoDiscountPct] = useState<number>(10)
@@ -296,6 +315,43 @@ export default function Customer360Page() {
     loadDashboard()
   }, [loadDashboard])
 
+  const buildCustomerQueryParams = useCallback((overrides?: Record<string, any>) => {
+    const params: any = {
+      search: debouncedSearch.trim() || undefined,
+      exclude_proveedores: true,
+    }
+    if (behaviorFilter === "whatsapp_activo") {
+      params.whatsapp_only = true
+    } else if (behaviorFilter === "sin_whatsapp") {
+      params.sin_whatsapp = true
+    } else if (behaviorFilter === "brasil") {
+      params.country = "brasil"
+    } else if (behaviorFilter === "paraguay") {
+      params.country = "paraguay"
+    } else if (behaviorFilter === "vip") {
+      params.extra_club_only = true
+    } else if (behaviorFilter === "ofertas_activas") {
+      params.has_offers_only = true
+    } else if (behaviorFilter === "inactivos_30") {
+      params.inactivos_dias = 30
+    } else if (behaviorFilter === "inactivos_60") {
+      params.inactivos_dias = 60
+    }
+    if (withoutActiveOffers && behaviorFilter !== "ofertas_activas") {
+      params.without_active_offers = true
+    }
+    if (excludeRecentDays && excludeRecentDays > 0) {
+      params.exclude_recent_offer_days = excludeRecentDays
+    }
+    if (selectedArchetypeFilter) {
+      params.archetype = selectedArchetypeFilter
+    }
+    if (sortBy && sortBy !== "reciente") {
+      params.sort_by = sortBy
+    }
+    return { ...params, ...(overrides || {}) }
+  }, [debouncedSearch, behaviorFilter, withoutActiveOffers, excludeRecentDays, selectedArchetypeFilter, sortBy])
+
   // Cargar lista de clientes vía API con búsqueda remota y paginación
   const loadCustomers = useCallback(async (reset: boolean = true) => {
     if (reset) {
@@ -305,40 +361,20 @@ export default function Customer360Page() {
     }
     try {
       const currentOffset = reset ? 0 : offset
-      const params: any = {
-        search: debouncedSearch.trim() || undefined,
+      const params = buildCustomerQueryParams({
         limit: 50,
         offset: currentOffset,
-        exclude_proveedores: true
-      }
-
-      if (behaviorFilter === "whatsapp_activo") {
-        params.whatsapp_only = true
-      } else if (behaviorFilter === "sin_whatsapp") {
-        params.sin_whatsapp = true
-      } else if (behaviorFilter === "brasil") {
-        params.country = "brasil"
-      } else if (behaviorFilter === "paraguay") {
-        params.country = "paraguay"
-      } else if (behaviorFilter === "vip") {
-        params.extra_club_only = true
-      } else if (behaviorFilter === "ofertas_activas") {
-        params.has_offers_only = true
-      } else if (behaviorFilter === "inactivos_30") {
-        params.inactivos_dias = 30
-      } else if (behaviorFilter === "inactivos_60") {
-        params.inactivos_dias = 60
-      }
-
-      if (selectedArchetypeFilter) {
-        params.archetype = selectedArchetypeFilter
-      }
-      if (sortBy && sortBy !== "reciente") {
-        params.sort_by = sortBy
-      }
+      })
 
       const res: any = await api.customers.list(params)
       const list: Customer[] = Array.isArray(res) ? res : (res?.data || [])
+      if (list.length > 0) {
+        setBulkSelectedPool(prev => {
+          const next = { ...prev }
+          for (const item of list) next[item.id] = item
+          return next
+        })
+      }
       
       if (reset) {
         setCustomers(list)
@@ -373,11 +409,103 @@ export default function Customer360Page() {
       setLoadingList(false)
       setLoadingMore(false)
     }
-  }, [debouncedSearch, offset, selectedCustomerId, behaviorFilter, selectedArchetypeFilter, sortBy, toast])
+  }, [offset, selectedCustomerId, buildCustomerQueryParams, toast])
 
   useEffect(() => {
     loadCustomers(true)
-  }, [debouncedSearch, behaviorFilter, selectedArchetypeFilter, sortBy])
+  }, [debouncedSearch, behaviorFilter, withoutActiveOffers, excludeRecentDays, selectedArchetypeFilter, sortBy])
+
+  // Seleccionar exactamente los primeros N clientes válidos del filtro actual desde el servidor
+  const handleSelectTopNValid = async (targetQty?: number) => {
+    const qty = Math.max(1, Math.min(2000, Number(targetQty ?? bulkTargetCount) || 100))
+    setBulkTargetCount(qty)
+    if (selectingTopN) return
+    setSelectingTopN(true)
+    try {
+      const params = buildCustomerQueryParams({
+        whatsapp_only: true,
+        sin_whatsapp: undefined,
+        limit: qty,
+        offset: 0,
+      })
+      const res: any = await api.customers.list(params)
+      const list: Customer[] = (Array.isArray(res) ? res : (res?.data || [])).filter(
+        (c: Customer) => c.telefono && c.telefono.trim().length >= 6 && (c as any).whatsapp_valido !== false
+      )
+      if (list.length === 0) {
+        toast.warning("Sin clientes para este filtro", "No hay clientes con WhatsApp válido que cumplan todos los filtros activos.")
+        setBulkSelectedIds([])
+        return
+      }
+      setBulkSelectedPool(prev => {
+        const next = { ...prev }
+        for (const item of list) next[item.id] = item
+        return next
+      })
+      setCustomers(prev => {
+        const existingIds = new Set(prev.map(p => p.id))
+        const extras = list.filter(item => !existingIds.has(item.id))
+        const merged = [...prev, ...extras]
+        cachedCustomersRef.current = merged
+        return merged
+      })
+      setBulkSelectedIds(list.map(c => c.id))
+      toast.success(
+        `${list.length} cliente${list.length > 1 ? "s" : ""} seleccionado${list.length > 1 ? "s" : ""}`,
+        list.length < qty
+          ? `Se marcaron todos los ${list.length} clientes válidos que cumplen el filtro.`
+          : `Primeros ${list.length} clientes con WhatsApp válido listos para envío masivo.`
+      )
+    } catch (err: any) {
+      console.error("Error seleccionando lote N:", err)
+      toast.error("No se pudo seleccionar el lote", err?.message || "Reintentá en unos segundos.")
+    } finally {
+      setSelectingTopN(false)
+    }
+  }
+
+  // Buscador de catálogo dentro del Modal de Envío Masivo
+  useEffect(() => {
+    if (!showBulkModal || bulkOfferStrategy !== "selected_products" || !bulkCatalogSearch.trim()) {
+      setBulkCatalogResults([])
+      return
+    }
+    const timer = setTimeout(async () => {
+      setSearchingBulkCatalog(true)
+      try {
+        const prods = await api.products.list({ search: bulkCatalogSearch.trim(), limit: 10, activo: true } as any)
+        setBulkCatalogResults(Array.isArray(prods) ? (prods as Product[]) : [])
+      } catch (err) {
+        console.error("Error buscando productos para lote masivo:", err)
+      } finally {
+        setSearchingBulkCatalog(false)
+      }
+    }, 280)
+    return () => clearTimeout(timer)
+  }, [showBulkModal, bulkOfferStrategy, bulkCatalogSearch])
+
+  const handleToggleBulkProduct = (prod: Product) => {
+    const pid = String(prod.id)
+    setBulkSelectedProducts(prev => {
+      if (prev.some(p => p.product_id === pid)) {
+        return prev.filter(p => p.product_id !== pid)
+      }
+      const normal = Number((prod as any).precio_venta || 0)
+      const costo = Math.max(Number((prod as any).ultimo_costo || 0), Number((prod as any).costo_promedio || 0))
+      return [
+        ...prev,
+        {
+          product_id: pid,
+          nombre: prod.nombre,
+          codigo_barra: (prod as any).codigo_barra || undefined,
+          precio_normal: normal,
+          costo,
+          tipo: "descuento_porcentaje",
+          valor: 10,
+        },
+      ]
+    })
+  }
 
   // Búsqueda en vivo de productos del catálogo general para ofertas
   useEffect(() => {
@@ -481,23 +609,14 @@ export default function Customer360Page() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile?.customer?.id, customerOffers, offerDiscountPct])
 
-  // Filtrado reactivo y ordenamiento en cliente
+  // Filtrado reactivo manteniendo el orden exacto devuelto por SQL Server-Side
   const filteredCustomers = useMemo(() => {
     let result = [...customers]
     if (behaviorFilter === "riesgo_fuga") {
-      // Filtrar aquellos sin compra reciente o identificados
       result = result.filter(c => (c as any).arquetipo?.toLowerCase().includes("riesgo") || (c as any).dias_inactivo > 30)
     }
-
-    if (sortBy === "reciente") {
-      // Orden por defecto
-    } else if (sortBy === "compras") {
-      result.sort((a, b) => ((b as any).total_tickets || 0) - ((a as any).total_tickets || 0))
-    } else if (sortBy === "gasto") {
-      result.sort((a, b) => ((b as any).total_spent || 0) - ((a as any).total_spent || 0))
-    }
     return result
-  }, [customers, behaviorFilter, sortBy])
+  }, [customers, behaviorFilter])
 
   // Acción: Re-analizar con Qwen 2.5 IA Local
   const handleReanalyzeWithQwen = async () => {
@@ -947,9 +1066,14 @@ export default function Customer360Page() {
   const handleSendBulkWhatsApp = async () => {
     if (bulkSending) return
     if (!bulkUseMetaOfficial && !bulkMsg.trim()) return
-    const selectedCusts = customers.filter(
-      c => bulkSelectedIds.includes(c.id) && c.telefono && c.telefono.trim().length >= 6 && (c as any).whatsapp_valido !== false
-    )
+
+    // Resolver destinatarios desde el pool completo + lista actual (sin perder seleccionados fuera de los primeros 50)
+    const byId: Record<string, Customer> = { ...bulkSelectedPool }
+    for (const c of customers) byId[c.id] = c
+    const selectedCusts = bulkSelectedIds
+      .map(id => byId[id])
+      .filter((c): c is Customer => Boolean(c && c.telefono && c.telefono.trim().length >= 6 && (c as any).whatsapp_valido !== false))
+
     if (selectedCusts.length === 0) {
       toast.warning("Sin destinatarios válidos", "Ninguno de los clientes marcados tiene WhatsApp activo.")
       return
@@ -957,26 +1081,72 @@ export default function Customer360Page() {
 
     // Ruta 1: WhatsApp API Oficial (Meta Cloud) — sin QR, sin pausas de 60s, sin riesgo de baneo
     if (bulkUseMetaOfficial) {
+      if (bulkOfferStrategy === "selected_products") {
+        if (bulkSelectedProducts.length === 0) {
+          toast.warning("Elegí al menos 1 producto", "Buscá y agregá los productos que querés ofertar a esta lista de clientes.")
+          return
+        }
+        for (const bp of bulkSelectedProducts) {
+          const safetyFloor = bp.costo > 0 ? Math.round(Math.max(bp.costo * 1.05, 500)) : Math.round(bp.precio_normal * 0.5)
+          if (bp.valor <= 0) {
+            toast.warning("Descuento inválido", `Indicá un porcentaje o precio válido para "${bp.nombre}".`)
+            return
+          }
+          if (bp.tipo === "precio_fijo") {
+            if (bp.valor >= bp.precio_normal) {
+              toast.warning("Precio sin descuento", `El precio oferta de "${bp.nombre}" debe ser menor a ${formatPYG(bp.precio_normal)}.`)
+              return
+            }
+            if (bp.costo > 0 && bp.valor < safetyFloor) {
+              toast.error("Bloqueo Anti-Costo (+5%)", `"${bp.nombre}" no puede ofertarse por debajo del piso seguro (${formatPYG(safetyFloor)}).`)
+              return
+            }
+          } else {
+            const eff = Math.max(Math.round(bp.precio_normal * (1 - bp.valor / 100)), safetyFloor)
+            const realPct = bp.precio_normal > 0 ? ((bp.precio_normal - eff) / bp.precio_normal) * 100 : 0
+            if (realPct < 2) {
+              toast.error("Margen insuficiente (<2%)", `"${bp.nombre}" ya está al límite del costo (piso ${formatPYG(safetyFloor)}). Quitá ese producto o elegí otro.`)
+              return
+            }
+          }
+        }
+      }
+
       setBulkSending(true)
       setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
       try {
         const res = await api.whatsapp.sendMetaTeExtranamos({
           customer_ids: selectedCusts.map(c => c.id),
           dias_validez: bulkValidityDays || 7,
-          offer_summary: bulkMsg.trim() || undefined,
+          offer_summary: bulkMetaSummary.trim() || undefined,
           template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_club",
-          auto_activate_offers: bulkAutoOffers,
+          selected_offers:
+            bulkOfferStrategy === "selected_products"
+              ? bulkSelectedProducts.map(p => ({
+                  product_id: p.product_id,
+                  tipo: p.tipo,
+                  valor: p.valor,
+                }))
+              : undefined,
+          auto_activate_offers: bulkOfferStrategy === "auto_basket",
           auto_products_count: bulkAutoProductsCount,
           auto_discount_pct: bulkAutoDiscountPct,
         })
         const totalProcessed = res.sent + res.failed || selectedCusts.length
         const totalActivated = (res.items || []).reduce((acc: number, it: any) => acc + Number(it?.activated_offers || 0), 0)
+        const dedupCnt = Number(res.deduplicated_phones || 0)
         setBulkProgress({ sent: res.sent, failed: res.failed, total: totalProcessed })
         if (res.sent > 0) {
           toast.success(
             "Campaña Oficial Meta Enviada",
-            `${res.sent} de ${totalProcessed} clientes enviados${totalActivated > 0 ? ` · ${totalActivated} ofertas personalizadas activadas en caja` : ""}${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
+            `${res.sent} de ${totalProcessed} clientes procesados${totalActivated > 0 ? ` · ${totalActivated} ofertas activadas en caja` : ""}${dedupCnt > 0 ? ` · ${dedupCnt} teléfonos repetidos unificados` : ""}${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
           )
+          setBulkSelectedIds([])
+          loadCustomers(true)
+          loadDashboard()
+          if (selectedCustomerId) {
+            loadOffers(selectedCustomerId)
+          }
         } else {
           toast.error("No se pudo enviar por Meta API", "Verificá los números o revisá el detalle de plantillas aprobadas.")
         }
@@ -1314,7 +1484,10 @@ export default function Customer360Page() {
               ].map((bf) => (
                 <button
                   key={bf.id}
-                  onClick={() => setBehaviorFilter(bf.id as BehaviorFilter)}
+                  onClick={() => {
+                    setBehaviorFilter(bf.id as BehaviorFilter)
+                    if (bf.id === "ofertas_activas") setWithoutActiveOffers(false)
+                  }}
                   className={`px-2.5 py-1 rounded-full border transition whitespace-nowrap cursor-pointer ${
                     behaviorFilter === bf.id
                       ? "bg-slate-900 dark:bg-cyan-600 text-white border-slate-900 dark:border-cyan-500 shadow-xs"
@@ -1326,38 +1499,137 @@ export default function Customer360Page() {
               ))}
             </div>
 
-            {/* VERIFICACIÓN WHATSAPP + SELECCIÓN MASIVA */}
-            <div className="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-gray-100 dark:border-slate-800/80">
-              <button
-                type="button"
-                onClick={handleVerifyWhatsApp}
-                disabled={verifyingWhatsApp}
-                className="px-2.5 py-1.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-[10px] font-extrabold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-              >
-                {verifyingWhatsApp ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
-                <span>{verifyingWhatsApp ? "Verificando..." : "Verificar WhatsApp Activos"}</span>
-              </button>
+            {/* FILTROS ANTI-REPETICIÓN (SIN OFERTAS VIGENTES / SIN ENVÍO ÚLTIMOS N DÍAS) */}
+            <div className="p-2.5 rounded-2xl bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-800/50 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 dark:text-amber-300">
+                  🛡️ Filtros Anti-Repetición (Ahorro Meta)
+                </span>
+                {(withoutActiveOffers || excludeRecentDays) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWithoutActiveOffers(false)
+                      setExcludeRecentDays(null)
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Quitar
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-extrabold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !withoutActiveOffers
+                    setWithoutActiveOffers(next)
+                    if (next && behaviorFilter === "ofertas_activas") {
+                      setBehaviorFilter("whatsapp_activo")
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                    withoutActiveOffers
+                      ? "bg-amber-600 text-white border-amber-600 shadow-xs"
+                      : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-amber-200 dark:border-slate-700 hover:bg-amber-100/60"
+                  }`}
+                >
+                  {withoutActiveOffers ? "✓ " : ""}🚫 Sin ofertas vigentes
+                </button>
+                {[7, 15, 30].map(days => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => setExcludeRecentDays(prev => (prev === days ? null : days))}
+                    className={`px-2.5 py-1 rounded-full border transition cursor-pointer ${
+                      excludeRecentDays === days
+                        ? "bg-amber-600 text-white border-amber-600 shadow-xs"
+                        : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-amber-200 dark:border-slate-700 hover:bg-amber-100/60"
+                    }`}
+                  >
+                    {excludeRecentDays === days ? "✓ " : ""}📵 Sin oferta últimos {days}d
+                  </button>
+                ))}
+              </div>
+            </div>
 
-              <div className="flex items-center gap-1.5 text-[10px] font-bold">
+            {/* SELECCIÓN DE CANTIDAD EXACTA DE CLIENTES + VERIFICACIÓN WHATSAPP */}
+            <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-gray-200/80 dark:border-slate-700/70 space-y-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                  🎯 Seleccionar Cantidad de Clientes (con WhatsApp)
+                </span>
+                {bulkSelectedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBulkSelectedIds([])}
+                    className="text-[10px] font-extrabold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Limpiar ({bulkSelectedIds.length})
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {[50, 100, 150, 200].map(qty => (
+                  <button
+                    key={qty}
+                    type="button"
+                    disabled={selectingTopN}
+                    onClick={() => handleSelectTopNValid(qty)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition cursor-pointer ${
+                      bulkTargetCount === qty && bulkSelectedIds.length === qty
+                        ? "bg-emerald-600 text-white border-emerald-600"
+                        : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-gray-200 dark:border-slate-700 hover:border-emerald-500"
+                    }`}
+                  >
+                    {qty}
+                  </button>
+                ))}
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={bulkTargetCount === 0 ? "" : String(bulkTargetCount)}
+                  onChange={e => {
+                    const raw = e.target.value.replace(/\D/g, "")
+                    setBulkTargetCount(raw === "" ? 0 : Math.min(2000, Number(raw)))
+                  }}
+                  onBlur={() => setBulkTargetCount(q => Math.max(1, Math.min(2000, q || 100)))}
+                  placeholder="Cant."
+                  className="input w-16 py-1 px-2 text-center text-[11px] font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                  title="Cantidad exacta de clientes a seleccionar"
+                />
+                <button
+                  type="button"
+                  disabled={selectingTopN}
+                  onClick={() => handleSelectTopNValid(bulkTargetCount || 100)}
+                  className="flex-1 min-w-[125px] py-1.5 px-2.5 rounded-xl bg-slate-900 dark:bg-emerald-700 hover:bg-slate-800 dark:hover:bg-emerald-600 text-white text-[10px] font-black flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+                >
+                  {selectingTopN ? <Loader2 className="w-3 h-3 animate-spin" /> : <UserCheck className="w-3 h-3" />}
+                  <span>{selectingTopN ? "Seleccionando..." : `Seleccionar ${bulkTargetCount || 100} válidos`}</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-gray-200/60 dark:border-slate-700/60">
+                <button
+                  type="button"
+                  onClick={handleVerifyWhatsApp}
+                  disabled={verifyingWhatsApp}
+                  className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {verifyingWhatsApp ? <Loader2 className="w-3 h-3 animate-spin" /> : <CheckCircle2 className="w-3 h-3" />}
+                  <span>{verifyingWhatsApp ? "Verificando líneas..." : "Verificar WhatsApp Activos"}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     const validIds = filteredCustomers.filter(c => c.telefono && (c as any).whatsapp_valido !== false).map(c => c.id)
                     setBulkSelectedIds(validIds)
                   }}
-                  className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 cursor-pointer"
+                  className="text-[10px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                 >
-                  Marcar válidos ({filteredCustomers.filter(c => c.telefono && (c as any).whatsapp_valido !== false).length})
+                  Marcar visibles ({filteredCustomers.filter(c => c.telefono && (c as any).whatsapp_valido !== false).length})
                 </button>
-                {bulkSelectedIds.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setBulkSelectedIds([])}
-                    className="px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
-                  >
-                    Limpiar ({bulkSelectedIds.length})
-                  </button>
-                )}
               </div>
             </div>
 
@@ -3081,17 +3353,17 @@ export default function Customer360Page() {
       {showBulkModal && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 z-50" onClick={() => !bulkSending && setShowBulkModal(false)}>
           <div
-            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl max-w-xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
+            className="bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-800 rounded-2xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-xl"
             onClick={e => e.stopPropagation()}
           >
             <div className="shrink-0 px-6 py-4 border-b border-gray-200 dark:border-slate-800 flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-black text-gray-900 dark:text-white flex items-center gap-2">
                   <Send className="w-4 h-4 text-emerald-600" />
-                  Envío Masivo WhatsApp ({bulkSelectedIds.length} clientes marcados)
+                  Envío Masivo WhatsApp ({bulkSelectedIds.length} clientes seleccionados)
                 </h3>
                 <p className="text-[11px] text-gray-500 mt-0.5">
-                  Solo se enviará a clientes con WhatsApp activo. Usá {"{nombre}"} para personalizar.
+                  Activa descuentos reales en Caja y WhatsApp y notifica por API Oficial Meta (+595 985 656668) en ES/PT.
                 </p>
               </div>
               <button
@@ -3134,145 +3406,440 @@ export default function Customer360Page() {
                 </button>
               </div>
 
-              {bulkUseMetaOfficial && (
-                <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                      Formato de Plantilla Oficial
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={bulkSending}
-                        onClick={() => setBulkTemplateMode("vip")}
-                        className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                          bulkTemplateMode === "vip"
-                            ? "bg-emerald-600 text-white border-emerald-600 font-bold"
-                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
-                        }`}
-                      >
-                        <div>Te Extrañamos VIP</div>
-                        <div className="text-[10px] opacity-85">Banner + Botones + QR a $0</div>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={bulkSending}
-                        onClick={() => setBulkTemplateMode("lto")}
-                        className={`px-3 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
-                          bulkTemplateMode === "lto"
-                            ? "bg-amber-600 text-white border-amber-600 font-bold"
-                            : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
-                        }`}
-                      >
-                        <div>Oferta Relámpago (LTO)</div>
-                        <div className="text-[10px] opacity-85">Reloj contador en vivo de Meta</div>
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                        Validez de la oferta
-                      </span>
-                      <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
-                        {bulkValidityDays} {bulkValidityDays === 1 ? "día" : "días"}
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[3, 5, 7, 10, 15, 30].map(d => (
-                        <button
-                          key={d}
-                          type="button"
-                          disabled={bulkSending}
-                          onClick={() => setBulkValidityDays(d)}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
-                            bulkValidityDays === d
-                              ? "bg-emerald-600 text-white shadow-sm"
-                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
-                          }`}
-                        >
-                          {d} días
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-800/60 space-y-2">
-                    <label className="flex items-center gap-2 text-xs font-extrabold text-emerald-950 dark:text-emerald-100 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={bulkAutoOffers}
-                        onChange={e => setBulkAutoOffers(e.target.checked)}
-                        disabled={bulkSending}
-                        className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
-                      />
-                      <span>Auto-activar ofertas personalizadas por canasta habitual en caja</span>
-                    </label>
-                    {bulkAutoOffers && (
-                      <div className="grid grid-cols-2 gap-3 pt-1">
-                        <div>
-                          <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Productos favoritos / cliente</div>
-                          <div className="flex gap-1">
-                            {[1, 2, 3].map(n => (
-                              <button
-                                key={n}
-                                type="button"
-                                disabled={bulkSending}
-                                onClick={() => setBulkAutoProductsCount(n)}
-                                className={`flex-1 py-1 rounded-lg text-xs font-bold cursor-pointer ${
-                                  bulkAutoProductsCount === n
-                                    ? "bg-emerald-600 text-white"
-                                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
-                                }`}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                          </div>
+              {bulkUseMetaOfficial ? (
+                <>
+                  <div className="p-3.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                          1. Formato de Plantilla Oficial
                         </div>
-                        <div>
-                          <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Descuento (respeta margen)</div>
-                          <div className="flex gap-1">
-                            {[5, 8, 10, 12, 15].map(p => (
-                              <button
-                                key={p}
-                                type="button"
-                                disabled={bulkSending}
-                                onClick={() => setBulkAutoDiscountPct(p)}
-                                className={`flex-1 py-1 rounded-lg text-[11px] font-bold cursor-pointer ${
-                                  bulkAutoDiscountPct === p
-                                    ? "bg-emerald-600 text-white"
-                                    : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
-                                }`}
-                              >
-                                {p}%
-                              </button>
-                            ))}
-                          </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={bulkSending}
+                            onClick={() => setBulkTemplateMode("vip")}
+                            className={`px-2.5 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
+                              bulkTemplateMode === "vip"
+                                ? "bg-emerald-600 text-white border-emerald-600 font-bold"
+                                : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                            }`}
+                          >
+                            <div>Te Extrañamos VIP</div>
+                            <div className="text-[9.5px] opacity-85">Banner + Botón $0</div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={bulkSending}
+                            onClick={() => setBulkTemplateMode("lto")}
+                            className={`px-2.5 py-2 rounded-lg border text-left text-[11px] transition cursor-pointer ${
+                              bulkTemplateMode === "lto"
+                                ? "bg-amber-600 text-white border-amber-600 font-bold"
+                                : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                            }`}
+                          >
+                            <div>Oferta Relámpago</div>
+                            <div className="text-[9.5px] opacity-85">Reloj contador vivo</div>
+                          </button>
                         </div>
                       </div>
-                    )}
-                  </div>
-                </div>
-              )}
 
-              <textarea
-                rows={6}
-                value={bulkMsg}
-                onChange={e => setBulkMsg(e.target.value)}
-                disabled={bulkSending}
-                className="input w-full text-xs leading-relaxed bg-gray-50 dark:bg-slate-800 p-3.5 rounded-xl border border-gray-200 dark:border-slate-700"
-                placeholder={
-                  bulkUseMetaOfficial
-                    ? "Resumen de oferta opcional para la plantilla oficial (si lo dejás vacío, usa el texto por defecto de ofertas activas)..."
-                    : "Escribí el mensaje de atracción o invitación..."
-                }
-              />
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
+                            2. Validez de las Ofertas
+                          </span>
+                          <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
+                            {bulkValidityDays} días
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {[3, 5, 7, 10, 15, 30].map(d => (
+                            <button
+                              key={d}
+                              type="button"
+                              disabled={bulkSending}
+                              onClick={() => setBulkValidityDays(d)}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                                bulkValidityDays === d
+                                  ? "bg-emerald-600 text-white shadow-sm"
+                                  : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700 hover:bg-emerald-100 dark:hover:bg-slate-700"
+                              }`}
+                            >
+                              {d}d
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* ESTRATEGIA DE PRODUCTOS Y DESCUENTOS */}
+                    <div className="pt-2.5 border-t border-emerald-200/70 dark:border-emerald-800/60 space-y-3">
+                      <div className="text-xs font-extrabold text-emerald-950 dark:text-emerald-100">
+                        3. ¿Qué productos y descuentos activar a los {bulkSelectedIds.length} clientes?
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <button
+                          type="button"
+                          disabled={bulkSending}
+                          onClick={() => setBulkOfferStrategy("selected_products")}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                            bulkOfferStrategy === "selected_products"
+                              ? "bg-purple-600 text-white border-purple-600 shadow-xs"
+                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-black">🎯 Elegir Productos</div>
+                          <div className="text-[10px] opacity-85 mt-0.5">Lista elegida con % o ₲ por producto</div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkSending}
+                          onClick={() => setBulkOfferStrategy("auto_basket")}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                            bulkOfferStrategy === "auto_basket"
+                              ? "bg-emerald-600 text-white border-emerald-600 shadow-xs"
+                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-black">🛒 Canasta Automática</div>
+                          <div className="text-[10px] opacity-85 mt-0.5">Favoritos históricos de cada cliente</div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={bulkSending}
+                          onClick={() => setBulkOfferStrategy("none")}
+                          className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                            bulkOfferStrategy === "none"
+                              ? "bg-slate-800 text-white border-slate-800 shadow-xs"
+                              : "bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-emerald-200 dark:border-slate-700"
+                          }`}
+                        >
+                          <div className="text-xs font-black">📨 Solo Plantilla</div>
+                          <div className="text-[10px] opacity-85 mt-0.5">Usar ofertas que ya tengan activas</div>
+                        </button>
+                      </div>
+
+                      {/* MODO A: LISTA DE PRODUCTOS ELEGIDOS CON DESCUENTO POR CADA UNO */}
+                      {bulkOfferStrategy === "selected_products" && (
+                        <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-purple-200 dark:border-purple-800/70 space-y-3">
+                          <div className="relative">
+                            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-purple-500" />
+                            <input
+                              type="text"
+                              value={bulkCatalogSearch}
+                              disabled={bulkSending}
+                              onChange={e => setBulkCatalogSearch(e.target.value)}
+                              placeholder="Buscar producto en catálogo por nombre o código de barras..."
+                              className="input pl-9 pr-8 py-2 text-xs w-full bg-slate-50 dark:bg-slate-800 border-purple-200 dark:border-slate-700"
+                            />
+                            {searchingBulkCatalog ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin absolute right-3 top-1/2 -translate-y-1/2 text-purple-600" />
+                            ) : bulkCatalogSearch ? (
+                              <button
+                                type="button"
+                                onClick={() => setBulkCatalogSearch("")}
+                                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-700 font-black text-sm cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            ) : null}
+                          </div>
+
+                          {bulkCatalogResults.length > 0 && (
+                            <div className="max-h-40 overflow-y-auto divide-y divide-gray-100 dark:divide-slate-800 border border-gray-200 dark:border-slate-700 rounded-xl bg-slate-50/70 dark:bg-slate-800/60">
+                              {bulkCatalogResults.map((prod: any) => {
+                                const pid = String(prod.id)
+                                const already = bulkSelectedProducts.some(p => p.product_id === pid)
+                                const pCosto = Math.max(Number(prod.ultimo_costo || 0), Number(prod.costo_promedio || 0))
+                                const pVenta = Number(prod.precio_venta || 0)
+                                return (
+                                  <button
+                                    key={pid}
+                                    type="button"
+                                    onClick={() => handleToggleBulkProduct(prod)}
+                                    className="w-full text-left px-3 py-2 text-xs flex items-center justify-between gap-2 hover:bg-purple-50/70 dark:hover:bg-purple-950/40 transition cursor-pointer"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="font-bold text-gray-900 dark:text-white truncate">{prod.nombre}</div>
+                                      <div className="text-[10px] font-mono text-gray-500">
+                                        Cód: {prod.codigo_barra || "S/C"} {pCosto > 0 ? `· Costo: ${formatPYG(pCosto)}` : ""}
+                                      </div>
+                                    </div>
+                                    <div className="flex items-center gap-2 shrink-0">
+                                      <span className="font-mono font-black text-xs text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                                        {formatPYG(pVenta)}
+                                      </span>
+                                      <span className={`px-2 py-0.5 rounded-lg text-[10px] font-black ${
+                                        already
+                                          ? "bg-emerald-600 text-white"
+                                          : "bg-purple-100 dark:bg-purple-900/60 text-purple-700 dark:text-purple-200"
+                                      }`}>
+                                        {already ? "✓ Agregado" : "+ Agregar"}
+                                      </span>
+                                    </div>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+
+                          {bulkSelectedProducts.length === 0 ? (
+                            <div className="p-4 text-center rounded-xl border border-dashed border-purple-200 dark:border-slate-700 text-[11px] text-gray-400">
+                              Buscá arriba 1 o más productos y definí el descuento o precio especial de cada uno.
+                            </div>
+                          ) : (
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between text-[11px] font-extrabold text-purple-900 dark:text-purple-200">
+                                <span>Productos seleccionados ({bulkSelectedProducts.length})</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setBulkSelectedProducts([])}
+                                  className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  Vaciar lista
+                                </button>
+                              </div>
+
+                              <div className="space-y-2 max-h-60 overflow-y-auto pr-0.5">
+                                {bulkSelectedProducts.map((bp, idx) => {
+                                  const safetyFloor = bp.costo > 0 ? Math.round(Math.max(bp.costo * 1.05, 500)) : Math.round(bp.precio_normal * 0.5)
+                                  const rawPx = bp.tipo === "descuento_porcentaje"
+                                    ? Math.round(bp.precio_normal * (1 - bp.valor / 100))
+                                    : bp.valor
+                                  const finalPx = bp.tipo === "descuento_porcentaje" && bp.costo > 0
+                                    ? Math.max(rawPx, safetyFloor)
+                                    : rawPx
+                                  const clamped = bp.tipo === "descuento_porcentaje" && bp.costo > 0 && rawPx < safetyFloor
+                                  const belowFloor = bp.tipo === "precio_fijo" && bp.costo > 0 && bp.valor < safetyFloor
+                                  const noDiscount = finalPx >= bp.precio_normal || bp.valor <= 0
+                                  const realPct = bp.precio_normal > 0 && finalPx < bp.precio_normal
+                                    ? Math.round(((bp.precio_normal - finalPx) / bp.precio_normal) * 100)
+                                    : 0
+                                  const tooTight = bp.precio_normal > 0 && ((bp.precio_normal - Math.max(finalPx, safetyFloor)) / bp.precio_normal) * 100 < 2
+
+                                  return (
+                                    <div key={bp.product_id} className="p-2.5 rounded-xl border border-gray-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/70 space-y-2">
+                                      <div className="flex items-start justify-between gap-2">
+                                        <div className="min-w-0">
+                                          <div className="text-xs font-extrabold text-gray-900 dark:text-white truncate">
+                                            {idx + 1}. {bp.nombre}
+                                          </div>
+                                          <div className="text-[10px] font-mono text-gray-500 flex flex-wrap gap-x-2">
+                                            <span>Normal: <b>{formatPYG(bp.precio_normal)}</b></span>
+                                            {bp.costo > 0 && <span>· Costo: {formatPYG(bp.costo)}</span>}
+                                            <span>· Piso (+5%): <b className="text-amber-600 dark:text-amber-400">{formatPYG(safetyFloor)}</b></span>
+                                          </div>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => setBulkSelectedProducts(prev => prev.filter(p => p.product_id !== bp.product_id))}
+                                          className="text-gray-400 hover:text-rose-600 font-black text-sm px-1 cursor-pointer shrink-0"
+                                          title="Quitar producto"
+                                        >
+                                          ×
+                                        </button>
+                                      </div>
+
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <div className="flex items-center gap-1.5 flex-wrap">
+                                          <div className="inline-flex rounded-lg border border-gray-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900 text-[10px] font-black">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setBulkSelectedProducts(prev =>
+                                                  prev.map(p => (p.product_id === bp.product_id ? { ...p, tipo: "descuento_porcentaje", valor: 10 } : p))
+                                                )
+                                              }
+                                              className={`px-2 py-1 cursor-pointer ${
+                                                bp.tipo === "descuento_porcentaje" ? "bg-purple-600 text-white" : "text-gray-600 dark:text-gray-300"
+                                              }`}
+                                            >
+                                              % OFF
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setBulkSelectedProducts(prev =>
+                                                  prev.map(p =>
+                                                    p.product_id === bp.product_id
+                                                      ? { ...p, tipo: "precio_fijo", valor: Math.max(safetyFloor, Math.round(bp.precio_normal * 0.9)) }
+                                                      : p
+                                                  )
+                                                )
+                                              }
+                                              className={`px-2 py-1 cursor-pointer ${
+                                                bp.tipo === "precio_fijo" ? "bg-purple-600 text-white" : "text-gray-600 dark:text-gray-300"
+                                              }`}
+                                            >
+                                              ₲ Fijo
+                                            </button>
+                                          </div>
+
+                                          {bp.tipo === "descuento_porcentaje" ? (
+                                            <div className="flex items-center gap-1">
+                                              {[5, 10, 15, 20].map(pct => (
+                                                <button
+                                                  key={pct}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setBulkSelectedProducts(prev =>
+                                                      prev.map(p => (p.product_id === bp.product_id ? { ...p, valor: pct } : p))
+                                                    )
+                                                  }
+                                                  className={`px-2 py-1 rounded-lg text-[10px] font-black border cursor-pointer ${
+                                                    bp.valor === pct
+                                                      ? "bg-purple-600 text-white border-purple-600"
+                                                      : "bg-white dark:bg-slate-900 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-slate-700"
+                                                  }`}
+                                                >
+                                                  {pct}%
+                                                </button>
+                                              ))}
+                                              <input
+                                                type="text"
+                                                inputMode="numeric"
+                                                value={bp.valor === 0 ? "" : String(bp.valor)}
+                                                onChange={e => {
+                                                  const raw = e.target.value.replace(/\D/g, "")
+                                                  const num = raw === "" ? 0 : Math.min(80, Number(raw))
+                                                  setBulkSelectedProducts(prev =>
+                                                    prev.map(p => (p.product_id === bp.product_id ? { ...p, valor: num } : p))
+                                                  )
+                                                }}
+                                                className="input w-12 py-1 px-1.5 text-center text-[11px] font-mono font-black bg-white dark:bg-slate-900 border-gray-200 dark:border-slate-700"
+                                              />
+                                              <span className="text-[10px] font-bold text-gray-500">%</span>
+                                            </div>
+                                          ) : (
+                                            <div className="w-36">
+                                              <CurrencyInput
+                                                value={bp.valor}
+                                                onChangeValue={(numVal) =>
+                                                  setBulkSelectedProducts(prev =>
+                                                    prev.map(p => (p.product_id === bp.product_id ? { ...p, valor: numVal } : p))
+                                                  )
+                                                }
+                                                currency="PYG"
+                                                prefix="₲"
+                                                className={`input py-1 px-2 w-full text-xs font-mono font-black bg-white dark:bg-slate-900 ${
+                                                  belowFloor || noDiscount ? "border-rose-500 text-rose-600" : "border-gray-200 dark:border-slate-700"
+                                                }`}
+                                              />
+                                            </div>
+                                          )}
+                                        </div>
+
+                                        <div className="text-right shrink-0">
+                                          <span className={`font-mono font-black text-xs block whitespace-nowrap ${
+                                            belowFloor || noDiscount || tooTight ? "text-rose-600" : "text-emerald-600 dark:text-emerald-400"
+                                          }`}>
+                                            {formatPYG(finalPx)}
+                                          </span>
+                                          <span className={`text-[9.5px] font-black px-1.5 py-0.5 rounded inline-block whitespace-nowrap ${
+                                            belowFloor
+                                              ? "bg-rose-100 text-rose-700"
+                                              : tooTight || noDiscount
+                                              ? "bg-rose-100 text-rose-700"
+                                              : clamped
+                                              ? "bg-amber-100 text-amber-800"
+                                              : "bg-emerald-100 text-emerald-800"
+                                          }`}>
+                                            {belowFloor
+                                              ? "Bajo piso +5%"
+                                              : tooTight
+                                              ? "Margen <2%"
+                                              : noDiscount
+                                              ? "Sin descuento"
+                                              : clamped
+                                              ? `-${realPct}% (tope piso)`
+                                              : `-${realPct}% OFF`}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* MODO B: CANASTA HABITUAL AUTOMÁTICA */}
+                      {bulkOfferStrategy === "auto_basket" && (
+                        <div className="grid grid-cols-2 gap-3 p-3 rounded-xl bg-white dark:bg-slate-900 border border-emerald-200 dark:border-slate-700">
+                          <div>
+                            <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Productos favoritos / cliente</div>
+                            <div className="flex gap-1">
+                              {[1, 2, 3].map(n => (
+                                <button
+                                  key={n}
+                                  type="button"
+                                  disabled={bulkSending}
+                                  onClick={() => setBulkAutoProductsCount(n)}
+                                  className={`flex-1 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                                    bulkAutoProductsCount === n
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
+                                  }`}
+                                >
+                                  {n}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-1">Descuento (respeta piso +5%)</div>
+                            <div className="flex gap-1">
+                              {[5, 8, 10, 12, 15].map(p => (
+                                <button
+                                  key={p}
+                                  type="button"
+                                  disabled={bulkSending}
+                                  onClick={() => setBulkAutoDiscountPct(p)}
+                                  className={`flex-1 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
+                                    bulkAutoDiscountPct === p
+                                      ? "bg-emerald-600 text-white"
+                                      : "bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-emerald-200 dark:border-slate-700"
+                                  }`}
+                                >
+                                  {p}%
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {bulkTemplateMode === "lto" && (
+                    <input
+                      type="text"
+                      value={bulkMetaSummary}
+                      onChange={e => setBulkMetaSummary(e.target.value)}
+                      disabled={bulkSending}
+                      className="input w-full text-xs bg-gray-50 dark:bg-slate-800 p-3 rounded-xl border border-gray-200 dark:border-slate-700"
+                      placeholder="Resumen corto opcional para Oferta Relámpago (si lo dejás vacío, se genera automático)..."
+                    />
+                  )}
+                </>
+              ) : (
+                <textarea
+                  rows={6}
+                  value={bulkMsg}
+                  onChange={e => setBulkMsg(e.target.value)}
+                  disabled={bulkSending}
+                  className="input w-full text-xs leading-relaxed bg-gray-50 dark:bg-slate-800 p-3.5 rounded-xl border border-gray-200 dark:border-slate-700"
+                  placeholder="Escribí el mensaje de atracción o invitación..."
+                />
+              )}
 
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {bulkUseMetaOfficial
-                  ? "Usa la plantilla oficial aprobada de Extra Supermercado (+595 985 656668) en Español o Portugués según el cliente. Si el cliente responde o toca el botón, ExtraBot le muestra sus ofertas activas a $0."
+                  ? "Usa la plantilla oficial aprobada de Extra Supermercado (+595 985 656668) en Español o Portugués según el cliente. Al tocar [Ver mis precios], el cliente recibe sus productos con precios especiales a US$ 0."
                   : <>Protección anti-baneo activa: verifica WhatsApp activo antes de enviar, soporta variación <code className="px-1 py-0.5 rounded bg-slate-100 dark:bg-slate-800">{"{Hola|Buenas}"}</code> y aplica pausas aleatorias (35–65s, descanso cada 10 mensajes).</>}
               </p>
 
