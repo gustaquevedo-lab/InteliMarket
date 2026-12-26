@@ -15,6 +15,7 @@ depends_on = None
 def upgrade() -> None:
     op.execute(
         """
+        ALTER TABLE route_liquidation_items ALTER COLUMN tipo TYPE VARCHAR(30);
         ALTER TABLE route_liquidation_items ADD COLUMN IF NOT EXISTS account_code VARCHAR(30);
         ALTER TABLE route_liquidation_items ADD COLUMN IF NOT EXISTS account_name VARCHAR(150);
 
