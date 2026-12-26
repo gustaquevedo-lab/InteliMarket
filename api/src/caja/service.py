@@ -5536,7 +5536,7 @@ async def get_cash_shortage_config(db: AsyncSession, company_id: str) -> dict:
             umbral_aprobacion_gs=Decimal("10000"),
             requerir_aprobacion_siempre=True,
             permitir_cuotas=True,
-            max_cuotas=3,
+            max_cuotas=12,
         )
         db.add(cfg)
         await db.commit()
@@ -5748,13 +5748,17 @@ async def incorporate_session_to_vault_and_banks(
                     "referencia": ref_code,
                 })
 
-    # 3. FALTANTE DE CAJA: Generar solicitud de descuento para SueldOK
+    # 3. FALTANTE o SOBRANTE > 100.000 de CAJA (10-04, 10-05): Generar solicitud para SueldOK
     diferencia_gs = float(count_obj.diferencia or 0)
     solicitud_faltante = None
-    if diferencia_gs < 0:
+    cfg = await get_cash_shortage_config(db, company_id)
+    necesita_aprob = (
+        (diferencia_gs < 0 and (cfg["requerir_aprobacion_siempre"] or abs(diferencia_gs) >= cfg["umbral_aprobacion_gs"]))
+        or (diferencia_gs > 100000)
+    )
+    if necesita_aprob:
         monto_faltante = abs(diferencia_gs)
-        cfg = await get_cash_shortage_config(db, company_id)
-        if cfg["requerir_aprobacion_siempre"] or monto_faltante >= cfg["umbral_aprobacion_gs"]:
+        if True:
             # Verificar si ya existe solicitud para esta sesión
             chk_req = await db.execute(
                 select(CashShortageDeductionRequest).where(
@@ -5861,9 +5865,12 @@ async def resolve_cash_shortage_request(
     if not req:
         raise ValueError("Solicitud de faltante no encontrada")
 
-    cuotas_validas = max(1, cuotas or 1)
+    cuotas_validas = max(1, min(24, cuotas or 1))
     monto_tot = req.monto_faltante_gs
-    monto_cuota = Decimal(str(round(float(monto_tot) / cuotas_validas)))
+    from api.src.employee_accounts.service import compute_installments, add_months, date_to_ym
+    from api.src.common.money import gs
+    cuotas_plan = compute_installments(int(gs(monto_tot)), cuotas_validas)
+    monto_cuota = Decimal(str(cuotas_plan[0]))
 
     now_tz = datetime.now(timezone.utc)
     req.aprobado_por = aprobado_por
@@ -5881,7 +5888,46 @@ async def resolve_cash_shortage_request(
         if periodo_nomina:
             req.periodo_nomina = periodo_nomina
 
-        # Sincronizar automáticamente con SueldOK
+        # Registrar en cuenta corriente del personal (10-03 / 10-04)
+        base_ym = req.periodo_nomina or datetime.now(timezone.utc).strftime("%Y-%m")
+        base_date = datetime(int(base_ym[:4]), int(base_ym[5:7]), 1).date()
+        plan_uuid = str(uuid.uuid4()) if cuotas_validas > 1 else None
+        for idx, m_cuota in enumerate(cuotas_plan, start=1):
+            venc = add_months(base_date, idx - 1)
+            ym = date_to_ym(venc)
+            conc = (
+                f"Faltante de caja {req.caja_nombre or ''} - Cuota #{idx} de {cuotas_validas}"
+                if cuotas_validas > 1
+                else f"Faltante de caja {req.caja_nombre or ''}"
+            ).strip()
+            await db.execute(
+                text("""
+                    INSERT INTO employee_account_movements
+                        (id, company_id, employee_user_id, employee_nombre, tipo, signo, monto,
+                         periodo_ym, fecha, fecha_vencimiento, cuota_numero, cuota_total, plan_id,
+                         concepto, referencia, cerrado, anulado, sueldok_synced, sueldok_sync_status)
+                    VALUES
+                        (gen_random_uuid(), :cid, :uid, :nom, 'faltante', 'debito', :monto,
+                         :ym, :fecha, :fvenc, :cn, :ct, :plan,
+                         :conc, :ref, false, false, false, 'pendiente')
+                """),
+                {
+                    "cid": company_id,
+                    "uid": str(req.user_id),
+                    "nom": req.cajero_nombre,
+                    "monto": m_cuota,
+                    "ym": ym,
+                    "fecha": base_date,
+                    "fvenc": venc,
+                    "cn": idx,
+                    "ct": cuotas_validas,
+                    "plan": plan_uuid,
+                    "conc": conc,
+                    "ref": f"POS-SHORT-{str(rid)[:8]}",
+                },
+            )
+
+        # Sincronizar automáticamente con SueldOK (nunca marcar 'confirmado' sin HTTP 2xx real)
         from api.src.sueldok.service import sync_cash_shortage_deduction
         payload = {
             "user_id": str(req.user_id),
@@ -5889,6 +5935,7 @@ async def resolve_cash_shortage_request(
             "monto_faltante_gs": float(req.monto_faltante_gs),
             "cuotas": cuotas_validas,
             "monto_cuota_gs": float(monto_cuota),
+            "cuotas_plan": cuotas_plan,
             "periodo_nomina": req.periodo_nomina,
             "session_id": str(req.session_id),
             "caja_nombre": req.caja_nombre,
@@ -5899,8 +5946,10 @@ async def resolve_cash_shortage_request(
         if sueldok_result.get("status") == "success":
             req.sueldok_sync_status = "confirmado"
             req.sueldok_sync_id = f"SUELDOK-{str(rid)[:8]}"
+        elif sueldok_result.get("status") == "pendiente":
+            req.sueldok_sync_status = "pendiente"
         else:
-            req.sueldok_sync_status = "error"
+            req.sueldok_sync_status = "pendiente"
 
     elif accion == "condonar":
         req.estado = "condonado"

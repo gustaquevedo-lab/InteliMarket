@@ -2656,6 +2656,154 @@ def sync_relacionglobal(pg, my):
     log(f"  relacionglobal: {len(rg)} roles contables, {len(p_upd)} cuentas de proveedor")
 
 
+def sync_cta_cte_personal(pg, my):
+    """Reglas 10-01, 10-11, 10-18: migra periodosueldo, cta_cte_funcionarios (IDPERIODO>=262 o CIERE=0)
+    y marca credit_notes.es_descuento desde notacredito.DESCUENTO."""
+    concepto_map = {
+        1: "anticipo",
+        2: "faltante",
+        3: "sobrante",
+        5: "sueldo",
+        6: "bonificacion",
+        8: "ips",
+        9: "saldo_cobrar",
+        10: "saldo_negativo_anterior",
+    }
+    with my.cursor() as cur:
+        cur.execute("SELECT ID, NOMBRE, FECHAINI, FECHAFIN, CIERE FROM periodosueldo WHERE FECHAINI >= '2026-01-01' ORDER BY ID")
+        per_rows = cur.fetchall()
+        cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO, CI_NUMERO FROM funcionarios")
+        funcs = {}
+        for fid, nom, ape, ci in cur.fetchall():
+            if fid is None:
+                continue
+            full_nom = f"{txt_keep(nom, 70) or ''} {txt_keep(ape, 70) or ''}".strip()
+            funcs[str(int(fid))] = (full_nom[:150] or None, txt_keep(ci, 30))
+        cur.execute(
+            """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
+                      NUMERO, MONTO, OBSERVACION, DEBITOCREDITO, FECHA, FECHAVENCIMIENTO,
+                      CIERE, IDPERIODO
+               FROM cta_cte_funcionarios
+               WHERE IDPERIODO >= 262 OR CIERE = 0
+               ORDER BY IDCTACTEFUNCIONARIOS"""
+        )
+        cc_rows = cur.fetchall()
+        cur.execute(
+            """SELECT IDNOTACREDITO, DESCUENTO
+               FROM notacredito
+               WHERE FECHA >= '2026-10-01' AND DESCUENTO = 1"""
+        )
+        nc_desc_ids = cur.fetchall()
+
+    if DRY_RUN:
+        log(f"  cta_cte_personal (DRY_RUN): periodos={len(per_rows)} movs={len(cc_rows)} nc_desc={len(nc_desc_ids)}")
+        return
+
+    # 1. Periodos
+    per_ym_map = {}
+    with pg.cursor() as cur:
+        for (pid_leg, nom, fini, ffin, ciere) in per_rows:
+            if not fini:
+                continue
+            ym = f"{fini.year:04d}-{fini.month:02d}"
+            per_ym_map[int(pid_leg)] = ym
+            estado = "cerrado" if ciere else "abierto"
+            cur.execute(
+                """INSERT INTO payroll_periods (company_id, periodo_ym, legacy_periodo_id, nombre, fecha_inicio, fecha_fin, estado)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   ON CONFLICT (company_id, periodo_ym) DO UPDATE
+                   SET legacy_periodo_id = EXCLUDED.legacy_periodo_id,
+                       nombre = EXCLUDED.nombre,
+                       fecha_inicio = EXCLUDED.fecha_inicio,
+                       fecha_fin = EXCLUDED.fecha_fin,
+                       estado = CASE WHEN payroll_periods.estado = 'cerrado' THEN 'cerrado' ELSE EXCLUDED.estado END""",
+                (COMPANY_ID, ym, int(pid_leg), txt_keep(nom, 60), fini, ffin, estado),
+            )
+        cur.execute("SELECT periodo_ym, id FROM payroll_periods WHERE company_id = %s", (COMPANY_ID,))
+        pg_per_map = {r[0]: r[1] for r in cur.fetchall()}
+    pg.commit()
+
+    # 2. Movimientos cta_cte_funcionarios
+    mov_rows = []
+    for (lid, idfunc, idconc, idcaja, numero, monto, obs, dc, fecha, fvenc, ciere, idper) in cc_rows:
+        ecod = str(int(idfunc)) if idfunc is not None else None
+        enom, ci = funcs.get(ecod, (None, None)) if ecod else (None, None)
+        tipo = concepto_map.get(int(idconc or 0), "anticipo")
+        signo = "debito" if int(dc or 0) == 0 else "credito"
+        fe = safe_dt(fecha)
+        fv = safe_dt(fvenc)
+        fe_d = fe.date() if fe else (fv.date() if fv else date.today())
+        fv_d = fv.date() if fv else fe_d
+        ym = per_ym_map.get(int(idper)) if (idper is not None and int(idper) in per_ym_map) else f"{fv_d.year:04d}-{fv_d.month:02d}"
+        pid_pg = pg_per_map.get(ym)
+        m_int = int(abs(Decimal(str(monto or 0))).quantize(Decimal("1"), rounding=ROUND_CEILING))
+        mov_rows.append((
+            uuid.uuid5(NS, f"ctacte_func:{lid}"),
+            COMPANY_ID,
+            None,
+            ecod,
+            enom,
+            ci,
+            tipo,
+            signo,
+            m_int,
+            ym,
+            pid_pg,
+            fe_d,
+            fv_d,
+            1,
+            1,
+            txt_keep(obs, 300) or tipo,
+            f"LEGACY-{idcaja}" if idcaja else (txt_keep(numero, 100) if numero else None),
+            bool(ciere),
+            False,
+            False,
+            "pendiente",
+            int(lid),
+        ))
+    # upsert por legacy_id usando ON CONFLICT (company_id, legacy_id)
+    with pg.cursor() as cur:
+        cur.executemany(
+            """INSERT INTO employee_account_movements
+                   (id, company_id, employee_user_id, employee_codigo, employee_nombre, cedula,
+                    tipo, signo, monto, periodo_ym, periodo_id, fecha, fecha_vencimiento,
+                    cuota_numero, cuota_total, concepto, referencia, cerrado, anulado,
+                    sueldok_synced, sueldok_sync_status, legacy_id)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               ON CONFLICT (company_id, legacy_id) WHERE legacy_id IS NOT NULL DO UPDATE
+               SET employee_codigo = EXCLUDED.employee_codigo,
+                   employee_nombre = EXCLUDED.employee_nombre,
+                   cedula = EXCLUDED.cedula,
+                   tipo = EXCLUDED.tipo,
+                   signo = EXCLUDED.signo,
+                   monto = EXCLUDED.monto,
+                   periodo_ym = EXCLUDED.periodo_ym,
+                   periodo_id = EXCLUDED.periodo_id,
+                   fecha = EXCLUDED.fecha,
+                   fecha_vencimiento = EXCLUDED.fecha_vencimiento,
+                   concepto = EXCLUDED.concepto,
+                   cerrado = EXCLUDED.cerrado""",
+            mov_rows,
+        )
+    pg.commit()
+
+    # 3. Marcar credit_notes.es_descuento = true para notacredito.DESCUENTO = 1
+    nc_upd = [(uuid.uuid5(NS, f"nc:{nid}"),) for (nid, _d) in nc_desc_ids if nid is not None]
+    with pg.cursor() as cur:
+        if nc_upd:
+            cur.executemany(
+                "UPDATE credit_notes SET es_descuento = true WHERE id = %s AND company_id = '" + COMPANY_ID + "'",
+                nc_upd,
+            )
+            # Tambien por numero = 'NC' || IDNOTACREDITO en caso de UUID distinto
+            cur.executemany(
+                "UPDATE credit_notes SET es_descuento = true WHERE company_id = '" + COMPANY_ID + "' AND numero = %s",
+                [(f"NC{nid}",) for (nid, _d) in nc_desc_ids if nid is not None],
+            )
+    pg.commit()
+    log(f"  cta_cte_personal: {len(per_rows)} periodos, {len(mov_rows)} movimientos, {len(nc_upd)} NC descuento marcadas")
+
+
 def sync_contabilidad_ventana(pg, my):
     """Reglas 09-01, 09-02, 09-15: resincroniza assiento en ventana (altas, cambios, bajas) con GROUPO y FECHADOC."""
     desde = os.getenv("CONTAB_DESDE", "2026-10-01")
@@ -3577,6 +3725,8 @@ def main():
         sync_saldo_credito(pg, my)
     if not ONLY or ONLY in ("limite_credito", "saldo_credito", "cheques_deuda"):
         sync_cheques_deuda(pg, my)
+    if ONLY == "cta_cte_personal":
+        sync_cta_cte_personal(pg, my)
 
     log("\n[5] Post-proceso")
     recalcular_iva(pg, sale_ids, notas_ids, set())

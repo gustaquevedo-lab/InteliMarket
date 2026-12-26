@@ -1,4 +1,4 @@
-"""SueldOK integration service — sin datos inventados ni credenciales de otras empresas."""
+"""SueldOK integration service — sin datos inventados, sin éxitos falsos (Etapa 3.2: 10-07..10-14, 10-21)."""
 
 import base64
 import hashlib
@@ -6,13 +6,18 @@ import hmac
 import json
 import os
 import time
-from datetime import datetime, timezone
-from typing import Any, Dict, List
+import uuid
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.money import gs
+from api.src.employee_accounts.service import add_months, date_to_ym, _ensure_open_period
+from api.src.integrated_finance.auto_posting import PostingEngine, post_payroll_closing_entry
 from api.src.sueldok.schemas import SYNC_EVENTS
 
 SUELDOK_BASE_URL = os.environ.get("SUELDOK_URL", "")
@@ -90,34 +95,34 @@ async def get_shifts_schedule(db: AsyncSession, company_id: str) -> Dict[str, An
     }
 
 
-async def get_sync_config(db: AsyncSession, tenant_id: str) -> dict | None:
+async def get_sync_config(db: AsyncSession, company_id: str) -> dict | None:
     result = await db.execute(
-        text("SELECT * FROM sueldok_sync_config WHERE company_id = :company_id"),
-        {"company_id": tenant_id},
+        text("SELECT * FROM sueldok_sync_config WHERE company_id = :company_id LIMIT 1"),
+        {"company_id": company_id},
     )
     row = result.mappings().first()
     return dict(row) if row else None
 
 
-async def create_sync_config(db: AsyncSession, tenant_id: str, data: dict) -> dict:
+async def create_sync_config(db: AsyncSession, company_id: str, data: dict) -> dict:
     await db.execute(
         text("""
             INSERT INTO sueldok_sync_config (company_id, enabled, auto_sync, api_url, api_key, created_at, updated_at)
             VALUES (:company_id, true, :auto_sync, :api_url, :api_key, NOW(), NOW())
         """),
         {
-            "company_id": tenant_id,
+            "company_id": company_id,
             "auto_sync": data.get("auto_sync", False),
             "api_url": data.get("url_base") or data.get("api_url") or "",
             "api_key": data.get("api_key"),
         },
     )
     await db.flush()
-    return await get_sync_config(db, tenant_id)
+    return await get_sync_config(db, company_id)
 
 
-async def update_sync_config(db: AsyncSession, tenant_id: str, data: dict) -> dict | None:
-    existing = await get_sync_config(db, tenant_id)
+async def update_sync_config(db: AsyncSession, company_id: str, data: dict) -> dict | None:
+    existing = await get_sync_config(db, company_id)
     if not existing:
         return None
     updates = {k: v for k, v in data.items() if v is not None and k not in ("id", "company_id", "tenant_id", "created_at")}
@@ -128,35 +133,44 @@ async def update_sync_config(db: AsyncSession, tenant_id: str, data: dict) -> di
         set_clause = ", ".join(f"{k} = :{k}" for k in updates)
         await db.execute(
             text(f"UPDATE sueldok_sync_config SET {set_clause} WHERE company_id = :company_id"),
-            {**updates, "company_id": tenant_id},
+            {**updates, "company_id": company_id},
         )
         await db.flush()
-    return await get_sync_config(db, tenant_id)
+    return await get_sync_config(db, company_id)
 
 
-async def sync_payroll_data(db: AsyncSession, config: dict, payload: dict) -> dict:
-    base_url = config.get("api_url") or config.get("url_base") or ""
+async def sync_payroll_data(db: AsyncSession, config: dict | None, payload: dict, endpoint_path: str = "/api/v1/payroll/sync") -> dict:
+    """Envía payload real a SueldOK. Ante falta de config, timeout o error HTTP devuelve 'pendiente' (nunca 'success'/'confirmado')."""
+    if not config or not config.get("enabled"):
+        return {"status": "pendiente", "synced": False, "message": "SueldOK no configurado para esta empresa"}
+    base_url = (config.get("api_url") or config.get("url_base") or "").strip()
     if not base_url:
-        return {"status": "error", "message": "URL de SueldOK no configurada"}
+        return {"status": "pendiente", "synced": False, "message": "URL de SueldOK no configurada"}
     try:
         import httpx
-        url = f"{base_url.rstrip('/')}/api/v1/payroll/sync"
+        url = f"{base_url.rstrip('/')}{endpoint_path}"
         headers = {"Content-Type": "application/json"}
         if config.get("api_key"):
             headers["Authorization"] = f"Bearer {config['api_key']}"
 
         async with httpx.AsyncClient(timeout=30) as client:
             resp = await client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            return {"status": "success", "response": resp.json()}
+            if 200 <= resp.status_code < 300:
+                return {"status": "success", "synced": True, "http_status": resp.status_code, "response": resp.json()}
+            return {
+                "status": "pendiente",
+                "synced": False,
+                "http_status": resp.status_code,
+                "message": f"SueldOK respondió HTTP {resp.status_code}",
+            }
     except Exception as e:
-        return {"status": "error", "message": str(e)}
+        return {"status": "pendiente", "synced": False, "message": f"Error de conexión con SueldOK: {e}"}
 
 
 async def sync_sales_to_payroll(db: AsyncSession, config: dict, company_id: str, periodo: str) -> dict:
     raise HTTPException(
         status_code=501,
-        detail="Envío automático de comisiones a SueldOK pendiente de implementación (Etapa 3.2/3.4).",
+        detail="Envío automático de comisiones a SueldOK requiere aprobación previa del dueño (ver Etapa 3.4).",
     )
 
 
@@ -166,12 +180,8 @@ async def sync_cash_shortage_deduction(
     deduction_data: dict,
 ) -> dict:
     """Envía novedad formal de descuento salarial por faltante de arqueo a SueldOK.
-    Si no está configurado o SueldOK falla, devuelve estado 'pendiente'/'error', nunca 'success'."""
-    res = await db.execute(
-        text("SELECT * FROM sueldok_sync_config WHERE company_id = :cid AND enabled = true LIMIT 1"),
-        {"cid": company_id},
-    )
-    row = res.mappings().first()
+    Si no está configurado o SueldOK falla, devuelve estado 'pendiente', nunca 'success'/'confirmado'."""
+    config = await get_sync_config(db, company_id)
     payload = {
         "evento": "DESCUENTO_FALTANTE_CAJA",
         "company_id": company_id,
@@ -180,6 +190,7 @@ async def sync_cash_shortage_deduction(
         "monto_total_gs": deduction_data.get("monto_faltante_gs"),
         "cuotas": deduction_data.get("cuotas", 1),
         "monto_cuota_gs": deduction_data.get("monto_cuota_gs"),
+        "cuotas_plan": deduction_data.get("cuotas_plan"),
         "periodo_nomina": deduction_data.get("periodo_nomina"),
         "session_id": deduction_data.get("session_id"),
         "caja_nombre": deduction_data.get("caja_nombre"),
@@ -187,9 +198,9 @@ async def sync_cash_shortage_deduction(
         "aprobado_por": deduction_data.get("aprobado_por"),
         "fecha_aprobacion": datetime.now(timezone.utc).isoformat(),
     }
-    if not row:
-        return {"status": "pendiente", "message": "SueldOK no configurado para esta empresa", "payload": payload}
-    return await sync_payroll_data(db, dict(row), payload)
+    res = await sync_payroll_data(db, config, payload)
+    res["payload"] = payload
+    return res
 
 
 async def sync_salary_advance_deduction(
@@ -197,13 +208,8 @@ async def sync_salary_advance_deduction(
     company_id: str,
     advance_data: dict,
 ) -> dict:
-    """Envía novedad formal de descuento de anticipo salarial hacia SueldOK.
-    Si no está configurado o SueldOK falla, devuelve estado 'pendiente'/'error', nunca 'success'."""
-    res = await db.execute(
-        text("SELECT * FROM sueldok_sync_config WHERE company_id = :cid AND enabled = true LIMIT 1"),
-        {"cid": company_id},
-    )
-    row = res.mappings().first()
+    """Envía novedad formal de descuento de anticipo salarial hacia SueldOK."""
+    config = await get_sync_config(db, company_id)
     payload = {
         "evento": "ANTICIPO_SUELDO_FONDO_FIJO",
         "company_id": company_id,
@@ -221,9 +227,288 @@ async def sync_salary_advance_deduction(
         "registrado_por": str(advance_data.get("registrado_por")) if advance_data.get("registrado_por") else None,
         "fecha_registro": datetime.now(timezone.utc).isoformat(),
     }
-    if not row:
-        return {"status": "pendiente", "message": "SueldOK no configurado para esta empresa", "payload": payload}
-    return await sync_payroll_data(db, dict(row), payload)
+    res = await sync_payroll_data(db, config, payload)
+    res["payload"] = payload
+    return res
+
+
+async def send_period_novedades(
+    db: AsyncSession,
+    company_id: str,
+    periodo_ym: str,
+    dry_run: bool = False,
+) -> dict:
+    """Reglas 10-08, 10-11, 10-21: agrega novedades activas por cédula y las envía a SueldOK.
+    Si SueldOK no está configurado o no responde 2xx, queda en estado 'pendiente', nunca 'confirmado'.
+    """
+    period = (await db.execute(
+        text("SELECT id, estado, fecha_inicio, fecha_fin FROM payroll_periods WHERE company_id = :cid AND periodo_ym = :ym"),
+        {"cid": company_id, "ym": periodo_ym},
+    )).first()
+    if not period:
+        raise ValueError(f"Período de nómina {periodo_ym} no existe.")
+    if period.estado == "cerrado":
+        raise ValueError(f"Período {periodo_ym} ya está cerrado y no puede reenviarse.")
+
+    movs = (await db.execute(
+        text("""
+            SELECT
+                COALESCE(NULLIF(trim(cedula), ''), COALESCE(employee_codigo, 'SIN_ID')) AS emp_key,
+                MAX(COALESCE(NULLIF(trim(cedula), ''), '')) AS cedula,
+                MAX(COALESCE(employee_codigo, '')) AS employee_codigo,
+                MAX(COALESCE(employee_nombre, '')) AS employee_nombre,
+                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND COALESCE(cuota_total, 1) <= 1 THEN monto ELSE 0 END), 0) AS anticipos_gs,
+                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND COALESCE(cuota_total, 1) > 1 THEN monto ELSE 0 END), 0) AS cuotas_gs,
+                COALESCE(SUM(CASE WHEN tipo='consumo' AND signo='debito' THEN monto ELSE 0 END), 0) AS consumos_gs,
+                COALESCE(SUM(CASE WHEN tipo='tercero' AND signo='debito' THEN monto ELSE 0 END), 0) AS terceros_gs,
+                COALESCE(SUM(CASE WHEN tipo='faltante' AND signo='debito' THEN monto ELSE 0 END), 0) AS faltantes_gs,
+                COALESCE(SUM(CASE WHEN tipo='sobrante' AND signo='credito' THEN monto ELSE 0 END), 0) AS sobrantes_gs,
+                COALESCE(SUM(CASE WHEN tipo='saldo_negativo_anterior' AND signo='debito' THEN monto ELSE 0 END), 0) AS saldo_negativo_anterior_gs
+            FROM employee_account_movements
+            WHERE company_id = :cid
+              AND periodo_ym = :ym
+              AND anulado = false
+              AND cerrado = false
+            GROUP BY 1
+            ORDER BY 1
+        """),
+        {"cid": company_id, "ym": periodo_ym},
+    )).mappings().all()
+
+    novedades = []
+    for r in movs:
+        novedades.append({
+            "cedula": r["cedula"],
+            "employee_codigo": r["employee_codigo"],
+            "employee_nombre": r["employee_nombre"],
+            "anticipos_gs": int(r["anticipos_gs"] or 0),
+            "cuotas_gs": int(r["cuotas_gs"] or 0),
+            "consumos_gs": int(r["consumos_gs"] or 0),
+            "terceros_gs": int(r["terceros_gs"] or 0),
+            "faltantes_gs": int(r["faltantes_gs"] or 0),
+            "sobrantes_gs": int(r["sobrantes_gs"] or 0),
+            "saldo_negativo_anterior_gs": int(r["saldo_negativo_anterior_gs"] or 0),
+        })
+
+    batch_id = f"IM-{company_id[:8]}-{periodo_ym}"
+    payload = {
+        "batch_id": batch_id,
+        "company_id": company_id,
+        "periodo_ym": periodo_ym,
+        "employees_count": len(novedades),
+        "novedades": novedades,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+    if dry_run:
+        return {
+            "status": "pendiente",
+            "dry_run": True,
+            "batch_id": batch_id,
+            "periodo_ym": periodo_ym,
+            "employees_count": len(novedades),
+            "payload": payload,
+        }
+
+    config = await get_sync_config(db, company_id)
+    res = await sync_payroll_data(db, config, payload, endpoint_path="/api/v1/payroll/novedades")
+    now_utc = datetime.now(timezone.utc)
+
+    if res.get("status") == "success":
+        await db.execute(
+            text("""
+                UPDATE employee_account_movements
+                SET sueldok_sync_status = 'enviado', sueldok_synced = true,
+                    sueldok_sync_id = :bid, sueldok_synced_at = :now, sueldok_error = NULL
+                WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+            """),
+            {"bid": batch_id, "now": now_utc, "cid": company_id, "ym": periodo_ym},
+        )
+        await db.execute(
+            text("""
+                UPDATE payroll_periods
+                SET estado = 'enviado_sueldok', sueldok_batch_id = :bid,
+                    sueldok_sent_at = :now, sueldok_response = CAST(:resp AS jsonb)
+                WHERE id = :pid
+            """),
+            {"bid": batch_id, "now": now_utc, "resp": json.dumps(res.get("response") or {}), "pid": str(period.id)},
+        )
+        return {
+            "status": "enviado",
+            "synced": True,
+            "batch_id": batch_id,
+            "periodo_ym": periodo_ym,
+            "employees_count": len(novedades),
+            "sueldok_response": res.get("response"),
+        }
+
+    err_msg = res.get("message") or "SueldOK no disponible"
+    await db.execute(
+        text("""
+            UPDATE employee_account_movements
+            SET sueldok_sync_status = 'pendiente', sueldok_synced = false,
+                sueldok_error = :err
+            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+        """),
+        {"err": err_msg[:500], "cid": company_id, "ym": periodo_ym},
+    )
+    return {
+        "status": "pendiente",
+        "synced": False,
+        "batch_id": batch_id,
+        "periodo_ym": periodo_ym,
+        "employees_count": len(novedades),
+        "message": err_msg,
+        "payload": payload,
+    }
+
+
+async def receive_period_closing(
+    db: AsyncSession,
+    company_id: str,
+    periodo_ym: str,
+    closing: dict,
+    user_id: Optional[str] = None,
+    force_test: bool = False,
+) -> dict:
+    """Reglas 10-11, 10-12, 10-13, 10-14:
+    - Bloquea si el período ya está cerrado o si hoy < fecha_fin (salvo force_test=True).
+    - Valida balance del asiento (debe == haber).
+    - Asienta en cuentas reales Casa Gonzalito (4222, 4227, 42227, 4224, 1131, 2141, 2142 + 42221/2147 aguinaldo).
+    - Arrastra saldos negativos al mes siguiente como saldo_negativo_anterior (10-12).
+    - Marca movimientos del período como cerrado=True.
+    """
+    period = (await db.execute(
+        text("SELECT id, estado, fecha_inicio, fecha_fin FROM payroll_periods WHERE company_id = :cid AND periodo_ym = :ym"),
+        {"cid": company_id, "ym": periodo_ym},
+    )).first()
+    if not period:
+        raise ValueError(f"Período de nómina {periodo_ym} no existe.")
+    if period.estado == "cerrado":
+        raise ValueError(f"Período {periodo_ym} ya está cerrado.")
+    if not force_test and date.today() < period.fecha_fin:
+        raise ValueError(
+            f"No se puede cerrar el período {periodo_ym} antes de su fecha fin ({period.fecha_fin.isoformat()})."
+        )
+
+    sueldos_jornales = Decimal(str(gs(closing.get("sueldos_jornales", 0))))
+    personal_superior = Decimal(str(gs(closing.get("personal_superior", 0))))
+    comisiones = Decimal(str(gs(closing.get("comisiones", 0))))
+    aporte_patronal = Decimal(str(gs(closing.get("aporte_patronal", 0))))
+    saldos_neg_total = Decimal(str(gs(closing.get("saldos_negativos_total", 0))))
+    ips_total = Decimal(str(gs(closing.get("ips_total", 0))))
+    anticipos_desc = Decimal(str(gs(closing.get("anticipos_descontados", 0))))
+    sueldos_a_pagar = Decimal(str(gs(closing.get("sueldos_a_pagar", 0))))
+    aguinaldo_prov = Decimal(str(gs(closing.get("aguinaldo_provision", 0))))
+
+    tot_debe = sueldos_jornales + personal_superior + comisiones + aporte_patronal + saldos_neg_total + aguinaldo_prov
+    tot_haber = ips_total + anticipos_desc + sueldos_a_pagar + aguinaldo_prov
+    if tot_debe != tot_haber:
+        raise ValueError(f"El asiento de cierre no balancea: debe={int(tot_debe)} vs haber={int(tot_haber)}.")
+
+    # Postear asiento via PostingEngine
+    journal_entry_id = None
+    ref_id = uuid.uuid5(uuid.NAMESPACE_URL, f"payroll_closing:{company_id}:{periodo_ym}")
+    engine = PostingEngine(db, company_id)
+    posted = await post_payroll_closing_entry(
+        engine,
+        fecha_cierre=period.fecha_fin,
+        periodo_ym=periodo_ym,
+        ref_id=ref_id,
+        sueldos_jornales=sueldos_jornales,
+        personal_superior=personal_superior,
+        comisiones=comisiones,
+        aporte_patronal=aporte_patronal,
+        saldos_negativos_total=saldos_neg_total,
+        ips_total=ips_total,
+        anticipos_descontados=anticipos_desc,
+        sueldos_a_pagar=sueldos_a_pagar,
+        aguinaldo_provision=aguinaldo_prov,
+    )
+    if posted:
+        je_row = (await db.execute(
+            text("SELECT id FROM accounting_entries WHERE company_id = :cid AND referencia_tipo = 'payroll_closing' AND referencia_id = :rid LIMIT 1"),
+            {"cid": company_id, "rid": str(ref_id)},
+        )).first()
+        if je_row:
+            journal_entry_id = str(je_row.id)
+
+    # Arrastre de saldos negativos al mes siguiente (10-12)
+    next_start = add_months(period.fecha_inicio, 1)
+    next_ym = date_to_ym(next_start)
+    arrastrados = 0
+    neg_det = closing.get("saldos_negativos_detalle") or []
+    if neg_det:
+        next_pid = await _ensure_open_period(db, company_id, next_ym)
+        for item in neg_det:
+            monto_neg = int(gs(item.get("monto", 0)))
+            if monto_neg <= 0:
+                continue
+            await db.execute(
+                text("""
+                    INSERT INTO employee_account_movements
+                        (id, company_id, employee_codigo, employee_nombre, cedula,
+                         tipo, signo, monto, periodo_id, periodo_ym, fecha, fecha_vencimiento,
+                         cuota_numero, cuota_total, concepto, referencia,
+                         cerrado, anulado, sueldok_synced, sueldok_sync_status, created_by)
+                    VALUES
+                        (gen_random_uuid(), :cid, :ecod, :enom, :ci,
+                         'saldo_negativo_anterior', 'debito', :monto, :pid, :ym, :fecha, :fvenc,
+                         1, 1, :conc, :ref,
+                         false, false, false, 'pendiente', :cby)
+                """),
+                {
+                    "cid": company_id,
+                    "ecod": item.get("employee_codigo"),
+                    "enom": item.get("employee_nombre"),
+                    "ci": item.get("cedula"),
+                    "monto": monto_neg,
+                    "pid": next_pid,
+                    "ym": next_ym,
+                    "fecha": period.fecha_fin,
+                    "fvenc": next_start,
+                    "conc": f"Saldo Negativo Anterior ({periodo_ym})",
+                    "ref": f"ARRASTRE-{periodo_ym}",
+                    "cby": user_id,
+                },
+            )
+            arrastrados += 1
+
+    now_utc = datetime.now(timezone.utc)
+    await db.execute(
+        text("""
+            UPDATE employee_account_movements
+            SET cerrado = true, cerrado_at = :now
+            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+        """),
+        {"now": now_utc, "cid": company_id, "ym": periodo_ym},
+    )
+    await db.execute(
+        text("""
+            UPDATE payroll_periods
+            SET estado = 'cerrado', journal_entry_id = :jeid,
+                cerrado_por = :uid, cerrado_at = :now,
+                sueldok_response = CAST(:resp AS jsonb)
+            WHERE id = :pid
+        """),
+        {
+            "jeid": journal_entry_id,
+            "uid": user_id,
+            "now": now_utc,
+            "resp": json.dumps(closing),
+            "pid": str(period.id),
+        },
+    )
+    return {
+        "periodo_ym": periodo_ym,
+        "estado": "cerrado",
+        "total_debe_gs": int(tot_debe),
+        "total_haber_gs": int(tot_haber),
+        "journal_entry_id": journal_entry_id,
+        "asiento_posteado": bool(posted),
+        "saldos_negativos_arrastrados": arrastrados,
+        "siguiente_periodo": next_ym,
+    }
 
 
 def get_available_events() -> list[str]:

@@ -415,39 +415,63 @@ async def post_ar_collections(engine: PostingEngine, desde: date, hasta: date) -
 # ── Nomina: resumen mensual ──────────────────────────────────────────────────
 
 async def post_payroll_monthly(engine: PostingEngine, desde: date, hasta: date) -> tuple[int, int]:
-    result = await engine.db.execute(
-        text("""
-            SELECT date_trunc('month', fecha)::date AS mes,
-                   COALESCE(SUM(CASE WHEN es_credito THEN monto ELSE 0 END), 0) AS creditos,
-                   COALESCE(SUM(CASE WHEN NOT es_credito THEN monto ELSE 0 END), 0) AS debitos
-            FROM payroll_movements
-            WHERE company_id = :cid AND fecha >= :desde AND fecha <= :hasta
-            GROUP BY date_trunc('month', fecha)
-            ORDER BY mes
-        """),
-        {"cid": engine.company_id, "desde": desde, "hasta": hasta},
+    """Desactivado (regla 10-13): no asentar nomina neta contra Caja desde payroll_movements vacia.
+    El asiento real de cierre de sueldos se genera via post_payroll_closing_entry() al recibir
+    el cierre de SueldOK (cuentas 4222, 4227, 42227, 4224, 1131, 2141, 2142 y aguinaldo 42221/2147)."""
+    return 0, 0
+
+
+async def post_payroll_closing_entry(
+    engine: PostingEngine,
+    fecha_cierre: date,
+    periodo_ym: str,
+    ref_id: uuid.UUID,
+    sueldos_jornales: Decimal = Decimal("0"),
+    personal_superior: Decimal = Decimal("0"),
+    comisiones: Decimal = Decimal("0"),
+    aporte_patronal: Decimal = Decimal("0"),
+    saldos_negativos_total: Decimal = Decimal("0"),
+    ips_total: Decimal = Decimal("0"),
+    anticipos_descontados: Decimal = Decimal("0"),
+    sueldos_a_pagar: Decimal = Decimal("0"),
+    aguinaldo_provision: Decimal = Decimal("0"),
+) -> bool:
+    """Reglas 10-13 y 10-14: asiento contable oficial de cierre de sueldos (Casa Gonzalito).
+    Debe: 4222 (sueldos+bonif), 4227 (personal sup), 42227 (comisiones), 4224 (aporte patronal),
+          1131 (saldos negativos arrastrados), 42221 (provision aguinaldo).
+    Haber: 2141 (IPS obrero+patronal), 1131 (anticipos descontados), 2142 (sueldos a pagar),
+           2147 (aguinaldos a pagar).
+    """
+    lines: list[tuple[str, str, Decimal]] = []
+    for code, lado, val in [
+        ("4222", "debe", _q(sueldos_jornales)),
+        ("4227", "debe", _q(personal_superior)),
+        ("42227", "debe", _q(comisiones)),
+        ("4224", "debe", _q(aporte_patronal)),
+        ("1131", "debe", _q(saldos_negativos_total)),
+        ("42221", "debe", _q(aguinaldo_provision)),
+        ("2141", "haber", _q(ips_total)),
+        ("1131", "haber", _q(anticipos_descontados)),
+        ("2142", "haber", _q(sueldos_a_pagar)),
+        ("2147", "haber", _q(aguinaldo_provision)),
+    ]:
+        if val > 0:
+            lines.append((code, lado, val))
+
+    tot_debe = sum((m for _, l, m in lines if l == "debe"), Decimal("0"))
+    tot_haber = sum((m for _, l, m in lines if l == "haber"), Decimal("0"))
+    if tot_debe != tot_haber:
+        raise ValueError(f"Asiento de sueldos {periodo_ym} no balancea: debe={tot_debe} vs haber={tot_haber}")
+    if not lines:
+        return False
+
+    return await engine.post(
+        fecha_cierre,
+        f"Cierre de Liquidación Sueldos {periodo_ym}",
+        "payroll_closing",
+        ref_id,
+        lines,
     )
-    posted = 0
-    skipped = 0
-    for r in result.all():
-        # Gasto bruto (creditos = haberes del empleado) menos descuentos
-        # (debitos: adelantos, faltante de caja, vale compras, etc.) que no
-        # son gasto real de la empresa sino retenciones sobre el sueldo.
-        gasto_neto = _q(r.creditos) - _q(r.debitos)
-        if gasto_neto <= 0:
-            continue
-        ultimo_dia = date(r.mes.year, r.mes.month, monthrange(r.mes.year, r.mes.month)[1])
-        ref_id = uuid.uuid5(uuid.NAMESPACE_URL, f"payroll:{engine.company_id}:{r.mes.isoformat()}")
-        lines = [
-            (ACC_SUELDOS, "debe", gasto_neto),
-            (ACC_CAJA, "haber", gasto_neto),
-        ]
-        try:
-            if await engine.post(ultimo_dia, f"Nomina de {r.mes.strftime('%B %Y')}", "payroll_monthly", ref_id, lines):
-                posted += 1
-        except PeriodClosedError:
-            skipped += 1
-    return posted, skipped
 
 
 # ── Gastos de caja chica: resumen diario (Fase 5) ────────────────────────────

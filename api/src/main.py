@@ -154,6 +154,7 @@ from api.src.vouchers.router import router as vouchers_router
 from api.src.inteliforce.router import router as inteliforce_router
 from api.src.actividades.router import router as actividades_router
 from api.src.paresa.router import router as paresa_router
+from api.src.employee_accounts.router import router as employee_accounts_router
 from api.src.supermer.router import router as supermer_router
 
 @asynccontextmanager
@@ -496,5 +497,6 @@ app.include_router(vouchers_router, prefix="/api")
 app.include_router(inteliforce_router)
 app.include_router(actividades_router)
 app.include_router(paresa_router)
+app.include_router(employee_accounts_router)
 app.include_router(supermer_router)
 

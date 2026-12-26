@@ -146,7 +146,13 @@ async def generate_venta_txt(
             COALESCE(pc.nombre, '') AS categoria,
             COALESCE(pl.nombre, '') AS linea
         FROM route_sessions rs
-        JOIN sales s ON s.route_session_id = rs.id
+        JOIN sales s ON (
+            s.route_session_id = rs.id
+            OR EXISTS (
+                SELECT 1 FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
+                WHERE ts.route_session_id = rs.id AND so.sale_id = s.id
+            )
+        )
         JOIN sale_items si ON si.sale_id = s.id
         JOIN products p ON p.id = si.product_id
         LEFT JOIN suppliers sup ON sup.id = p.supplier_id
@@ -160,6 +166,10 @@ async def generate_venta_txt(
           AND NOT EXISTS (
               SELECT 1 FROM notas_credito_debito nc
               WHERE nc.numero = s.numero AND COALESCE(nc.es_descuento, false) = true
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM credit_notes cn
+              WHERE cn.company_id = s.company_id AND cn.numero = s.numero AND COALESCE(cn.es_descuento, false) = true
           )
           AND COALESCE(p.unidades_por_caja, 0) > 0
           AND COALESCE(p.tipo, 'producto') <> 'servicio'
@@ -276,14 +286,14 @@ async def generate_clientes_txt(db: AsyncSession, company_id: str) -> dict:
             SELECT COALESCE(c.paresa_parclie, c.codigo_legacy, '') AS nrocuenta,
                    c.razon_social, COALESCE(NULLIF(c.nombre_fantasia, ''), c.razon_social) AS nombrecuenta,
                    c.direccion, COALESCE(c.paresa_vendedor_cod, '') AS codvendedor,
-                   COALESCE(u.nombre, '') AS nombrevendedor,
+                   COALESCE(sr.nombre, '') AS nombrevendedor,
                    COALESCE(c.cod_ramo, '') AS codramo, COALESCE(c.ramo_nombre, '') AS ramoa,
                    COALESCE(c.cod_subramo, '') AS codsubramo, COALESCE(c.subramo_nombre, '') AS subramoa,
                    COALESCE(c.paresa_zona_cod, '') AS codzona, COALESCE(c.paresa_zona, '') AS zonaa,
                    COALESCE(c.paresa_localidad_cod, '') AS codloc, COALESCE(c.paresa_localidad, c.ciudad, '') AS localidad,
                    COALESCE(c.lat::text, '') AS lat, COALESCE(c.lng::text, '') AS lon
             FROM customers c
-            LEFT JOIN users u ON u.codigo = c.paresa_vendedor_cod
+            LEFT JOIN sales_reps sr ON sr.company_id = c.company_id AND sr.funcionario_codigo = c.paresa_vendedor_cod
             WHERE c.company_id = :cid
               AND COALESCE(NULLIF(c.cod_subramo, ''), '0') <> '0'
               AND COALESCE(NULLIF(c.paresa_parclie, ''), '') <> ''
@@ -327,10 +337,9 @@ async def generate_vendedores_txt(db: AsyncSession, company_id: str) -> dict:
     rows_db = (await db.execute(
         text("""
             SELECT DISTINCT COALESCE(c.paresa_vendedor_cod, '') AS codigo,
-                   COALESCE(sr.nombre, u.nombre, '') AS nombre
+                   COALESCE(sr.nombre, '') AS nombre
             FROM customers c
-            LEFT JOIN sales_reps sr ON sr.company_id = c.company_id AND sr.codigo = c.paresa_vendedor_cod
-            LEFT JOIN users u ON u.codigo = c.paresa_vendedor_cod
+            LEFT JOIN sales_reps sr ON sr.company_id = c.company_id AND sr.funcionario_codigo = c.paresa_vendedor_cod
             WHERE c.company_id = :cid AND COALESCE(NULLIF(c.paresa_vendedor_cod, ''), '') <> ''
             ORDER BY codigo
         """),

@@ -163,12 +163,16 @@ async def list_sales_targets(db: AsyncSession, company_id: str, sales_rep_id: st
 # incluso en notas de credito, que solo llevan el signo real en `total`.
 # Sin este ajuste una devolucion sumaria unidades como si fuera venta nueva.
 
-async def _real_sales(db: AsyncSession, company_id: str, vendedor_codigo: str,
-                       periodo_inicio: date, periodo_fin: date, product_line_id: str | None) -> tuple[Decimal, Decimal]:
-    # hasta_exclusiva calculado en Python — s.fecha (timestamptz) < :hasta + INTERVAL
-    # en SQL con parametro `date` de asyncpg tira "operator does not exist:
-    # timestamp with time zone < interval" (mismo problema ya visto antes esta
-    # sesion en scripts de verificacion ad-hoc).
+async def _real_sales(
+    db: AsyncSession,
+    company_id: str,
+    vendedor_codigo: str,
+    periodo_inicio: date,
+    periodo_fin: date,
+    product_line_id: str | None,
+    ex_iva: bool = False,
+    exclude_discount_nc: bool = True,
+) -> tuple[Decimal, Decimal]:
     hasta_exclusiva = periodo_fin + timedelta(days=1)
     params = {
         "company_id": company_id, "vendedor_codigo": vendedor_codigo,
@@ -179,9 +183,24 @@ async def _real_sales(db: AsyncSession, company_id: str, vendedor_codigo: str,
         linea_filter = "AND p.linea_id = :linea_id"
         params["linea_id"] = product_line_id
 
+    nc_filter = ""
+    if exclude_discount_nc:
+        nc_filter = """
+          AND NOT (
+              s.total < 0 AND EXISTS (
+                  SELECT 1 FROM credit_notes cn
+                  WHERE cn.company_id = s.company_id
+                    AND (cn.sale_id = s.id OR cn.numero = s.numero)
+                    AND COALESCE(cn.es_descuento, false) = true
+              )
+          )
+        """
+
+    monto_expr = "(si.total - COALESCE(si.iva_monto, 0))" if ex_iva else "si.total"
+
     query = text(f"""
         SELECT
-            COALESCE(SUM(si.total), 0) AS venta_gs,
+            COALESCE(SUM({monto_expr}), 0) AS venta_gs,
             COALESCE(SUM(SIGN(si.total) * si.cantidad), 0) AS unidades
         FROM sales s
         JOIN sale_items si ON si.sale_id = s.id
@@ -191,6 +210,7 @@ async def _real_sales(db: AsyncSession, company_id: str, vendedor_codigo: str,
           AND s.fecha >= :desde AND s.fecha < :hasta
           AND s.estado <> 'anulado'
           {linea_filter}
+          {nc_filter}
     """)
     result = await db.execute(query, params)
     row = result.first()
@@ -199,10 +219,9 @@ async def _real_sales(db: AsyncSession, company_id: str, vendedor_codigo: str,
 
 async def get_rep_progress(db: AsyncSession, rep: SalesRep, periodo_inicio: date, periodo_fin: date,
                             product_line_id: str | None = None) -> dict:
-    # Si se pide una linea puntual, esa fila especifica. Si no, se SUMA todo
-    # lo que haya cargado para el periodo (normalmente una sola fila total
-    # con product_line_id=NULL, pero es tolerante a que ademas existan filas
-    # de desglose por linea sin duplicar el total del vendedor).
+    # Si se pide una linea puntual, esa fila especifica. Si no, primero busca
+    # fila total (product_line_id IS NULL); si no existe, suma metas por linea
+    # (ej. METASVENDEDORES migrado).
     meta_gs, meta_unidades = Decimal("0"), Decimal("0")
     if rep.funcionario_codigo:
         target_query = select(
@@ -215,12 +234,13 @@ async def get_rep_progress(db: AsyncSession, rep: SalesRep, periodo_inicio: date
         )
         if product_line_id:
             target_query = target_query.where(SalesTarget.product_line_id == product_line_id)
+            row = (await db.execute(target_query)).first()
         else:
-            target_query = target_query.where(SalesTarget.product_line_id.is_(None))
-        result = await db.execute(target_query)
-        row = result.first()
+            row = (await db.execute(target_query.where(SalesTarget.product_line_id.is_(None)))).first()
+            if not row or (Decimal(row[0] or 0) == 0 and Decimal(row[1] or 0) == 0):
+                row = (await db.execute(target_query.where(SalesTarget.product_line_id.is_not(None)))).first()
         if row:
-            meta_gs, meta_unidades = Decimal(row[0]), Decimal(row[1])
+            meta_gs, meta_unidades = Decimal(row[0] or 0), Decimal(row[1] or 0)
 
     venta_gs, unidades = (Decimal("0"), Decimal("0"))
     if rep.funcionario_codigo:
