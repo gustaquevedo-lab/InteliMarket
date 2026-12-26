@@ -137,6 +137,7 @@ class SupplierInvoicePaymentCreate(BaseModel):
     comprobante_url: Optional[str] = None
     bank_account_id: Optional[UUID] = None
     petty_cash_fund_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
 
 
 class SupplierInvoicePaymentResponse(BaseModel):
@@ -150,6 +151,7 @@ class SupplierInvoicePaymentResponse(BaseModel):
     comprobante_url: Optional[str] = None
     bank_account_id: Optional[UUID] = None
     petty_cash_fund_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
     estado: str
     created_at: datetime
 
@@ -667,6 +669,7 @@ class SettleValesAndPayRequest(BaseModel):
     forma_pago: str  # "boveda", "fondo_fijo", "cheque", "transferencia"
     bank_account_id: Optional[UUID] = None
     petty_cash_fund_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
     referencia_transferencia: Optional[str] = None
     # Cheque fields (si forma_pago == "cheque"):
     cheque_id: Optional[UUID] = None

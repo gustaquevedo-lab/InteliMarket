@@ -1,37 +1,52 @@
 import { useState, useEffect } from "react"
-import { ArrowLeftRight, Search, Plus, Trash2, Send, CheckCircle2, AlertTriangle, Truck, Eye, Loader2, Info } from "lucide-react"
-import { api, type Branch, type BranchTransfer, type Product } from "../../api"
+import { ArrowLeftRight, Search, Plus, Trash2, CheckCircle2, Printer, Sparkles, Eye, Loader2 } from "lucide-react"
+import { api, type Warehouse, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG } from "../../utils/format"
 
+interface WarehouseTransfer {
+  id: string
+  codigo: string
+  origen: string
+  destino: string
+  fecha: string | null
+  itemsCount: number
+  valorTotal: number
+  estado: string
+  observaciones?: string
+  items: Array<{ product_id: string; nombre: string; sku: string; cantidad: number; recibido?: number; precio_venta: number }>
+}
+
 export default function TransferenciasPage() {
-  const [branches, setBranches] = useState<Branch[]>([])
-  const [transfers, setTransfers] = useState<BranchTransfer[]>([])
+  const [warehouses, setWarehouses] = useState<Warehouse[]>([])
+  const [transfers, setTransfers] = useState<WarehouseTransfer[]>([])
   const [loading, setLoading] = useState(true)
-  const [selectedTransfer, setSelectedTransfer] = useState<BranchTransfer | null>(null)
+  const [selected, setSelected] = useState<WarehouseTransfer | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [search, setSearch] = useState("")
   const toast = useToast()
 
-  // Form state
   const [origen, setOrigen] = useState("")
   const [destino, setDestino] = useState("")
-  const [transportista, setTransportista] = useState("")
   const [notas, setNotas] = useState("")
   const [newItems, setNewItems] = useState<{ product_id: string; nombre: string; sku: string; cantidad: number }[]>([])
   const [prodSearch, setProdSearch] = useState("")
   const [prodResults, setProdResults] = useState<Product[]>([])
   const [creating, setCreating] = useState(false)
+  const [loadingSug, setLoadingSug] = useState(false)
 
   const fetchAll = async () => {
     setLoading(true)
     try {
-      const [b, t] = await Promise.all([api.branches.list(), api.branches.transfers.list()])
-      setBranches(b)
-      setTransfers(t)
-      if (b.length >= 2 && !origen) { setOrigen(b[0].id); setDestino(b[1].id) }
+      const [w, t] = await Promise.all([api.warehouses.list(), api.warehouses.transfers.list()])
+      setWarehouses(w || [])
+      setTransfers(t || [])
+      if (w && w.length >= 2 && !origen) {
+        setOrigen(w[0].id)
+        setDestino(w[1].id)
+      }
     } catch {
-      toast.error("Error", "No se pudieron cargar las transferencias")
+      toast.error("Error", "No se pudieron cargar los traslados entre depósitos")
     } finally {
       setLoading(false)
     }
@@ -47,317 +62,247 @@ export default function TransferenciasPage() {
     return () => clearTimeout(t)
   }, [prodSearch, showCreateModal])
 
-  const branchName = (id?: string) => branches.find(b => b.id === id)?.nombre || id || "-"
-
   const handleAddProduct = (p: Product) => {
     if (newItems.some(i => i.product_id === p.id)) { toast.info("Ya agregado", p.nombre); return }
-    setNewItems([...newItems, { product_id: p.id, nombre: p.nombre, sku: p.sku, cantidad: 10 }])
-  }
-  const handleRemoveProduct = (id: string) => setNewItems(newItems.filter(i => i.product_id !== id))
-  const handleUpdateQty = (id: string, qty: number) => setNewItems(newItems.map(i => i.product_id === id ? { ...i, cantidad: Math.max(1, qty) } : i))
-
-  const resetCreateForm = () => {
-    setNotas(""); setTransportista(""); setNewItems([]); setProdSearch(""); setProdResults([])
+    setNewItems(prev => [...prev, { product_id: p.id, nombre: p.nombre, sku: p.sku, cantidad: 1 }])
   }
 
-  const handleCreateTransfer = async () => {
-    if (!origen || !destino || origen === destino) { toast.error("Error", "Elegi un origen y un destino distintos"); return }
-    if (newItems.length === 0) { toast.error("Lista vacia", "Agrega al menos un articulo"); return }
+  const handleLoadSuggested = async () => {
+    if (!origen || !destino || origen === destino) { toast.error("Error", "Elegí depósitos distintos"); return }
+    setLoadingSug(true)
+    try {
+      const sug = await api.warehouses.transfers.suggested(origen, destino)
+      if (!sug || sug.length === 0) {
+        toast.info("Sin sugerencias", "No hay productos bajo mínimo en destino con disponible en origen")
+      } else {
+        setNewItems(sug.map((s: any) => ({
+          product_id: s.product_id,
+          nombre: s.nombre,
+          sku: s.sku,
+          cantidad: Math.max(1, Number(s.cantidad_sugerida) || 1),
+        })))
+        toast.success("Sugerencia cargada", `${sug.length} producto(s) bajo mínimo`)
+      }
+    } catch (e: any) {
+      toast.error("Error", e?.message || "No se pudo calcular sugerencias")
+    } finally {
+      setLoadingSug(false)
+    }
+  }
+
+  const handleCreate = async () => {
+    if (!origen || !destino || origen === destino) { toast.error("Error", "Elegí origen y destino distintos"); return }
+    if (newItems.length === 0) { toast.error("Lista vacía", "Agregá al menos un producto"); return }
     setCreating(true)
     try {
-      await api.branches.transfers.create({
-        origen_branch_id: origen,
-        destino_branch_id: destino,
-        notas: notas || undefined,
-        transportista: transportista || undefined,
+      await api.warehouses.transfers.create({
+        warehouse_origen_id: origen,
+        warehouse_destino_id: destino,
+        observaciones: notas || undefined,
         items: newItems.map(i => ({ product_id: i.product_id, cantidad: i.cantidad })),
       })
-      toast.success("Transferencia creada", "Queda en estado pendiente hasta que la despaches")
+      toast.success("Traslado creado", "Stock reservado en depósito origen")
       setShowCreateModal(false)
-      resetCreateForm()
+      setNotas("")
+      setNewItems([])
+      setProdSearch("")
       fetchAll()
     } catch (e: any) {
-      toast.error("Error", e?.message || "No se pudo crear la transferencia")
+      toast.error("Error", e?.message || "No se pudo crear el traslado")
     } finally {
       setCreating(false)
     }
   }
 
-  const handleSend = async (tr: BranchTransfer) => {
+  const handleComplete = async (tr: WarehouseTransfer) => {
     try {
-      await api.branches.transfers.send(tr.id)
-      toast.success("Despachada", "La transferencia quedo en transito")
+      await api.warehouses.transfers.complete(tr.id)
+      toast.success("Traslado completado", "Stock movido y kardex actualizado en ambos depósitos")
+      setSelected(null)
       fetchAll()
-      setSelectedTransfer(null)
     } catch (e: any) {
-      toast.error("Error", e?.message || "No se pudo despachar la transferencia")
+      toast.error("Error", e?.message || "No se pudo completar el traslado")
     }
   }
 
-  const handleReceive = async (tr: BranchTransfer) => {
-    try {
-      await api.branches.transfers.receive(tr.id, {
-        items: (tr.items || []).map(it => ({ item_id: it.id, cantidad_recibida: it.cantidad })),
-      })
-      toast.success("Recibida", "Stock actualizado en la sucursal de destino")
-      fetchAll()
-      setSelectedTransfer(null)
-    } catch (e: any) {
-      toast.error("Error", e?.message || "No se pudo confirmar la recepcion")
-    }
+  const handlePrint = (tr: WarehouseTransfer, copyLabel = "ORIGINAL") => {
+    const win = window.open("", "_blank", "width=800,height=600")
+    if (!win) return
+    const rows = tr.items.map(it =>
+      `<tr><td style="border:1px solid #ccc;padding:6px">${it.sku}</td><td style="border:1px solid #ccc;padding:6px">${it.nombre}</td><td style="border:1px solid #ccc;padding:6px;text-align:right">${it.cantidad}</td></tr>`
+    ).join("")
+    win.document.write(`
+      <html><head><title>Nota de Traslado ${tr.codigo}</title></head><body style="font-family:sans-serif;padding:24px">
+        <h2>Nota de Traslado entre Depósitos — ${tr.codigo} (${copyLabel})</h2>
+        <p><strong>Fecha:</strong> ${tr.fecha || "—"} &nbsp;|&nbsp; <strong>Estado:</strong> ${tr.estado}</p>
+        <p><strong>Origen:</strong> ${tr.origen} &nbsp;→&nbsp; <strong>Destino:</strong> ${tr.destino}</p>
+        ${tr.observaciones ? `<p><strong>Observaciones:</strong> ${tr.observaciones}</p>` : ""}
+        <table style="width:100%;border-collapse:collapse;margin-top:12px">
+          <thead><tr><th style="border:1px solid #ccc;padding:6px;text-align:left">SKU</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Producto</th><th style="border:1px solid #ccc;padding:6px;text-align:right">Cantidad</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div style="display:flex;justify-content:space-between;margin-top:64px">
+          <div style="text-align:center;width:40%;border-top:1px solid #000;padding-top:6px">Autorizado Por</div>
+          <div style="text-align:center;width:40%;border-top:1px solid #000;padding-top:6px">Recibido Conforme</div>
+        </div>
+      </body></html>
+    `)
+    win.document.close()
+    win.print()
   }
 
-  const filteredTransfers = transfers.filter(tr =>
+  const filtered = transfers.filter(tr =>
     !search ||
-    tr.numero?.toLowerCase().includes(search.toLowerCase()) ||
-    branchName(tr.origen_branch_id).toLowerCase().includes(search.toLowerCase()) ||
-    branchName(tr.destino_branch_id).toLowerCase().includes(search.toLowerCase()) ||
-    tr.estado?.toLowerCase().includes(search.toLowerCase())
+    tr.codigo?.toLowerCase().includes(search.toLowerCase()) ||
+    tr.origen?.toLowerCase().includes(search.toLowerCase()) ||
+    tr.destino?.toLowerCase().includes(search.toLowerCase())
   )
 
-  const estadoBadge = (estado: string) =>
-    estado === "recibido" ? "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400" :
-    estado === "en_transito" ? "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400" :
-    "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-
-  if (!loading && branches.length < 2) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-base sm:text-lg xl:text-lg 2xl:text-xl font-black font-mono tracking-tight truncate text-gray-900 dark:text-white flex items-center gap-2">
-            <ArrowLeftRight className="w-6 h-6 text-primary" />
-            Transferencias entre Sucursales
-          </h1>
-        </div>
-        <div className="card p-10 text-center space-y-3">
-          <Info className="w-8 h-8 text-primary mx-auto" />
-          <p className="text-sm font-bold text-gray-900 dark:text-white">Esta funcion todavia no aplica</p>
-          <p className="text-sm text-gray-500 max-w-lg mx-auto">
-            Transferencias mueve mercaderia entre sucursales, y hoy la empresa opera con
-            {branches.length === 0 ? " ninguna sucursal configurada" : " una sola sucursal configurada"} en el sistema.
-            En cuanto se cargue una segunda sucursal, esta pantalla te va a dejar crear, despachar y recibir transferencias reales.
-          </p>
-        </div>
-      </div>
-    )
-  }
-
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="p-6 max-w-6xl mx-auto space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-base sm:text-lg xl:text-lg 2xl:text-xl font-black font-mono tracking-tight truncate text-gray-900 dark:text-white flex items-center gap-2">
-            <ArrowLeftRight className="w-6 h-6 text-primary" />
-            Transferencias entre Sucursales
-          </h1>
-          <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-            Movimiento de mercaderia entre sucursales, con stock real actualizado al recibir.
-          </p>
+          <h1 className="text-xl font-bold flex items-center gap-2"><ArrowLeftRight size={20} className="text-blue-600" /> Transferencias entre Depósitos</h1>
+          <p className="text-sm text-gray-500">Mueve stock real, reserva al crear y genera kardex en origen y destino.</p>
         </div>
-        <button onClick={() => setShowCreateModal(true)} className="btn-primary flex items-center gap-2">
-          <Plus className="w-4 h-4" /> Nueva Transferencia
+        <button
+          onClick={() => setShowCreateModal(true)}
+          className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 flex items-center gap-2"
+        >
+          <Plus size={16} /> Nuevo Traslado
         </button>
       </div>
 
-      <div className="flex gap-4 items-center">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-          <input className="input-field pl-10" placeholder="Buscar por numero, origen, destino..." value={search} onChange={(e) => setSearch(e.target.value)} />
-        </div>
+      <div className="relative max-w-sm">
+        <Search size={16} className="absolute left-3 top-2.5 text-gray-400" />
+        <input
+          value={search}
+          onChange={e => setSearch(e.target.value)}
+          placeholder="Buscar por código o depósito..."
+          className="w-full pl-9 pr-3 py-2 border rounded-lg text-sm"
+        />
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 space-y-4">
-          {loading ? (
-            <div className="card p-12 text-center"><Loader2 className="w-6 h-6 animate-spin mx-auto text-gray-400" /></div>
-          ) : filteredTransfers.length === 0 ? (
-            <div className="card p-12 text-center text-gray-400 flex flex-col items-center justify-center">
-              <Truck className="w-12 h-12 mb-3 opacity-20" />
-              <p>No hay transferencias registradas.</p>
-            </div>
-          ) : (
-            filteredTransfers.map(tr => (
-              <div
-                key={tr.id}
-                onClick={() => setSelectedTransfer(tr)}
-                className={`card p-5 cursor-pointer border transition-all hover:border-primary/55 ${selectedTransfer?.id === tr.id ? "border-primary bg-primary/5 dark:bg-primary/10" : "border-gray-200 dark:border-gray-800"}`}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className={`px-2 py-0.5 rounded-full text-xs font-bold ${estadoBadge(tr.estado)}`}>{tr.estado}</span>
-                    <span className="font-mono text-xs text-gray-500 font-bold">{tr.numero}</span>
-                  </div>
-                  <span className="text-xs text-gray-400">{tr.created_at?.slice(0, 10)}</span>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4 mt-4">
-                  <div>
-                    <span className="text-[10px] text-gray-400 uppercase font-black tracking-wider block">Origen</span>
-                    <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">{tr.origen_nombre || branchName(tr.origen_branch_id)}</span>
-                  </div>
-                  <div>
-                    <span className="text-[10px] text-gray-400 uppercase font-black tracking-wider block">Destino</span>
-                    <span className="text-sm font-semibold text-gray-800 dark:text-gray-200">{tr.destino_nombre || branchName(tr.destino_branch_id)}</span>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between mt-4 pt-3 border-t border-gray-100 dark:border-gray-800 text-xs text-gray-500">
-                  <span>Items: <strong className="text-gray-700 dark:text-gray-300">{tr.items?.length ?? 0}</strong></span>
-                </div>
-              </div>
-            ))
-          )}
+      {loading ? (
+        <div className="flex justify-center py-12"><Loader2 className="animate-spin text-gray-400" /></div>
+      ) : filtered.length === 0 ? (
+        <div className="border rounded-xl p-8 text-center text-gray-500 text-sm">No hay traslados registrados.</div>
+      ) : (
+        <div className="border rounded-xl overflow-x-auto bg-white">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className="text-left px-4 py-2.5 text-xs text-gray-500">Código</th>
+                <th className="text-left px-4 py-2.5 text-xs text-gray-500">Fecha</th>
+                <th className="text-left px-4 py-2.5 text-xs text-gray-500">Origen → Destino</th>
+                <th className="text-right px-4 py-2.5 text-xs text-gray-500">Ítems</th>
+                <th className="text-right px-4 py-2.5 text-xs text-gray-500">Valor est.</th>
+                <th className="text-center px-4 py-2.5 text-xs text-gray-500">Estado</th>
+                <th className="px-4 py-2.5"></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {filtered.map(tr => (
+                <tr key={tr.id} className="hover:bg-gray-50">
+                  <td className="px-4 py-2.5 font-medium">{tr.codigo}</td>
+                  <td className="px-4 py-2.5">{tr.fecha || "—"}</td>
+                  <td className="px-4 py-2.5">{tr.origen} → {tr.destino}</td>
+                  <td className="px-4 py-2.5 text-right">{tr.itemsCount}</td>
+                  <td className="px-4 py-2.5 text-right">{formatPYG(tr.valorTotal)}</td>
+                  <td className="px-4 py-2.5 text-center">
+                    <span className={`px-2 py-0.5 rounded text-xs font-medium ${tr.estado === "Recibido" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>
+                      {tr.estado}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5 text-right space-x-2">
+                    <button onClick={() => setSelected(tr)} className="text-blue-600 hover:underline inline-flex items-center gap-1 text-xs"><Eye size={14} /> Ver</button>
+                    <button onClick={() => handlePrint(tr, "ORIGINAL")} className="text-gray-600 hover:underline inline-flex items-center gap-1 text-xs"><Printer size={14} /> Imprimir</button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
+      )}
 
-        <div className="lg:col-span-1">
-          {selectedTransfer ? (
-            <div className="card p-6 space-y-6 sticky top-6 border border-gray-200 dark:border-gray-800">
-              <div className="flex justify-between items-start">
-                <div>
-                  <h3 className="text-lg font-bold text-gray-900 dark:text-white font-mono">{selectedTransfer.numero}</h3>
-                  {selectedTransfer.transportista && <p className="text-xs text-gray-400 mt-0.5">Transportista: {selectedTransfer.transportista}</p>}
-                </div>
-                <button onClick={() => setSelectedTransfer(null)} className="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 text-sm font-bold">Cerrar</button>
-              </div>
-
-              <div className="space-y-3 bg-gray-50 dark:bg-slate-800/40 p-4 rounded-xl text-xs">
-                <div className="flex justify-between">
-                  <span className="text-gray-400">Ruta:</span>
-                  <span className="font-semibold text-gray-800 dark:text-gray-200">{selectedTransfer.origen_nombre || branchName(selectedTransfer.origen_branch_id)} → {selectedTransfer.destino_nombre || branchName(selectedTransfer.destino_branch_id)}</span>
-                </div>
-                {selectedTransfer.notas && (
-                  <div className="pt-2 border-t border-gray-200 dark:border-gray-700">
-                    <span className="text-gray-400 block mb-1">Notas:</span>
-                    <p className="text-gray-600 dark:text-gray-300 italic">{selectedTransfer.notas}</p>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Articulos</h4>
-                <div className="space-y-2 max-h-[300px] overflow-y-auto pr-1">
-                  {(selectedTransfer.items || []).map((it, idx) => (
-                    <div key={it.id || idx} className="flex justify-between items-center p-2.5 bg-gray-50 dark:bg-slate-800/60 rounded-lg text-xs">
-                      <p className="font-semibold text-gray-800 dark:text-gray-200">{it.product_nombre || it.product_id}</p>
-                      <div className="text-right">
-                        <p className="font-bold text-gray-700 dark:text-gray-300">{it.cantidad} Unidades</p>
-                        {it.cantidad_recibida !== undefined && it.cantidad_recibida !== null && (
-                          <p className="text-[10px] text-green-600 font-medium">Recibido: {it.cantidad_recibida}</p>
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-2 pt-4 border-t border-gray-100 dark:border-gray-800">
-                {selectedTransfer.estado === "pendiente" && (
-                  <button onClick={() => handleSend(selectedTransfer)} className="w-full btn-primary flex items-center justify-center gap-2">
-                    <Send className="w-4 h-4" /> Despachar (En Transito)
-                  </button>
-                )}
-                {selectedTransfer.estado === "en_transito" && (
-                  <button onClick={() => handleReceive(selectedTransfer)} className="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-2.5 px-4 rounded-xl text-sm transition-all shadow-md flex items-center justify-center gap-2">
-                    <CheckCircle2 className="w-4 h-4" /> Confirmar Recepcion
-                  </button>
-                )}
-                {selectedTransfer.estado === "recibido" && (
-                  <div className="text-center p-4 bg-green-500/10 border border-green-500/20 text-green-600 rounded-xl text-xs flex items-center justify-center gap-2">
-                    <CheckCircle2 className="w-4 h-4" /> Recibida y con stock actualizado
-                  </div>
-                )}
-              </div>
+      {selected && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl w-full max-w-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center">
+              <h2 className="text-lg font-bold">{selected.codigo} — {selected.origen} → {selected.destino}</h2>
+              <button onClick={() => setSelected(null)} className="text-gray-500 text-sm">Cerrar</button>
             </div>
-          ) : (
-            <div className="card p-6 text-center text-gray-400 py-12 flex flex-col items-center justify-center border-2 border-dashed border-gray-200 dark:border-gray-800">
-              <Eye className="w-8 h-8 mb-2 opacity-30" />
-              <p className="text-sm">Selecciona una transferencia para ver el detalle.</p>
+            <table className="w-full text-sm border">
+              <thead className="bg-gray-50">
+                <tr><th className="p-2 text-left">SKU</th><th className="p-2 text-left">Producto</th><th className="p-2 text-right">Cantidad</th></tr>
+              </thead>
+              <tbody className="divide-y">
+                {selected.items.map(it => (
+                  <tr key={it.product_id}><td className="p-2">{it.sku}</td><td className="p-2">{it.nombre}</td><td className="p-2 text-right">{it.cantidad}</td></tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="flex justify-end gap-2">
+              <button onClick={() => handlePrint(selected, "COPIA - RE-IMPRESO")} className="border px-3 py-2 rounded-lg text-sm flex items-center gap-1"><Printer size={14} /> Reimprimir Copia</button>
+              {selected.estado === "Borrador" && (
+                <button onClick={() => handleComplete(selected)} className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1">
+                  <CheckCircle2 size={14} /> Completar y Mover Stock
+                </button>
+              )}
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {showCreateModal && (
-        <div className="modal-overlay" onClick={() => setShowCreateModal(false)}>
-          <div className="modal-content max-w-2xl" onClick={e => e.stopPropagation()}>
-            <div className="p-6 space-y-6">
-              <div className="flex justify-between items-center">
-                <h3 className="text-lg font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                  <ArrowLeftRight className="w-5 h-5 text-primary" /> Nueva Transferencia
-                </h3>
-                <button onClick={() => setShowCreateModal(false)} className="text-gray-400 hover:text-gray-600"><Trash2 className="w-4 h-4" /></button>
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl w-full max-w-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto">
+            <h2 className="text-lg font-bold">Nuevo Traslado entre Depósitos</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-gray-600">Depósito Origen</label>
+                <select value={origen} onChange={e => setOrigen(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-2 text-sm">
+                  {warehouses.map(w => <option key={w.id} value={w.id}>{w.nombre}</option>)}
+                </select>
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="input-label label-required">Sucursal Origen</label>
-                  <select className="input-field" value={origen} onChange={e => setOrigen(e.target.value)}>
-                    {branches.map(b => <option key={b.id} value={b.id}>{b.nombre}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="input-label label-required">Sucursal Destino</label>
-                  <select className="input-field" value={destino} onChange={e => setDestino(e.target.value)}>
-                    {branches.map(b => <option key={b.id} value={b.id}>{b.nombre}</option>)}
-                  </select>
-                </div>
+              <div>
+                <label className="text-xs font-medium text-gray-600">Depósito Destino</label>
+                <select value={destino} onChange={e => setDestino(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-2 text-sm">
+                  {warehouses.map(w => <option key={w.id} value={w.id}>{w.nombre}</option>)}
+                </select>
               </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <label className="input-label">Transportista</label>
-                  <input className="input-field" placeholder="Chofer u operador" value={transportista} onChange={e => setTransportista(e.target.value)} />
-                </div>
-                <div>
-                  <label className="input-label">Notas</label>
-                  <input className="input-field" placeholder="Observaciones" value={notas} onChange={e => setNotas(e.target.value)} />
-                </div>
+            </div>
+            <div className="flex gap-2">
+              <input value={prodSearch} onChange={e => setProdSearch(e.target.value)} placeholder="Buscar producto..." className="flex-1 border rounded-lg px-3 py-2 text-sm" />
+              <button type="button" onClick={handleLoadSuggested} disabled={loadingSug} className="border border-indigo-400 text-indigo-700 px-3 py-2 rounded-lg text-xs font-medium flex items-center gap-1">
+                <Sparkles size={14} /> {loadingSug ? "..." : "Sugerir por Mín/Máx"}
+              </button>
+            </div>
+            {prodResults.length > 0 && (
+              <div className="border rounded-lg max-h-36 overflow-y-auto divide-y">
+                {prodResults.slice(0, 15).map(p => (
+                  <button key={p.id} type="button" onClick={() => handleAddProduct(p)} className="w-full text-left px-3 py-1.5 text-sm hover:bg-blue-50 flex justify-between">
+                    <span>{p.sku} — {p.nombre}</span>
+                    <span className="text-blue-600 text-xs">+ Agregar</span>
+                  </button>
+                ))}
               </div>
-
-              <div className="border-t border-gray-100 dark:border-gray-800 pt-4">
-                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-3">Agregar Articulos</h4>
-                <div className="relative mb-3">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                  <input className="input-field pl-10" placeholder="Buscar en catalogo real..." value={prodSearch} onChange={e => setProdSearch(e.target.value)} />
+            )}
+            <div className="space-y-2">
+              {newItems.map(it => (
+                <div key={it.product_id} className="flex items-center gap-2 border rounded p-2 bg-gray-50 text-sm">
+                  <span className="flex-1">{it.sku} — {it.nombre}</span>
+                  <input type="number" min={1} value={it.cantidad} onChange={e => setNewItems(prev => prev.map(x => x.product_id === it.product_id ? { ...x, cantidad: Math.max(1, Number(e.target.value) || 1) } : x))} className="w-20 border rounded px-2 py-1 text-right" />
+                  <button onClick={() => setNewItems(prev => prev.filter(x => x.product_id !== it.product_id))} className="text-red-500"><Trash2 size={14} /></button>
                 </div>
-
-                {prodSearch && (
-                  <div className="grid grid-cols-2 gap-2 max-h-[150px] overflow-y-auto mb-4 bg-gray-50 dark:bg-slate-800/40 p-2 rounded-lg">
-                    {prodResults.length === 0 ? (
-                      <p className="text-xs text-gray-400 col-span-2 text-center py-3">Sin resultados</p>
-                    ) : prodResults.map(p => (
-                      <button key={p.id} onClick={() => handleAddProduct(p)} className="flex items-center justify-between p-2 hover:bg-primary/10 dark:hover:bg-primary/20 rounded-md text-xs text-left">
-                        <span>{p.nombre}</span>
-                        <span className="font-mono text-primary font-bold text-[10px]">Agregar +</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                <h4 className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-2">Lista ({newItems.length})</h4>
-                <div className="space-y-2 max-h-[180px] overflow-y-auto pr-1">
-                  {newItems.map((item, idx) => (
-                    <div key={idx} className="flex justify-between items-center p-2 bg-gray-50 dark:bg-slate-800/70 rounded-lg text-xs">
-                      <div>
-                        <span className="font-medium text-gray-800 dark:text-gray-200">{item.nombre}</span>
-                        <span className="font-mono text-[9px] text-gray-400 block">{item.sku}</span>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <input type="number" className="input-field w-16 text-center py-0.5 px-1 h-7 text-xs" value={item.cantidad} onChange={(e) => handleUpdateQty(item.product_id, parseInt(e.target.value) || 1)} min={1} />
-                        <button onClick={() => handleRemoveProduct(item.product_id)} className="text-red-400 hover:text-red-500"><Trash2 className="w-4 h-4" /></button>
-                      </div>
-                    </div>
-                  ))}
-                  {newItems.length === 0 && <p className="text-center text-xs text-gray-400 py-6">Busca productos para agregarlos.</p>}
-                </div>
-              </div>
-
-              <div className="flex gap-3 pt-4 border-t border-gray-100 dark:border-gray-800">
-                <button type="button" className="btn-outline flex-1" onClick={() => setShowCreateModal(false)}>Cancelar</button>
-                <button type="button" className="btn-primary flex-1 font-bold" onClick={handleCreateTransfer} disabled={creating}>
-                  {creating ? <Loader2 className="w-4 h-4 animate-spin mx-auto" /> : "Crear Transferencia"}
-                </button>
-              </div>
+              ))}
+            </div>
+            <input value={notas} onChange={e => setNotas(e.target.value)} placeholder="Observaciones (opcional)" className="w-full border rounded-lg px-3 py-2 text-sm" />
+            <div className="flex justify-end gap-2">
+              <button onClick={() => setShowCreateModal(false)} className="border px-4 py-2 rounded-lg text-sm">Cancelar</button>
+              <button onClick={handleCreate} disabled={creating} className="bg-blue-600 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-50">
+                {creating ? "Guardando..." : "Crear y Reservar"}
+              </button>
             </div>
           </div>
         </div>

@@ -1126,3 +1126,42 @@ async def export_supplier_360_pdf_endpoint(
             "Content-Length": str(len(pdf_bytes)),
         },
     )
+
+
+@router.get("/purchases/suppliers/{supplier_id}/timbrados")
+async def list_supplier_timbrados(
+    supplier_id: str,
+    only_active: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+):
+    return await service.list_supplier_timbrados(db, user["company_id"], supplier_id, only_active=only_active)
+
+
+@router.post("/purchases/suppliers/{supplier_id}/timbrados", status_code=status.HTTP_201_CREATED)
+async def create_supplier_timbrado(
+    supplier_id: str,
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("suppliers:update")),
+):
+    try:
+        return await service.create_supplier_timbrado(db, user["company_id"], supplier_id, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/purchases/direct-invoice", status_code=status.HTTP_201_CREATED)
+async def create_direct_purchase_invoice(
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("purchases:create")),
+):
+    try:
+        res = await service.create_direct_purchase_invoice(db, user["company_id"], body, user.get("id"))
+        await db.commit()
+        return res
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except FileExistsError as e:
+        raise HTTPException(status_code=409, detail=str(e))

@@ -384,11 +384,19 @@ async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.
     await db.flush()
 
     for item_data in data.items:
+        pid = uuid.UUID(item_data["product_id"]) if isinstance(item_data["product_id"], str) else item_data["product_id"]
+        qty = int(item_data["cantidad"])
+        # Regla 06-10: validar disponible (existencia - reservada) y reservar al crear el traslado.
+        src_stock = await get_stock(db, str(data.warehouse_origen_id), str(pid))
+        disponible = (src_stock.cantidad - int(src_stock.cantidad_reservada or 0)) if src_stock else 0
+        if disponible < qty:
+            raise ValueError(f"Stock disponible insuficiente en depósito origen (pide {qty}, disponible {disponible})")
+        src_stock.cantidad_reservada = int(src_stock.cantidad_reservada or 0) + qty
         item = StockTransferItem(
             transfer_id=transfer.id,
-            product_id=uuid.UUID(item_data["product_id"]) if isinstance(item_data["product_id"], str) else item_data["product_id"],
+            product_id=pid,
             variant_id=uuid.UUID(item_data["variant_id"]) if item_data.get("variant_id") and isinstance(item_data["variant_id"], str) else item_data.get("variant_id"),
-            cantidad_enviada=item_data["cantidad"],
+            cantidad_enviada=qty,
         )
         db.add(item)
 
@@ -471,6 +479,7 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
     for item in items:
         src_stock = origen[item.product_id]
         src_stock.cantidad -= item.cantidad_enviada
+        src_stock.cantidad_reservada = max(0, int(src_stock.cantidad_reservada or 0) - int(item.cantidad_enviada))
         for wh, signo, tipo in ((transfer_obj.warehouse_origen_id, -1, "transferencia"),
                                 (transfer_obj.warehouse_destino_id, 1, "transferencia")):
             db.add(InventoryMovement(
@@ -501,6 +510,36 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
     await db.flush()
     await db.refresh(transfer_obj)
     return transfer_obj
+
+
+async def get_suggested_transfers(
+    db: AsyncSession, company_id: str, warehouse_origen_id: str, warehouse_destino_id: str
+) -> list[dict]:
+    """Regla 06-12: sugiere traslado hasta stock_maximo del destino según disponible del origen."""
+    res = await db.execute(
+        text("""
+            SELECT p.id AS product_id, p.sku, p.nombre,
+                   d.cantidad AS dest_stock, d.stock_minimo, d.stock_maximo,
+                   (o.cantidad - COALESCE(o.cantidad_reservada, 0)) AS origen_disponible,
+                   LEAST(
+                     GREATEST(0, d.stock_maximo - d.cantidad),
+                     GREATEST(0, o.cantidad - COALESCE(o.cantidad_reservada, 0))
+                   ) AS cantidad_sugerida
+            FROM stock d
+            JOIN stock o ON o.product_id = d.product_id AND o.warehouse_id = :orig
+            JOIN products p ON p.id = d.product_id
+            WHERE p.company_id = :cid
+              AND d.warehouse_id = :dest
+              AND d.stock_minimo > 0
+              AND d.stock_maximo > d.cantidad
+              AND d.cantidad < d.stock_minimo
+              AND (o.cantidad - COALESCE(o.cantidad_reservada, 0)) > 0
+            ORDER BY p.nombre
+            LIMIT 200
+        """),
+        {"cid": company_id, "orig": warehouse_origen_id, "dest": warehouse_destino_id},
+    )
+    return [dict(r._mapping) for r in res.fetchall()]
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +820,35 @@ async def approve_adjustment_administracion(
     adjustment.fecha_aprobacion = datetime.now(timezone.utc)
 
     await db.flush()
+
+    # Reglas 06-07 / 06-13: contabilizar diferencia neta de ajuste (sobrante/faltante)
+    try:
+        from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_GASTOS_VARIOS
+        neto = sum(Decimal(str(it.diferencia or 0)) * Decimal(str(it.costo_unitario or 0)) for it in items)
+        neto_abs = abs(neto).quantize(Decimal("1"))
+        if neto_abs > 0:
+            engine = PostingEngine(db, str(adjustment.company_id))
+            await engine.ensure_accounts()
+            acc_inv = ACC_INVENTARIO if ACC_INVENTARIO in engine._accounts else None
+            acc_aj = ACC_GASTOS_VARIOS if ACC_GASTOS_VARIOS in engine._accounts else None
+            if acc_inv and acc_aj:
+                lines = (
+                    [(acc_inv, "debe", neto_abs), (acc_aj, "haber", neto_abs)]
+                    if neto > 0
+                    else [(acc_aj, "debe", neto_abs), (acc_inv, "haber", neto_abs)]
+                )
+                posted = await engine.post(
+                    date.today(), f"Ajuste inventario {adjustment.codigo}", "inventory_adjustment", adjustment.id, lines
+                )
+                if posted:
+                    je_id = (await db.execute(
+                        text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'inventory_adjustment' AND referencia_id = :rid LIMIT 1"),
+                        {"rid": adjustment.id},
+                    )).scalar()
+                    if je_id:
+                        adjustment.journal_entry_id = je_id
+    except Exception:
+        pass
 
     await _write_audit_log(
         db,
@@ -1129,10 +1197,15 @@ async def record_quick_merma(
     db.add(adjustment)
     await db.flush()
     
-    # 2. Obtener stock actual
+    # 2. Obtener stock actual y rechazar si merma > stock (06-14)
     stock = await get_stock(db, warehouse_id, product_id)
     stock_actual = stock.cantidad if stock else 0
-    nuevo_stock = max(0, stock_actual - int(cantidad))
+    qty_int = int(cantidad)
+    if qty_int <= 0:
+        raise ValueError("La cantidad de merma debe ser mayor a 0")
+    if qty_int > stock_actual:
+        raise ValueError(f"La merma ({qty_int}) supera el stock disponible ({stock_actual})")
+    nuevo_stock = stock_actual - qty_int
     
     # 3. Item de ajuste
     adj_item = InventoryAdjustmentItem(
@@ -1494,8 +1567,14 @@ async def create_physical_session(
         WHERE s.warehouse_id = :wh_id AND p.activo = true
     """
     if data.categoria_id:
-        items_query += " AND p.categoria_id = :cat_id"
+        items_query += " AND (p.category_id = :cat_id OR p.categoria_id = :cat_id)"
         query_params["cat_id"] = data.categoria_id
+    if getattr(data, "supplier_id", None):
+        items_query += " AND p.supplier_id = :sup_id"
+        query_params["sup_id"] = data.supplier_id
+    if getattr(data, "linea_id", None):
+        items_query += " AND p.linea_id = :lin_id"
+        query_params["lin_id"] = data.linea_id
 
     items_query += " ORDER BY p.nombre"
 
@@ -1692,17 +1771,18 @@ async def close_physical_session(
     )
     items = items_result.scalars().all()
 
-    pendientes = [i for i in items if i.estado in ("pendiente", "conteo_2") and i.cantidad_conteo_1 is not None]
+    # Regla 06-07: exigir que TODOS los ítems hayan sido contados/reconciliados antes de cerrar
+    pendientes = [i for i in items if i.estado in ("pendiente", "conteo_1", "conteo_2")]
     if pendientes:
         raise ValueError(
-            f"Hay {len(pendientes)} ítem(s) con discrepancias sin reconciliar. "
+            f"Hay {len(pendientes)} ítem(s) sin contar o con discrepancias sin reconciliar. "
             "Reconcílielos antes de cerrar la sesión."
         )
 
-    # Calcular totales
+    # Calcular totales con signo neto (faltantes negativos, sobrantes positivos)
     items_con_diff = [i for i in items if i.diferencia and abs(float(i.diferencia)) > 0.001]
     diferencia_total_unidades = sum(float(i.diferencia or 0) for i in items_con_diff)
-    diferencia_total_gs = sum(float(i.impacto_gs or 0) for i in items_con_diff)
+    diferencia_total_gs = sum(float(i.diferencia or 0) * float(i.costo_unitario or 0) for i in items_con_diff)
 
     session.estado = "cerrada"
     session.items_con_diferencia = len(items_con_diff)

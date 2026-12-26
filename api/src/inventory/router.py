@@ -234,9 +234,31 @@ async def export_kardex_pdf(
 # Transferencias
 # ---------------------------------------------------------------------------
 
+@router.get("/inventory/transfers")
+async def list_transfers_endpoint(
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.list_transfers(db, company_id or user["company_id"])
+
+
+@router.get("/inventory/transfers/suggested")
+async def get_suggested_transfers(
+    warehouse_origen_id: str = Query(...),
+    warehouse_destino_id: str = Query(...),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.get_suggested_transfers(db, user["company_id"], warehouse_origen_id, warehouse_destino_id)
+
+
 @router.post("/inventory/transfers", response_model=TransferResponse, status_code=status.HTTP_201_CREATED)
 async def create_transfer(body: TransferCreate, db: AsyncSession = Depends(get_db), _=Depends(require_permission("inventory:transfer"))):
-    return await service.create_transfer(db, body)
+    try:
+        return await service.create_transfer(db, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/inventory/transfers/{transfer_id}/complete", response_model=TransferResponse)

@@ -912,19 +912,22 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
 
             avg_cost = (actual_cost / Decimal(str(qty_to_deduct))).quantize(Decimal("1")) if qty_to_deduct > 0 else Decimal("0")
 
-            movement = InventoryMovement(
-                company_id=data.company_id,
-                warehouse_id=warehouse_id,
-                product_id=item_data.product_id,
-                variant_id=item_data.variant_id,
-                tipo="salida_venta",
-                cantidad=-qty_to_deduct,
-                costo_unitario=avg_cost,
-                referencia_type="sale",
-                referencia_id=sale.id,
-                user_id=data.user_id,
-            )
-            db.add(movement)
+            # Regla 06-04: si hubo salidas por lote, no duplicar el movimiento por el total completo;
+            # solo registrar el remanente sin lote (evita contar dos veces la venta en el kardex).
+            if not lots or remaining > 0:
+                movement = InventoryMovement(
+                    company_id=data.company_id,
+                    warehouse_id=warehouse_id,
+                    product_id=item_data.product_id,
+                    variant_id=item_data.variant_id,
+                    tipo="salida_venta",
+                    cantidad=-remaining if lots else -qty_to_deduct,
+                    costo_unitario=avg_cost,
+                    referencia_type="sale",
+                    referencia_id=sale.id,
+                    user_id=data.user_id,
+                )
+                db.add(movement)
 
 
 async def _redeem_customer_offers(db: AsyncSession, sale: Sale, data: SaleCreate) -> None:

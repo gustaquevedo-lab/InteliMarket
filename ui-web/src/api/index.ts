@@ -1959,6 +1959,15 @@ export const api = {
     create: (data: Partial<Warehouse>) => client.post<Warehouse>("/v1/warehouses", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<Warehouse>) => client.put<Warehouse>(`/v1/warehouses/${id}`, data),
     delete: (id: string) => client.delete<{ ok: boolean; message: string }>(`/v1/warehouses/${id}`),
+    transfers: {
+      list: () => client.get<any[]>(`/v1/inventory/transfers`, { company_id: COMPANY_ID } as any),
+      suggested: (origenId: string, destinoId: string) =>
+        client.get<any[]>(`/v1/inventory/transfers/suggested`, { warehouse_origen_id: origenId, warehouse_destino_id: destinoId } as any),
+      create: (data: { warehouse_origen_id: string; warehouse_destino_id: string; observaciones?: string; items: Array<{ product_id: string; cantidad: number }> }) =>
+        client.post<any>(`/v1/inventory/transfers`, { company_id: COMPANY_ID, ...data }),
+      complete: (transferId: string) =>
+        client.post<any>(`/v1/inventory/transfers/${transferId}/complete`, {}),
+    },
   },
   stock: {
     lowStock: () => client.get<StockItem[]>(`/v1/companies/${COMPANY_ID}/low-stock`),

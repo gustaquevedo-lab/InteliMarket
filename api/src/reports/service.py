@@ -639,18 +639,23 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
 
 def _sql_libro(tipo_libro: str, company_id, fecha_desde, fecha_hasta, resumen: bool = False):
     """SQL del libro IVA (o de su resumen) con bases e IVA guardados en cada comprobante.
-    Ventas: sales. Compras: purchase_orders (desglose de la factura del proveedor, ver sync)."""
+    Ventas: sales. Compras: purchase_orders (07-16: FECHADOC, numero_factura, timbrado, excluye negativos)."""
     a = "v" if tipo_libro == "ventas" else "po"
     params = {}
-    where = f"{a}.estado <> 'cancelado'"
+    if tipo_libro == "ventas":
+        where = f"{a}.estado <> 'cancelado'"
+        fecha_expr = "(v.fecha AT TIME ZONE 'America/Asuncion')::date"
+    else:
+        where = f"{a}.estado NOT IN ('cancelado', 'anulado') AND COALESCE({a}.total, 0) >= 0"
+        fecha_expr = "COALESCE(po.fecha_documento, (po.fecha AT TIME ZONE 'America/Asuncion')::date)"
     if company_id:
         where += f" AND {a}.company_id = :company_id"
         params["company_id"] = company_id
     if fecha_desde:
-        where += f" AND {a}.fecha >= :fecha_desde"
+        where += f" AND {fecha_expr} >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
     if fecha_hasta:
-        where += f" AND {a}.fecha < CAST(:fecha_hasta AS date) + interval '1 day'"
+        where += f" AND {fecha_expr} <= :fecha_hasta"
         params["fecha_hasta"] = fecha_hasta
     tabla = "sales v" if tipo_libro == "ventas" else "purchase_orders po"
 
@@ -691,8 +696,9 @@ def _sql_libro(tipo_libro: str, company_id, fecha_desde, fecha_hasta, resumen: b
         """, params
     return f"""
         SELECT
-            (po.fecha AT TIME ZONE 'America/Asuncion')::date as fecha,
-            po.numero as nro_comprobante,
+            {fecha_expr} as fecha,
+            COALESCE(NULLIF(po.numero_factura, ''), po.numero) as nro_comprobante,
+            po.timbrado as timbrado,
             s.ruc as ruc_emisor,
             NULL as ruc_receptor,
             s.razon_social,
@@ -706,7 +712,7 @@ def _sql_libro(tipo_libro: str, company_id, fecha_desde, fecha_hasta, resumen: b
         FROM purchase_orders po
         JOIN suppliers s ON s.id = po.supplier_id
         WHERE {where}
-        ORDER BY po.fecha
+        ORDER BY {fecha_expr}, po.numero
     """, params
 
 
@@ -1039,25 +1045,57 @@ async def get_cost_comparison(db: AsyncSession, company_id: Optional[str] = None
 
 
 async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = None, warehouse_id: Optional[str] = None, supplier_id: Optional[str] = None, fecha_corte: Optional[date] = None) -> dict:
-    params = {"company_id": company_id}
-    where = "s.cantidad > 0 AND w.company_id = :company_id"
+    params: dict = {"company_id": company_id}
+    where = "w.company_id = :company_id"
     if warehouse_id:
         where += " AND s.warehouse_id = :warehouse_id"
         params["warehouse_id"] = warehouse_id
 
-    query = f"""
-        SELECT
-            w.id as warehouse_id,
-            w.nombre as warehouse_name,
-            COUNT(DISTINCT s.product_id) as total_products,
-            SUM(s.cantidad) as total_units,
-            COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, 0)), 0) as total_value
-        FROM stock s
-        JOIN warehouses w ON w.id = s.warehouse_id
-        WHERE {where}
-        GROUP BY w.id, w.nombre
-        ORDER BY total_value DESC
-    """
+    if fecha_corte and fecha_corte < date.today():
+        # Regla 06-17: reconstruir stock a la fecha de corte restando movimientos posteriores en kardex
+        params["fecha_corte"] = fecha_corte
+        query = f"""
+            WITH post_mov AS (
+                SELECT warehouse_id, product_id, COALESCE(SUM(cantidad), 0) AS delta
+                FROM inventory_movements
+                WHERE company_id = :company_id
+                  AND (created_at AT TIME ZONE 'America/Asuncion')::date > :fecha_corte
+                GROUP BY warehouse_id, product_id
+            ),
+            stock_hist AS (
+                SELECT s.warehouse_id, w.nombre AS warehouse_name, s.product_id,
+                       (s.cantidad - COALESCE(pm.delta, 0)) AS cant_corte,
+                       COALESCE(s.costo_unitario, 0) AS costo_unitario
+                FROM stock s
+                JOIN warehouses w ON w.id = s.warehouse_id
+                LEFT JOIN post_mov pm ON pm.warehouse_id = s.warehouse_id AND pm.product_id = s.product_id
+                WHERE {where}
+            )
+            SELECT
+                warehouse_id,
+                warehouse_name,
+                COUNT(DISTINCT product_id) AS total_products,
+                SUM(cant_corte) AS total_units,
+                COALESCE(SUM(cant_corte * costo_unitario), 0) AS total_value
+            FROM stock_hist
+            WHERE cant_corte > 0
+            GROUP BY warehouse_id, warehouse_name
+            ORDER BY total_value DESC
+        """
+    else:
+        query = f"""
+            SELECT
+                w.id as warehouse_id,
+                w.nombre as warehouse_name,
+                COUNT(DISTINCT s.product_id) as total_products,
+                SUM(s.cantidad) as total_units,
+                COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, 0)), 0) as total_value
+            FROM stock s
+            JOIN warehouses w ON w.id = s.warehouse_id
+            WHERE s.cantidad > 0 AND {where}
+            GROUP BY w.id, w.nombre
+            ORDER BY total_value DESC
+        """
     rows = list(await _exec(db, query, params))
 
     total_value = sum(float(r["total_value"]) for r in rows)

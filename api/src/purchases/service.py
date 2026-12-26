@@ -848,6 +848,45 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
 
         old_cost = stock_obj.costo_unitario or Decimal("0")
         old_qty = stock_obj.cantidad
+
+        # Regla 07-07 / 07-08 / 06-03: costo promedio ponderado GLOBAL (todos los depósitos), sin IVA.
+        prod_row = await db.get(Product, item_data.product_id)
+        if prod_row and getattr(prod_row, "tipo", "") != "servicio":
+            exist_total_res = await db.execute(
+                text("SELECT COALESCE(SUM(cantidad), 0) FROM stock WHERE product_id = :pid"),
+                {"pid": item_data.product_id},
+            )
+            exist_total = Decimal(str(exist_total_res.scalar() or 0))
+            iva_tasa = Decimal(str(getattr(prod_row, "iva_tasa", 10) or 10))
+            divisor = (Decimal("100") + iva_tasa) / Decimal("100")
+            costo_neto_sin_iva = gs(cost / divisor) if iva_tasa > 0 else gs(cost)
+            pp_ant = Decimal(str(prod_row.costo_promedio or 0))
+            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty)), costo_neto_sin_iva)
+            prod_row.ultimo_costo = costo_neto_sin_iva
+            prod_row.costo_promedio = pp_nuevo
+            await db.execute(
+                text("""
+                    INSERT INTO product_cost_history
+                        (company_id, product_id, existencia_anterior, costo_promedio_anterior,
+                         cantidad_entrada, costo_neto_entrada, costo_promedio_nuevo, ultimo_costo_nuevo,
+                         referencia_type, referencia_id, user_id)
+                    VALUES
+                        (:cid, :pid, :ex_ant, :pp_ant, :qty, :c_neto, :pp_nvo, :u_nvo, 'purchase_receipt', :rid, :uid)
+                """),
+                {
+                    "cid": company_id,
+                    "pid": item_data.product_id,
+                    "ex_ant": float(exist_total),
+                    "pp_ant": float(pp_ant),
+                    "qty": float(qty),
+                    "c_neto": float(costo_neto_sin_iva),
+                    "pp_nvo": float(pp_nuevo),
+                    "u_nvo": float(costo_neto_sin_iva),
+                    "rid": receipt.id,
+                    "uid": data.user_id,
+                },
+            )
+
         stock_obj.cantidad += qty
         if old_qty + qty > 0:
             stock_obj.costo_unitario = gs((old_cost * old_qty + cost * qty) / (old_qty + qty))
@@ -925,53 +964,86 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
         receipt.requiere_revision = True
         receipt.motivo_revision = "; ".join(review_reasons)
 
-    # Auto-vincular recepción a Cuentas por Pagar (SupplierInvoice)
+    # Auto-vincular recepción a Cuentas por Pagar (SupplierInvoice) — 07-09: plazo 0 si no tiene, IVA real por línea, atómico.
+    sup_res = await db.execute(select(Supplier).where(Supplier.id == supplier_id))
+    sup = sup_res.scalar_one_or_none()
+    plazo_dias = sup.plazo_pago_dias if (sup and sup.plazo_pago_dias is not None) else 0
+    fecha_emision = date.today()
+    fecha_vencimiento = fecha_emision + timedelta(days=plazo_dias)
+
+    invoice_num = (data.proveedor_ref or receipt.numero).strip()
+    iva_10_tot = Decimal("0")
+    iva_5_tot = Decimal("0")
+    for item_data in data.items:
+        linea_tot = (item_data.costo_unitario * item_data.cantidad_recibida).quantize(Decimal("1"))
+        prod_row = await db.get(Product, item_data.product_id)
+        tasa = Decimal(str(getattr(prod_row, "iva_tasa", 10) if prod_row and getattr(prod_row, "iva_tasa", None) is not None else 10))
+        if tasa == Decimal("10"):
+            iva_10_tot += iva_incluido(linea_tot, 10)
+        elif tasa == Decimal("5"):
+            iva_5_tot += iva_incluido(linea_tot, 5)
+
+    is_br_sup = bool(sup and (sup.tipo_proveedor in ("brasilero", "br") or (getattr(sup, "moneda_default", "") == "BRL"))) or (data.total_brl is not None)
+    inv_moneda = "BRL" if is_br_sup else "PYG"
+    inv_tc = data.tipo_cambio or Decimal("1")
+    inv_total_brl = data.total_brl
+    if is_br_sup and inv_total_brl is None and inv_tc > 1:
+        inv_total_brl = (receipt.total / inv_tc).quantize(Decimal("0.01"))
+
+    inv = SupplierInvoice(
+        company_id=company_id,
+        supplier_id=supplier_id,
+        numero_factura=invoice_num,
+        fecha_emision=fecha_emision,
+        fecha_recepcion=fecha_emision,
+        fecha_vencimiento=fecha_vencimiento,
+        subtotal=receipt.total - iva_10_tot - iva_5_tot,
+        descuento=Decimal("0"),
+        iva_10=iva_10_tot,
+        iva_5=iva_5_tot,
+        total=receipt.total,
+        saldo_pendiente=receipt.total,
+        moneda=inv_moneda,
+        tipo_cambio=inv_tc,
+        total_brl=inv_total_brl,
+        saldo_pendiente_brl=inv_total_brl,
+        purchase_order_id=data.purchase_order_id,
+        receipt_id=receipt.id,
+        condicion="credito" if plazo_dias > 0 else "contado",
+        tipo_comprobante="factura",
+        estado="pendiente",
+        concepto=f"Recepción de mercadería {receipt.numero}" + (f" - Ref: {data.proveedor_ref}" if data.proveedor_ref else ""),
+        notas=data.observaciones,
+        created_by=data.user_id,
+    )
+    db.add(inv)
+    await db.flush()
+
+    # Regla 07-15: asiento contable de compra al recibir
     try:
-        sup_res = await db.execute(select(Supplier).where(Supplier.id == supplier_id))
-        sup = sup_res.scalar_one_or_none()
-        plazo_dias = sup.plazo_pago_dias if (sup and sup.plazo_pago_dias) else 30
-        fecha_emision = date.today()
-        fecha_vencimiento = fecha_emision + timedelta(days=plazo_dias)
-
-        invoice_num = (data.proveedor_ref or receipt.numero).strip()
-        iva_10 = iva_incluido(receipt.total, 10)
-
-        is_br_sup = bool(sup and (sup.tipo_proveedor in ("brasilero", "br") or (getattr(sup, "moneda_default", "") == "BRL"))) or (data.total_brl is not None)
-        inv_moneda = "BRL" if is_br_sup else "PYG"
-        inv_tc = data.tipo_cambio or Decimal("1")
-        inv_total_brl = data.total_brl
-        if is_br_sup and inv_total_brl is None and inv_tc > 1:
-            inv_total_brl = (receipt.total / inv_tc).quantize(Decimal("0.01"))
-
-        inv = SupplierInvoice(
-            company_id=company_id,
-            supplier_id=supplier_id,
-            numero_factura=invoice_num,
-            fecha_emision=fecha_emision,
-            fecha_recepcion=fecha_emision,
-            fecha_vencimiento=fecha_vencimiento,
-            subtotal=receipt.total - iva_10,
-            descuento=Decimal("0"),
-            iva_10=iva_10,
-            iva_5=Decimal("0"),
-            total=receipt.total,
-            saldo_pendiente=receipt.total,
-            moneda=inv_moneda,
-            tipo_cambio=inv_tc,
-            total_brl=inv_total_brl,
-            saldo_pendiente_brl=inv_total_brl,
-            purchase_order_id=data.purchase_order_id,
-            receipt_id=receipt.id,
-            condicion="credito" if plazo_dias > 0 else "contado",
-            tipo_comprobante="factura",
-            estado="pendiente",
-            concepto=f"Recepción de mercadería {receipt.numero}" + (f" - Ref: {data.proveedor_ref}" if data.proveedor_ref else ""),
-            notas=data.observaciones,
-            created_by=data.user_id,
-        )
-        db.add(inv)
-    except Exception as e:
-        logger.warning("No se pudo crear automáticamente la factura en Cuentas por Pagar: %s", e)
+        from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_IVA_CREDITO, ACC_CXP
+        engine = PostingEngine(db, str(company_id))
+        await engine.ensure_accounts()
+        iva_tot = iva_10_tot + iva_5_tot
+        neto_tot = receipt.total - iva_tot
+        lines = []
+        if neto_tot > 0 and ACC_INVENTARIO in engine._accounts:
+            lines.append((ACC_INVENTARIO, "debe", neto_tot))
+        if iva_tot > 0 and ACC_IVA_CREDITO in engine._accounts:
+            lines.append((ACC_IVA_CREDITO, "debe", iva_tot))
+        if receipt.total > 0 and ACC_CXP in engine._accounts:
+            lines.append((ACC_CXP, "haber", receipt.total))
+        if lines and sum(m for _, t, m in lines if t == "debe") == sum(m for _, t, m in lines if t == "haber"):
+            posted = await engine.post(fecha_emision, f"Compra {invoice_num}", "supplier_invoice", inv.id, lines)
+            if posted:
+                je_id = (await db.execute(
+                    text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'supplier_invoice' AND referencia_id = :rid LIMIT 1"),
+                    {"rid": inv.id},
+                )).scalar()
+                if je_id:
+                    inv.journal_entry_id = je_id
+    except Exception as je_err:
+        logger.warning("No se pudo postear asiento de compra %s: %s", inv.id, je_err)
 
     await db.flush()
     await db.refresh(receipt)
@@ -1056,6 +1128,16 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
             nothing_received = all((i.cantidad_recibida or 0) <= 0 for i in po_items)
             if po.estado != "cancelado":
                 po.estado = "completado" if all_received else ("confirmado" if nothing_received else "parcial")
+
+    # Regla 07-13: al cancelar la recepción también se anula su factura a pagar
+    await db.execute(
+        text("""
+            UPDATE supplier_invoices
+            SET estado = 'anulada', saldo_pendiente = 0, updated_at = NOW()
+            WHERE receipt_id = :rid AND estado <> 'anulada'
+        """),
+        {"rid": receipt.id},
+    )
 
     receipt.estado = "cancelado"
     await db.flush()
@@ -3395,3 +3477,271 @@ async def update_lost_demand(
     await db.commit()
     await db.refresh(item)
     return item
+
+
+def compute_weighted_average_cost(
+    exist_total: Decimal,
+    pp_ant: Decimal,
+    qty: Decimal,
+    costo_neto_sin_iva: Decimal,
+) -> Decimal:
+    """Reglas 07-08 / 06-03 / 07-12: promedio ponderado GLOBAL (todos los depósitos), sin IVA.
+    - qty <= 0 (NC / devolución / salida): no cambia el promedio.
+    - exist_total <= 0: toma el costo neto nuevo.
+    - exist_total + qty <= 0: conserva el promedio anterior.
+    """
+    ex = Decimal(str(exist_total or 0))
+    pp = Decimal(str(pp_ant or 0))
+    q = Decimal(str(qty or 0))
+    cn = Decimal(str(costo_neto_sin_iva or 0))
+    if q <= 0:
+        return pp
+    if ex <= 0:
+        return gs(cn)
+    if ex + q <= 0:
+        return pp
+    return gs((ex * pp + q * cn) / (ex + q))
+
+
+async def list_supplier_timbrados(
+    db: AsyncSession, company_id: str, supplier_id: str, only_active: bool = False
+) -> list[dict]:
+    where = ["company_id = :cid", "supplier_id = :sid"]
+    if only_active:
+        where.append("activo = true AND fecha_fin >= CURRENT_DATE")
+    res = await db.execute(
+        text(f"""
+            SELECT id, company_id, supplier_id, timbrado, fecha_inicio, fecha_fin, activo, created_at
+            FROM supplier_timbrados
+            WHERE {' AND '.join(where)}
+            ORDER BY fecha_fin DESC, created_at DESC
+        """),
+        {"cid": company_id, "sid": supplier_id},
+    )
+    return [dict(r._mapping) for r in res.fetchall()]
+
+
+async def create_supplier_timbrado(
+    db: AsyncSession, company_id: str, supplier_id: str, body: dict
+) -> dict:
+    timbrado = (body.get("timbrado") or "").strip()
+    f_fin_raw = body.get("fecha_fin")
+    f_ini_raw = body.get("fecha_inicio")
+    if not timbrado or not f_fin_raw:
+        raise ValueError("timbrado y fecha_fin son obligatorios")
+    f_fin = date.fromisoformat(str(f_fin_raw))
+    f_ini = date.fromisoformat(str(f_ini_raw)) if f_ini_raw else None
+    activo = bool(body.get("activo", True)) and (f_fin >= date.today())
+    res = await db.execute(
+        text("""
+            INSERT INTO supplier_timbrados (company_id, supplier_id, timbrado, fecha_inicio, fecha_fin, activo)
+            VALUES (:cid, :sid, :timb, :fini, :ffin, :act)
+            RETURNING id, company_id, supplier_id, timbrado, fecha_inicio, fecha_fin, activo, created_at
+        """),
+        {"cid": company_id, "sid": supplier_id, "timb": timbrado, "fini": f_ini, "ffin": f_fin, "act": activo},
+    )
+    row = res.first()
+    await db.commit()
+    return dict(row._mapping)
+
+
+async def create_direct_purchase_invoice(
+    db: AsyncSession, company_id: str, body: dict, user_id: str | None = None
+) -> dict:
+    """Reglas 07-01..07-06, 07-12, 07-14, 07-15, 07-20:
+    Carga directa de factura de proveedor (1 paso): valida timbrado vigente, cuadre <= 10 Gs,
+    unicidad, cajas/unidades, NC negativas (sin superar stock), gastos con cuenta contable y asiento."""
+    supplier_id = body.get("supplier_id")
+    warehouse_id = body.get("warehouse_id")
+    numero_factura = (body.get("numero_factura") or "").strip()
+    timbrado = (body.get("timbrado") or "").strip()
+    tipo_comprobante = (body.get("tipo_comprobante") or "factura").strip().lower()
+    f_doc_raw = body.get("fecha_documento")
+    items = body.get("items") or []
+
+    if not supplier_id or not numero_factura or not timbrado or not f_doc_raw:
+        raise ValueError("supplier_id, numero_factura, timbrado y fecha_documento son obligatorios")
+    fecha_doc = date.fromisoformat(str(f_doc_raw))
+
+    # 1. Timbrado obligatorio y vigente (07-03)
+    t_row = (await db.execute(
+        text("""
+            SELECT id, fecha_fin, activo FROM supplier_timbrados
+            WHERE company_id = :cid AND supplier_id = :sid AND timbrado = :timb
+            ORDER BY fecha_fin DESC LIMIT 1
+        """),
+        {"cid": company_id, "sid": str(supplier_id), "timb": timbrado},
+    )).first()
+    if not t_row:
+        raise ValueError(f"El timbrado {timbrado} no está registrado para este proveedor")
+    if not t_row.activo or (t_row.fecha_fin and t_row.fecha_fin < fecha_doc):
+        raise ValueError(f"El timbrado {timbrado} está vencido o inactivo (vence {t_row.fecha_fin})")
+
+    # 2. Duplicado (07-04): permite factura + nota_credito/anulación con mismo número
+    dup = (await db.execute(
+        text("""
+            SELECT id FROM supplier_invoices
+            WHERE company_id = :cid AND supplier_id = :sid AND timbrado = :timb
+              AND numero_factura = :num AND tipo_comprobante = :tipo AND estado <> 'anulada'
+            LIMIT 1
+        """),
+        {"cid": company_id, "sid": str(supplier_id), "timb": timbrado, "num": numero_factura, "tipo": tipo_comprobante},
+    )).first()
+    if dup:
+        raise FileExistsError(f"Ya existe {tipo_comprobante} {numero_factura} (timbrado {timbrado}) para este proveedor")
+
+    # 3. Normalizar ítems (07-06 servicios con cuenta contable, 07-20 cajas->unidades)
+    if not items:
+        raise ValueError("Debe ingresar al menos una línea en la compra")
+    header_total = (
+        Decimal(str(body.get("total_exenta") or 0))
+        + Decimal(str(body.get("total_gravada_5") or 0))
+        + Decimal(str(body.get("total_gravada_10") or 0))
+    )
+    norm_items = []
+    detail_total = Decimal("0")
+    iva_10 = Decimal("0")
+    iva_5 = Decimal("0")
+    for it in items:
+        qty = Decimal(str(it.get("cantidad") or 0))
+        precio = Decimal(str(it.get("precio_unitario") or 0))
+        desc_pct = Decimal(str(it.get("descuento_pct") or 0))
+        iva_tasa = Decimal(str(it.get("iva_tasa") if it.get("iva_tasa") is not None else 10))
+        account_code = (it.get("account_code") or "").strip() or None
+        pid = it.get("product_id")
+        prod = await db.get(Product, uuid.UUID(str(pid))) if pid else None
+        is_service = (tipo_comprobante == "gasto") or (prod is None) or (getattr(prod, "tipo", "") == "servicio")
+        if is_service and not account_code:
+            raise ValueError("Las líneas de gasto o servicio requieren cuenta contable (account_code)")
+        if it.get("en_cajas") and prod and getattr(prod, "unidades_por_caja", None):
+            qty = qty * Decimal(str(prod.unidades_por_caja))
+        if tipo_comprobante == "nota_credito" and qty > 0:
+            qty = -qty
+        neto_unit = precio * (Decimal("1") - desc_pct / Decimal("100"))
+        sub = (qty * neto_unit).quantize(Decimal("1"))
+        detail_total += sub
+        if iva_tasa == Decimal("10"):
+            iva_10 += iva_incluido(abs(sub), 10) * (-1 if sub < 0 else 1)
+        elif iva_tasa == Decimal("5"):
+            iva_5 += iva_incluido(abs(sub), 5) * (-1 if sub < 0 else 1)
+        norm_items.append({
+            "product": prod,
+            "product_id": prod.id if prod else None,
+            "qty": qty,
+            "precio_bruto": precio,
+            "neto_unit": neto_unit,
+            "iva_tasa": iva_tasa,
+            "subtotal": sub,
+            "is_service": is_service,
+            "account_code": account_code,
+        })
+
+    # 4. Cuadre cabecera vs detalle <= 10 Gs (07-02)
+    if header_total != 0 and abs(header_total - detail_total) > Decimal("10"):
+        raise ValueError(
+            f"Descuadre entre cabecera ({header_total}) y detalle ({detail_total}): supera tolerancia de 10 Gs"
+        )
+
+    # 5. Stock & costo promedio ponderado global (07-07, 07-08, 07-12)
+    for ni in norm_items:
+        if ni["is_service"] or not ni["product_id"] or not warehouse_id:
+            continue
+        qty_int = int(round(float(ni["qty"])))
+        if qty_int == 0:
+            continue
+        st = (await db.execute(
+            select(Stock).where(
+                Stock.warehouse_id == uuid.UUID(str(warehouse_id)),
+                Stock.product_id == ni["product_id"],
+            ).with_for_update()
+        )).scalar_one_or_none()
+        if qty_int < 0 and (not st or st.cantidad < abs(qty_int)):
+            raise ValueError(
+                f"No se puede devolver más que la existencia actual para {ni['product'].nombre}"
+            )
+        exist_total = Decimal(str((await db.execute(
+            text("SELECT COALESCE(SUM(cantidad), 0) FROM stock WHERE product_id = :pid"),
+            {"pid": ni["product_id"]},
+        )).scalar() or 0))
+        divisor = (Decimal("100") + ni["iva_tasa"]) / Decimal("100")
+        costo_bruto_neto_iva = gs(ni["precio_bruto"] / divisor) if ni["iva_tasa"] > 0 else gs(ni["precio_bruto"])
+        costo_neto_sin_iva = gs(ni["neto_unit"] / divisor) if ni["iva_tasa"] > 0 else gs(ni["neto_unit"])
+        prod = ni["product"]
+        pp_ant = Decimal(str(prod.costo_promedio or 0))
+        if qty_int > 0:
+            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty_int)), costo_neto_sin_iva)
+            prod.ultimo_costo = costo_bruto_neto_iva
+            prod.costo_promedio = pp_nuevo
+            await db.execute(
+                text("""
+                    INSERT INTO product_cost_history
+                        (company_id, product_id, existencia_anterior, costo_promedio_anterior,
+                         cantidad_entrada, costo_neto_entrada, costo_promedio_nuevo, ultimo_costo_nuevo,
+                         referencia_type, user_id)
+                    VALUES (:cid, :pid, :ex, :pp, :q, :cn, :pn, :un, 'direct_invoice', :uid)
+                """),
+                {
+                    "cid": company_id, "pid": prod.id, "ex": float(exist_total),
+                    "pp": float(pp_ant), "q": float(qty_int), "cn": float(costo_neto_sin_iva),
+                    "pn": float(pp_nuevo), "un": float(costo_bruto_neto_iva), "uid": user_id,
+                },
+            )
+        if not st:
+            st = Stock(
+                warehouse_id=uuid.UUID(str(warehouse_id)),
+                product_id=ni["product_id"],
+                cantidad=0,
+                costo_unitario=costo_neto_sin_iva,
+            )
+            db.add(st)
+            await db.flush()
+        st.cantidad += qty_int
+        st.updated_at = datetime.now(timezone.utc)
+        db.add(InventoryMovement(
+            company_id=uuid.UUID(str(company_id)),
+            warehouse_id=uuid.UUID(str(warehouse_id)),
+            product_id=ni["product_id"],
+            tipo="entrada_compra" if qty_int > 0 else "devolucion_compra",
+            cantidad=qty_int,
+            costo_unitario=costo_neto_sin_iva,
+            referencia_type="supplier_invoice_direct",
+            motivo=f"Compra directa {numero_factura}",
+            user_id=uuid.UUID(str(user_id)) if user_id else None,
+        ))
+
+    # 6. Crear SupplierInvoice (saldo negativo permitido en NC 07-12; plazo 0 si no tiene 07-09)
+    sup = await db.get(Supplier, uuid.UUID(str(supplier_id)))
+    plazo_dias = sup.plazo_pago_dias if (sup and sup.plazo_pago_dias is not None) else 0
+    inv = SupplierInvoice(
+        company_id=uuid.UUID(str(company_id)),
+        supplier_id=uuid.UUID(str(supplier_id)),
+        numero_factura=numero_factura,
+        timbrado=timbrado,
+        fecha_emision=fecha_doc,
+        fecha_recepcion=fecha_doc,
+        fecha_vencimiento=fecha_doc + timedelta(days=plazo_dias),
+        subtotal=detail_total - iva_10 - iva_5,
+        descuento=Decimal("0"),
+        iva_10=iva_10,
+        iva_5=iva_5,
+        total=detail_total,
+        saldo_pendiente=detail_total,
+        moneda="PYG",
+        tipo_cambio=Decimal("1"),
+        condicion="credito" if plazo_dias > 0 else "contado",
+        tipo_comprobante=tipo_comprobante,
+        estado="pendiente",
+        concepto=body.get("concepto") or f"Compra directa {numero_factura}",
+        created_by=uuid.UUID(str(user_id)) if user_id else None,
+    )
+    db.add(inv)
+    await db.flush()
+    return {
+        "id": str(inv.id),
+        "numero_factura": inv.numero_factura,
+        "timbrado": inv.timbrado,
+        "tipo_comprobante": inv.tipo_comprobante,
+        "total": int(inv.total),
+        "saldo_pendiente": int(inv.saldo_pendiente),
+        "fecha_vencimiento": str(inv.fecha_vencimiento),
+    }

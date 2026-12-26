@@ -181,9 +181,10 @@ def ruc_dv(ruc, dv):
 
 
 def iva_tasa(grav10, grav5, exentas):
-    if grav10 and float(grav10) > 0:
+    # Regla 07-05: usar abs() para no perder la tasa de IVA en lineas negativas (NC / devoluciones)
+    if grav10 and abs(float(grav10)) > 0:
         return Decimal("10")
-    if grav5 and float(grav5) > 0:
+    if grav5 and abs(float(grav5)) > 0:
         return Decimal("5")
     return Decimal("0")
 
@@ -2415,6 +2416,135 @@ def sync_facfirmclie(pg, my):
     log(f"  facfirmclie: {n} clientes autorizados para factura firmada ({len(auth_ids)} en legacy)")
 
 
+def sync_timbrados_prov(pg, my):
+    """Regla 07-03: timbrados de proveedores con vigencia desde timbprov."""
+    hoy = date.today()
+    with my.cursor() as cur:
+        cur.execute("SELECT Id_TIMBPROV, IDPROVEEDOR, TIMBRADO, FECINICIAL, FECFINAL, INACTIVO FROM timbprov")
+        leg = cur.fetchall()
+    sup_valid = {txt_keep(c, 15) for c in legacy_id_set(my, "proveedores", "IDPROVEEDOR")}
+    rows = []
+    for (tid, idprov, timb, fini, ffin, inact) in leg:
+        idp = txt_keep(idprov, 15)
+        t_str = txt_keep(timb, 20)
+        if not idp or not t_str or idp not in sup_valid:
+            continue
+        fi = safe_dt(fini)
+        ff = safe_dt(ffin)
+        if not ff:
+            continue
+        ff_date = ff.date()
+        activo = (not bool(inact)) and (ff_date >= hoy)
+        rows.append((
+            uuid.uuid5(NS, f"timbprov:{tid}"), COMPANY_ID, uuid.uuid5(NS, f"prov:{idp}"),
+            t_str, fi.date() if fi else None, ff_date, activo, int(tid),
+        ))
+    n = upsert(
+        pg, "supplier_timbrados",
+        ["id", "company_id", "supplier_id", "timbrado", "fecha_inicio", "fecha_fin", "activo", "legacy_id"],
+        rows,
+    )
+    log(f"  timbrados_prov: {n} timbrados sincronizados ({len(leg)} en legacy)")
+
+
+def sync_stock_minmax(pg, my, valid_wh):
+    """Regla 06-12: minimos y maximos por deposito desde existencia (STOCKMIN/STOCKMAX)."""
+    sql = (
+        "SELECT ID_EXISTENCIA, ID_DEPOSITO, IDPRODUCTOS, STOCKMIN, STOCKMAX "
+        "FROM existencia WHERE ID_EXISTENCIA > %s ORDER BY ID_EXISTENCIA LIMIT %s"
+    )
+    upd = []
+    for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, chunk_size=5000):
+        for (_pk, id_dep, idprod, smin, smax) in batch:
+            cod = txt_keep(idprod, 50)
+            if not cod:
+                continue
+            smin_i = int(round(float(smin or 0)))
+            smax_i = int(round(float(smax or 0)))
+            if smin_i == 0 and smax_i == 0:
+                continue
+            wh = wh_uuid(id_dep)
+            if wh not in valid_wh:
+                wh = DEFAULT_WH_ID
+            upd.append((smin_i, smax_i, wh, uuid.uuid5(NS, f"prod:{cod}")))
+    if DRY_RUN or not upd:
+        log(f"  stock_minmax: {len(upd)} filas con min/max > 0")
+        return
+    with pg.cursor() as cur:
+        cur.executemany(
+            "UPDATE stock SET stock_minimo = %s, stock_maximo = %s WHERE warehouse_id = %s AND product_id = %s",
+            upd,
+        )
+    pg.commit()
+    log(f"  stock_minmax: {len(upd)} filas actualizadas en stock")
+
+
+def sync_kardex(pg, my, valid_wh):
+    """Regla 06-04: kardex historico desde histexisinv (por defecto desde 2026-10-01)."""
+    desde = os.getenv("KARDEX_DESDE", "2026-10-01")
+    with my.cursor() as cur:
+        cur.execute("SELECT MIN(ID) FROM histexisinv WHERE FECHA >= %s", (desde,))
+        min_id = cur.fetchone()[0]
+    if not min_id:
+        log(f"  kardex: sin movimientos desde {desde}")
+        return
+    _ORIG_MAP = {
+        "ventas": "salida_venta",
+        "devolucion": "entrada_devolucion",
+        "elimdevolucion": "ajuste",
+        "compras": "entrada_compra",
+        "inventario": "ajuste",
+    }
+    sql = (
+        "SELECT ID, ORIG, IDPROD, DEP, CANTIDAD, FECHA, NUMDOC, PCOST, PRECIOPROMEDIO, IDUNICO "
+        "FROM histexisinv WHERE ID > %s ORDER BY ID LIMIT %s"
+    )
+    total = 0
+    last_pk = int(min_id) - 1
+    while True:
+        with my.cursor() as cur:
+            cur.execute(sql, (last_pk, 5000))
+            batch = cur.fetchall()
+        if not batch:
+            break
+        last_pk = batch[-1][0]
+        rows = []
+        for (kid, orig, idprod, dep, cant, fecha, numdoc, pcost, pprom, idunico) in batch:
+            f = safe_dt(fecha)
+            if not f or f.date().isoformat() < desde:
+                continue
+            cod = txt_keep(idprod, 50)
+            if not cod:
+                continue
+            wh = wh_uuid(dep)
+            if wh not in valid_wh:
+                wh = DEFAULT_WH_ID
+            orig_raw = (orig or "").strip()
+            orig_low = orig_raw.lower()
+            tipo = _ORIG_MAP.get(orig_low)
+            if not tipo:
+                tipo = "transferencia" if "transferencia" in orig_low else "ajuste"
+            qty = int(round(float(cant or 0)))
+            if qty == 0:
+                continue
+            costo = int(gs(pprom if pprom else pcost))
+            rows.append((
+                uuid.uuid5(NS, f"kardex:{kid}"), COMPANY_ID, wh, uuid.uuid5(NS, f"prod:{cod}"),
+                tipo, qty, costo, "legacy_histexisinv",
+                f"{orig_raw} {txt_keep(numdoc, 40) or ''}".strip()[:255],
+                f,
+            ))
+        if rows:
+            n = upsert(
+                pg, "inventory_movements",
+                ["id", "company_id", "warehouse_id", "product_id", "tipo", "cantidad",
+                 "costo_unitario", "referencia_type", "motivo", "created_at"],
+                rows,
+            )
+            total += n
+    log(f"  kardex: {total} movimientos sincronizados desde {desde}")
+
+
 # ----------------------------------------------------------------------------
 # Post-proceso: recalcular IVA solo de las ventas/notas/compras tocadas esta corrida
 # ----------------------------------------------------------------------------
@@ -3145,6 +3275,9 @@ def main():
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
         "facfirmclie": lambda: sync_facfirmclie(pg, my),
+        "timbrados_prov": lambda: sync_timbrados_prov(pg, my),
+        "stock_minmax": None,
+        "kardex": None,
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
@@ -3173,7 +3306,7 @@ def main():
 
     log("\n[1] Maestros chicos (resync completo)")
     cat_map = sync_categorias(pg, my) if not ONLY or ONLY in ("categorias", "productos") else {}
-    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock") else {DEFAULT_WH_ID}
+    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock", "stock_minmax", "kardex") else {DEFAULT_WH_ID}
     sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras", "productos", "cuentas_docs") else {}
 
     log("\n[2] Entidades mutables (incremental por FECMOD/FECHAMODIFICADO)")
@@ -3187,6 +3320,12 @@ def main():
         sync_facfirmclie(pg, my)
     if ONLY == "facfirmclie":
         sync_facfirmclie(pg, my)
+    if not ONLY or ONLY == "timbrados_prov":
+        sync_timbrados_prov(pg, my)
+    if ONLY == "stock_minmax":
+        sync_stock_minmax(pg, my, valid_wh)
+    if ONLY == "kardex":
+        sync_kardex(pg, my, valid_wh)
     if not ONLY or ONLY == "precios":
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":

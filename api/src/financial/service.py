@@ -426,6 +426,12 @@ async def register_payment(db: AsyncSession, invoice_id: str, data: SupplierInvo
         estado="conciliado",
     )
     db.add(payment)
+    await db.flush()
+    if getattr(data, "route_session_id", None):
+        await db.execute(
+            text("UPDATE supplier_invoice_payments SET route_session_id = :rsid WHERE id = :pid"),
+            {"rsid": str(data.route_session_id), "pid": str(payment.id)},
+        )
 
     invoice.saldo_pendiente -= monto
     if invoice.saldo_pendiente <= 0:
