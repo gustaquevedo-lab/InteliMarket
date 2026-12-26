@@ -2744,7 +2744,7 @@ def ventana_cajas(pg, my):
             continue
         cajas.append(dict(id=idcaja, func=func, cobr=(txt(cobr) or "")[:10] or None, fecha=f.date(), ciere=bool(ciere),
                           arendir=money(arendir), fcierre=safe_dt(fcierre), obs=txt(obs)))
-    if last_id and cajas:  # incremental: el primer dia puede estar partido por el limite de IDCAJA
+    if last_id and cajas and not os.getenv("VIAJES_DESDE") and "--recalc-cajas" not in sys.argv:  # incremental: el primer dia puede estar partido por el limite de IDCAJA
         fmin = min(c["fecha"] for c in cajas)
         cajas = [c for c in cajas if c["fecha"] > fmin]
     sin_cobr = [c for c in cajas if not c["cobr"]]
@@ -2817,22 +2817,22 @@ def leer_cajas_legacy(my, lo, hi):
     # ── Fuente de verdad de rendición (04-06 / 04-07): tabla `movimiento` del legacy ──
     # Evita el doble conteo de cheques (antes sumaba cheques_recibidos + cheques_al_dia + cobroschequesrecibidos).
     _MOV_MAP_1 = {
-        "Mercaderias en Transito Ventas": ("facturas", None),
-        "Ventas": ("facturas", None),
-        "Cobros Facturas": ("cobros", "cobro"),
-        "Cobros Cheques a Plazo": ("cobros_cheques_plazo", "cobro_cheque_plazo"),
-        "Cobros Cheques Devueltos": ("cobros_cheques_devueltos", "cobro_cheque_devuelto"),
-        "Cobros Pagares": ("cobros_pagares", "cobro_pagare"),
-        "Otros Ingresos": ("otros_ingresos", "otro_ingreso"),
+        "mercaderias en transito ventas": ("facturas", None),
+        "ventas": ("facturas", None),
+        "cobros facturas": ("cobros", "cobro"),
+        "cobros cheques a plazo": ("cobros_cheques_plazo", "cobro_cheque_plazo"),
+        "cobros cheques devueltos": ("cobros_cheques_devueltos", "cobro_cheque_devuelto"),
+        "cobros pagares": ("cobros_pagares", "cobro_pagare"),
+        "otros ingresos": ("otros_ingresos", "otro_ingreso"),
     }
     _MOV_MAP_0 = {
-        "Factura Firmada": ("credito", "credito"),
-        "Devoluciones": ("devoluciones", "devolucion"),
-        "Otros Egresos": ("gastos", "gasto"),
-        "Pagares": ("pagares", "pagare_entregado"),
-        "Cheques Devueltos": ("cheques_devueltos", "cheque_devuelto"),
-        "PagosProveedores": ("pagos_proveedores", "pago_proveedor"),
-        "Anticipos/Personales": ("anticipos", "anticipo"),
+        "factura firmada": ("credito", "credito"),
+        "devoluciones": ("devoluciones", "devolucion"),
+        "otros egresos": ("gastos", "gasto"),
+        "pagares": ("pagares", "pagare_entregado"),
+        "cheques devueltos": ("cheques_devueltos", "cheque_devuelto"),
+        "pagosproveedores": ("pagos_proveedores", "pago_proveedor"),
+        "anticipos/personales": ("anticipos", "anticipo"),
     }
     for (idc, ctrl, conc, m) in r(
         "SELECT IDCAJA, CONTROL, CONCEPTO, SUM(MONTO) FROM movimiento "
@@ -2841,24 +2841,25 @@ def leer_cajas_legacy(my, lo, hi):
         val = int(gs(m))
         if not val:
             continue
-        c_key = (conc or "").strip()
+        c_raw = (conc or "").strip()
+        c_key = c_raw.lower()
         if int(ctrl or 0) == 1:
             mapped = _MOV_MAP_1.get(c_key)
             if mapped:
                 suma(idc, mapped[0], val)
                 if mapped[1]:
-                    caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_key}", c_key[:50], val, "movimiento", None))
+                    caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_raw}", c_raw[:50], val, "movimiento", None))
         else:
-            if c_key == "Efectivo":
+            if c_key == "efectivo":
                 caja(idc)["efectivo"] += val
-            elif c_key in ("Cheques al Dia", "Cheques a Plazo"):
+            elif c_key in ("cheques al dia", "cheques a plazo"):
                 caja(idc)["cheques"] += val
             else:
                 mapped = _MOV_MAP_0.get(c_key)
                 if mapped:
                     suma(idc, mapped[0], val)
                     if mapped[1]:
-                        caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_key}", c_key[:50], val, "movimiento", None))
+                        caja(idc)["items"].append((mapped[1], f"mov:{idc}:{ctrl}:{c_raw}", c_raw[:50], val, "movimiento", None))
     # faltante (DEBITOCREDITO=0) o sobrante (1) que el legacy carga al funcionario
     for idc, m, dc in r("SELECT ID_CAJA, MONTO, DEBITOCREDITO FROM cta_cte_funcionarios WHERE ID_CAJA BETWEEN %s AND %s"):
         caja(idc)["faltante"] += int(gs(m)) * (1 if not dc else -1)
