@@ -9,7 +9,7 @@ import { useToast } from "../context/ToastContext"
 import { formatPYG } from "../utils/format"
 import Product360Modal from "../pages/products/Product360Modal"
 
-type MixRange = "hoy" | "7d" | "mes" | "30d" | "custom"
+type MixRange = "hoy" | "ayer" | "7d" | "mes" | "30d" | "custom"
 
 const COLORS = [
   "#6366f1", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6",
@@ -35,6 +35,10 @@ function getRangeDates(range: MixRange, customFrom?: string, customTo?: string):
     return { fecha_desde: customFrom, fecha_hasta: customTo }
   }
   if (range === "hoy") return { fecha_desde: hoy, fecha_hasta: hoy }
+  if (range === "ayer") {
+    const ayer = getAsuncionDateStr(-1)
+    return { fecha_desde: ayer, fecha_hasta: ayer }
+  }
   if (range === "7d") return { fecha_desde: getAsuncionDateStr(-6), fecha_hasta: hoy }
   if (range === "mes") return { fecha_desde: `${hoy.slice(0, 8)}01`, fecha_hasta: hoy }
   return { fecha_desde: getAsuncionDateStr(-29), fecha_hasta: hoy }
@@ -257,42 +261,46 @@ export default function SalesSectionMixWidget() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {totalMonto > 0 && (
-            <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg">
-              Total: {formatPYG(totalMonto)}
-            </span>
-          )}
-          <div className="bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
-            {(["hoy", "7d", "mes", "30d", "custom"] as MixRange[]).map(r => (
-              <button
-                key={r}
-                type="button"
-                onClick={() => setRange(r)}
-                className={`px-2.5 py-1 rounded-lg transition-colors ${
-                  range === r
-                    ? "bg-indigo-600 text-white"
-                    : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700"
-                }`}
-              >
-                {r === "hoy" ? "Hoy" : r === "7d" ? "7 Días" : r === "mes" ? "Mes" : r === "30d" ? "30 Días" : "Rango"}
-              </button>
-            ))}
+        <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center gap-2 flex-wrap min-w-0">
+          <div className="flex items-center justify-between sm:justify-end gap-2 w-full sm:w-auto min-w-0">
+            {totalMonto > 0 && (
+              <span className="text-xs font-mono font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0">
+                Total: {formatPYG(totalMonto)}
+              </span>
+            )}
+            <div className="max-w-full overflow-x-auto no-scrollbar bg-slate-100 dark:bg-slate-800 p-0.5 rounded-xl flex items-center gap-0.5 border border-slate-200 dark:border-slate-700 text-[11px] font-bold">
+              {(["hoy", "ayer", "7d", "mes", "30d", "custom"] as MixRange[]).map(r => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setRange(r)}
+                  className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                    range === r
+                      ? "bg-indigo-600 text-white"
+                      : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  {r === "hoy" ? "Hoy" : r === "ayer" ? "Ayer" : r === "7d" ? "7 Días" : r === "mes" ? "Mes" : r === "30d" ? "30 Días" : "Rango"}
+                </button>
+              ))}
+            </div>
           </div>
           {range === "custom" && (
-            <div className="flex items-center gap-1.5 text-xs">
+            <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 text-xs w-full sm:w-auto">
               <input
                 type="date"
+                aria-label="Fecha desde"
                 value={customFrom}
                 onChange={(e) => setCustomFrom(e.target.value)}
-                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
+                className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
               />
-              <span className="text-slate-400">a</span>
+              <span className="text-slate-400 text-center">a</span>
               <input
                 type="date"
+                aria-label="Fecha hasta"
                 value={customTo}
                 onChange={(e) => setCustomTo(e.target.value)}
-                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
+                className="w-full min-w-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-[11px]"
               />
             </div>
           )}

@@ -495,23 +495,24 @@ export default function ReportsPage() {
 
       {/* ── BARRA DE FILTRO TEMPORAL (OCULTA EN PLANILLA DÍA PORQUE TIENE SU PROPIO SELECTOR) ── */}
       {activeTab !== "planilla_dia" && (
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-2 flex-wrap">
-          <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mr-1">
-            <Calendar className="w-3.5 h-3.5" /> Período:
+      <div className="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar max-w-full pb-0.5">
+          <span className="text-xs font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider flex items-center gap-1.5 mr-1 shrink-0 whitespace-nowrap">
+            <Calendar className="w-3.5 h-3.5 shrink-0" /> Período:
           </span>
           {[
             { id: "hoy", label: "Hoy" },
             { id: "ayer", label: "Ayer" },
-            { id: "7d", label: "Últimos 7 días" },
+            { id: "7d", label: "7 días" },
             { id: "mes", label: "Mes Actual" },
             { id: "mes_ant", label: "Mes Anterior" },
             { id: "custom", label: "Personalizado" },
           ].map((p) => (
             <button
               key={p.id}
+              type="button"
               onClick={() => handlePresetChange(p.id as any)}
-              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer ${
+              className={`px-3 py-1.5 text-xs font-bold rounded-xl transition cursor-pointer whitespace-nowrap shrink-0 ${
                 fechaPreset === p.id
                   ? "bg-emerald-600 text-white shadow-md shadow-emerald-500/20"
                   : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
@@ -522,28 +523,28 @@ export default function ReportsPage() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2">
-          <div className="flex items-center gap-2">
-            <input
-              type="date"
-              value={fechaDesde}
-              onChange={(e) => {
-                setFechaDesde(e.target.value)
-                setFechaPreset("custom")
-              }}
-              className="text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-            <span className="text-xs text-slate-400 font-bold">al</span>
-            <input
-              type="date"
-              value={fechaHasta}
-              onChange={(e) => {
-                setFechaHasta(e.target.value)
-                setFechaPreset("custom")
-              }}
-              className="text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
-          </div>
+        <div className="w-full md:w-auto grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 sm:gap-2">
+          <input
+            type="date"
+            aria-label="Fecha desde"
+            value={fechaDesde}
+            onChange={(e) => {
+              setFechaDesde(e.target.value)
+              setFechaPreset("custom")
+            }}
+            className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <span className="text-xs text-slate-400 font-bold text-center">al</span>
+          <input
+            type="date"
+            aria-label="Fecha hasta"
+            value={fechaHasta}
+            onChange={(e) => {
+              setFechaHasta(e.target.value)
+              setFechaPreset("custom")
+            }}
+            className="w-full sm:w-auto min-w-0 text-xs font-mono font-bold bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-1.5 text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
         </div>
       </div>
       )}
@@ -551,7 +552,7 @@ export default function ReportsPage() {
       {/* ── NAVEGACIÓN ORGANIZADA EN 2 NIVELES (CATEGORÍAS MAESTRAS + SUB-PESTAÑAS) ── */}
       <div className="space-y-3">
         {/* Nivel 1: Categorías Maestras */}
-        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 overflow-x-auto">
+        <div className="flex items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3 overflow-x-auto no-scrollbar">
           <button
             onClick={() => {
               setMainCat("rentabilidad")
@@ -605,7 +606,7 @@ export default function ReportsPage() {
         </div>
 
         {/* Nivel 2: Sub-pestañas según categoría maestra seleccionada */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
           {mainCat === "rentabilidad" && (
             <>
               <button

@@ -437,29 +437,29 @@ export default function SupplierKpisPage() {
             </div>
 
             {/* Pestañas Principales */}
-            <div className="bg-slate-900/90 border border-slate-700 p-1 rounded-2xl flex items-center gap-1 shadow-inner">
+            <div className="max-w-full overflow-x-auto no-scrollbar bg-slate-900/90 border border-slate-700 p-1 rounded-2xl flex items-center gap-1 shadow-inner">
               <button
                 type="button"
                 onClick={() => setActiveMainTab("general")}
-                className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+                className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
                   activeMainTab === "general"
-                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-500/40 scale-105"
+                    ? "bg-indigo-600 text-white shadow-md shadow-indigo-500/40"
                     : "text-slate-400 hover:text-white hover:bg-slate-800"
                 }`}
               >
-                <Store className="w-4 h-4" />
+                <Store className="w-4 h-4 shrink-0" />
                 🏢 Tablero General Multiproveedor
               </button>
               <button
                 type="button"
                 onClick={() => setActiveMainTab("paresa")}
-                className={`px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer ${
+                className={`px-3.5 sm:px-4 py-2 rounded-xl text-xs font-black transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 ${
                   activeMainTab === "paresa"
-                    ? "bg-red-600 text-white shadow-md shadow-red-500/40 scale-105"
+                    ? "bg-red-600 text-white shadow-md shadow-red-500/40"
                     : "text-slate-400 hover:text-white hover:bg-slate-800"
                 }`}
               >
-                <Award className="w-4 h-4" />
+                <Award className="w-4 h-4 shrink-0" />
                 🔴 Programa Especial PARESA
               </button>
             </div>

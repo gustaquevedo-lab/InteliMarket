@@ -975,7 +975,7 @@ export default function InventoryPage() {
       </div>
 
       {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
-      <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
+      <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex overflow-x-auto no-scrollbar sm:flex-wrap gap-1.5 shadow-sm">
         {[
           { id: "stock", label: "Existencias por Depósito", icon: Package },
           { id: "stock_valorizado", label: "Stock Valorizado (Proveedor & Corte)", icon: DollarSign },
@@ -990,14 +990,15 @@ export default function InventoryPage() {
           return (
             <button
               key={tab.id}
+              type="button"
               onClick={() => setActiveTab(tab.id as any)}
-              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+              className={`flex items-center gap-2 px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all ${
                 active
                   ? "bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400 shadow-sm ring-1 ring-slate-200 dark:ring-slate-700 font-extrabold"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-800"
               }`}
             >
-              <Icon className="w-4 h-4" />
+              <Icon className="w-4 h-4 shrink-0" />
               <span>{tab.label}</span>
             </button>
           )
@@ -1984,10 +1985,10 @@ export default function InventoryPage() {
               </div>
 
               {/* Fila 2: Período explícito + Depósito + Tipo + Motivo/Usuario + Exportar PDF/Excel */}
-              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   {/* Botones rápidos de período (evita placeholders engañosos de fecha vacía) */}
-                  <div className="inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/70 dark:border-slate-700">
+                  <div className="max-w-full overflow-x-auto no-scrollbar inline-flex items-center rounded-xl bg-slate-100 dark:bg-slate-800/80 p-0.5 border border-slate-200/70 dark:border-slate-700">
                     {(
                       [
                         { id: "hoy", label: "Hoy" },
@@ -2001,7 +2002,7 @@ export default function InventoryPage() {
                         key={p.id}
                         type="button"
                         onClick={() => applyKardexPeriodPreset(p.id)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
                           kardexPeriodPreset === p.id
                             ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-2xs"
                             : "text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
@@ -2013,7 +2014,7 @@ export default function InventoryPage() {
                   </div>
 
                   {/* Rango de fechas exacto */}
-                  <div className="flex items-center gap-1.5">
+                  <div className="w-full sm:w-auto grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5">
                     <input
                       type="date"
                       name="kardex_fecha_desde"
@@ -2023,9 +2024,9 @@ export default function InventoryPage() {
                         setKardexFechaDesde(e.target.value)
                         setKardexPeriodPreset("custom")
                       }}
-                      className="input-field py-1.5 px-2.5 text-xs font-bold"
+                      className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
                     />
-                    <span className="text-gray-400 text-xs">–</span>
+                    <span className="text-gray-400 text-xs text-center">–</span>
                     <input
                       type="date"
                       name="kardex_fecha_hasta"
@@ -2035,7 +2036,7 @@ export default function InventoryPage() {
                         setKardexFechaHasta(e.target.value)
                         setKardexPeriodPreset("custom")
                       }}
-                      className="input-field py-1.5 px-2.5 text-xs font-bold"
+                      className="input-field py-1.5 px-2.5 text-xs font-bold min-w-0"
                     />
                   </div>
 

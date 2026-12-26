@@ -453,13 +453,13 @@ export default function Layout() {
 
       {/* ── Main Content ───────────────────────────────────────────────────── */}
       <div className="flex-1 flex flex-col h-[100dvh] min-w-0 overflow-hidden">
-        <header className="relative z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 px-3 sm:px-4 lg:px-6 py-2.5 lg:py-3 pt-[max(0.625rem,env(safe-area-inset-top,0px))] flex items-center gap-2 sm:gap-4 lg:gap-8 justify-between">
-          <div className="flex items-center gap-1 lg:hidden">
+        <header className="relative z-20 bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border-b border-gray-200 dark:border-gray-800 px-2.5 sm:px-4 lg:px-6 py-2 lg:py-3 pt-[max(0.5rem,env(safe-area-inset-top,0px))] flex items-center gap-1.5 sm:gap-4 lg:gap-8 justify-between min-w-0">
+          <div className="flex items-center gap-1 lg:hidden shrink-0">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Abrir menú"
-              className="text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors"
+              className="text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[42px] min-w-[42px] flex items-center justify-center rounded-xl transition-colors"
             >
               <Menu className="w-6 h-6" aria-hidden="true" />
             </button>
@@ -467,7 +467,7 @@ export default function Layout() {
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Buscar módulo"
-              className="text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl transition-colors"
+              className="hidden sm:flex text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 min-h-[42px] min-w-[42px] items-center justify-center rounded-xl transition-colors"
             >
               <Search className="w-5 h-5" aria-hidden="true" />
             </button>
@@ -518,19 +518,19 @@ export default function Layout() {
           </div>
 
           {/* Right Tools */}
-          <div className="flex items-center gap-2 sm:gap-4 ml-auto">
+          <div className="flex items-center gap-1.5 sm:gap-3 ml-auto min-w-0">
             {/* Branch Selector */}
-            <div className="relative">
+            <div className="relative min-w-0 flex-shrink">
               <div 
                 onClick={() => setBranchDropdownOpen(!branchDropdownOpen)}
-                className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 min-h-[38px] bg-gray-50 dark:bg-slate-800/50 rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors text-left"
+                className="flex items-center gap-1.5 sm:gap-2 px-2 sm:px-3 py-1.5 min-h-[38px] bg-gray-50 dark:bg-slate-800/50 rounded-lg border border-gray-200 dark:border-gray-700 cursor-pointer hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors text-left min-w-0"
               >
-                <div className="w-6 h-6 rounded bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                <div className="w-5 h-5 sm:w-6 sm:h-6 rounded bg-primary/10 flex items-center justify-center text-primary shrink-0">
                   <Store className="w-3.5 h-3.5" aria-hidden="true" />
                 </div>
                 <div className="flex flex-col text-left min-w-0">
                   <span className="hidden sm:block text-[10px] text-gray-500 font-semibold uppercase tracking-wider leading-none text-left">Sucursal</span>
-                  <span className="text-xs font-medium text-gray-900 dark:text-white leading-tight sm:mt-0.5 text-left truncate max-w-[95px] sm:max-w-[150px]">
+                  <span className="text-xs font-medium text-gray-900 dark:text-white leading-tight sm:mt-0.5 text-left truncate max-w-[82px] sm:max-w-[150px]">
                     {selectedBranch?.nombre || "Casa Central"}
                   </span>
                 </div>
@@ -557,11 +557,11 @@ export default function Layout() {
             </div>
 
             {/* Quick Actions & Notifications */}
-            <div className="flex items-center gap-1 sm:gap-2">
+            <div className="flex items-center gap-1 sm:gap-2 shrink-0">
               {expiriesAlertCount > 0 && (
                 <button
                   onClick={() => navigate("/inventory?tab=vencimientos&filter=criticos")}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 transition-all text-xs font-bold animate-pulse cursor-pointer shadow-xs"
+                  className="flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/20 transition-all text-xs font-bold animate-pulse cursor-pointer shadow-xs shrink-0"
                   title={`${expiriesAlertCount} lotes vencidos o críticos (<7d). Clic para auditar.`}
                 >
                   <AlertTriangle className="w-3.5 h-3.5 text-rose-500 shrink-0" />
@@ -589,9 +589,9 @@ export default function Layout() {
             {/* User Profile */}
             <div 
               onClick={() => navigate("/settings")}
-              className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity text-left"
+              className="flex items-center gap-2 cursor-pointer hover:opacity-80 transition-opacity text-left shrink-0"
             >
-              <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-primary to-primary-light flex items-center justify-center text-white shadow-sm font-semibold text-sm">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gradient-to-tr from-primary to-primary-light flex items-center justify-center text-white shadow-sm font-semibold text-xs sm:text-sm shrink-0">
                 {user?.nombre?.charAt(0).toUpperCase() || "U"}
               </div>
               <div className="hidden md:flex flex-col text-left">

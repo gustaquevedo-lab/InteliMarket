@@ -497,20 +497,22 @@ export default function SalesPage() {
             </select>
 
             {!allDates && (
-              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <div className="w-full sm:w-auto flex flex-wrap sm:flex-nowrap items-center gap-1.5 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 text-xs">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:inline" />
                 <input
                   type="date"
+                  aria-label="Fecha desde"
                   value={dateFrom}
                   onChange={(e) => setDateFrom(e.target.value)}
-                  className="bg-transparent font-mono text-[11px] outline-none text-slate-700 dark:text-slate-300"
+                  className="flex-1 sm:flex-initial min-w-0 bg-transparent font-mono text-[11px] outline-none text-slate-700 dark:text-slate-300"
                 />
                 <span className="text-slate-400">→</span>
                 <input
                   type="date"
+                  aria-label="Fecha hasta"
                   value={dateTo}
                   onChange={(e) => setDateTo(e.target.value)}
-                  className="bg-transparent font-mono text-[11px] outline-none text-slate-700 dark:text-slate-300"
+                  className="flex-1 sm:flex-initial min-w-0 bg-transparent font-mono text-[11px] outline-none text-slate-700 dark:text-slate-300"
                 />
               </div>
             )}

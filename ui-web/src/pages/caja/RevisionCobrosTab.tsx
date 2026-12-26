@@ -132,13 +132,13 @@ export default function RevisionCobrosTab() {
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2 self-start sm:self-auto">
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs w-full sm:w-auto">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 hidden sm:inline shrink-0" />
               <span className="text-[11px] font-bold text-slate-500">Desde:</span>
-              <input type="date" value={desde} onChange={e => setDesde(e.target.value)} className="bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none" />
+              <input type="date" value={desde} onChange={e => setDesde(e.target.value)} className="flex-1 sm:flex-initial min-w-0 bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none" />
               <span className="text-[11px] font-bold text-slate-500">Hasta:</span>
-              <input type="date" value={hasta} onChange={e => setHasta(e.target.value)} className="bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none" />
+              <input type="date" value={hasta} onChange={e => setHasta(e.target.value)} className="flex-1 sm:flex-initial min-w-0 bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none" />
             </div>
             <button onClick={() => load()} disabled={loading} className="btn-ghost text-xs flex items-center gap-1">
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} /> Refrescar

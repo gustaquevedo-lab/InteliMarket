@@ -607,33 +607,38 @@ export default function Dashboard() {
       {/* ──────────────────────────────────────────────────────────────────────────
           HEADER EJECUTIVO & CONTEXT BAR
       ────────────────────────────────────────────────────────────────────────── */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-800/90 p-6 rounded-2xl border border-slate-200 dark:border-slate-700/60 shadow-sm">
-        <div>
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-slate-800/90 p-4 sm:p-6 rounded-2xl border border-slate-200 dark:border-slate-700/60 shadow-sm">
+        <div className="min-w-0">
           <div className="flex items-center gap-2 mb-1.5 flex-wrap">
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-indigo-500" /> Centro de Comando Ejecutivo • Sincronizado
+              <Sparkles className="w-3 h-3 text-indigo-500 shrink-0" /> Centro de Comando Ejecutivo • Sincronizado
             </span>
             <span className="text-xs text-gray-500 dark:text-gray-400 font-mono">
               {companyInfo?.nombre_fantasia || companyInfo?.razon_social || "Panel de Control"}
             </span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-gray-900 dark:text-white flex items-center gap-3">
-            <Cpu className="w-7 h-7 text-indigo-600 dark:text-indigo-400" />
-            Panel de Control Estratégico
+          <h1 className="text-xl sm:text-2xl font-black tracking-tight text-gray-900 dark:text-white flex items-center gap-2.5 sm:gap-3">
+            <Cpu className="w-6 h-6 sm:w-7 sm:h-7 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            <span>Panel de Control Estratégico</span>
           </h1>
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-1 max-w-3xl">
             Monitoreo en tiempo real de ventas, pedidos, cobranzas, alertas predictivas de stock y tesorería consolidada.
           </p>
         </div>
 
-        <div className="flex flex-col items-end gap-2 shrink-0">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="bg-slate-100 dark:bg-slate-700/60 p-1 rounded-xl flex items-center gap-1 border border-slate-200 dark:border-slate-600 text-xs font-bold">
+        <div className="w-full lg:w-auto flex flex-col items-stretch lg:items-end gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 w-full lg:w-auto min-w-0">
+            <div
+              role="group"
+              aria-label="Selector de período"
+              className="flex-1 lg:flex-initial min-w-0 overflow-x-auto no-scrollbar bg-slate-100 dark:bg-slate-700/60 p-1 rounded-xl flex items-center gap-1 border border-slate-200 dark:border-slate-600 text-xs font-bold"
+            >
               {(["hoy", "ayer", "7d", "30d", "mes"] as TimeRange[]).map((r) => (
                 <button
                   key={r}
+                  type="button"
                   onClick={() => handlePeriodChange(r)}
-                  className={`px-3 py-1.5 rounded-lg transition-all capitalize ${
+                  className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition-all whitespace-nowrap shrink-0 ${
                     timeRange === r
                       ? "bg-indigo-600 text-white shadow-xs"
                       : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600"
@@ -643,21 +648,24 @@ export default function Dashboard() {
                 </button>
               ))}
               <button
+                type="button"
                 onClick={() => setShowCustomPicker(v => !v)}
-                className={`px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
                   timeRange === "custom"
                     ? "bg-indigo-600 text-white shadow-xs"
                     : "text-slate-600 dark:text-slate-300 hover:bg-white/60 dark:hover:bg-slate-600"
                 }`}
               >
-                <Calendar className="w-3.5 h-3.5" /> Rango
+                <Calendar className="w-3.5 h-3.5 shrink-0" /> Rango
               </button>
             </div>
 
             <button
+              type="button"
               onClick={handleManualRefresh}
               disabled={refreshing}
-              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors flex items-center gap-1.5 text-xs font-bold border border-slate-200 dark:border-slate-600"
+              aria-label="Actualizar datos en vivo"
+              className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-700 text-slate-600 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-600 transition-colors flex items-center justify-center text-xs font-bold border border-slate-200 dark:border-slate-600 shrink-0"
               title="Actualizar datos en vivo"
             >
               <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin text-indigo-600" : ""}`} />
@@ -665,23 +673,28 @@ export default function Dashboard() {
           </div>
 
           {showCustomPicker && (
-            <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2">
-              <input
-                type="date"
-                value={customFrom}
-                onChange={(e) => setCustomFrom(e.target.value)}
-                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-white outline-none"
-              />
-              <span className="text-xs text-slate-400">a</span>
-              <input
-                type="date"
-                value={customTo}
-                onChange={(e) => setCustomTo(e.target.value)}
-                className="bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1 text-xs text-slate-900 dark:text-white outline-none"
-              />
+            <div className="w-full lg:w-auto flex flex-col sm:flex-row sm:items-center gap-2 bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700 rounded-xl p-2.5">
+              <div className="grid grid-cols-[1fr_auto_1fr] sm:flex items-center gap-1.5 w-full sm:w-auto">
+                <input
+                  type="date"
+                  aria-label="Fecha desde"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
+                />
+                <span className="text-xs text-slate-400 text-center">a</span>
+                <input
+                  type="date"
+                  aria-label="Fecha hasta"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="w-full min-w-0 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 rounded-lg px-2 py-1.5 text-xs text-slate-900 dark:text-white outline-none"
+                />
+              </div>
               <button
+                type="button"
                 onClick={applyCustomRange}
-                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold"
+                className="w-full sm:w-auto px-3.5 py-2 sm:py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0"
               >
                 Aplicar
               </button>

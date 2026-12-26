@@ -2219,8 +2219,8 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
               </div>
 
               {/* Rango de Fechas */}
-              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
-                <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <div className="w-full sm:w-auto flex flex-wrap sm:flex-nowrap items-center gap-1.5 bg-slate-50 dark:bg-slate-800/80 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+                <Calendar className="w-3.5 h-3.5 text-slate-400 hidden sm:inline shrink-0" />
                 <span className="text-[11px] font-bold text-slate-500">Desde:</span>
                 <input
                   type="date"
@@ -2229,7 +2229,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                     setHistorialFechaDesde(e.target.value)
                     fetchHistorial(undefined, { fecha_desde: e.target.value })
                   }}
-                  className="bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none"
+                  className="flex-1 sm:flex-initial min-w-0 bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none"
                 />
                 <span className="text-[11px] font-bold text-slate-500">Hasta:</span>
                 <input
@@ -2239,7 +2239,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                     setHistorialFechaHasta(e.target.value)
                     fetchHistorial(undefined, { fecha_hasta: e.target.value })
                   }}
-                  className="bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none"
+                  className="flex-1 sm:flex-initial min-w-0 bg-transparent text-xs font-mono text-slate-800 dark:text-slate-200 outline-none"
                 />
               </div>
 

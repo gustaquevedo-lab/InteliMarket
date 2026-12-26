@@ -1037,23 +1037,23 @@ export default function BovedaPage() {
             <Calendar className="w-4 h-4 text-indigo-500" />
             <span>Período & Snapshot:</span>
           </div>
-          <div className="flex items-center gap-2">
-            <label className="text-[11px] text-slate-500 font-semibold">Desde</label>
+          <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+            <label className="text-[11px] text-slate-500 font-semibold shrink-0">Desde</label>
             <input
               type="date"
               value={fechaDesde}
               onChange={e => setFechaDesde(e.target.value)}
-              className="input-field py-1 px-2 text-xs w-36"
+              className="input-field py-1 px-2 text-xs w-full sm:w-36"
             />
           </div>
-          <div className="flex items-center gap-2">
-            <label className="text-[11px] text-slate-500 font-semibold">Hasta (Corte)</label>
+          <div className="flex items-center gap-2 flex-1 sm:flex-initial">
+            <label className="text-[11px] text-slate-500 font-semibold shrink-0">Hasta (Corte)</label>
             <input
               type="date"
               value={fechaHasta}
               max={getTodayAsuncion()}
               onChange={e => setFechaHasta(e.target.value || getTodayAsuncion())}
-              className="input-field py-1 px-2 text-xs w-36"
+              className="input-field py-1 px-2 text-xs w-full sm:w-36"
             />
           </div>
           <div className="flex items-center gap-1.5">

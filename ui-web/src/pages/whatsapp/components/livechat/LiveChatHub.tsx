@@ -513,7 +513,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                 </option>
               ))}
             </select>
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 type="date"
                 value={dateFrom}
@@ -865,7 +865,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
                         {isOutbound && (
                           <div className="flex items-center justify-between text-[10px] font-bold mb-1 opacity-90 border-b border-white/20 pb-0.5">
                             {isBotMsg ? (
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="flex items-center gap-1 text-indigo-200">
                                   <Bot className="w-3 h-3" /> ExtraBot IA
                                 </span>
@@ -1092,7 +1092,7 @@ export const LiveChatHub: React.FC<LiveChatHubProps> = ({
             }`}>
               {/* Toggle de Modo: WhatsApp vs Nota Interna */}
               <div className="flex items-center justify-between mb-2">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setIsInternalNote(false)}
