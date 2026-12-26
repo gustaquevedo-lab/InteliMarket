@@ -4759,6 +4759,43 @@ async def send_meta_te_extranamos(
             continue
         seen_phones_in_batch.add(digits)
 
+        # Candado anti-duplicado global: si este número ya recibió campaña "Te Extrañamos" en las últimas 24h (sin fallar),
+        # NO volver a enviar otra plantilla Meta aunque nginx reintente o el usuario haga doble clic.
+        if not dry_run:
+            tail_8 = digits[-8:] if len(digits) >= 8 else digits
+            recent_cutoff = now_utc - timedelta(hours=24)
+            already_sent_recent = (
+                await db.execute(
+                    select(WhatsAppMessage.id)
+                    .join(WhatsAppConversation, WhatsAppConversation.id == WhatsAppMessage.conversation_id)
+                    .where(
+                        WhatsAppMessage.tenant_id == tenant_id,
+                        WhatsAppMessage.direction == MessageDirection.outbound,
+                        WhatsAppMessage.status != MessageStatus.failed,
+                        WhatsAppMessage.created_at >= recent_cutoff,
+                        or_(
+                            WhatsAppMessage.sender_name == "Campaña Te Extrañamos",
+                            WhatsAppMessage.content.ilike("[Plantilla %"),
+                        ),
+                        WhatsAppConversation.contact_phone.ilike(f"%{tail_8}"),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if already_sent_recent:
+                skipped_duplicate_phones += 1
+                sent_items.append({
+                    "customer_id": str(cust.id),
+                    "phone": digits,
+                    "language": lang_code,
+                    "template": "dedup_recent_24h",
+                    "message_id": None,
+                    "activated_offers": activated_for_cust,
+                    "deduplicated_phone": True,
+                    "deduplicated_recent": True,
+                })
+                continue
+
         offers_cnt = (
             await db.execute(
                 select(func.count(CustomerOffer.id)).where(
@@ -4870,6 +4907,7 @@ async def send_meta_te_extranamos(
                     sender_name="Campaña Te Extrañamos",
                 )
             )
+            await db.commit()
             sent_items.append({
                 "customer_id": str(cust.id),
                 "phone": digits,

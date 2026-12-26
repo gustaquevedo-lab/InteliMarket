@@ -1113,33 +1113,53 @@ export default function Customer360Page() {
       }
 
       setBulkSending(true)
-      setBulkProgress({ sent: 0, failed: 0, total: selectedCusts.length })
+      const totalSelected = selectedCusts.length
+      setBulkProgress({ sent: 0, failed: 0, total: totalSelected })
+      const CHUNK_SIZE = 8
+      let accSent = 0
+      let accFailed = 0
+      let accActivated = 0
+      let accDedup = 0
+      let lastErrorMsg = ""
+      const selectedOffersPayload =
+        bulkOfferStrategy === "selected_products"
+          ? bulkSelectedProducts.map(p => ({
+              product_id: p.product_id,
+              tipo: p.tipo,
+              valor: p.valor,
+            }))
+          : undefined
+
       try {
-        const res = await api.whatsapp.sendMetaTeExtranamos({
-          customer_ids: selectedCusts.map(c => c.id),
-          dias_validez: bulkValidityDays || 7,
-          offer_summary: bulkMetaSummary.trim() || undefined,
-          template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_club",
-          selected_offers:
-            bulkOfferStrategy === "selected_products"
-              ? bulkSelectedProducts.map(p => ({
-                  product_id: p.product_id,
-                  tipo: p.tipo,
-                  valor: p.valor,
-                }))
-              : undefined,
-          auto_activate_offers: bulkOfferStrategy === "auto_basket",
-          auto_products_count: bulkAutoProductsCount,
-          auto_discount_pct: bulkAutoDiscountPct,
-        })
-        const totalProcessed = res.sent + res.failed || selectedCusts.length
-        const totalActivated = (res.items || []).reduce((acc: number, it: any) => acc + Number(it?.activated_offers || 0), 0)
-        const dedupCnt = Number(res.deduplicated_phones || 0)
-        setBulkProgress({ sent: res.sent, failed: res.failed, total: totalProcessed })
-        if (res.sent > 0) {
+        for (let i = 0; i < selectedCusts.length; i += CHUNK_SIZE) {
+          const chunk = selectedCusts.slice(i, i + CHUNK_SIZE)
+          try {
+            const res = await api.whatsapp.sendMetaTeExtranamos({
+              customer_ids: chunk.map(c => c.id),
+              dias_validez: bulkValidityDays || 7,
+              offer_summary: bulkMetaSummary.trim() || undefined,
+              template_name: bulkTemplateMode === "lto" ? "promo_relampago_extra" : "te_extranamos_club",
+              selected_offers: selectedOffersPayload,
+              auto_activate_offers: bulkOfferStrategy === "auto_basket",
+              auto_products_count: bulkAutoProductsCount,
+              auto_discount_pct: bulkAutoDiscountPct,
+            })
+            accSent += Number(res.sent || 0)
+            accFailed += Number(res.failed || 0)
+            accDedup += Number(res.deduplicated_phones || 0)
+            accActivated += (res.items || []).reduce((acc: number, it: any) => acc + Number(it?.activated_offers || 0), 0)
+          } catch (chunkErr: any) {
+            console.error(`Error en sub-lote ${i + 1}-${i + chunk.length}:`, chunkErr)
+            accFailed += chunk.length
+            lastErrorMsg = chunkErr?.message || "Error temporal en sub-lote"
+          }
+          setBulkProgress({ sent: accSent, failed: accFailed, total: totalSelected })
+        }
+
+        if (accSent > 0) {
           toast.success(
             "Campaña Oficial Meta Enviada",
-            `${res.sent} de ${totalProcessed} clientes procesados${totalActivated > 0 ? ` · ${totalActivated} ofertas activadas en caja` : ""}${dedupCnt > 0 ? ` · ${dedupCnt} teléfonos repetidos unificados` : ""}${res.failed > 0 ? ` (${res.failed} fallidos)` : ""}.`
+            `${accSent} de ${totalSelected} clientes procesados${accActivated > 0 ? ` · ${accActivated} ofertas activadas en caja` : ""}${accDedup > 0 ? ` · ${accDedup} repetidos omitidos` : ""}${accFailed > 0 ? ` (${accFailed} fallidos)` : ""}.`
           )
           setBulkSelectedIds([])
           loadCustomers(true)
@@ -1148,11 +1168,8 @@ export default function Customer360Page() {
             loadOffers(selectedCustomerId)
           }
         } else {
-          toast.error("No se pudo enviar por Meta API", "Verificá los números o revisá el detalle de plantillas aprobadas.")
+          toast.error("No se pudo enviar por Meta API", lastErrorMsg || "Verificá los números o revisá el detalle de plantillas aprobadas.")
         }
-      } catch (err: any) {
-        console.error("Error en envío masivo Meta API:", err)
-        toast.error("Error en envío masivo Meta API", err?.message || "No se pudo completar el lote.")
       } finally {
         setBulkSending(false)
       }
@@ -3844,8 +3861,23 @@ export default function Customer360Page() {
               </p>
 
               {bulkProgress && (
-                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-xs font-bold text-emerald-800 dark:text-emerald-200">
-                  Progreso: {bulkProgress.sent + bulkProgress.failed} / {bulkProgress.total} ({bulkProgress.sent} enviados, {bulkProgress.failed} errores)
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 space-y-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                  <div className="flex items-center justify-between">
+                    <span>
+                      Progreso: {bulkProgress.sent + bulkProgress.failed} / {bulkProgress.total} ({bulkProgress.sent} enviados, {bulkProgress.failed} errores)
+                    </span>
+                    <span className="font-mono">
+                      {Math.min(100, Math.round(((bulkProgress.sent + bulkProgress.failed) / Math.max(1, bulkProgress.total)) * 100))}%
+                    </span>
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-emerald-200/70 dark:bg-emerald-900 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.min(100, Math.round(((bulkProgress.sent + bulkProgress.failed) / Math.max(1, bulkProgress.total)) * 100))}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               )}
             </div>
