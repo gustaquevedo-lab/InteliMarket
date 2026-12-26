@@ -1213,7 +1213,18 @@ export interface RouteCobranzaClient { customer_id: string; customer_name: strin
 export interface LiquidationItem { id: string; tipo: 'cheque' | 'pagare'; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }
 export interface RouteLiquidation { id: string; route_session_id: string; efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; efectivo_esperado: number; total_cobrado_ar: number; diferencia: number; estado: 'pendiente' | 'autorizada' | 'observada' | 'rechazada'; supervisor_id?: string; observaciones?: string; fecha_autorizacion?: string; created_at: string; items?: LiquidationItem[] }
 export interface RouteSession { id: string; company_id: string; cobrador_id: string; cobrador_nombre?: string; route_id?: string; fecha: string; estado: 'abierta' | 'cerrada' | 'liquidada' | 'observada'; fondo_inicial: number; fondo_sobrante?: number; opened_at: string; closed_at?: string; created_by: string; liquidation?: RouteLiquidation; ar_summary?: { total_efectivo: number; total_cheques: number; total_pagares: number; total_nc: number }; legacy_caja_id?: number; trip_id?: string; rendicion?: Record<string, number> }
-export interface TreasuryDailySummary { fecha: string; rutas: Array<{ liquidation_id: string; cobrador_id: string; efectivo: number; cheques: number; pagares: number }>; retail: { total_efectivo: number; session_count: number }; totales: { total_efectivo: number; total_cheques: number; total_pagares: number } }
+export interface TreasuryDailySummary {
+  fecha: string
+  rutas: Array<{ liquidation_id: string; cobrador_id: string; cobrador_nombre?: string; efectivo: number; cheques: number; pagares: number; diferencia?: number; depositado?: boolean; bank_deposit_id?: string | null; global_closing_id?: string | null; sucursal?: string }>
+  retail: { total_efectivo: number; session_count: number }
+  totales: { total_efectivo: number; total_cheques: number; total_pagares: number }
+  pending_checks_al_dia?: Array<{ id: string; numero: string; banco?: string; monto: number; fecha_emision?: string; fecha_vencimiento?: string; plaza?: string; customer_name?: string }>
+  open_sessions_blocking?: number
+  bank_accounts?: Array<{ id: string; banco: string; tipo: string; numero_cuenta: string; moneda: string; saldo_actual: number; account_code?: string }>
+  deposits?: Array<{ id: string; bank_name: string; account_number: string; referencia?: string; monto_efectivo: number; monto_menudo: number; monto_cheques: number; global_closing_id?: string | null; journal_entry_id?: string | null; created_at?: string }>
+}
+export interface TreasuryGlobalClosing { id: string; grupo_numero: number; sucursal: string; fecha: string; total_efectivo: number; total_cheques: number; total_depositado: number; liquidaciones_count: number; depositos_count: number; estado: string; revertido_motivo?: string; created_at?: string }
+export interface MaturingCheck { id: string; customer_id: string; customer_name?: string; numero: string; banco?: string; titular?: string; monto: number; fecha_emision?: string; fecha_vencimiento: string; plaza?: string; estado: string }
 export interface TripVehicle { id: string; company_id: string; patente: string; descripcion?: string; max_weight_kg: number; activo: boolean }
 export interface TripStopItem { id: string; stop_id: string; sales_order_item_id: string; product_id: string; cantidad_asignada: number; cantidad_entregada: number; cantidad_rechazada: number; cantidad_faltante: number; nc_id?: string }
 export interface TripStop { id: string; trip_id: string; sales_order_id: string; customer_id: string; orden_visita: number; estado: 'pendiente' | 'entregado' | 'rechazado_parcial' | 'rechazado_total' | 'faltante'; firmado: boolean; observaciones?: string; visited_at?: string; items?: TripStopItem[] }
@@ -4046,8 +4057,22 @@ export const api = {
         client.post<RouteLiquidation>(`/v1/distribuidora/route-liquidations/${id}/reject`, { observaciones }),
       getDailySummary: (company_id: string, fecha: string) =>
         client.get<TreasuryDailySummary>('/v1/distribuidora/treasury/daily-summary', { company_id, fecha } as any),
-      createBankDeposit: (data: { company_id: string; fecha: string; bank_name: string; account_number: string; monto_efectivo: number; monto_cheques: number; referencia?: string; route_liquidation_ids: string[]; cash_session_ids: string[]; observaciones?: string; created_by: string }) =>
+      createBankDeposit: (data: { company_id: string; fecha: string; bank_account_id?: string; bank_name: string; account_number: string; monto_efectivo: number; monto_menudo?: number; monto_cheques: number; referencia?: string; route_liquidation_ids: string[]; cash_session_ids: string[]; check_ids?: string[]; observaciones?: string; created_by: string }) =>
         client.post<any>('/v1/distribuidora/treasury/bank-deposit', data),
+      globalClose: (data: { fecha: string; sucursal?: string; route_liquidation_ids?: string[] }) =>
+        client.post<TreasuryGlobalClosing>('/v1/distribuidora/treasury/global-close', data),
+      listGlobalClosings: (companyId?: string) =>
+        client.get<TreasuryGlobalClosing[]>('/v1/distribuidora/treasury/global-closings', companyId ? ({ company_id: companyId } as any) : undefined),
+      revertGlobalClosing: (closingId: string, motivo: string) =>
+        client.post<any>(`/v1/distribuidora/treasury/global-closings/${closingId}/revert`, { motivo }),
+      createServiceInvoice: (sessionId: string, data: { customer_id: string; condicion?: string; punto_emision?: string; items: Array<{ descripcion: string; cantidad: number; precio_unitario: number; iva_tasa: number }>; observaciones?: string }) =>
+        client.post<{ id: string; numero: string; total: number; estado: string }>(`/v1/distribuidora/route-sessions/${sessionId}/service-invoice`, data),
+      listMaturingChecks: (hasta: string) =>
+        client.get<{ hasta: string; count: number; total: number; items: MaturingCheck[] }>('/v1/checks/maturing', { hasta } as any),
+      transferMaturedChecks: (checkIds: string[], routeSessionId?: string) =>
+        client.post<any>('/v1/checks/transfer-matured', { check_ids: checkIds, route_session_id: routeSessionId }),
+      bounceCheck: (checkId: string, motivo: string) =>
+        client.post<any>(`/v1/checks/${checkId}/bounce`, { motivo }),
     },
     viajes: {
       listVehicles: (company_id: string) =>

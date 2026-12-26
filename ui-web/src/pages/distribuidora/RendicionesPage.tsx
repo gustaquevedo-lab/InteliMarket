@@ -59,6 +59,13 @@ export default function RendicionesPage() {
   const [showModal, setShowModal] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [requestingAuth, setRequestingAuth] = useState(false)
+  const [showServiceModal, setShowServiceModal] = useState(false)
+  const [serviceSaving, setServiceSaving] = useState(false)
+  const [svcCustomerId, setSvcCustomerId] = useState("")
+  const [svcCondicion, setSvcCondicion] = useState("contado")
+  const [svcItems, setSvcItems] = useState<Array<{ descripcion: string; cantidad: string; precio_unitario: string; iva_tasa: string }>>([
+    { descripcion: "", cantidad: "1", precio_unitario: "", iva_tasa: "10" },
+  ])
 
   const [efectivo, setEfectivo] = useState("")
   const [cheques, setCheques] = useState("")
@@ -286,12 +293,20 @@ export default function RendicionesPage() {
           )}
 
           {session.estado === "abierta" && !liq && (
-            <button
-              onClick={() => setShowModal(true)}
-              className="w-full bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition"
-            >
-              Rendir al supervisor
-            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setShowServiceModal(true)}
+                className="border border-blue-600 text-blue-700 px-4 py-3 rounded-lg font-semibold hover:bg-blue-50 transition"
+              >
+                + Factura de Servicio
+              </button>
+              <button
+                onClick={() => setShowModal(true)}
+                className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition"
+              >
+                Rendir al supervisor
+              </button>
+            </div>
           )}
         </>
       )}
@@ -426,6 +441,80 @@ export default function RendicionesPage() {
               >
                 {submitting && <Loader2 size={14} className="animate-spin" />}
                 Enviar rendición
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showServiceModal && session && (
+        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 p-5">
+            <h2 className="text-lg font-bold">Factura de Servicio (texto libre)</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs font-medium text-gray-700">ID Cliente *</label>
+                <input value={svcCustomerId} onChange={e => setSvcCustomerId(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-1.5 text-sm" placeholder="UUID cliente" />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-gray-700">Condición</label>
+                <select value={svcCondicion} onChange={e => setSvcCondicion(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-1.5 text-sm">
+                  <option value="contado">Contado</option>
+                  <option value="credito">Crédito</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-2">
+              {svcItems.map((it, idx) => (
+                <div key={idx} className="border rounded p-2 space-y-1.5 bg-gray-50">
+                  <input
+                    placeholder="Descripción del servicio *"
+                    value={it.descripcion}
+                    onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, descripcion: e.target.value } : x))}
+                    className="w-full border rounded px-2 py-1 text-sm"
+                  />
+                  <div className="flex gap-2">
+                    <input type="number" placeholder="Cant." value={it.cantidad} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, cantidad: e.target.value } : x))} className="w-20 border rounded px-2 py-1 text-sm" />
+                    <input type="number" placeholder="Precio Gs" value={it.precio_unitario} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, precio_unitario: e.target.value } : x))} className="flex-1 border rounded px-2 py-1 text-sm" />
+                    <select value={it.iva_tasa} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, iva_tasa: e.target.value } : x))} className="w-20 border rounded px-2 py-1 text-sm">
+                      <option value="10">10%</option>
+                      <option value="5">5%</option>
+                      <option value="0">Exenta</option>
+                    </select>
+                  </div>
+                </div>
+              ))}
+              <button type="button" onClick={() => setSvcItems(p => [...p, { descripcion: "", cantidad: "1", precio_unitario: "", iva_tasa: "10" }])} className="text-xs text-blue-600 hover:underline">+ Agregar línea</button>
+            </div>
+            <div className="flex gap-2 pt-2">
+              <button onClick={() => setShowServiceModal(false)} className="border rounded-lg px-4 py-2 text-sm">Cancelar</button>
+              <button
+                disabled={serviceSaving || !svcCustomerId.trim()}
+                onClick={async () => {
+                  setServiceSaving(true)
+                  try {
+                    const res = await api.distribuidora.rutaCaja.createServiceInvoice(session.id, {
+                      customer_id: svcCustomerId.trim(),
+                      condicion: svcCondicion,
+                      items: svcItems.filter(x => x.descripcion.trim()).map(x => ({
+                        descripcion: x.descripcion.trim(),
+                        cantidad: Number(x.cantidad) || 1,
+                        precio_unitario: Number(x.precio_unitario) || 0,
+                        iva_tasa: Number(x.iva_tasa),
+                      })),
+                    })
+                    toast.success(`Factura ${res.numero} emitida (${formatPYG(res.total)})`)
+                    setShowServiceModal(false)
+                    loadSession(session.id)
+                  } catch (e: any) {
+                    toast.error(e?.message || "Error al emitir factura de servicio")
+                  } finally {
+                    setServiceSaving(false)
+                  }
+                }}
+                className="flex-1 bg-blue-600 text-white rounded-lg py-2 text-sm font-medium disabled:opacity-50"
+              >
+                {serviceSaving ? "Emitiendo..." : "Emitir Factura"}
               </button>
             </div>
           </div>

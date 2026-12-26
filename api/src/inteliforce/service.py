@@ -420,7 +420,7 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
         ) ar ON ar.customer_id = c.id
         LEFT JOIN (
             SELECT customer_id,
-                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN monto ELSE 0 END) as cartera,
+                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') AND COALESCE(es_diferido, true) = true THEN monto ELSE 0 END) as cartera,
                    SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN monto ELSE 0 END) as rechazados,
                    SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'pendiente') THEN monto ELSE 0 END) as pagares
             FROM checks

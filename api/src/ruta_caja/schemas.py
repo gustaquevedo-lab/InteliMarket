@@ -142,13 +142,16 @@ class ObserveRequest(BaseModel):
 class BankDepositCreate(BaseModel):
     company_id: str
     fecha: date
+    bank_account_id: Optional[str] = None
     bank_name: str
     account_number: str
     monto_efectivo: Decimal = Decimal(0)
+    monto_menudo: Decimal = Decimal(0)
     monto_cheques: Decimal = Decimal(0)
     referencia: Optional[str] = None
     route_liquidation_ids: list[str] = []
     cash_session_ids: list[str] = []
+    check_ids: list[str] = []
     observaciones: Optional[str] = None
     created_by: str
 
@@ -157,13 +160,18 @@ class BankDepositResponse(BaseModel):
     id: UUID
     company_id: UUID
     fecha: date
+    bank_account_id: Optional[UUID] = None
     bank_name: str
     account_number: str
     monto_efectivo: Decimal
+    monto_menudo: Decimal = Decimal(0)
     monto_cheques: Decimal
     referencia: Optional[str] = None
     route_liquidation_ids: list
     cash_session_ids: list
+    check_ids: list = []
+    global_closing_id: Optional[UUID] = None
+    journal_entry_id: Optional[UUID] = None
     observaciones: Optional[str] = None
     created_by: UUID
     created_at: datetime
@@ -172,8 +180,37 @@ class BankDepositResponse(BaseModel):
         from_attributes = True
 
 
+class GlobalCloseRequest(BaseModel):
+    fecha: date
+    sucursal: str = "1"
+    route_liquidation_ids: Optional[list[str]] = None
+
+
+class RevertGlobalCloseRequest(BaseModel):
+    motivo: str
+
+
+class ServiceInvoiceItemInput(BaseModel):
+    descripcion: str
+    cantidad: Decimal = Decimal("1")
+    precio_unitario: Decimal
+    iva_tasa: Decimal = Decimal("10")
+
+
+class ServiceInvoiceRequest(BaseModel):
+    customer_id: UUID
+    condicion: str = "contado"
+    punto_emision: str = "001"
+    items: list[ServiceInvoiceItemInput]
+    observaciones: Optional[str] = None
+
+
 class TreasuryDailySummaryResponse(BaseModel):
     fecha: date
     rutas: list[dict]
     retail: dict
     totales: dict
+    pending_checks_al_dia: list[dict] = []
+    open_sessions_blocking: int = 0
+    bank_accounts: list[dict] = []
+    deposits: list[dict] = []

@@ -41,6 +41,13 @@ class CheckResponse(BaseModel):
     fecha_emision: Optional[date] = None
     fecha_vencimiento: date
     estado: str
+    es_diferido: Optional[bool] = True
+    plaza: Optional[str] = None
+    cobrador_id: Optional[uuid.UUID] = None
+    route_session_id: Optional[uuid.UUID] = None
+    receivable_payment_id: Optional[uuid.UUID] = None
+    bank_deposit_id: Optional[uuid.UUID] = None
+    monto_cobrado: Optional[Decimal] = Decimal("0")
     payment_id: Optional[uuid.UUID] = None
     accounts_receivable_id: Optional[uuid.UUID] = None
     reemplaza_check_id: Optional[uuid.UUID] = None
@@ -50,6 +57,23 @@ class CheckResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class TransferMaturedChecksRequest(BaseModel):
+    check_ids: list[uuid.UUID]
+    route_session_id: Optional[uuid.UUID] = None
+
+
+class UpdateCheckDueDateRequest(BaseModel):
+    fecha_vencimiento: date
+    motivo: str
+
+
+class CollectCheckRequest(BaseModel):
+    monto: Decimal
+    forma_pago: str = "efectivo"
+    route_session_id: Optional[uuid.UUID] = None
+    observaciones: Optional[str] = None
 
 
 class CheckChangeStatus(BaseModel):

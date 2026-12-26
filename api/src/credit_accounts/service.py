@@ -398,6 +398,7 @@ async def evaluate_credit_control(
                 SELECT COUNT(*) FROM checks
                 WHERE company_id = :cid AND customer_id = :custid
                   AND tipo = 'cheque' AND estado IN ('cartera', 'depositado')
+                  AND COALESCE(es_diferido, true) = true
             """),
             {"cid": str(company_id), "custid": str(customer_id)},
         )

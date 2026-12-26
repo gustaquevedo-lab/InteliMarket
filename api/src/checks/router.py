@@ -12,6 +12,7 @@ from api.src.checks import service
 from api.src.checks.schemas import (
     CheckCreate, CheckResponse, CheckChangeStatus, CheckReplace, CheckEventResponse,
     ChequeAuthorizationCreate, ChequeAuthorizationResponse,
+    TransferMaturedChecksRequest, UpdateCheckDueDateRequest, CollectCheckRequest,
 )
 
 router = APIRouter(prefix="/api/v1/checks", tags=["checks"])
@@ -113,6 +114,71 @@ async def get_cartera(
     user=Depends(require_auth),
 ):
     return await service.get_cartera(db, user["company_id"], dias=dias)
+
+
+@router.get("/maturing")
+async def get_maturing(
+    hasta: date = Query(...),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.list_maturing_checks(db, user["company_id"], hasta=hasta)
+
+
+@router.post("/transfer-matured")
+async def transfer_matured(
+    body: TransferMaturedChecksRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    return await service.transfer_matured_checks(
+        db, user["company_id"], body.check_ids, user.get("id"), route_session_id=body.route_session_id
+    )
+
+
+@router.patch("/{check_id}/due-date")
+async def update_due_date(
+    check_id: str,
+    body: UpdateCheckDueDateRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    res = await service.update_check_due_date(
+        db, user["company_id"], check_id, body.fecha_vencimiento, body.motivo, user.get("id")
+    )
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
+
+
+@router.post("/{check_id}/collect")
+async def collect_check(
+    check_id: str,
+    body: CollectCheckRequest,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    res = await service.collect_check(
+        db, user["company_id"], check_id, body.monto, body.forma_pago, user.get("id"),
+        route_session_id=body.route_session_id, observaciones=body.observaciones,
+    )
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
+
+
+@router.post("/{check_id}/bounce")
+async def bounce_check_alias(
+    check_id: str,
+    body: dict,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    from api.src.accounts_receivable.service import bounce_client_cheque
+    res = await bounce_client_cheque(db, user["company_id"], check_id, (body or {}).get("motivo", ""), user.get("id"))
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
 
 
 @router.get("/{check_id}", response_model=CheckResponse)

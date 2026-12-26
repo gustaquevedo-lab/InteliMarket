@@ -74,10 +74,13 @@ class ReceivablePaymentCreate(BaseModel):
     bank_account_id: Optional[UUID] = None
     destino_fondos: Optional[str] = "boveda"
     caja_session_id: Optional[UUID] = None
+    cobrador_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
     cheque_numero: Optional[str] = None
     cheque_banco: Optional[str] = None
     cheque_librador: Optional[str] = None
     cheque_ruc: Optional[str] = None
+    cheque_plaza: Optional[str] = None
     cheque_fecha_emision: Optional[date] = None
     cheque_fecha_cobro: Optional[date] = None
     aplica_retencion: Optional[bool] = False
@@ -100,10 +103,13 @@ class ReceivableGlobalPaymentCreate(BaseModel):
     bank_account_id: Optional[UUID] = None
     destino_fondos: Optional[str] = "boveda"
     caja_session_id: Optional[UUID] = None
+    cobrador_id: Optional[UUID] = None
+    route_session_id: Optional[UUID] = None
     cheque_numero: Optional[str] = None
     cheque_banco: Optional[str] = None
     cheque_librador: Optional[str] = None
     cheque_ruc: Optional[str] = None
+    cheque_plaza: Optional[str] = None
     cheque_fecha_emision: Optional[date] = None
     cheque_fecha_cobro: Optional[date] = None
     aplica_retencion: Optional[bool] = False
@@ -140,6 +146,23 @@ class CorporateRemissionPayInput(BaseModel):
     fecha_cheque_emision: Optional[date] = None
     fecha_cheque_cobro: Optional[date] = None
     titular_cheque: Optional[str] = None
+
+
+class SignedInvoiceCreate(BaseModel):
+    sale_id: UUID
+    monto: Optional[Decimal] = None
+    route_session_id: Optional[UUID] = None
+    cobrador_id: Optional[UUID] = None
+    override_motivo: Optional[str] = None
+
+
+class VoidPaymentInput(BaseModel):
+    motivo: str = Field(min_length=3)
+
+
+class SignedInvoiceCustomerUpdate(BaseModel):
+    customer_id: UUID
+    autorizado: bool
 
 
 

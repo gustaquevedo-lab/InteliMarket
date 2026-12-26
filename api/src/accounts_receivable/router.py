@@ -16,9 +16,13 @@ from api.src.accounts_receivable.schemas import (
     ReceivableGlobalPaymentCreate,
     CorporateRemissionCreate,
     CorporateRemissionPayInput,
+    SignedInvoiceCreate,
+    SignedInvoiceCustomerUpdate,
+    VoidPaymentInput,
 )
 from api.src.integrated_finance import pdf_reports
 from api.src.auth.middleware import require_auth
+from api.src.rbac.deps import require_permission
 
 router = APIRouter(prefix="/api/v1", tags=["accounts-receivable"])
 
@@ -567,24 +571,64 @@ async def bounce_cheque(
     cheque_id: str,
     body: dict,
     db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    """Marca un cheque como devuelto y reabre la deuda del cliente si corresponde (05-11)."""
+    motivo = (body or {}).get("motivo", "")
+    res = await service.bounce_client_cheque(db, user["company_id"], cheque_id, motivo, user.get("id"))
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
+
+
+@router.post("/companies/{company_id}/accounts-receivable/payments/{payment_id}/void")
+async def void_payment(
+    company_id: str,
+    payment_id: str,
+    body: VoidPaymentInput,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    """Anula un cobro mientras la sesión de caja esté abierta (05-05)."""
+    res = await service.void_receivable_payment(db, user["company_id"], payment_id, body.motivo, user.get("id"))
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
+
+
+@router.post("/companies/{company_id}/accounts-receivable/signed-invoices")
+async def create_signed_invoice_endpoint(
+    company_id: str,
+    body: SignedInvoiceCreate,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("ruta_caja:operate")),
+):
+    """Convierte una venta (contado o crédito) en factura firmada a 15 días (05-03)."""
+    res = await service.create_signed_invoice(db, user["company_id"], body, user)
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
+    return res
+
+
+@router.get("/companies/{company_id}/accounts-receivable/signed-invoice-customers")
+async def list_signed_invoice_customers_endpoint(
+    company_id: str,
+    search: str | None = Query(None),
+    only_authorized: bool = Query(True),
+    db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    """Marca un cheque como devuelto y revierte el cobro asociado."""
-    from sqlalchemy import text as sa_text, update as sa_update
-    from api.src.accounts_receivable.models import ReceivablePayment
-    motivo = body.get("motivo", "")
-    # Marcar el cheque como devuelto
-    await db.execute(
-        sa_text("UPDATE cheques SET estado = 'devuelto', motivo_rechazo = :motivo WHERE id = :id AND company_id = :company_id"),
-        {"motivo": motivo, "id": cheque_id, "company_id": company_id},
-    )
-    # Revertir el pago asociado si existe
-    await db.execute(
-        sa_text("""
-            UPDATE receivable_payments SET observaciones = CONCAT('REVERTIDO - Cheque devuelto: ', :motivo)
-            WHERE cheque_id = :cheque_id AND company_id = :company_id
-        """),
-        {"motivo": motivo, "cheque_id": cheque_id, "company_id": company_id},
-    )
-    await db.commit()
-    return {"ok": True}
+    return await service.list_signed_invoice_customers(db, company_id, search=search, only_authorized=only_authorized)
+
+
+@router.put("/companies/{company_id}/accounts-receivable/signed-invoice-customers")
+async def update_signed_invoice_customer_endpoint(
+    company_id: str,
+    body: SignedInvoiceCustomerUpdate,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_permission("customers:credit_limit")),
+):
+    res = await service.update_signed_invoice_customer(db, user["company_id"], str(body.customer_id), body.autorizado)
+    if "error" in res:
+        raise HTTPException(status_code=res.get("status", 404), detail=res["error"])
+    return res

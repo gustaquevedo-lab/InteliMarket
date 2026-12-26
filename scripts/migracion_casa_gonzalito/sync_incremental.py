@@ -2290,6 +2290,12 @@ def sync_cheques_deuda(pg, my):
         )
         pagares = cur.fetchall()
 
+        cur.execute(
+            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, FECHA "
+            "FROM cheques_al_dia WHERE DEPOSITADO = 0 AND FECHA >= '2026-01-01'"
+        )
+        al_dia = cur.fetchall()
+
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     rows = []
     open_ids = []
@@ -2307,7 +2313,7 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHR-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", f"LEGACY:chk_rec:{iid}",
+            "cartera", True, f"LEGACY:chk_rec:{iid}",
         ))
 
     for (iid, idcli, idbanco, nocheque, valor, cobro, fecha) in devueltos:
@@ -2322,7 +2328,7 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHD-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
-            "rechazado", f"LEGACY:chk_dev:{iid}",
+            "rechazado", False, f"LEGACY:chk_dev:{iid}",
         ))
 
     for (iid, idcli, numero, monto, cobro, fecha, fecven) in pagares:
@@ -2338,13 +2344,28 @@ def sync_cheques_deuda(pg, my):
             txt_keep(numero, 50) or f"PAG-{iid}", None,
             money(monto) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", f"LEGACY:pagare:{iid}",
+            "cartera", False, f"LEGACY:pagare:{iid}",
+        ))
+
+    for (iid, idcli, idbanco, nocheque, valor, fecha) in al_dia:
+        idc = txt_keep(idcli, 15)
+        if not idc or idc not in clientes_validos:
+            continue
+        rid = uuid.uuid5(NS, f"chk_dia:{iid}")
+        open_ids.append(rid)
+        fe = safe_dt(fecha)
+        rows.append((
+            rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
+            txt_keep(nocheque, 50) or f"CH-{iid}", bancos.get(idbanco, "SIN BANCO"),
+            money(valor), "PYG",
+            fe.date() if fe else None, fe.date() if fe else None,
+            "cartera", False, f"LEGACY:chk_dia:{iid}",
         ))
 
     n = upsert(
         pg, "checks",
         ["id", "company_id", "customer_id", "tipo", "numero", "banco",
-         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "observaciones"],
+         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones"],
         rows,
     )
     closed = 0
@@ -2367,7 +2388,31 @@ def sync_cheques_deuda(pg, my):
             closed = cur.rowcount
         pg.commit()
     log(f"  cheques_deuda: {n} abiertos ({len(recibidos)} recibidos, {len(devueltos)} devueltos, "
-        f"{len(pagares)} pagares), {closed} acreditados")
+        f"{len(pagares)} pagares, {len(al_dia)} al_dia_2026), {closed} acreditados")
+
+
+def sync_facfirmclie(pg, my):
+    """Regla 05-03: clientes autorizados para factura firmada desde facfirmclie."""
+    with my.cursor() as cur:
+        cur.execute("SELECT CODICLIE FROM facfirmclie")
+        auth_ids = [uuid.uuid5(NS, f"cli:{txt_keep(r[0], 15)}") for r in cur.fetchall() if txt_keep(r[0], 15)]
+    if DRY_RUN:
+        log(f"  facfirmclie (DRY_RUN): {len(auth_ids)} autorizados")
+        return
+    with pg.cursor() as cur:
+        cur.execute(
+            "UPDATE customers SET factura_firmada_autorizada = false WHERE company_id = %s AND factura_firmada_autorizada = true",
+            (COMPANY_ID,),
+        )
+        n = 0
+        if auth_ids:
+            cur.execute(
+                "UPDATE customers SET factura_firmada_autorizada = true WHERE company_id = %s AND id = ANY(%s)",
+                (COMPANY_ID, auth_ids),
+            )
+            n = cur.rowcount
+    pg.commit()
+    log(f"  facfirmclie: {n} clientes autorizados para factura firmada ({len(auth_ids)} en legacy)")
 
 
 # ----------------------------------------------------------------------------
@@ -2734,16 +2779,17 @@ def ventana_cajas(pg, my):
     lo = _primer_idcaja(my, desde) if (not last_id or os.getenv("VIAJES_DESDE") or "--recalc-cajas" in sys.argv) else max(1, last_id - VIAJES_REVISAR)
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDCAJA, IDFUNCIONARIO, IDCOBRADOR, FECHA, CIERE, ARENDIR, FECCIERE, OBSERVACION "
+            "SELECT IDCAJA, IDFUNCIONARIO, IDCOBRADOR, FECHA, CIERE, ARENDIR, FECCIERE, OBSERVACION, SURCUSAL "
             "FROM cajas WHERE IDCAJA >= %s ORDER BY IDCAJA", (lo,))
         rows = cur.fetchall()
     cajas = []
-    for (idcaja, func, cobr, fecha, ciere, arendir, fcierre, obs) in rows:
+    for (idcaja, func, cobr, fecha, ciere, arendir, fcierre, obs, sucursal) in rows:
         f = safe_dt(fecha)
         if not f or f.date() < desde:
             continue
         cajas.append(dict(id=idcaja, func=func, cobr=(txt(cobr) or "")[:10] or None, fecha=f.date(), ciere=bool(ciere),
-                          arendir=money(arendir), fcierre=safe_dt(fcierre), obs=txt(obs)))
+                          arendir=money(arendir), fcierre=safe_dt(fcierre), obs=txt(obs),
+                          sucursal=str(sucursal or "1").strip()[:20] or "1"))
     if last_id and cajas and not os.getenv("VIAJES_DESDE") and "--recalc-cajas" not in sys.argv:  # incremental: el primer dia puede estar partido por el limite de IDCAJA
         fmin = min(c["fecha"] for c in cajas)
         cajas = [c for c in cajas if c["fecha"] > fmin]
@@ -2911,9 +2957,9 @@ def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
         cu = resolve(c["cobr"])
         sess.append((sid_de[i], COMPANY_ID, cu, None, c["fecha"], "cerrada" if c["ciere"] else "abierta", 0,
                      datetime.combine(c["fecha"], datetime.min.time()), (c["fcierre"] if c["ciere"] else None),
-                     resolve(c["func"]) or cu, i))
+                     resolve(c["func"]) or cu, i, c.get("sucursal", "1")))
     n_s = upsert(pg, "route_sessions", ["id", "company_id", "cobrador_id", "route_id", "fecha", "estado",
-                                        "fondo_inicial", "opened_at", "closed_at", "created_by", "legacy_caja_id"], sess)
+                                        "fondo_inicial", "opened_at", "closed_at", "created_by", "legacy_caja_id", "sucursal"], sess)
     nuevas_sid = {r[0] for r in sess}
 
     liq_de, items = {}, []
@@ -3098,6 +3144,7 @@ def main():
         "actividades": lambda: sync_actividades(pg, my),
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
+        "facfirmclie": lambda: sync_facfirmclie(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
@@ -3137,6 +3184,9 @@ def main():
         sync_actividades(pg, my)
     if not ONLY or ONLY == "clientes":
         clientes = sync_clientes(pg, my)
+        sync_facfirmclie(pg, my)
+    if ONLY == "facfirmclie":
+        sync_facfirmclie(pg, my)
     if not ONLY or ONLY == "precios":
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":

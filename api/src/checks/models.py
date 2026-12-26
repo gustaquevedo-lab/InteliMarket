@@ -28,7 +28,14 @@ class Check(Base):
     fecha_emision = Column(Date)
     fecha_vencimiento = Column(Date, nullable=False, index=True)  # fecha de cobro/pago
     estado = Column(String(20), nullable=False, default="cartera", index=True)
-    # cartera | depositado | acreditado | rechazado | reemplazado | endosado
+    # cartera | depositado | acreditado | rechazado | reemplazado | endosado | anulado
+    es_diferido = Column(Boolean, nullable=False, default=True, server_default="true")
+    plaza = Column(String(80), nullable=True)
+    cobrador_id = Column(UUID(as_uuid=True), nullable=True)
+    route_session_id = Column(UUID(as_uuid=True), nullable=True)
+    receivable_payment_id = Column(UUID(as_uuid=True), nullable=True)
+    bank_deposit_id = Column(UUID(as_uuid=True), nullable=True)
+    monto_cobrado = Column(Numeric(15, 0), nullable=False, default=0, server_default="0")
     payment_id = Column(UUID(as_uuid=True), ForeignKey("payments.id"))
     accounts_receivable_id = Column(UUID(as_uuid=True))
     reemplaza_check_id = Column(UUID(as_uuid=True), ForeignKey("checks.id"))

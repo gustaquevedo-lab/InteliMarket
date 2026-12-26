@@ -451,3 +451,154 @@ async def get_events(db: AsyncSession, check_id: str) -> list[CheckEvent]:
         select(CheckEvent).where(CheckEvent.check_id == uuid.UUID(check_id)).order_by(CheckEvent.created_at.asc())
     )
     return list(result.scalars().all())
+
+
+async def list_maturing_checks(db: AsyncSession, company_id: str, hasta: date) -> dict:
+    """Regla 05-08: cheques a plazo en cartera con vencimiento <= hasta."""
+    res = await db.execute(
+        text("""
+            SELECT ch.id, ch.customer_id, c.razon_social AS customer_name, ch.numero, ch.banco,
+                   ch.titular, ch.monto, ch.fecha_emision, ch.fecha_vencimiento, ch.plaza, ch.estado
+            FROM checks ch
+            LEFT JOIN customers c ON c.id = ch.customer_id
+            WHERE ch.company_id = :cid
+              AND ch.tipo = 'cheque'
+              AND ch.estado = 'cartera'
+              AND COALESCE(ch.es_diferido, true) = true
+              AND ch.fecha_vencimiento <= :hasta
+            ORDER BY ch.fecha_vencimiento ASC, ch.numero ASC
+        """),
+        {"cid": uuid.UUID(str(company_id)), "hasta": hasta},
+    )
+    items = [dict(r._mapping) for r in res.fetchall()]
+    total = sum(Decimal(str(i["monto"] or 0)) for i in items)
+    return {"hasta": str(hasta), "count": len(items), "total": float(total), "items": items}
+
+
+async def transfer_matured_checks(
+    db: AsyncSession,
+    company_id: str,
+    check_ids: list[uuid.UUID],
+    user_id: str | None,
+    route_session_id: uuid.UUID | None = None,
+) -> dict:
+    """Regla 05-08: transfiere cheques a plazo vencidos a cheques al día y baja la deuda diferida."""
+    from api.src.accounts_receivable.service import _adjust_credit_balance
+    transferred = []
+    for cid in check_ids:
+        res = await db.execute(
+            select(Check).where(
+                Check.id == cid,
+                Check.company_id == uuid.UUID(str(company_id)),
+            ).with_for_update()
+        )
+        check = res.scalar_one_or_none()
+        if not check or check.tipo != "cheque" or check.estado != "cartera" or not check.es_diferido:
+            continue
+        check.es_diferido = False
+        if route_session_id:
+            check.route_session_id = route_session_id
+        check.updated_at = datetime.now(timezone.utc)
+        db.add(CheckEvent(
+            check_id=check.id,
+            estado_anterior="cartera",
+            estado_nuevo="cartera",
+            motivo="Transferido de cheque a plazo a cheque al día",
+            user_id=uuid.UUID(str(user_id)) if user_id else None,
+        ))
+        await _adjust_credit_balance(
+            db, str(company_id), str(check.customer_id), -Decimal(str(check.monto)),
+            "check_transfer_al_dia", check.id,
+            f"Vencimiento cheque #{check.numero} transferido a cheque al día",
+        )
+        transferred.append(str(check.id))
+    await db.commit()
+    return {"transferred": len(transferred), "check_ids": transferred}
+
+
+async def update_check_due_date(
+    db: AsyncSession, company_id: str, check_id: str, fecha_vencimiento: date, motivo: str, user_id: str | None
+) -> dict:
+    """Regla 05-09: cambio de fecha de cobro solo para cheques a plazo en cartera."""
+    res = await db.execute(
+        select(Check).where(
+            Check.id == uuid.UUID(str(check_id)),
+            Check.company_id == uuid.UUID(str(company_id)),
+        )
+    )
+    check = res.scalar_one_or_none()
+    if not check:
+        return {"error": "Cheque no encontrado", "status": 404}
+    if check.tipo != "cheque" or check.estado != "cartera" or not check.es_diferido:
+        return {"error": "Solo se puede cambiar la fecha de un cheque a plazo en cartera", "status": 400}
+    anterior = check.fecha_vencimiento
+    check.fecha_vencimiento = fecha_vencimiento
+    check.updated_at = datetime.now(timezone.utc)
+    db.add(CheckEvent(
+        check_id=check.id,
+        estado_anterior=check.estado,
+        estado_nuevo=check.estado,
+        motivo=f"Cambio de fecha {anterior} -> {fecha_vencimiento}: {motivo}",
+        user_id=uuid.UUID(str(user_id)) if user_id else None,
+    ))
+    await db.commit()
+    return {"ok": True, "id": str(check.id), "fecha_anterior": str(anterior), "fecha_vencimiento": str(fecha_vencimiento)}
+
+
+async def collect_check(
+    db: AsyncSession,
+    company_id: str,
+    check_id: str,
+    monto: Decimal,
+    forma_pago: str,
+    user_id: str | None,
+    route_session_id: uuid.UUID | None = None,
+    observaciones: str | None = None,
+) -> dict:
+    """Reglas 05-12 / 05-13: cobro parcial o total de cheque devuelto o pagaré."""
+    from api.src.accounts_receivable.service import _adjust_credit_balance
+    res = await db.execute(
+        select(Check).where(
+            Check.id == uuid.UUID(str(check_id)),
+            Check.company_id == uuid.UUID(str(company_id)),
+        ).with_for_update()
+    )
+    check = res.scalar_one_or_none()
+    if not check:
+        return {"error": "Documento no encontrado", "status": 404}
+    if not ((check.tipo == "cheque" and check.estado == "rechazado") or (check.tipo == "pagare" and check.estado == "cartera")):
+        return {"error": "Solo se pueden cobrar cheques devueltos o pagarés en cartera", "status": 400}
+
+    saldo = Decimal(str(check.monto)) - Decimal(str(check.monto_cobrado or 0))
+    monto_dec = Decimal(str(monto or 0))
+    if monto_dec <= 0 or monto_dec > saldo:
+        return {"error": f"El monto ({monto_dec}) debe ser mayor a 0 y no superar el saldo ({saldo})", "status": 400}
+
+    estado_anterior = check.estado
+    check.monto_cobrado = Decimal(str(check.monto_cobrado or 0)) + monto_dec
+    if route_session_id:
+        check.route_session_id = route_session_id
+    nuevo_saldo = Decimal(str(check.monto)) - Decimal(str(check.monto_cobrado))
+    if nuevo_saldo <= 0:
+        check.estado = "acreditado"
+    check.updated_at = datetime.now(timezone.utc)
+    db.add(CheckEvent(
+        check_id=check.id,
+        estado_anterior=estado_anterior,
+        estado_nuevo=check.estado,
+        motivo=f"Cobro {forma_pago} Gs {monto_dec} (saldo {nuevo_saldo}). {observaciones or ''}".strip(),
+        user_id=uuid.UUID(str(user_id)) if user_id else None,
+    ))
+    await _adjust_credit_balance(
+        db, str(company_id), str(check.customer_id), -monto_dec,
+        f"{check.tipo}_cobro", check.id,
+        f"Cobro {check.tipo} #{check.numero} ({forma_pago})",
+    )
+    await db.commit()
+    return {
+        "ok": True,
+        "id": str(check.id),
+        "monto_cobrado": float(check.monto_cobrado),
+        "saldo": float(nuevo_saldo),
+        "estado": check.estado,
+    }

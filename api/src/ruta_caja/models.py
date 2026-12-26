@@ -29,6 +29,7 @@ class RouteSession(Base):
     requiere_autorizacion = Column(Boolean, nullable=False, default=False, server_default="false")
     cierre_virtual_at = Column(DateTime(timezone=True), nullable=True)
     closed_by = Column(UUID(as_uuid=True), nullable=True)
+    sucursal = Column(String(20), nullable=False, default="1", server_default="1")
 
     __table_args__ = (
         Index("ix_route_sessions_company_fecha", "company_id", "fecha"),
@@ -55,6 +56,8 @@ class RouteLiquidation(Base):
     employee_account_entry_id = Column(UUID(as_uuid=True), nullable=True)
     observaciones = Column(Text, nullable=True)
     fecha_autorizacion = Column(DateTime(timezone=True), nullable=True)
+    bank_deposit_id = Column(UUID(as_uuid=True), nullable=True)
+    global_closing_id = Column(UUID(as_uuid=True), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
@@ -118,13 +121,18 @@ class BankDeposit(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     company_id = Column(UUID(as_uuid=True), nullable=False)
     fecha = Column(Date, nullable=False)
+    bank_account_id = Column(UUID(as_uuid=True), nullable=True)
     bank_name = Column(String(150), nullable=False)
     account_number = Column(String(50), nullable=False)
     monto_efectivo = Column(Numeric(18, 0), nullable=False, default=0)
+    monto_menudo = Column(Numeric(18, 0), nullable=False, default=0, server_default="0")
     monto_cheques = Column(Numeric(18, 0), nullable=False, default=0)
     referencia = Column(String(100), nullable=True)
     route_liquidation_ids = Column(JSONB, nullable=False, server_default="[]")
     cash_session_ids = Column(JSONB, nullable=False, server_default="[]")
+    check_ids = Column(JSONB, nullable=False, server_default="[]")
+    global_closing_id = Column(UUID(as_uuid=True), nullable=True)
+    journal_entry_id = Column(UUID(as_uuid=True), nullable=True)
     observaciones = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -132,3 +140,26 @@ class BankDeposit(Base):
     __table_args__ = (
         Index("ix_bank_deposits_company_fecha", "company_id", "fecha"),
     )
+
+
+class TreasuryGlobalClosing(Base):
+    """Cierre global de tesorería por sucursal y grupo correlativo (04-15, 04-17, 05-22)."""
+    __tablename__ = "treasury_global_closings"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
+    company_id = Column(UUID(as_uuid=True), nullable=False)
+    grupo_numero = Column(Integer, nullable=False)
+    sucursal = Column(String(20), nullable=False, default="1", server_default="1")
+    fecha = Column(Date, nullable=False)
+    total_efectivo = Column(Numeric(18, 0), nullable=False, default=0)
+    total_cheques = Column(Numeric(18, 0), nullable=False, default=0)
+    total_depositado = Column(Numeric(18, 0), nullable=False, default=0)
+    route_liquidation_ids = Column(JSONB, nullable=False, server_default="[]")
+    bank_deposit_ids = Column(JSONB, nullable=False, server_default="[]")
+    journal_entry_id = Column(UUID(as_uuid=True), nullable=True)
+    estado = Column(String(20), nullable=False, default="cerrado")
+    cerrado_por = Column(UUID(as_uuid=True), nullable=False)
+    revertido_por = Column(UUID(as_uuid=True), nullable=True)
+    revertido_motivo = Column(Text, nullable=True)
+    revertido_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())

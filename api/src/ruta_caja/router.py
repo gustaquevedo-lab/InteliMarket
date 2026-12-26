@@ -14,13 +14,16 @@ from api.src.ruta_caja.schemas import (
     BankDepositCreate,
     BankDepositResponse,
     CloseSessionRequest,
+    GlobalCloseRequest,
     ObserveRequest,
     PreCloseAuthRequest,
     PreCloseAuthResponse,
+    RevertGlobalCloseRequest,
     RouteSessionCreate,
     RouteSessionDetailResponse,
     RouteSessionResponse,
     RouteLiquidationResponse,
+    ServiceInvoiceRequest,
     TreasuryDailySummaryResponse,
 )
 
@@ -244,5 +247,107 @@ async def create_bank_deposit(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:deposit")),
 ):
-    safe_body = body.model_copy(update={"company_id": current_user["company_id"]})
+    safe_body = body.model_copy(update={"company_id": current_user["company_id"], "created_by": current_user["id"]})
     return await service.create_bank_deposit(db, safe_body)
+
+
+@router.post("/treasury/global-close")
+async def create_global_close(
+    body: GlobalCloseRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_permission("ruta_caja:deposit")),
+):
+    return await service.create_global_closing(
+        db,
+        company_id=current_user["company_id"],
+        fecha=body.fecha,
+        sucursal=body.sucursal,
+        user_id=current_user["id"],
+        route_liquidation_ids=body.route_liquidation_ids,
+    )
+
+
+@router.get("/treasury/global-closings")
+async def list_global_closings(
+    company_id: str | None = Query(None),
+    limit: int = Query(50, le=200),
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_auth),
+):
+    return await service.list_global_closings(db, company_id or current_user["company_id"], limit=limit)
+
+
+@router.post("/treasury/global-closings/{closing_id}/revert")
+async def revert_global_close(
+    closing_id: str,
+    body: RevertGlobalCloseRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_permission("ruta_caja:authorize")),
+):
+    from api.src.credit_accounts.service import resolve_user_approval_level
+    lvl = await resolve_user_approval_level(db, current_user["id"], current_user["tenant_id"])
+    if lvl < 2:
+        raise HTTPException(status_code=403, detail="Se requiere nivel Gerente o Director para revertir un cierre global")
+    return await service.revert_global_closing(
+        db, current_user["company_id"], closing_id, body.motivo, current_user["id"]
+    )
+
+
+@router.post("/route-sessions/{session_id}/service-invoice")
+async def create_service_invoice(
+    session_id: str,
+    body: ServiceInvoiceRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_permission("ruta_caja:operate")),
+):
+    """Tarea 1.7 / H7: factura de servicio con texto libre ligada a una sesión de caja abierta."""
+    from api.src.ruta_caja.models import RouteSession
+    from api.src.sales.schemas import SaleCreate, SaleItemInput
+    from api.src.sales.service import create_sale
+    import uuid as _uuid
+
+    session = await db.get(RouteSession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesión de caja no encontrada")
+    if session.estado != "abierta":
+        raise HTTPException(status_code=409, detail="La sesión de caja debe estar abierta para emitir una factura de servicio")
+    if not body.items:
+        raise HTTPException(status_code=400, detail="Debe ingresar al menos una línea de servicio")
+
+    sale_data = SaleCreate(
+        company_id=_uuid.UUID(str(current_user["company_id"])),
+        customer_id=body.customer_id,
+        punto_emision=body.punto_emision or "001",
+        tipo_comprobante="factura",
+        condicion=body.condicion or "contado",
+        user_id=_uuid.UUID(str(current_user["id"])),
+        route_session_id=session.id,
+        observaciones=body.observaciones or f"Factura de servicio desde caja {session.id}",
+        items=[
+            SaleItemInput(
+                product_id=None,
+                descripcion=it.descripcion,
+                cantidad=it.cantidad,
+                precio_unitario=it.precio_unitario,
+                iva_tasa=it.iva_tasa,
+            )
+            for it in body.items
+        ],
+    )
+    try:
+        sale = await create_sale(db, sale_data)
+        await db.commit()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        from api.src.sales.router import fire_sale_side_effects
+        await fire_sale_side_effects(db, sale, "factura")
+    except Exception:
+        pass
+    return {
+        "id": str(sale.id),
+        "numero": sale.numero,
+        "total": int(sale.total or 0),
+        "estado": sale.estado,
+        "route_session_id": str(session.id),
+    }

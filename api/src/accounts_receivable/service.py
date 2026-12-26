@@ -550,24 +550,44 @@ async def _record_treasury_ingress(
         chq_f_emision = getattr(data, "cheque_fecha_emision", None) or getattr(data, "fecha", None) or date.today()
         chq_f_cobro = getattr(data, "cheque_fecha_cobro", None) or chq_f_emision
         diferido = bool(chq_f_cobro and chq_f_emision and chq_f_cobro > chq_f_emision)
+        raw_num = (getattr(data, "cheque_numero", None) or "").strip()
+        num_confiable = bool(raw_num)
+        chq_num = raw_num or f"CHQ-{str(payment_id)[:8].upper()}"
+        chq_banco = getattr(data, "cheque_banco", None) or "N/A"
+        chq_librador = getattr(data, "cheque_librador", None) or customer_name
+        chq_ruc = getattr(data, "cheque_ruc", None) or customer_ruc
+        chq_plaza = getattr(data, "cheque_plaza", None)
+        chq_cobrador = getattr(data, "cobrador_id", None) or registrado_por
+        chq_route_sess = getattr(data, "route_session_id", None)
+        comp_res = await db.execute(
+            text("SELECT COALESCE(NULLIF(razon_social, ''), nombre_fantasia, 'Distribuidora') FROM companies WHERE id = :cid"),
+            {"cid": company_id},
+        )
+        beneficiario = comp_res.scalar() or "Distribuidora"
+        first_ar_id = None
+        allocs = getattr(data, "allocations", None) or []
+        if allocs:
+            first_ar_id = getattr(allocs[0], "accounts_receivable_id", None)
         await db.execute(
             text("""
                 INSERT INTO cheques
-                    (id, company_id, numero, banco_emisor, beneficiario, librador_nombre, librador_documento,
+                    (id, company_id, numero, numero_confiable, banco_emisor, beneficiario, librador_nombre, librador_documento,
                      monto, moneda, fecha_emision, fecha_pago, diferido, estado, tipo_cheque, customer_id,
                      receivable_payment_id, concepto, notas, created_by, created_at, updated_at)
                 VALUES
-                    (:id, :company_id, :numero, :banco, 'Extra Supermercado Mayorista', :librador, :ruc,
+                    (:id, :company_id, :numero, :numero_confiable, :banco, :beneficiario, :librador, :ruc,
                      :monto, 'PYG', :f_emision, :f_pago, :diferido, 'en_cartera', 'recibido', :cust_id,
                      :payment_id, :concepto, :notas, :user_id, NOW(), NOW())
             """),
             {
                 "id": cheque_id,
                 "company_id": company_id,
-                "numero": getattr(data, "cheque_numero", None) or f"CHQ-{str(payment_id)[:8].upper()}",
-                "banco": getattr(data, "cheque_banco", None) or "N/A",
-                "librador": getattr(data, "cheque_librador", None) or customer_name,
-                "ruc": getattr(data, "cheque_ruc", None) or customer_ruc,
+                "numero": chq_num,
+                "numero_confiable": num_confiable,
+                "banco": chq_banco,
+                "beneficiario": beneficiario,
+                "librador": chq_librador,
+                "ruc": chq_ruc,
                 "monto": float(monto),
                 "f_emision": chq_f_emision,
                 "f_pago": chq_f_cobro,
@@ -576,6 +596,49 @@ async def _record_treasury_ingress(
                 "payment_id": payment_id,
                 "concepto": f"Cobro AR Recibo #{numero_recibo}",
                 "notas": getattr(data, "observaciones", None),
+                "user_id": registrado_por,
+            },
+        )
+        await db.execute(
+            text("""
+                INSERT INTO checks
+                    (id, company_id, customer_id, tipo, numero, banco, titular, monto, moneda,
+                     fecha_emision, fecha_vencimiento, estado, es_diferido, plaza,
+                     cobrador_id, route_session_id, receivable_payment_id, accounts_receivable_id,
+                     observaciones, created_at, updated_at)
+                VALUES
+                    (:id, :company_id, :cust_id, 'cheque', :numero, :banco, :titular, :monto, 'PYG',
+                     :f_emision, :f_pago, 'cartera', :es_diferido, :plaza,
+                     :cobrador_id, :route_session_id, :payment_id, :ar_id,
+                     :obs, NOW(), NOW())
+            """),
+            {
+                "id": cheque_id,
+                "company_id": company_id,
+                "cust_id": customer_id,
+                "numero": chq_num,
+                "banco": chq_banco,
+                "titular": chq_librador,
+                "monto": float(monto),
+                "f_emision": chq_f_emision,
+                "f_pago": chq_f_cobro,
+                "es_diferido": diferido,
+                "plaza": chq_plaza,
+                "cobrador_id": str(chq_cobrador) if chq_cobrador else None,
+                "route_session_id": str(chq_route_sess) if chq_route_sess else None,
+                "payment_id": payment_id,
+                "ar_id": str(first_ar_id) if first_ar_id else None,
+                "obs": f"Cobro AR Recibo #{numero_recibo}",
+            },
+        )
+        await db.execute(
+            text("""
+                INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+                VALUES (gen_random_uuid(), :check_id, NULL, 'cartera', :motivo, :user_id, NOW())
+            """),
+            {
+                "check_id": cheque_id,
+                "motivo": f"Cobro AR Recibo #{numero_recibo} ({'plazo' if diferido else 'al dia'})",
                 "user_id": registrado_por,
             },
         )
@@ -672,12 +735,21 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
     retencion_porcentaje = Decimal(str(getattr(data, "retencion_porcentaje", 30.00) or 30.00)) if aplica_retencion else Decimal("30.00")
     monto_efectivo_recibido = max(Decimal("0"), Decimal(str(data.monto_total)) - monto_retencion)
 
+    forma_pago_norm = (getattr(data, "forma_pago", None) or "efectivo").lower()
+    chq_f_emision = getattr(data, "cheque_fecha_emision", None) or p_date
+    chq_f_cobro = getattr(data, "cheque_fecha_cobro", None) or chq_f_emision
+    is_deferred_cheque = bool(forma_pago_norm == "cheque" and chq_f_cobro and chq_f_emision and chq_f_cobro > chq_f_emision)
+    cobrador_id = getattr(data, "cobrador_id", None) or registrado_por
+    route_session_id = getattr(data, "route_session_id", None)
+
     await db.execute(
         text("""
             INSERT INTO receivable_payments
                 (id, company_id, customer_id, monto_total, moneda, forma_pago, referencia, fecha, observaciones, registrado_por, numero_recibo,
+                 cobrador_id, route_session_id,
                  aplica_retencion, monto_retencion, retencion_numero_comprobante, retencion_fecha, retencion_porcentaje, monto_efectivo_recibido)
             VALUES (:id, :company_id, :customer_id, :monto_total, :moneda, :forma_pago, :referencia, :fecha, :observaciones, :registrado_por, :numero_recibo,
+                 :cobrador_id, :route_session_id,
                  :aplica_retencion, :monto_retencion, :retencion_numero_comprobante, :retencion_fecha, :retencion_porcentaje, :monto_efectivo_recibido)
         """),
         {
@@ -686,6 +758,8 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
             "referencia": data.referencia, "fecha": p_date,
             "observaciones": data.observaciones, "registrado_por": registrado_por,
             "numero_recibo": numero_recibo,
+            "cobrador_id": str(cobrador_id) if cobrador_id else None,
+            "route_session_id": str(route_session_id) if route_session_id else None,
             "aplica_retencion": aplica_retencion,
             "monto_retencion": float(monto_retencion),
             "retencion_numero_comprobante": retencion_numero_comprobante,
@@ -717,25 +791,27 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
         )
         aplicados.append({"accounts_receivable_id": str(alloc.accounts_receivable_id), "monto": float(alloc.monto), "nuevo_saldo": float(max(Decimal('0'), nuevo_saldo)), "nuevo_estado": nuevo_estado})
 
-    await db.execute(
-        text("""
-            UPDATE credit_accounts
-            SET saldo_utilizado = GREATEST(0, saldo_utilizado - :monto),
-                saldo_disponible = LEAST(limite_credito, saldo_disponible + :monto)
-            WHERE company_id = :company_id AND customer_id = :customer_id
-        """),
-        {"monto": float(data.monto_total), "company_id": company_id, "customer_id": str(data.customer_id)},
-    )
-    nuevo_saldo_utilizado = await db.execute(
-        text("SELECT saldo_utilizado FROM credit_accounts WHERE company_id = :company_id AND customer_id = :customer_id"),
-        {"company_id": company_id, "customer_id": str(data.customer_id)},
-    )
-    row = nuevo_saldo_utilizado.first()
-    if row is not None:
+    # Regla 05-06: un cheque a plazo (diferido) NO reduce la deuda total del cliente hasta vencer/transferirse.
+    if not is_deferred_cheque:
         await db.execute(
-            text("UPDATE customers SET credito_usado = :monto WHERE id = :customer_id"),
-            {"monto": float(row.saldo_utilizado), "customer_id": str(data.customer_id)},
+            text("""
+                UPDATE credit_accounts
+                SET saldo_utilizado = GREATEST(0, saldo_utilizado - :monto),
+                    saldo_disponible = LEAST(limite_credito, saldo_disponible + :monto)
+                WHERE company_id = :company_id AND customer_id = :customer_id
+            """),
+            {"monto": float(data.monto_total), "company_id": company_id, "customer_id": str(data.customer_id)},
         )
+        nuevo_saldo_utilizado = await db.execute(
+            text("SELECT saldo_utilizado FROM credit_accounts WHERE company_id = :company_id AND customer_id = :customer_id"),
+            {"company_id": company_id, "customer_id": str(data.customer_id)},
+        )
+        row = nuevo_saldo_utilizado.first()
+        if row is not None:
+            await db.execute(
+                text("UPDATE customers SET credito_usado = :monto WHERE id = :customer_id"),
+                {"monto": float(row.saldo_utilizado), "customer_id": str(data.customer_id)},
+            )
 
     treasury_res = await _record_treasury_ingress(
         db=db,
@@ -1716,19 +1792,26 @@ async def pay_corporate_remission(db: AsyncSession, company_id: str, remission_i
         chq_f_emision = getattr(data, "fecha_cheque_emision", None) or getattr(data, "fecha_pago", None) or date.today()
         chq_f_cobro = getattr(data, "fecha_cheque_cobro", None) or chq_f_emision
         es_diferido = bool(getattr(data, "es_cheque_diferido", False) or (chq_f_cobro and chq_f_emision and chq_f_cobro > chq_f_emision))
-        chq_numero = getattr(data, "numero_cheque", None) or getattr(data, "referencia", None) or f"CHQ-{rem.numero_remision}"
+        chq_numero = (getattr(data, "numero_cheque", None) or getattr(data, "referencia", None) or "").strip()
+        num_confiable = bool(chq_numero)
+        chq_numero = chq_numero or f"CHQ-{rem.numero_remision}"
         chq_banco = getattr(data, "banco_cheque", None) or "Banco"
         chq_librador = getattr(data, "titular_cheque", None) or empresa_nombre
         uid = uuid.UUID(str(user_id)) if user_id else None
+        comp_res = await db.execute(
+            text("SELECT COALESCE(NULLIF(razon_social, ''), nombre_fantasia, 'Distribuidora') FROM companies WHERE id = :cid"),
+            {"cid": company_id},
+        )
+        beneficiario = comp_res.scalar() or "Distribuidora"
 
         await db.execute(
             text("""
                 INSERT INTO cheques
-                    (id, company_id, numero, banco_emisor, beneficiario, librador_nombre, librador_documento,
+                    (id, company_id, numero, numero_confiable, banco_emisor, beneficiario, librador_nombre, librador_documento,
                      monto, moneda, fecha_emision, fecha_pago, diferido, estado, tipo_cheque,
                      customer_id, concepto, notas, created_by, created_at, updated_at)
                 VALUES
-                    (:id, :company_id, :numero, :banco, 'Extra Supermercado Mayorista', :librador, :ruc,
+                    (:id, :company_id, :numero, :numero_confiable, :banco, :beneficiario, :librador, :ruc,
                      :monto, 'PYG', :f_emision, :f_pago, :diferido, 'en_cartera', 'recibido',
                      :customer_id, :concepto, :notas, :user_id, NOW(), NOW())
             """),
@@ -1736,7 +1819,9 @@ async def pay_corporate_remission(db: AsyncSession, company_id: str, remission_i
                 "id": cheque_id,
                 "company_id": company_id,
                 "numero": chq_numero,
+                "numero_confiable": num_confiable,
                 "banco": chq_banco,
+                "beneficiario": beneficiario,
                 "librador": chq_librador,
                 "ruc": getattr(rem, "empresa_vinculada_ruc", None),
                 "monto": float(monto_pago),
@@ -1892,15 +1977,19 @@ class AccountsReceivableService:
                 c.telefono as customer_telefono,
                 SUM(ar.saldo_pendiente) as saldo_total,
                 COUNT(*) as n_docs,
-                MAX(rp.fecha::text) as ultimo_cobro
+                (
+                    SELECT MAX(rp.fecha::text)
+                    FROM receivable_payments rp
+                    WHERE rp.customer_id = ar.customer_id
+                      AND rp.company_id = ar.company_id
+                      AND COALESCE(rp.anulado, false) = false
+                ) as ultimo_cobro
             FROM accounts_receivable ar
             LEFT JOIN customers c ON c.id = ar.customer_id
-            LEFT JOIN receivable_payments rp ON rp.customer_id = ar.customer_id
-                AND rp.company_id = ar.company_id
             WHERE ar.company_id = :company_id
             AND ar.route_id = :route_id
             AND ar.estado = 'pendiente'
-            GROUP BY ar.customer_id, c.razon_social, c.nombre_fantasia, c.ruc, c.telefono
+            GROUP BY ar.customer_id, ar.company_id, c.razon_social, c.nombre_fantasia, c.ruc, c.telefono
             HAVING SUM(ar.saldo_pendiente) > 0
             ORDER BY saldo_total DESC
         """)
@@ -1917,3 +2006,352 @@ class AccountsReceivableService:
             }
             for r in rows
         ]
+
+
+async def _adjust_credit_balance(db: AsyncSession, company_id: str, customer_id: str, delta: Decimal, ref_type: str, ref_id: uuid.UUID, obs: str) -> None:
+    """Ajusta saldo_utilizado (+delta aumenta deuda, -delta baja deuda) y sincroniza customers.credito_usado."""
+    delta_dec = Decimal(str(delta or 0))
+    if delta_dec == 0:
+        return
+    if delta_dec > 0:
+        await db.execute(
+            text("""
+                UPDATE credit_accounts
+                SET saldo_utilizado = saldo_utilizado + :monto,
+                    saldo_disponible = limite_credito - (saldo_utilizado + :monto)
+                WHERE company_id = :company_id AND customer_id = :customer_id
+            """),
+            {"monto": float(delta_dec), "company_id": company_id, "customer_id": customer_id},
+        )
+    else:
+        abs_m = abs(delta_dec)
+        await db.execute(
+            text("""
+                UPDATE credit_accounts
+                SET saldo_utilizado = GREATEST(0, saldo_utilizado - :monto),
+                    saldo_disponible = LEAST(limite_credito, saldo_disponible + :monto)
+                WHERE company_id = :company_id AND customer_id = :customer_id
+            """),
+            {"monto": float(abs_m), "company_id": company_id, "customer_id": customer_id},
+        )
+    row = (await db.execute(
+        text("SELECT id, saldo_utilizado FROM credit_accounts WHERE company_id = :company_id AND customer_id = :customer_id"),
+        {"company_id": company_id, "customer_id": customer_id},
+    )).first()
+    if row is not None:
+        await db.execute(
+            text("UPDATE customers SET credito_usado = :monto WHERE id = :customer_id"),
+            {"monto": float(row.saldo_utilizado), "customer_id": customer_id},
+        )
+        await db.execute(
+            text("""
+                INSERT INTO credit_movements
+                    (id, company_id, credit_account_id, customer_id, tipo, monto, saldo_anterior, saldo_nuevo,
+                     referencia_type, referencia_id, observaciones, created_at)
+                VALUES
+                    (gen_random_uuid(), :cid, :ca_id, :cust_id, 'ajuste', :monto, :ant, :nvo,
+                     :rtype, :rid, :obs, NOW())
+            """),
+            {
+                "cid": company_id,
+                "ca_id": row.id,
+                "cust_id": customer_id,
+                "monto": float(abs(delta_dec)),
+                "ant": float(max(Decimal("0"), Decimal(str(row.saldo_utilizado)) - delta_dec)),
+                "nvo": float(row.saldo_utilizado),
+                "rtype": ref_type,
+                "rid": ref_id,
+                "obs": obs,
+            },
+        )
+
+
+async def void_receivable_payment(
+    db: AsyncSession, company_id: str, payment_id: str, motivo: str, user_id: str | None
+) -> dict:
+    """Regla 05-05: anulación de recibo permitida solo mientras la caja esté abierta."""
+    pay_res = await db.execute(
+        text("""
+            SELECT id, customer_id, monto_total, forma_pago, cheque_id, route_session_id, COALESCE(anulado, false) AS anulado
+            FROM receivable_payments
+            WHERE id = :pid AND company_id = :cid
+            FOR UPDATE
+        """),
+        {"pid": payment_id, "cid": company_id},
+    )
+    pay = pay_res.first()
+    if not pay:
+        return {"error": "Cobro no encontrado", "status": 404}
+    if pay.anulado:
+        return {"error": "El cobro ya fue anulado", "status": 400}
+
+    if pay.route_session_id:
+        rs_res = await db.execute(
+            text("SELECT estado FROM route_sessions WHERE id = :sid"),
+            {"sid": str(pay.route_session_id)},
+        )
+        rs_estado = rs_res.scalar()
+        if rs_estado and rs_estado != "abierta":
+            return {"error": "No se puede anular un cobro de una caja ya cerrada", "status": 400}
+
+    # Determinar si fue cheque diferido (no había bajado deuda en credit_accounts)
+    was_deferred = False
+    if pay.cheque_id:
+        ch_res = await db.execute(
+            text("SELECT estado, es_diferido FROM checks WHERE id = :chid"),
+            {"chid": str(pay.cheque_id)},
+        )
+        ch_row = ch_res.first()
+        if ch_row:
+            was_deferred = bool(ch_row.es_diferido and ch_row.estado == "cartera")
+
+    allocs = (await db.execute(
+        text("SELECT accounts_receivable_id, monto FROM receivable_payment_allocations WHERE receivable_payment_id = :pid"),
+        {"pid": payment_id},
+    )).fetchall()
+    for a in allocs:
+        await db.execute(
+            text("""
+                UPDATE accounts_receivable
+                SET saldo_pendiente = saldo_pendiente + :monto, estado = 'pendiente'
+                WHERE id = :ar_id
+            """),
+            {"monto": float(a.monto), "ar_id": str(a.accounts_receivable_id)},
+        )
+
+    if not was_deferred:
+        await _adjust_credit_balance(
+            db, company_id, str(pay.customer_id), Decimal(str(pay.monto_total)),
+            "payment_void", uuid.UUID(str(payment_id)), f"Anulación cobro: {motivo}",
+        )
+
+    if pay.cheque_id:
+        await db.execute(
+            text("UPDATE checks SET estado = 'anulado', es_diferido = false, updated_at = NOW() WHERE id = :chid"),
+            {"chid": str(pay.cheque_id)},
+        )
+        await db.execute(
+            text("""
+                INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+                VALUES (gen_random_uuid(), :chid, 'cartera', 'anulado', :motivo, :uid, NOW())
+            """),
+            {"chid": str(pay.cheque_id), "motivo": f"Cobro anulado: {motivo}", "uid": user_id},
+        )
+        await db.execute(
+            text("UPDATE cheques SET estado = 'anulado', motivo_rechazo = :motivo, updated_at = NOW() WHERE id = :chid"),
+            {"chid": str(pay.cheque_id), "motivo": motivo},
+        )
+
+    await db.execute(
+        text("""
+            UPDATE receivable_payments
+            SET anulado = true, anulado_por = :uid, anulado_motivo = :motivo, anulado_at = NOW(),
+                observaciones = CONCAT(COALESCE(observaciones, ''), ' [ANULADO: ', :motivo, ']')
+            WHERE id = :pid
+        """),
+        {"pid": payment_id, "uid": user_id, "motivo": motivo},
+    )
+    await db.commit()
+    return {"ok": True, "payment_id": str(payment_id), "reverted_allocations": len(allocs)}
+
+
+async def create_signed_invoice(
+    db: AsyncSession, company_id: str, data, user: dict
+) -> dict:
+    """Regla 05-03: convierte una factura (contado o crédito) en factura firmada a 15 días."""
+    sale_res = await db.execute(
+        text("""
+            SELECT id, customer_id, numero, total, condicion, fecha, estado
+            FROM sales
+            WHERE id = :sid AND company_id = :cid
+        """),
+        {"sid": str(data.sale_id), "cid": company_id},
+    )
+    sale = sale_res.first()
+    if not sale:
+        return {"error": "Venta no encontrada", "status": 404}
+    if not sale.customer_id:
+        return {"error": "La venta no tiene cliente asignado", "status": 400}
+
+    existing = (await db.execute(
+        text("""
+            SELECT id FROM accounts_receivable
+            WHERE company_id = :cid AND sale_id = :sid AND estado <> 'anulado'
+            LIMIT 1
+        """),
+        {"cid": company_id, "sid": str(data.sale_id)},
+    )).first()
+    if existing:
+        return {"error": "Esta factura ya tiene una cuenta a cobrar / firmada registrada", "status": 409}
+
+    monto = Decimal(str(data.monto if data.monto is not None else sale.total))
+    if monto <= 0 or monto > Decimal(str(sale.total)):
+        return {"error": f"El monto ({monto}) debe ser mayor a 0 y no superar el total de la factura ({sale.total})", "status": 400}
+
+    cust_res = await db.execute(
+        text("SELECT razon_social, COALESCE(factura_firmada_autorizada, false) AS autorizada FROM customers WHERE id = :cid"),
+        {"cid": str(sale.customer_id)},
+    )
+    cust = cust_res.first()
+    if not cust:
+        return {"error": "Cliente no encontrado", "status": 404}
+
+    if not cust.autorizada:
+        override_motivo = (getattr(data, "override_motivo", None) or "").strip()
+        if not override_motivo:
+            return {"error": "Cliente no autorizado para factura firmada (requiere autorización de supervisor)", "status": 403}
+        from api.src.credit_accounts.service import resolve_user_approval_level
+        lvl = await resolve_user_approval_level(db, user["id"], user["tenant_id"])
+        if lvl < 1:
+            return {"error": "Se requiere nivel Encargado o superior para excepción de factura firmada", "status": 403}
+
+    fecha_emision = sale.fecha.date() if hasattr(sale.fecha, "date") and sale.fecha else date.today()
+    fecha_vencimiento = fecha_emision + timedelta(days=15)
+    ar_id = uuid.uuid4()
+    cobrador_id = getattr(data, "cobrador_id", None) or user.get("id")
+    notas = (
+        f"Factura firmada desde venta {sale.numero}"
+        + (f" | Excepción ({user.get('id')}): {data.override_motivo}" if not cust.autorizada else "")
+    )
+    await db.execute(
+        text("""
+            INSERT INTO accounts_receivable
+                (id, company_id, customer_id, sale_id, numero_documento, fecha_emision, fecha_vencimiento,
+                 moneda, monto_original, saldo_pendiente, tipo, estado, cobrador_id, notas_cobranza, user_id, created_at, updated_at)
+            VALUES
+                (:id, :cid, :cust_id, :sale_id, :num, :f_em, :f_venc,
+                 'PYG', :monto, :monto, 'factura_firmada', 'pendiente', :cobrador_id, :notas, :uid, NOW(), NOW())
+        """),
+        {
+            "id": ar_id,
+            "cid": company_id,
+            "cust_id": str(sale.customer_id),
+            "sale_id": str(sale.id),
+            "num": sale.numero,
+            "f_em": datetime.combine(fecha_emision, datetime.min.time(), tzinfo=timezone.utc),
+            "f_venc": fecha_vencimiento,
+            "monto": float(monto),
+            "cobrador_id": str(cobrador_id) if cobrador_id else None,
+            "notas": notas,
+            "uid": user.get("id"),
+        },
+    )
+    await _adjust_credit_balance(
+        db, company_id, str(sale.customer_id), monto,
+        "factura_firmada", ar_id, f"Factura firmada {sale.numero}",
+    )
+    await db.commit()
+    return {
+        "id": str(ar_id),
+        "sale_id": str(sale.id),
+        "numero_documento": sale.numero,
+        "customer_id": str(sale.customer_id),
+        "monto": float(monto),
+        "fecha_vencimiento": fecha_vencimiento.isoformat(),
+        "tipo": "factura_firmada",
+        "estado": "pendiente",
+    }
+
+
+async def list_signed_invoice_customers(
+    db: AsyncSession, company_id: str, search: str | None = None, only_authorized: bool = True
+) -> list[dict]:
+    where = ["company_id = :cid"]
+    params: dict = {"cid": company_id}
+    if only_authorized:
+        where.append("COALESCE(factura_firmada_autorizada, false) = true")
+    if search and search.strip():
+        where.append("(razon_social ILIKE :q OR ruc ILIKE :q)")
+        params["q"] = f"%{search.strip()}%"
+    res = await db.execute(
+        text(f"""
+            SELECT id, razon_social, ruc, ciudad, COALESCE(factura_firmada_autorizada, false) AS factura_firmada_autorizada
+            FROM customers
+            WHERE {' AND '.join(where)}
+            ORDER BY razon_social ASC
+            LIMIT 500
+        """),
+        params,
+    )
+    return [dict(r._mapping) for r in res.fetchall()]
+
+
+async def update_signed_invoice_customer(
+    db: AsyncSession, company_id: str, customer_id: str, autorizado: bool
+) -> dict:
+    res = await db.execute(
+        text("""
+            UPDATE customers
+            SET factura_firmada_autorizada = :aut
+            WHERE id = :cust_id AND company_id = :cid
+            RETURNING id, razon_social, factura_firmada_autorizada
+        """),
+        {"aut": bool(autorizado), "cust_id": customer_id, "cid": company_id},
+    )
+    row = res.first()
+    if not row:
+        return {"error": "Cliente no encontrado", "status": 404}
+    await db.commit()
+    return dict(row._mapping)
+
+
+async def bounce_client_cheque(
+    db: AsyncSession, company_id: str, cheque_id: str, motivo: str, user_id: str | None
+) -> dict:
+    """Regla 05-11: marca un cheque como devuelto y reabre deuda del cliente si no estaba ya contada."""
+    ch_res = await db.execute(
+        text("""
+            SELECT id, customer_id, tipo, numero, monto, estado, COALESCE(es_diferido, false) AS es_diferido
+            FROM checks
+            WHERE id = :chid AND company_id = :cid
+            FOR UPDATE
+        """),
+        {"chid": cheque_id, "cid": company_id},
+    )
+    check = ch_res.first()
+    if not check:
+        return {"error": "Cheque no encontrado", "status": 404}
+    if check.estado in ("rechazado", "anulado"):
+        return {"error": f"El cheque ya se encuentra en estado '{check.estado}'", "status": 400}
+
+    estado_anterior = check.estado
+    was_deferred_cartera = bool(check.es_diferido and check.estado == "cartera")
+
+    await db.execute(
+        text("""
+            UPDATE checks
+            SET estado = 'rechazado', es_diferido = false,
+                observaciones = CONCAT(COALESCE(observaciones, ''), '\n[rechazado] ', :motivo),
+                updated_at = NOW()
+            WHERE id = :chid
+        """),
+        {"chid": cheque_id, "motivo": motivo or "Cheque devuelto"},
+    )
+    await db.execute(
+        text("""
+            INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+            VALUES (gen_random_uuid(), :chid, :ant, 'rechazado', :motivo, :uid, NOW())
+        """),
+        {"chid": cheque_id, "ant": estado_anterior, "motivo": motivo or "Cheque devuelto", "uid": user_id},
+    )
+    await db.execute(
+        text("UPDATE cheques SET estado = 'devuelto', motivo_rechazo = :motivo, updated_at = NOW() WHERE id = :chid AND company_id = :cid"),
+        {"chid": cheque_id, "cid": company_id, "motivo": motivo or "Cheque devuelto"},
+    )
+
+    # Si era al día o ya depositado/acreditado, la deuda había bajado → volver a subirla.
+    if not was_deferred_cartera:
+        await _adjust_credit_balance(
+            db, company_id, str(check.customer_id), Decimal(str(check.monto)),
+            "check_rechazado", uuid.UUID(str(cheque_id)),
+            f"Cheque devuelto #{check.numero}: {motivo}",
+        )
+
+    await db.commit()
+    return {
+        "ok": True,
+        "check_id": str(cheque_id),
+        "estado": "rechazado",
+        "deuda_reabierta": not was_deferred_cartera,
+        "monto": float(check.monto),
+    }

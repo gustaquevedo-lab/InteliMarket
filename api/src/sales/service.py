@@ -6,7 +6,7 @@ import base64
 import os
 import re
 import unicodedata
-from sqlalchemy import select, update, func, cast, Integer, text, or_
+from sqlalchemy import select, update, func, cast, Integer, text, or_, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -491,7 +491,15 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
             effective_session_id = auto_sess.id
 
     # ── Validación de cordura previa para productos pesables (> 300 KG requiere autorización) ──
+    service_prod_id = None
     for item_data in data.items:
+        if item_data.product_id is None:
+            if not (item_data.descripcion or "").strip():
+                raise ValueError("Los ítems de servicio sin producto requieren descripción")
+            if service_prod_id is None:
+                service_prod_id = await _get_or_create_service_product_id(db, data.company_id)
+            item_data.product_id = service_prod_id
+            continue
         if item_data.cantidad > Decimal("300"):
             prod_stmt = select(Product).where(Product.id == item_data.product_id)
             prod_res = await db.execute(prod_stmt)
@@ -783,6 +791,31 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
     # se perdian, asi que la cajera nunca se enteraba de que se sumaron.
     sale.puntos_ganados = puntos_ganados
     return sale
+
+
+async def _get_or_create_service_product_id(db: AsyncSession, company_id) -> uuid.UUID:
+    """Regla 1.7 / H7: producto genérico para facturas de servicio con texto libre."""
+    res = await db.execute(
+        select(Product.id).where(
+            Product.company_id == company_id,
+            or_(Product.sku == "SERVICIO-CAJA", Product.tipo == "servicio"),
+        ).order_by(case((Product.sku == "SERVICIO-CAJA", 0), else_=1)).limit(1)
+    )
+    pid = res.scalar_one_or_none()
+    if pid:
+        return pid
+    prod = Product(
+        company_id=company_id,
+        sku="SERVICIO-CAJA",
+        nombre="Servicio / Concepto Libre",
+        tipo="servicio",
+        unidad_medida="UNI",
+        iva_tasa=Decimal("10"),
+        activo=True,
+    )
+    db.add(prod)
+    await db.flush()
+    return prod.id
 
 
 async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate) -> None:

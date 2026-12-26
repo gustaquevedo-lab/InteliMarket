@@ -1,6 +1,6 @@
 """Sales schemas"""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from typing import Optional, Any
 from datetime import date, datetime
 from uuid import UUID
@@ -8,7 +8,7 @@ from decimal import Decimal
 
 
 class SaleItemInput(BaseModel):
-    product_id: UUID
+    product_id: Optional[UUID] = None
     variant_id: Optional[UUID] = None
     descripcion: Optional[str] = None
     cantidad: Decimal = Field(ge=Decimal("0.001"))
@@ -18,6 +18,12 @@ class SaleItemInput(BaseModel):
     actividad_id: Optional[UUID] = None
     iva_tasa: Decimal = Field(default=10)
     costo_unitario: Optional[Decimal] = None
+
+    @model_validator(mode="after")
+    def _validate_service_description(self):
+        if self.product_id is None and not (self.descripcion or "").strip():
+            raise ValueError("Los ítems de servicio sin producto requieren descripción")
+        return self
 
 
 class SalePaymentInput(BaseModel):

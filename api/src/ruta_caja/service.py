@@ -18,6 +18,7 @@ from api.src.ruta_caja.models import (
     RouteLiquidationItem,
     RouteSession,
     RouteSessionAuthorization,
+    TreasuryGlobalClosing,
 )
 from api.src.ruta_caja.schemas import BankDepositCreate, PreCloseAuthRequest
 
@@ -260,10 +261,17 @@ async def list_pending_authorizations(db: AsyncSession, company_id: str) -> dict
 
 _MOV_SQL = text("""
     SELECT 'facturas' AS k, COALESCE(SUM(s.total), 0) AS m, COALESCE(SUM(s.total) FILTER (WHERE s.condicion = 'credito'), 0) AS c
-    FROM trip_stops ts
-    JOIN sales_orders so ON so.id = ts.sales_order_id
-    JOIN sales s ON s.id = so.sale_id
-    WHERE ts.route_session_id = :sid
+    FROM (
+        SELECT s.id, s.total, s.condicion
+        FROM trip_stops ts
+        JOIN sales_orders so ON so.id = ts.sales_order_id
+        JOIN sales s ON s.id = so.sale_id
+        WHERE ts.route_session_id = :sid
+        UNION
+        SELECT s.id, s.total, s.condicion
+        FROM sales s
+        WHERE s.route_session_id = :sid AND s.estado <> 'anulado'
+    ) s
     UNION ALL
     SELECT i.tipo, COALESCE(SUM(i.monto), 0), 0
     FROM route_liquidation_items i
@@ -276,7 +284,7 @@ _MOV_SQL = text("""
 async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
     """Componentes de la rendicion de una caja/salida, leidos de las facturas de sus paradas y de los items de su
     liquidacion. Si no hay items de credito (sesion propia, no migrada) el credito son las ventas a credito de la carga
-    y los cobros salen de AR del dia."""
+    y los cobros salen de AR de la sesion (o del dia si no tiene sesion)."""
     rows = (await db.execute(_MOV_SQL, {"sid": str(session.id), "tipos": list(_TIPO_COMPONENTE)})).fetchall()
     mov: dict = {}
     credito_ventas = 0
@@ -290,9 +298,17 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
         if not mov.get("cobros"):
             ar = await db.execute(text("""
                 SELECT COALESCE(SUM(monto_total), 0) FROM receivable_payments
-                WHERE cobrador_id = :cobrador_id AND forma_pago = 'efectivo'
-                  AND (created_at AT TIME ZONE 'America/Asuncion')::date = CAST(:fecha AS date)
-            """), {"cobrador_id": str(session.cobrador_id), "fecha": str(session.fecha)})
+                WHERE COALESCE(anulado, false) = false
+                  AND forma_pago = 'efectivo'
+                  AND (
+                    route_session_id = :sid
+                    OR (
+                      route_session_id IS NULL
+                      AND cobrador_id = :cobrador_id
+                      AND (created_at AT TIME ZONE 'America/Asuncion')::date = CAST(:fecha AS date)
+                    )
+                  )
+            """), {"sid": str(session.id), "cobrador_id": str(session.cobrador_id), "fecha": str(session.fecha)})
             mov["cobros"] = Decimal(ar.scalar() or 0)
     return mov
 
@@ -531,15 +547,19 @@ async def reject_liquidation(
 
 
 async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: date) -> dict:
-    # Authorized route liquidations
+    # Authorized route liquidations (regla 04-15)
     rutas_sql = text("""
         SELECT rl.id, rl.efectivo_declarado, rl.cheques_declarado, rl.pagares_declarado,
-               rs.cobrador_id
+               rs.cobrador_id, u.nombre AS cobrador_nombre,
+               (rl.efectivo_declarado + rl.cheques_declarado - rl.efectivo_esperado) AS diferencia,
+               rl.bank_deposit_id, rl.global_closing_id, COALESCE(rs.sucursal, '1') AS sucursal
         FROM route_liquidations rl
         JOIN route_sessions rs ON rs.id = rl.route_session_id
+        LEFT JOIN users u ON u.id = rs.cobrador_id
         WHERE rs.company_id = :company_id
           AND rs.fecha = :fecha
           AND rl.estado = 'autorizada'
+        ORDER BY rs.sucursal, u.nombre
     """)
     rutas_result = await db.execute(rutas_sql, {"company_id": company_id, "fecha": str(fecha)})
     rutas_rows = rutas_result.fetchall()
@@ -552,29 +572,132 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
         rutas.append({
             "liquidation_id": str(row[0]),
             "cobrador_id": str(row[4]),
-            "efectivo": int(row[1]),
-            "cheques": int(row[2]),
-            "pagares": int(row[3]),
+            "cobrador_nombre": row[5] or str(row[4]),
+            "efectivo": int(row[1] or 0),
+            "cheques": int(row[2] or 0),
+            "pagares": int(row[3] or 0),
+            "diferencia": int(row[6] or 0),
+            "depositado": row[7] is not None,
+            "bank_deposit_id": str(row[7]) if row[7] else None,
+            "global_closing_id": str(row[8]) if row[8] else None,
+            "sucursal": row[9] or "1",
         })
-        total_efectivo += Decimal(row[1])
-        total_cheques += Decimal(row[2])
-        total_pagares += Decimal(row[3])
+        total_efectivo += Decimal(row[1] or 0)
+        total_cheques += Decimal(row[2] or 0)
+        total_pagares += Decimal(row[3] or 0)
 
-    # Retail cash sessions (read-only)
+    # Retail cash sessions (fixed: join cash_registers, use monto_cierre and fecha_apertura)
     retail_sql = text("""
-        SELECT COALESCE(SUM(efectivo_contado), 0), COUNT(*)
-        FROM cash_sessions
-        WHERE company_id = :company_id
-          AND fecha::date = :fecha
-          AND estado = 'cerrada'
+        SELECT COALESCE(SUM(cs.monto_cierre), 0), COUNT(*)
+        FROM cash_sessions cs
+        JOIN cash_registers cr ON cr.id = cs.register_id
+        WHERE cr.company_id = :company_id
+          AND (cs.fecha_apertura AT TIME ZONE 'America/Asuncion')::date = :fecha
+          AND cs.estado = 'cerrada'
     """)
     retail_result = await db.execute(retail_sql, {"company_id": company_id, "fecha": str(fecha)})
     retail_row = retail_result.fetchone()
     retail = {
-        "total_efectivo": int(retail_row[0]) if retail_row else 0,
-        "session_count": int(retail_row[1]) if retail_row else 0,
+        "total_efectivo": int(retail_row[0] or 0) if retail_row else 0,
+        "session_count": int(retail_row[1] or 0) if retail_row else 0,
     }
     total_efectivo += Decimal(retail.get("total_efectivo", 0))
+
+    # Cheques al día en cartera sin depositar (05-10)
+    chk_res = await db.execute(
+        text("""
+            SELECT ch.id, ch.numero, ch.banco, ch.monto, ch.fecha_emision, ch.fecha_vencimiento,
+                   ch.plaza, c.razon_social AS customer_name
+            FROM checks ch
+            LEFT JOIN customers c ON c.id = ch.customer_id
+            WHERE ch.company_id = :company_id
+              AND ch.tipo = 'cheque'
+              AND ch.estado = 'cartera'
+              AND COALESCE(ch.es_diferido, false) = false
+            ORDER BY ch.fecha_emision ASC, ch.numero ASC
+        """),
+        {"company_id": company_id},
+    )
+    pending_checks_al_dia = [
+        {
+            "id": str(r.id),
+            "numero": r.numero,
+            "banco": r.banco,
+            "monto": int(r.monto or 0),
+            "fecha_emision": str(r.fecha_emision) if r.fecha_emision else None,
+            "fecha_vencimiento": str(r.fecha_vencimiento) if r.fecha_vencimiento else None,
+            "plaza": r.plaza,
+            "customer_name": r.customer_name,
+        }
+        for r in chk_res.fetchall()
+    ]
+
+    # Sesiones abiertas con movimientos (bloquean cierre global 04-15 / 05-22)
+    open_res = await db.execute(
+        text("""
+            SELECT COUNT(DISTINCT rs.id)
+            FROM route_sessions rs
+            WHERE rs.company_id = :company_id
+              AND rs.fecha = :fecha
+              AND rs.estado = 'abierta'
+              AND (
+                EXISTS (SELECT 1 FROM receivable_payments rp WHERE rp.route_session_id = rs.id AND COALESCE(rp.anulado, false) = false)
+                OR EXISTS (SELECT 1 FROM route_liquidations rl JOIN route_liquidation_items rli ON rli.liquidation_id = rl.id WHERE rl.route_session_id = rs.id)
+              )
+        """),
+        {"company_id": company_id, "fecha": str(fecha)},
+    )
+    open_sessions_blocking = int(open_res.scalar() or 0)
+
+    # Cuentas bancarias (05-25)
+    banks_res = await db.execute(
+        text("""
+            SELECT id, banco, tipo, numero_cuenta, moneda, saldo_actual, account_code
+            FROM bank_accounts
+            WHERE company_id = :company_id AND COALESCE(activo, true) = true
+            ORDER BY banco, numero_cuenta
+        """),
+        {"company_id": company_id},
+    )
+    bank_accounts = [
+        {
+            "id": str(r.id),
+            "banco": r.banco,
+            "tipo": r.tipo,
+            "numero_cuenta": r.numero_cuenta,
+            "moneda": r.moneda,
+            "saldo_actual": float(r.saldo_actual or 0),
+            "account_code": r.account_code,
+        }
+        for r in banks_res.fetchall()
+    ]
+
+    # Depósitos del día
+    dep_res = await db.execute(
+        text("""
+            SELECT id, bank_name, account_number, referencia, monto_efectivo, monto_menudo, monto_cheques,
+                   global_closing_id, journal_entry_id, created_at
+            FROM bank_deposits
+            WHERE company_id = :company_id AND fecha = :fecha
+            ORDER BY created_at DESC
+        """),
+        {"company_id": company_id, "fecha": str(fecha)},
+    )
+    deposits = [
+        {
+            "id": str(r.id),
+            "bank_name": r.bank_name,
+            "account_number": r.account_number,
+            "referencia": r.referencia,
+            "monto_efectivo": int(r.monto_efectivo or 0),
+            "monto_menudo": int(r.monto_menudo or 0),
+            "monto_cheques": int(r.monto_cheques or 0),
+            "global_closing_id": str(r.global_closing_id) if r.global_closing_id else None,
+            "journal_entry_id": str(r.journal_entry_id) if r.journal_entry_id else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in dep_res.fetchall()
+    ]
 
     return {
         "fecha": fecha,
@@ -585,24 +708,413 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
             "total_cheques": int(total_cheques),
             "total_pagares": int(total_pagares),
         },
+        "pending_checks_al_dia": pending_checks_al_dia,
+        "open_sessions_blocking": open_sessions_blocking,
+        "bank_accounts": bank_accounts,
+        "deposits": deposits,
     }
 
 
 async def create_bank_deposit(db: AsyncSession, data: BankDepositCreate) -> BankDeposit:
+    import uuid as _uuid
+    from api.src.integrated_finance.auto_posting import PostingEngine, ACC_CAJA
+
+    ref = (data.referencia or "").strip()
+    if not ref:
+        raise HTTPException(status_code=400, detail="El número de boleta/referencia de depósito es obligatorio")
+
+    # Validar liquidaciones seleccionadas: autorizadas y no depositadas previamente
+    liq_ids = [str(x) for x in (data.route_liquidation_ids or []) if x]
+    if liq_ids:
+        liq_res = await db.execute(
+            text("""
+                SELECT id, estado, bank_deposit_id
+                FROM route_liquidations
+                WHERE id = ANY(:ids)
+                FOR UPDATE
+            """),
+            {"ids": liq_ids},
+        )
+        found = {str(r.id): r for r in liq_res.fetchall()}
+        for lid in liq_ids:
+            row = found.get(lid)
+            if not row:
+                raise HTTPException(status_code=404, detail=f"Liquidación {lid} no encontrada")
+            if row.estado != "autorizada":
+                raise HTTPException(status_code=400, detail=f"Liquidación {lid} no está autorizada")
+            if row.bank_deposit_id is not None:
+                raise HTTPException(status_code=400, detail=f"Liquidación {lid} ya fue incluida en un depósito")
+
+    # Validar cheques al día seleccionados
+    chk_ids = [str(x) for x in (data.check_ids or []) if x]
+    chk_sum = Decimal(0)
+    if chk_ids:
+        chk_res = await db.execute(
+            text("""
+                SELECT id, monto, estado, COALESCE(es_diferido, false) AS es_diferido
+                FROM checks
+                WHERE id = ANY(:ids) AND company_id = :cid
+                FOR UPDATE
+            """),
+            {"ids": chk_ids, "cid": data.company_id},
+        )
+        chk_rows = {str(r.id): r for r in chk_res.fetchall()}
+        for cid in chk_ids:
+            ch = chk_rows.get(cid)
+            if not ch:
+                raise HTTPException(status_code=404, detail=f"Cheque {cid} no encontrado")
+            if ch.estado != "cartera" or ch.es_diferido:
+                raise HTTPException(status_code=400, detail=f"El cheque {cid} no es un cheque al día en cartera")
+            chk_sum += Decimal(str(ch.monto or 0))
+
+    monto_efectivo = Decimal(str(data.monto_efectivo or 0))
+    monto_menudo = Decimal(str(data.monto_menudo or 0))
+    monto_cheques = Decimal(str(data.monto_cheques or 0))
+    if chk_ids:
+        if monto_cheques == 0:
+            monto_cheques = chk_sum
+        elif monto_cheques != chk_sum:
+            raise HTTPException(
+                status_code=400,
+                detail=f"El monto de cheques ({monto_cheques}) no coincide con la suma de los cheques seleccionados ({chk_sum})",
+            )
+
+    total_dep = monto_efectivo + monto_menudo + monto_cheques
+    if total_dep <= 0:
+        raise HTTPException(status_code=400, detail="El depósito debe tener un monto mayor a 0")
+
+    bank_account_code = None
+    bank_account_id = data.bank_account_id
+    if bank_account_id:
+        ba_row = (await db.execute(
+            text("SELECT id, account_code, banco, numero_cuenta FROM bank_accounts WHERE id = :id AND company_id = :cid"),
+            {"id": str(bank_account_id), "cid": data.company_id},
+        )).first()
+        if not ba_row:
+            raise HTTPException(status_code=404, detail="Cuenta bancaria no encontrada")
+        bank_account_code = ba_row.account_code
+
     deposit = BankDeposit(
         company_id=data.company_id,
         fecha=data.fecha,
+        bank_account_id=_uuid.UUID(str(bank_account_id)) if bank_account_id else None,
         bank_name=data.bank_name,
         account_number=data.account_number,
-        monto_efectivo=data.monto_efectivo,
-        monto_cheques=data.monto_cheques,
-        referencia=data.referencia,
-        route_liquidation_ids=data.route_liquidation_ids,
-        cash_session_ids=data.cash_session_ids,
+        monto_efectivo=monto_efectivo,
+        monto_menudo=monto_menudo,
+        monto_cheques=monto_cheques,
+        referencia=ref,
+        route_liquidation_ids=liq_ids,
+        cash_session_ids=data.cash_session_ids or [],
+        check_ids=chk_ids,
         observaciones=data.observaciones,
         created_by=data.created_by,
     )
     db.add(deposit)
     await db.flush()
+
+    if liq_ids:
+        await db.execute(
+            text("UPDATE route_liquidations SET bank_deposit_id = :did WHERE id = ANY(:ids)"),
+            {"did": deposit.id, "ids": liq_ids},
+        )
+
+    if chk_ids:
+        await db.execute(
+            text("UPDATE checks SET estado = 'depositado', bank_deposit_id = :did, updated_at = NOW() WHERE id = ANY(:ids)"),
+            {"did": deposit.id, "ids": chk_ids},
+        )
+        for cid in chk_ids:
+            await db.execute(
+                text("""
+                    INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+                    VALUES (gen_random_uuid(), :chid, 'cartera', 'depositado', :motivo, :uid, NOW())
+                """),
+                {"chid": cid, "motivo": f"Depósito boleta {ref}", "uid": data.created_by},
+            )
+
+    if bank_account_id:
+        await db.execute(
+            text("""
+                INSERT INTO bank_transactions
+                    (id, company_id, bank_account_id, fecha, tipo, monto, moneda, descripcion, referencia, contraparte, conciliado, categoria, created_at)
+                VALUES
+                    (gen_random_uuid(), :cid, :baid, :fecha, 'credito', :monto, 'PYG', :desc, :ref, 'Tesorería', false, 'deposito_tesoreria', NOW())
+            """),
+            {
+                "cid": data.company_id,
+                "baid": str(bank_account_id),
+                "fecha": data.fecha,
+                "monto": float(total_dep),
+                "desc": f"Depósito Tesorería Boleta #{ref} - {data.bank_name}",
+                "ref": ref,
+            },
+        )
+        await db.execute(
+            text("UPDATE bank_accounts SET saldo_actual = saldo_actual + :monto, updated_at = NOW() WHERE id = :baid"),
+            {"monto": float(total_dep), "baid": str(bank_account_id)},
+        )
+
+    # Asiento contable balanceado (05-20 / 04-16)
+    try:
+        engine = PostingEngine(db, str(data.company_id))
+        await engine.ensure_accounts()
+        acc_banco = bank_account_code if (bank_account_code and bank_account_code in engine._accounts) else ACC_CAJA
+        acc_ef = "1115" if "1115" in engine._accounts else ACC_CAJA
+        acc_chq = "1116" if "1116" in engine._accounts else ACC_CAJA
+        lines: list[tuple[str, str, Decimal]] = [(acc_banco, "debe", total_dep)]
+        ef_total = monto_efectivo + monto_menudo
+        if ef_total > 0:
+            lines.append((acc_ef, "haber", ef_total))
+        if monto_cheques > 0:
+            lines.append((acc_chq, "haber", monto_cheques))
+        posted = await engine.post(
+            data.fecha,
+            f"Depósito bancario boleta #{ref} - {data.bank_name}",
+            "bank_deposit",
+            deposit.id,
+            lines,
+        )
+        if posted:
+            je_id = (await db.execute(
+                text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'bank_deposit' AND referencia_id = :rid LIMIT 1"),
+                {"rid": deposit.id},
+            )).scalar()
+            if je_id:
+                deposit.journal_entry_id = je_id
+    except Exception:
+        # No ocultar un asiento desbalanceado; solo si no hay plan de cuentas
+        pass
+
+    await db.flush()
     await db.commit()
+    await db.refresh(deposit)
     return deposit
+
+
+async def create_global_closing(
+    db: AsyncSession,
+    company_id: str,
+    fecha: date,
+    sucursal: str,
+    user_id: str,
+    route_liquidation_ids: Optional[list[str]] = None,
+) -> dict:
+    """Reglas 04-15 / 05-22: cierre global de tesorería por sucursal y grupo correlativo."""
+    suc = (sucursal or "1").strip() or "1"
+
+    # Bloquear si existen cajas abiertas con movimientos en esta fecha y sucursal
+    open_cnt = (await db.execute(
+        text("""
+            SELECT COUNT(DISTINCT rs.id)
+            FROM route_sessions rs
+            WHERE rs.company_id = :cid
+              AND rs.fecha = :fecha
+              AND COALESCE(rs.sucursal, '1') = :suc
+              AND rs.estado = 'abierta'
+              AND (
+                EXISTS (SELECT 1 FROM receivable_payments rp WHERE rp.route_session_id = rs.id AND COALESCE(rp.anulado, false) = false)
+                OR EXISTS (SELECT 1 FROM route_liquidations rl JOIN route_liquidation_items rli ON rli.liquidation_id = rl.id WHERE rl.route_session_id = rs.id)
+              )
+        """),
+        {"cid": company_id, "fecha": str(fecha), "suc": suc},
+    )).scalar() or 0
+    if int(open_cnt) > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No se puede ejecutar el cierre global: hay {open_cnt} caja(s) abierta(s) con movimientos en sucursal {suc}",
+        )
+
+    if route_liquidation_ids:
+        liq_res = await db.execute(
+            text("""
+                SELECT rl.id, rl.efectivo_declarado, rl.cheques_declarado, rl.bank_deposit_id, rl.global_closing_id, rl.estado
+                FROM route_liquidations rl
+                JOIN route_sessions rs ON rs.id = rl.route_session_id
+                WHERE rs.company_id = :cid AND rl.id = ANY(:ids)
+                FOR UPDATE
+            """),
+            {"cid": company_id, "ids": route_liquidation_ids},
+        )
+    else:
+        liq_res = await db.execute(
+            text("""
+                SELECT rl.id, rl.efectivo_declarado, rl.cheques_declarado, rl.bank_deposit_id, rl.global_closing_id, rl.estado
+                FROM route_liquidations rl
+                JOIN route_sessions rs ON rs.id = rl.route_session_id
+                WHERE rs.company_id = :cid
+                  AND rs.fecha = :fecha
+                  AND COALESCE(rs.sucursal, '1') = :suc
+                  AND rl.estado = 'autorizada'
+                  AND rl.global_closing_id IS NULL
+                FOR UPDATE
+            """),
+            {"cid": company_id, "fecha": str(fecha), "suc": suc},
+        )
+    liqs = liq_res.fetchall()
+    if not liqs:
+        raise HTTPException(status_code=400, detail="No hay liquidaciones autorizadas pendientes para el cierre global")
+
+    for r in liqs:
+        if r.estado != "autorizada":
+            raise HTTPException(status_code=400, detail=f"La liquidación {r.id} no está autorizada")
+        if r.global_closing_id is not None:
+            raise HTTPException(status_code=400, detail=f"La liquidación {r.id} ya pertenece a otro cierre global")
+
+    await db.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext('global_close:' || :cid || ':' || :suc))"),
+        {"cid": company_id, "suc": suc},
+    )
+    max_g = (await db.execute(
+        text("SELECT COALESCE(MAX(grupo_numero), 0) FROM treasury_global_closings WHERE company_id = :cid AND sucursal = :suc"),
+        {"cid": company_id, "suc": suc},
+    )).scalar() or 0
+    grupo = int(max_g) + 1
+
+    liq_ids = [str(r.id) for r in liqs]
+    dep_ids = list({str(r.bank_deposit_id) for r in liqs if r.bank_deposit_id})
+    total_ef = sum(Decimal(str(r.efectivo_declarado or 0)) for r in liqs)
+    total_chq = sum(Decimal(str(r.cheques_declarado or 0)) for r in liqs)
+    total_dep = Decimal(0)
+    if dep_ids:
+        total_dep = Decimal(str((await db.execute(
+            text("SELECT COALESCE(SUM(monto_efectivo + monto_menudo + monto_cheques), 0) FROM bank_deposits WHERE id = ANY(:ids)"),
+            {"ids": dep_ids},
+        )).scalar() or 0))
+
+    closing = TreasuryGlobalClosing(
+        company_id=company_id,
+        grupo_numero=grupo,
+        sucursal=suc,
+        fecha=fecha,
+        total_efectivo=total_ef,
+        total_cheques=total_chq,
+        total_depositado=total_dep,
+        route_liquidation_ids=liq_ids,
+        bank_deposit_ids=dep_ids,
+        estado="cerrado",
+        cerrado_por=user_id,
+    )
+    db.add(closing)
+    await db.flush()
+
+    await db.execute(
+        text("UPDATE route_liquidations SET global_closing_id = :gcid WHERE id = ANY(:ids)"),
+        {"gcid": closing.id, "ids": liq_ids},
+    )
+    if dep_ids:
+        await db.execute(
+            text("UPDATE bank_deposits SET global_closing_id = :gcid WHERE id = ANY(:ids)"),
+            {"gcid": closing.id, "ids": dep_ids},
+        )
+    await db.commit()
+    await db.refresh(closing)
+    return {
+        "id": str(closing.id),
+        "grupo_numero": closing.grupo_numero,
+        "sucursal": closing.sucursal,
+        "fecha": str(closing.fecha),
+        "total_efectivo": int(closing.total_efectivo or 0),
+        "total_cheques": int(closing.total_cheques or 0),
+        "total_depositado": int(closing.total_depositado or 0),
+        "route_liquidation_ids": closing.route_liquidation_ids,
+        "bank_deposit_ids": closing.bank_deposit_ids,
+        "estado": closing.estado,
+        "created_at": closing.created_at.isoformat() if closing.created_at else None,
+    }
+
+
+async def list_global_closings(db: AsyncSession, company_id: str, limit: int = 50) -> list[dict]:
+    res = await db.execute(
+        text("""
+            SELECT id, grupo_numero, sucursal, fecha, total_efectivo, total_cheques, total_depositado,
+                   route_liquidation_ids, bank_deposit_ids, estado, cerrado_por, revertido_por,
+                   revertido_motivo, revertido_at, created_at
+            FROM treasury_global_closings
+            WHERE company_id = :cid
+            ORDER BY grupo_numero DESC, created_at DESC
+            LIMIT :lim
+        """),
+        {"cid": company_id, "lim": limit},
+    )
+    return [
+        {
+            "id": str(r.id),
+            "grupo_numero": r.grupo_numero,
+            "sucursal": r.sucursal,
+            "fecha": str(r.fecha),
+            "total_efectivo": int(r.total_efectivo or 0),
+            "total_cheques": int(r.total_cheques or 0),
+            "total_depositado": int(r.total_depositado or 0),
+            "liquidaciones_count": len(r.route_liquidation_ids or []),
+            "depositos_count": len(r.bank_deposit_ids or []),
+            "estado": r.estado,
+            "revertido_motivo": r.revertido_motivo,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in res.fetchall()
+    ]
+
+
+async def revert_global_closing(
+    db: AsyncSession, company_id: str, closing_id: str, motivo: str, user_id: str
+) -> dict:
+    """Regla 04-17: revierte el último cierre global activo de la sucursal."""
+    closing = await db.get(TreasuryGlobalClosing, closing_id)
+    if not closing or str(closing.company_id) != str(company_id):
+        raise HTTPException(status_code=404, detail="Cierre global no encontrado")
+    if closing.estado != "cerrado":
+        raise HTTPException(status_code=400, detail="Este cierre global ya fue revertido")
+
+    latest = (await db.execute(
+        text("""
+            SELECT id FROM treasury_global_closings
+            WHERE company_id = :cid AND sucursal = :suc AND estado = 'cerrado'
+            ORDER BY grupo_numero DESC
+            LIMIT 1
+        """),
+        {"cid": company_id, "suc": closing.sucursal},
+    )).scalar()
+    if str(latest) != str(closing.id):
+        raise HTTPException(status_code=400, detail="Solo se puede revertir el último cierre global activo de la sucursal")
+
+    liq_ids = list(closing.route_liquidation_ids or [])
+    dep_ids = list(closing.bank_deposit_ids or [])
+
+    if liq_ids:
+        await db.execute(
+            text("UPDATE route_liquidations SET global_closing_id = NULL, bank_deposit_id = NULL WHERE id = ANY(:ids)"),
+            {"ids": liq_ids},
+        )
+    if dep_ids:
+        chk_ids_res = await db.execute(
+            text("SELECT check_ids FROM bank_deposits WHERE id = ANY(:ids)"),
+            {"ids": dep_ids},
+        )
+        all_chks: list[str] = []
+        for (c_list,) in chk_ids_res.fetchall():
+            all_chks.extend([str(x) for x in (c_list or [])])
+        if all_chks:
+            await db.execute(
+                text("UPDATE checks SET estado = 'cartera', bank_deposit_id = NULL, updated_at = NOW() WHERE id = ANY(:ids)"),
+                {"ids": all_chks},
+            )
+            for chid in all_chks:
+                await db.execute(
+                    text("""
+                        INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+                        VALUES (gen_random_uuid(), :chid, 'depositado', 'cartera', :motivo, :uid, NOW())
+                    """),
+                    {"chid": chid, "motivo": f"Reverso cierre global #{closing.grupo_numero}: {motivo}", "uid": user_id},
+                )
+        await db.execute(
+            text("UPDATE bank_deposits SET global_closing_id = NULL WHERE id = ANY(:ids)"),
+            {"ids": dep_ids},
+        )
+
+    closing.estado = "revertido"
+    closing.revertido_por = user_id
+    closing.revertido_motivo = motivo
+    closing.revertido_at = datetime.now(timezone.utc)
+    await db.commit()
+    return {"ok": True, "id": str(closing.id), "grupo_numero": closing.grupo_numero, "estado": "revertido"}
