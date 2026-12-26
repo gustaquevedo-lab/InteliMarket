@@ -3325,6 +3325,16 @@ export const api = {
         `/v1/whatsapp/meta/remind-abandoned-carts?min_minutes=${minMinutes}`,
         {}
       ),
+    updateOrderItemQuantities: (orderId: string, items: Array<{ id: string; cantidad: number }>) =>
+      client.patch<{ success: boolean; order_id: string; total: number }>(
+        `/v1/whatsapp/meta/order-items/${orderId}`,
+        { items }
+      ),
+    sendOrderPaymentQr: (orderId: string, method: "bancard_qr" | "plugpay_pix") =>
+      client.post<{ success: boolean; order_numero: string; total: number; phone: string; method: string }>(
+        "/v1/whatsapp/meta/send-order-payment-qr",
+        { order_id: orderId, method }
+      ),
     sendMetaVirtualCard: (data: { customer_id?: string; phone?: string; documento?: string; nombre?: string; ciudad?: string; language?: string }) =>
       client.post<{ success: boolean; customer_id: string; razon_social: string; extra_club_numero: string; tsje_verified: boolean; message_id?: string }>("/v1/whatsapp/meta/send-virtual-card", data),
     getConfig: () => client.get<WhatsAppConfig>("/v1/whatsapp/config"),

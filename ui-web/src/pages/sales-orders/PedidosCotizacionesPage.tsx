@@ -63,18 +63,63 @@ export default function PedidosCotizacionesPage() {
   const [orderFilterPrioridad, setOrderFilterPrioridad] = useState("todos")
   const [viewingOrder, setViewingOrder] = useState<SalesOrder | null>(null)
   const [loadingOrderDetail, setLoadingOrderDetail] = useState(false)
+  const [itemQtyEdits, setItemQtyEdits] = useState<Record<string, string>>({})
+  const [savingWeights, setSavingWeights] = useState(false)
+  const [sendingQrMethod, setSendingQrMethod] = useState<"bancard_qr" | "plugpay_pix" | null>(null)
 
   const openOrderDetail = async (order: SalesOrder) => {
     setViewingOrder(order)
+    setItemQtyEdits({})
     setLoadingOrderDetail(true)
     try {
       const full = await api.salesOrders.get(order.id)
       setViewingOrder(full)
+      const initQtys: Record<string, string> = {}
+      ;(full.items || []).forEach((it: any) => {
+        if (it?.id) initQtys[String(it.id)] = String(Number(it.cantidad || 0))
+      })
+      setItemQtyEdits(initQtys)
     } catch (err: any) {
       console.error("Error cargando detalle de pedido:", err)
       toast.error("Error al cargar ítems", err?.message || "No se pudo consultar el detalle completo del pedido.")
     } finally {
       setLoadingOrderDetail(false)
+    }
+  }
+
+  const handleSaveOrderWeights = async () => {
+    if (!viewingOrder) return
+    setSavingWeights(true)
+    try {
+      const payload = Object.entries(itemQtyEdits)
+        .map(([id, val]) => ({ id, cantidad: parseFloat(String(val).replace(",", ".")) }))
+        .filter(x => !Number.isNaN(x.cantidad) && x.cantidad > 0)
+      const res = await api.whatsapp.updateOrderItemQuantities(viewingOrder.id, payload)
+      toast.success("Pesos/cantidades actualizados", `Nuevo total exacto: ${formatPYG(res.total)}`)
+      await openOrderDetail(viewingOrder)
+      fetchOrders()
+    } catch (err: any) {
+      toast.error("Error al actualizar pesos", err?.message || "No se pudieron guardar las cantidades.")
+    } finally {
+      setSavingWeights(false)
+    }
+  }
+
+  const handleSendOrderPaymentQr = async (method: "bancard_qr" | "plugpay_pix") => {
+    if (!viewingOrder) return
+    setSendingQrMethod(method)
+    try {
+      const res = await api.whatsapp.sendOrderPaymentQr(viewingOrder.id, method)
+      toast.success(
+        method === "bancard_qr" ? "Bancard QR enviado al cliente" : "PIX PlugPay enviado al cliente",
+        `Total exacto ${formatPYG(res.total)} enviado por WhatsApp Oficial (+${res.phone}).`
+      )
+      await openOrderDetail(viewingOrder)
+      fetchOrders()
+    } catch (err: any) {
+      toast.error("No se pudo enviar el QR", err?.message || "Verificá la pasarela o el CPF del cliente.")
+    } finally {
+      setSendingQrMethod(null)
     }
   }
 
@@ -853,18 +898,47 @@ export default function PedidosCotizacionesPage() {
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-bold text-slate-400 uppercase">Productos Solicitados ({(viewingOrder.items || []).length})</span>
-                  {loadingOrderDetail && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />}
+                  <div className="flex items-center gap-2">
+                    {loadingOrderDetail && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-500" />}
+                    {viewingOrder.payment_status !== "pagado" && (viewingOrder.items || []).length > 0 && (
+                      <button
+                        type="button"
+                        disabled={savingWeights}
+                        onClick={handleSaveOrderWeights}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 text-[10px] font-extrabold cursor-pointer"
+                        title="Guardar pesos reales de balanza y recalcular total exacto"
+                      >
+                        {savingWeights ? "Guardando..." : "Guardar pesos / recalcular"}
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-100 dark:border-slate-800 px-3">
                   {(viewingOrder.items || []).map((i: any, idx: number) => (
-                    <div key={idx} className="py-2.5 flex justify-between gap-3">
-                      <div>
+                    <div key={idx} className="py-2.5 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
                         <p className="font-bold text-slate-900 dark:text-white">{i.descripcion || i.product?.nombre || i.producto?.nombre || i.nombre || "Producto"}</p>
-                        <p className="text-[10px] text-slate-400 font-mono">{Number(i.cantidad || 0)} un. × {formatPYG(i.precio_unitario || 0)}</p>
+                        <p className="text-[10px] text-slate-400 font-mono">× {formatPYG(i.precio_unitario || 0)}</p>
                       </div>
-                      <span className="font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap">{formatPYG(i.total ?? (Number(i.cantidad || 0) * Number(i.precio_unitario || 0)))}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {i.id && viewingOrder.payment_status !== "pagado" ? (
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={itemQtyEdits[String(i.id)] ?? String(Number(i.cantidad || 0))}
+                            onChange={e => setItemQtyEdits(prev => ({ ...prev, [String(i.id)]: e.target.value.replace(/[^0-9.,]/g, "") }))}
+                            className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-right font-mono text-xs font-bold text-slate-900 dark:text-white"
+                            title="Cantidad o peso exacto en kg"
+                          />
+                        ) : (
+                          <span className="text-[11px] font-mono text-slate-500">{Number(i.cantidad || 0)}</span>
+                        )}
+                        <span className="font-mono font-bold text-slate-900 dark:text-white whitespace-nowrap w-24 text-right">
+                          {formatPYG(i.total ?? (Number(i.cantidad || 0) * Number(i.precio_unitario || 0)))}
+                        </span>
+                      </div>
                     </div>
                   ))}
                   {!loadingOrderDetail && (viewingOrder.items || []).length === 0 && (
@@ -880,17 +954,37 @@ export default function PedidosCotizacionesPage() {
             </div>
 
             <div className="shrink-0 px-6 py-3.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2 flex-wrap">
-              <div>
+              <div className="flex items-center gap-1.5 flex-wrap">
                 {extractOrderPhone(viewingOrder) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      window.location.href = `/whatsapp?phone=${extractOrderPhone(viewingOrder)}`
-                    }}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
-                  >
-                    Abrir chat WhatsApp
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={!!sendingQrMethod}
+                      onClick={() => handleSendOrderPaymentQr("bancard_qr")}
+                      className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                      title="Envía Bancard QR por el total exacto directo al WhatsApp del cliente ($0)"
+                    >
+                      {sendingQrMethod === "bancard_qr" ? "Enviando..." : "🇵🇾 Enviar Bancard QR"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!!sendingQrMethod}
+                      onClick={() => handleSendOrderPaymentQr("plugpay_pix")}
+                      className="px-3 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white text-xs font-extrabold cursor-pointer"
+                      title="Envía PIX PlugPay por el total exacto directo al WhatsApp del cliente ($0)"
+                    >
+                      {sendingQrMethod === "plugpay_pix" ? "Enviando..." : "🇧🇷 Enviar PIX"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        window.location.href = `/whatsapp?phone=${extractOrderPhone(viewingOrder)}`
+                      }}
+                      className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer"
+                    >
+                      Abrir chat WhatsApp
+                    </button>
+                  </>
                 )}
               </div>
               <button onClick={() => setViewingOrder(null)} className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold cursor-pointer">

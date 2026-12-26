@@ -25,6 +25,60 @@ logger = logging.getLogger("whatsapp.catalog_commerce")
 
 ASU_TZ = ZoneInfo("America/Asuncion")
 
+# Políticas de Meta Commerce: excluir alcohol, tabaco y artículos restringidos para mantener el catálogo 100% aprobado
+_PROHIBITED_RE = re.compile(
+    r"\b("
+    r"cerveza|cerveja|chopp|vino|vinho|whisky|whiskey|vodka|caña|cana\s+paraguaya|cachaca|cachaça|"
+    r"gin\b|ron\b|rum\b|fernet|tequila|licor|champagne|espumante|sidra|aperitivo|campari|aperol|"
+    r"skol|brahma|pilsen|heineken|corona|budweiser|stella\s+artois|amstel|petra|bavaria|antarctica|"
+    r"itaipava|bohemia|spaten|smirnoff|absolut|jack\s+daniels|johnnie\s+walker|chivas|ballantines|"
+    r"red\s+label|black\s+label|old\s+parr|jagermeister|amarula|baileys|cynar|gancia|martini|"
+    r"cigarrillo|cigarro|tabaco|vape|vaper|pod\s+descart|marlboro|lucky\s+strike|kent\b|pall\s+mall|"
+    r"ibuprofeno|paracetamol|diclofenac|amoxicilina|omeprazol|ketorolac|jeringa"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Carnes, aves y pescados -> taxonomía exacta de alimento para evitar falsos positivos de "animales vivos" en Meta
+_MEAT_RE = re.compile(
+    r"\b("
+    r"carne|carniceria|pollo|frango|pechuga|muslo|alita|pata\s+muslo|gallina|pato|pavo|"
+    r"cerdo|porco|costilla|costela|bondiola|lomo|picanha|picaña|vacio|bife|cuadril|nalga|"
+    r"paleta|carnaza|molida|peceto|tapa\s+cuadril|colita|rabadilla|asado|entraña|matambre|"
+    r"vaca|vacuno|novillo|ternera|cordero|oveja|conejo|pescado|tilapia|surubi|salmon|merluza|camaron|"
+    r"chorizo|morcilla|salchicha|embutido|hamburguesa|milanesa"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Pesables de fracción chica (250g): panadería, rotisería, fiambrería y quesos
+_SMALL_FRACTION_RE = re.compile(
+    r"\b("
+    r"pan\b|pan\s+frances|frances|felipe|coquito|chipa|factura|medialuna|bizcocho|galleta|rosca|budin|"
+    r"jamon|presunto|mortadela|salame|salami|queso|queijo|muzzarella|mussarela|fiambre|paleta\s+cocida|"
+    r"empanada|sopa\s+paraguaya|chipa\s+guazu|tarta|ensalada|rotiseria"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_prohibited_for_meta_catalog(nombre: str) -> bool:
+    return bool(_PROHIBITED_RE.search(nombre or ""))
+
+
+def get_weighable_fraction(prod: Any) -> Optional[Dict[str, Any]]:
+    """Retorna configuración de fracción para productos pesables (250g panadería/fiambrería, 500g carnicería/verdulería)."""
+    tipo_venta = str(getattr(prod, "tipo_venta", "") or "").lower().strip()
+    unidad = str(getattr(prod, "unidad_medida", "") or "").upper().strip()
+    has_plu = getattr(prod, "plu_balanza", None) is not None
+    is_weighable = tipo_venta in ("peso", "kg", "pesable", "granel") or unidad in ("KG", "KGS", "KILO") or has_plu
+    if not is_weighable:
+        return None
+    nombre = str(getattr(prod, "nombre", "") or "")
+    if _SMALL_FRACTION_RE.search(nombre):
+        return {"fraction_kg": Decimal("0.25"), "label_es": "x 250g aprox.", "label_pt": "x 250g aprox."}
+    return {"fraction_kg": Decimal("0.50"), "label_es": "x 500g aprox.", "label_pt": "x 500g aprox."}
+
 
 def _fmt_pyg(amount: float | int) -> str:
     val = int(round(float(amount or 0)))
@@ -94,20 +148,43 @@ async def build_meta_catalog_csv(
         img = _abs_image_url(p.imagen_url, base_url)
         if not img:
             continue
-        p_venta = int(round(float(p.precio_venta or 0)))
-        if p_venta <= 0:
+        raw_title = re.sub(r"\s+", " ", (p.nombre or "Producto Extra")).strip()
+        if is_prohibited_for_meta_catalog(raw_title):
             continue
-        p_reg = int(round(float(p.precio_regular or 0))) if p.precio_regular else 0
-        has_promo = p_reg > p_venta
+        p_venta_base = float(p.precio_venta or 0)
+        if p_venta_base <= 0:
+            continue
+        p_reg_base = float(p.precio_regular or 0) if p.precio_regular else 0.0
+        has_promo = p_reg_base > p_venta_base
+
+        # Pesables: publicar en fracción amigable (250g panadería/fiambrería, 500g carnicería/verdulería)
+        wf = get_weighable_fraction(p)
+        if wf:
+            mult = float(wf["fraction_kg"])
+            p_venta = max(50, int(round(p_venta_base * mult)))
+            p_reg = max(50, int(round(p_reg_base * mult))) if has_promo else 0
+            title = f"{raw_title} ({wf['label_es']})"[:150]
+        else:
+            p_venta = int(round(p_venta_base))
+            p_reg = int(round(p_reg_base)) if has_promo else 0
+            title = raw_title[:150]
 
         retailer_id = (p.sku or str(p.id)).strip()[:100]
-        title = re.sub(r"\s+", " ", (p.nombre or "Producto Extra")).strip()[:150]
-        desc_parts = [title]
-        if has_promo:
-            desc_parts.append("Oferta vigente en Extra Supermercado Mayorista")
+        is_meat = bool(_MEAT_RE.search(raw_title))
+        if is_meat:
+            google_cat = "Food, Beverages & Tobacco > Food Items > Meat, Seafood & Eggs"
+            desc_extra = "Corte alimenticio refrigerado/envasado para consumo familiar — Carnicería Extra Supermercado Mayorista"
+        elif wf:
+            google_cat = "Food, Beverages & Tobacco > Food Items"
+            desc_extra = f"Producto fresco pesable ({wf['label_es']}; peso final verificado en balanza) — Extra Supermercado Mayorista"
+        elif has_promo:
+            google_cat = "Food, Beverages & Tobacco > Food Items"
+            desc_extra = "Oferta vigente en Extra Supermercado Mayorista — Pedro Juan Caballero"
         else:
-            desc_parts.append("Disponible en Extra Supermercado Mayorista — Pedro Juan Caballero")
-        description = " · ".join(desc_parts)[:500]
+            google_cat = "Food, Beverages & Tobacco > Food Items"
+            desc_extra = "Disponible en Extra Supermercado Mayorista — Pedro Juan Caballero"
+
+        description = f"{title} · {desc_extra}"[:500]
         brand = (getattr(p, "marca", None) or "Extra Supermercado").strip()[:70]
 
         writer.writerow([
@@ -121,7 +198,7 @@ async def build_meta_catalog_csv(
             "https://superextra.com.py/",
             img,
             brand,
-            "Food, Beverages & Tobacco",
+            google_cat,
         ])
 
     return out.getvalue()
@@ -336,6 +413,7 @@ async def create_sales_order_from_whatsapp_cart(
     order_num = f"WA-{now_py.strftime('%y%m%d')}-{random.randint(1000, 9999)}"
 
     resolved_lines: List[Dict[str, Any]] = []
+    has_weighables = False
     subtotal_total = Decimal("0")
     iva_10_total = Decimal("0")
     iva_5_total = Decimal("0")
@@ -345,9 +423,9 @@ async def create_sales_order_from_whatsapp_cart(
 
     for raw_it in order_items:
         ret_id = str(raw_it.get("product_retailer_id") or "").strip()
-        qty = Decimal(str(raw_it.get("quantity") or 1))
-        if qty <= 0:
-            qty = Decimal("1")
+        raw_qty = Decimal(str(raw_it.get("quantity") or 1))
+        if raw_qty <= 0:
+            raw_qty = Decimal("1")
 
         prod = None
         if raw_it.get("product_id"):
@@ -368,6 +446,15 @@ async def create_sales_order_from_whatsapp_cart(
                     prod = await db.get(Product, UUID(ret_id))
                 except Exception:
                     prod = None
+
+        wf = get_weighable_fraction(prod) if prod else None
+        if wf:
+            has_weighables = True
+            qty = (raw_qty * wf["fraction_kg"]).quantize(Decimal("0.001"))
+            qty_label = f"{int(raw_qty)}× ({wf['label_es']} = {qty.normalize()} kg)"
+        else:
+            qty = raw_qty
+            qty_label = f"{int(raw_qty) if raw_qty == int(raw_qty) else raw_qty}×"
 
         base_price = float(
             prod.precio_venta
@@ -419,6 +506,8 @@ async def create_sales_order_from_whatsapp_cart(
             "product_id": prod.id if prod else None,
             "nombre": prod.nombre if prod else f"Producto {ret_id}",
             "cantidad": qty,
+            "qty_label": qty_label,
+            "is_weighable": bool(wf),
             "precio_unitario": unit_price,
             "iva_tasa": tasa,
             "iva_monto": iva_m,
@@ -481,6 +570,7 @@ async def create_sales_order_from_whatsapp_cart(
         observaciones=(
             f"[WhatsApp Oficial] Cliente: {cust.razon_social if cust else (push_name or clean_phone)} · "
             f"Tel: +{clean_phone} · {modality_note}"
+            + (" · ⚖️ INCLUYE PESABLES (pesar en balanza antes de enviar QR)" if has_weighables else "")
         ),
     )
     db.add(order)
@@ -508,7 +598,7 @@ async def create_sales_order_from_whatsapp_cart(
     await db.flush()
 
     summary_lines = [
-        f"• {int(l['cantidad']) if l['cantidad'] == int(l['cantidad']) else l['cantidad']}× *{l['nombre']}* — {_fmt_pyg(l['total'])}"
+        f"• {l['qty_label']} *{l['nombre']}* — {_fmt_pyg(l['total'])}"
         for l in resolved_lines[:15]
     ]
     if fulfillment_mode == "delivery":
@@ -524,6 +614,7 @@ async def create_sales_order_from_whatsapp_cart(
         "total": int(grand_total),
         "items_count": len(resolved_lines),
         "items_summary": "\n".join(summary_lines),
+        "has_weighables": has_weighables,
         "customer_id": str(cust.id) if cust else None,
         "customer_name": cust.razon_social if cust else (push_name or "Cliente"),
         "customer_doc": (cust.ci or cust.ruc or "") if cust else "",

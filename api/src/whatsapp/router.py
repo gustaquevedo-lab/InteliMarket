@@ -3772,6 +3772,7 @@ async def _handle_meta_extrabot_inbound(
         conv.session_data = sess
         flag_modified(conv, "session_data")
 
+        has_weighables = bool(ord_res.get("has_weighables"))
         fulfill_lbl = (
             f"🛵 Delivery ({delivery_info})"
             if fulfillment_mode == "delivery"
@@ -3785,7 +3786,11 @@ async def _handle_meta_extrabot_inbound(
                 total_pyg=ord_res["total"],
                 items_summary=ord_res["items_summary"],
                 alert_phones_raw=meta_cfg.get("order_alert_phones"),
-                payment_label="Recién ingresado (eligiendo medio de pago)",
+                payment_label=(
+                    "⚖️ INCLUYE PESABLES — Pesar en balanza, ajustar kg en /sales-orders y enviar QR exacto"
+                    if has_weighables
+                    else "Recién ingresado (eligiendo medio de pago)"
+                ),
                 fulfillment_label=fulfill_lbl,
             )
         except Exception as alert_err:
@@ -3801,7 +3806,32 @@ async def _handle_meta_extrabot_inbound(
             if is_pt
             else (f"🛵 *Entrega:* Delivery ({delivery_info})" if fulfillment_mode == "delivery" else "🏬 *Modalidad:* Paso a retirar por tienda")
         )
-        if is_pt:
+        if has_weighables:
+            if is_pt:
+                ord_txt = (
+                    f"🛒 *Pedido {ord_res['numero']} registrado!*\n"
+                    f"{mode_line}\n\n"
+                    f"{ord_res['items_summary']}\n\n"
+                    f"💰 *Total estimado:* *{_fmt_pyg_wa(ord_res['total'])}*\n\n"
+                    f"⚖️ _Seu pedido inclui itens pesáveis (padaria, açougue ou hortifrúti). Nossa equipe vai pesar na balança agora mesmo e enviar por aqui o total exato + seu PIX ou Bancard QR para pagar sem diferenças!_"
+                )
+                pay_btns = [
+                    {"id": "btn_pay_cash_pickup", "title": "✅ Confirmar pedido"},
+                    {"id": "btn_human", "title": "👤 Falar c/ atendente"},
+                ]
+            else:
+                ord_txt = (
+                    f"🛒 *¡Pedido {ord_res['numero']} registrado!*\n"
+                    f"{mode_line}\n\n"
+                    f"{ord_res['items_summary']}\n\n"
+                    f"💰 *Total estimado:* *{_fmt_pyg_wa(ord_res['total'])}*\n\n"
+                    f"⚖️ _Tu pedido incluye productos pesables (panadería, carnicería o verdulería). Nuestro equipo los va a pesar en balanza ahora mismo y te enviamos por acá el total exacto + tu Bancard QR / PIX para pagar sin diferencias._"
+                )
+                pay_btns = [
+                    {"id": "btn_pay_cash_pickup", "title": "✅ Confirmar pedido"},
+                    {"id": "btn_human", "title": "👤 Hablar c/ asesor"},
+                ]
+        elif is_pt:
             ord_txt = (
                 f"🛒 *Pedido {ord_res['numero']} registrado!*\n"
                 f"{mode_line}\n\n"
@@ -5256,6 +5286,159 @@ async def remind_abandoned_whatsapp_carts(
 
     await db.commit()
     return {"reminded_count": len(reminded), "items": reminded}
+
+
+@router.patch("/meta/order-items/{order_id}")
+async def update_whatsapp_order_item_quantities(
+    order_id: UUID,
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Ajusta cantidades/pesos reales pesados en balanza de un SalesOrder y recalcula subtotal/IVA/total."""
+    from decimal import Decimal
+    from api.src.sales_orders.models import SalesOrder, SalesOrderItem
+
+    order = await db.get(SalesOrder, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Pedido no encontrado")
+
+    updates = {str(it.get("id")): Decimal(str(it.get("cantidad"))) for it in (body.get("items") or []) if it.get("id") and it.get("cantidad") is not None}
+    rows = (await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
+    subtotal = Decimal("0")
+    iva_10 = Decimal("0")
+    iva_5 = Decimal("0")
+    base_10 = Decimal("0")
+    base_5 = Decimal("0")
+    base_ex = Decimal("0")
+
+    for row in rows:
+        if str(row.id) in updates and updates[str(row.id)] > 0:
+            row.cantidad = updates[str(row.id)].quantize(Decimal("0.001"))
+            row.cantidad_pendiente = row.cantidad
+        line_total = (Decimal(str(row.precio_unitario or 0)) * Decimal(str(row.cantidad or 0))).quantize(Decimal("1"))
+        tasa = Decimal(str(row.iva_tasa or 10))
+        if tasa == Decimal("10"):
+            im = (line_total / Decimal("11")).quantize(Decimal("1"))
+            iva_10 += im
+            base_10 += line_total - im
+        elif tasa == Decimal("5"):
+            im = (line_total / Decimal("21")).quantize(Decimal("1"))
+            iva_5 += im
+            base_5 += line_total - im
+        else:
+            im = Decimal("0")
+            base_ex += line_total
+        row.iva_monto = im
+        row.total = line_total
+        subtotal += line_total
+
+    deliv = Decimal(str(getattr(order, "costo_delivery", 0) or 0))
+    if deliv > Decimal("0"):
+        idv = (deliv / Decimal("11")).quantize(Decimal("1"))
+        iva_10 += idv
+        base_10 += deliv - idv
+    grand_sub = subtotal + deliv
+    order.subtotal = grand_sub
+    order.base_gravada_10 = base_10
+    order.base_gravada_5 = base_5
+    order.base_exenta = base_ex
+    order.iva_10 = iva_10
+    order.iva_5 = iva_5
+    order.total = grand_sub - Decimal(str(order.descuento_total or 0))
+    await db.commit()
+    return {"success": True, "order_id": str(order.id), "total": int(order.total or 0)}
+
+
+@router.post("/meta/send-order-payment-qr")
+async def send_order_payment_qr_to_whatsapp(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Modalidad A: envía el Bancard QR o PlugPay PIX con el monto exacto ya pesado directo al WhatsApp del cliente ($0)."""
+    from api.src.customers.models import Customer
+    from api.src.sales_orders.models import SalesOrder
+    from api.src.whatsapp.catalog_commerce import generate_payment_qr_for_order
+
+    order_id = str(body.get("order_id") or "").strip()
+    method = str(body.get("method") or "bancard_qr").strip()
+    if not order_id:
+        raise HTTPException(status_code=400, detail="Falta order_id")
+
+    order = await db.get(SalesOrder, UUID(order_id))
+    if not order:
+        raise HTTPException(status_code=404, detail="Pedido no encontrado")
+
+    cust = await db.get(Customer, order.customer_id) if order.customer_id else None
+    raw_phone = (cust.telefono if cust and cust.telefono else "") or ""
+    if not raw_phone:
+        m = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "", re.IGNORECASE)
+        raw_phone = m.group(1) if m else ""
+    digits = re.sub(r"\D", "", raw_phone)
+    if digits.startswith("09") and len(digits) == 10:
+        digits = "595" + digits[1:]
+    if len(digits) < 8:
+        raise HTTPException(status_code=400, detail="El pedido no tiene un teléfono WhatsApp asociado")
+
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    is_pt = digits.startswith("55")
+    customer_doc = str(body.get("customer_cpf") or (cust.ci or cust.ruc if cust else "") or "")
+
+    pay_res = await generate_payment_qr_for_order(
+        db=db,
+        company_id=order.company_id,
+        order_id=str(order.id),
+        order_numero=order.numero,
+        total_pyg=int(order.total or 0),
+        method=method,
+        customer_doc=customer_doc,
+        is_pt=is_pt,
+    )
+    if pay_res.get("needs_cpf"):
+        raise HTTPException(status_code=400, detail="Para generar PIX PlugPay el cliente necesita un CPF de 11 dígitos.")
+    if not pay_res.get("success"):
+        raise HTTPException(status_code=502, detail=pay_res.get("detail") or "No se pudo generar el QR de pago")
+
+    media_id = None
+    if pay_res.get("png_bytes"):
+        up = await meta_cloud_client.upload_media(
+            pay_res["png_bytes"],
+            mime_type="image/png",
+            filename=f"pago_{order.numero}.png",
+            cfg_override=meta_cfg,
+        )
+        media_id = up.get("media_id") if up.get("success") else None
+
+    send_res = await meta_cloud_client.send_interactive_buttons(
+        phone=digits,
+        body_text=pay_res["caption"],
+        buttons=[{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}],
+        header_image_media_id=media_id,
+        cfg_override=meta_cfg,
+    )
+    if not send_res.get("success"):
+        raise HTTPException(status_code=502, detail=send_res.get("detail") or "No se pudo enviar por WhatsApp Oficial")
+
+    conv = await whatsapp_service.get_or_create_conversation(db, tenant_id, digits, name=cust.razon_social if cust else digits)
+    db.add(
+        WhatsAppMessage(
+            tenant_id=tenant_id,
+            conversation_id=conv.id,
+            direction=MessageDirection.outbound,
+            content=pay_res["caption"],
+            message_id=send_res.get("message_id"),
+            status=MessageStatus.sent,
+            sender_type="bot",
+            sender_name="Cobro Pedido WhatsApp",
+        )
+    )
+    if pay_res.get("pix_emv"):
+        await meta_cloud_client.send_text_message(phone=digits, text=str(pay_res["pix_emv"]), cfg_override=meta_cfg)
+
+    await db.commit()
+    return {"success": True, "order_numero": order.numero, "total": int(order.total or 0), "phone": digits, "method": method}
 
 
 @router.get("/webhook/meta")
