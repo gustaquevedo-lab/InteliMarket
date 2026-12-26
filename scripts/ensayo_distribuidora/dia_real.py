@@ -266,7 +266,9 @@ async def cajas(h, D):
             if v:
                 tipo = "de factura a credito" if ya else "de factura contado"
                 fx = nf[x["NUMERO"]]; cerca(f"monto firmado {tipo}", int(v[0][0]) - (notas[fx["IDFACVENTAS"]] if ya else 0), ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det); hoy = (await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]
-                igual("vencimiento de la firmada, factura contado" if not ya else "vencimiento de la firmada al plazo pactado, factura a credito", (v[0][1] - hoy).days if v[0][1] else None, pactado[x["NUMERO"]] if ya else (datetime.date.fromisoformat(x["FECHA_VENCIMIENTO"][:10]) - datetime.date.fromisoformat(x["FECHA"][:10])).days, f"{det} {tipo} (dias desde la firma)")
+                if ya: ctl, espera = "vencimiento de la firmada al plazo pactado, factura a credito", pactado[x["NUMERO"]]
+                else: ctl, espera = "vencimiento de la firmada al plazo del cliente, factura contado", (await q("SELECT COALESCE(NULLIF(max(a.dias_plazo),0),15) FROM credit_accounts a JOIN sales s ON s.customer_id=a.customer_id WHERE s.id=:s", s=s))[0][0]
+                igual(ctl, (v[0][1] - hoy).days if v[0][1] else None, espera, f"{det} (dias desde la firma; el legacy pone siempre 15)")
         for x in cob.get(i, []):   # 05-04
             r = await h.post(f"/api/v1/companies/{CID}/accounts-receivable/payments", json=dict(customer_id=u5(f"cli:{x['IDCLIENTES']}"), monto_total=ent(x["MONTO"]), forma_pago="efectivo", route_session_id=sid, cobrador_id=cobrador, allocations=[dict(accounts_receivable_id=u5(f"ar:{x['IDCTAACOBRAR']}"), monto=ent(x["MONTO"]))]))
             cierto("cobro registrado", r.status_code in (200, 201), f"caja {i} cuenta {x['IDCTAACOBRAR']}: {r.status_code} {r.text[:200]}")
