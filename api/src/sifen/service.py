@@ -160,156 +160,6 @@ async def list_credit_notes(
     }
 
 
-async def get_kude_data(db: AsyncSession, identifier: str) -> dict | None:
-    """Fetch complete KuDE data structure for rendering invoice/NC."""
-    # Try finding sale by ID, CDC or numero
-    sale_query = (
-        select(Sale)
-        .where(
-            or_(
-                Sale.cdc == identifier,
-                Sale.numero == identifier,
-                Sale.factura_numero == identifier,
-            )
-        )
-    )
-    # Check if UUID
-    try:
-        sale_uuid = uuid.UUID(identifier)
-        sale_query = select(Sale).where(or_(Sale.id == sale_uuid, Sale.cdc == identifier))
-    except:
-        pass
-
-    res = await db.execute(sale_query)
-    sale = res.scalar_one_or_none()
-
-    if sale:
-        # Fetch customer
-        customer_res = await db.execute(select(Customer).where(Customer.id == sale.customer_id))
-        customer = customer_res.scalar_one_or_none()
-
-        # Fetch items
-        items_query = (
-            select(
-                SaleItem.cantidad,
-                SaleItem.precio_unitario,
-                SaleItem.total.label("subtotal"),
-                SaleItem.iva_monto.label("iva_10"),
-                Product.sku.label("codigo"),
-                Product.codigo_barra.label("codigo_barra"),
-                Product.nombre.label("descripcion"),
-            )
-            .outerjoin(Product, SaleItem.product_id == Product.id)
-            .where(SaleItem.sale_id == sale.id)
-        )
-        items_res = await db.execute(items_query)
-        items = [dict(r) for r in items_res.mappings().all()]
-
-        # Format number as 001-001-XXXXXXX
-        raw_num = sale.factura_numero or sale.numero or "0000001"
-        clean_digits = "".join(filter(str.isdigit, str(raw_num)))
-        last_digits = clean_digits[-7:] if len(clean_digits) >= 7 else clean_digits.zfill(7)
-        formatted_factura = f"001-001-{last_digits}"
-
-        return {
-            "tipo_documento": "Factura electrónica",
-            "documento_numero": formatted_factura,
-            "timbrado": sale.timbrado or "17090459",
-            "timbrado_inicio": "13-03-2024",
-            "fecha_emision": (sale.fecha or datetime.now(timezone.utc)).strftime("%d-%m-%Y %H:%M:%S"),
-            "condicion_venta": (sale.condicion or "Contado").capitalize(),
-            "moneda": sale.moneda or "Guarani",
-            "emisor": {
-                "ruc": "80005427-0",
-                "razon_social": "CASA GONZALITO S.R.L.",
-                "nombre_fantasia": "CASA GONZALITO",
-                "actividad": "Comercio al por mayor de otros productos n.c.p.",
-                "direccion": "JORGE CASACCIA CASI PICUIBA",
-                "ciudad": "PEDRO JUAN CABALLERO (MUNIC.)",
-                "email": "FACTURACIONELECTRONICA@GONZALITO.COM.PY",
-                "telefono": "0336-272538",
-            },
-            "receptor": {
-                "codigo": f"{customer.codigo:07d}" if customer and hasattr(customer, 'codigo') and customer.codigo else "0004116",
-                "razon_social": customer.razon_social if customer else "DESPENSA SAN LUIS",
-                "documento": customer.ruc if customer and customer.ruc else "568521",
-                "direccion": customer.direccion if customer and customer.direccion else "PPETUO SOCORRO C-FNDO DE LA MORA 1",
-            },
-            "items": items,
-            "subtotal": float(sale.subtotal or sale.total or 0),
-            "total": float(sale.total or 0),
-            "iva_10": float(sale.iva_10 if sale.iva_10 is not None else iva_incluido(sale.total or 0, 10)),
-            "iva_5": float(sale.iva_5 or 0),
-            "exentas": float(sale.base_exenta or 0),
-            "cdc": sale.cdc,
-            "link_qr": sale.link_qr or f"https://ekuatia.set.gov.py/consultas/qr?n={sale.cdc or ''}",
-            "sifen_estado": sale.sifen_estado or "aprobado",
-            "vendedor": sale.vendedor_nombre or "4433-JIMMY R. HIRAYAMA INSAURRALDE",
-        }
-
-    # Check in credit_notes
-    nc_res = await db.execute(text("SELECT * FROM credit_notes WHERE cdc = :id OR factura_numero = :id OR numero = :id LIMIT 1;"), {"id": identifier})
-    nc_row = nc_res.mappings().first()
-    if nc_row:
-        nc = dict(nc_row)
-        raw_num = nc.get("factura_numero") or nc.get("numero") or "0000001"
-        clean_digits = "".join(filter(str.isdigit, str(raw_num)))
-        last_digits = clean_digits[-7:] if len(clean_digits) >= 7 else clean_digits.zfill(7)
-        formatted_nc = f"001-001-{last_digits}"
-
-        return {
-            "tipo_documento": "Nota de Crédito electrónica",
-            "documento_numero": formatted_nc,
-            "factura_referencia": nc.get("factura_referencia"),
-            "timbrado": nc.get("timbrado") or "17090459",
-            "timbrado_inicio": "13-03-2024",
-            "fecha_emision": str(nc.get("fecha") or datetime.now(timezone.utc)),
-            "condicion_venta": "Contado",
-            "moneda": "Guarani",
-            "emisor": {
-                "ruc": "80005427-0",
-                "razon_social": "CASA GONZALITO S.R.L.",
-                "nombre_fantasia": "CASA GONZALITO",
-                "actividad": "Comercio al por mayor de otros productos n.c.p.",
-                "direccion": "JORGE CASACCIA CASI PICUIBA",
-                "ciudad": "PEDRO JUAN CABALLERO (MUNIC.)",
-                "email": "FACTURACIONELECTRONICA@GONZALITO.COM.PY",
-                "telefono": "0336-272538",
-            },
-            "receptor": {
-                "codigo": "0004116",
-                "razon_social": "CLIENTE DISTRIBUIDORA",
-                "documento": "80000000-0",
-                "direccion": "PEDRO JUAN CABALLERO",
-            },
-            "items": [
-                {
-                    "codigo": "NC-DEV",
-                    "codigo_barra": "N/A",
-                    "descripcion": nc.get("concepto") or "Devolución / Ajuste de Factura",
-                    "cantidad": 1,
-                    "precio_unitario": float(nc.get("monto") or 0),
-                    "subtotal": float(nc.get("monto") or 0),
-                    "iva_10": float(nc.get("iva_10") or 0),
-                    "iva_5": 0,
-                    "exentas": 0,
-                }
-            ],
-            "subtotal": float(nc.get("monto") or 0),
-            "total": float(nc.get("monto") or 0),
-            "iva_10": float(nc.get("iva_10") or 0),
-            "iva_5": 0,
-            "exentas": 0,
-            "cdc": nc.get("cdc"),
-            "link_qr": nc.get("link_qr") or f"https://ekuatia.set.gov.py/consultas/qr?n={nc.get('cdc') or ''}",
-            "sifen_estado": nc.get("sifen_estado") or "aprobado",
-            "concepto": nc.get("concepto"),
-            "vendedor": nc.get("vendedor_nombre") or "DISTRIBUIDORA",
-        }
-
-    return None
-
-
 async def send_sale_to_sifen(db: AsyncSession, sale_id: str) -> dict:
     sale_result = await db.execute(
         select(Sale).where(Sale.id == uuid.UUID(sale_id))
@@ -440,7 +290,7 @@ async def query_cdc(db: AsyncSession, cdc: str) -> dict:
         return {
             "valido": True,
             "cdc": cdc,
-            "estado": sale.sifen_estado or "aprobado",
+            "estado": sale.sifen_estado or "sin_respuesta",
             "documento_numero": sale.factura_numero or sale.numero,
             "total": float(sale.total or 0),
             "fecha": str(sale.fecha),
@@ -454,7 +304,7 @@ async def query_cdc(db: AsyncSession, cdc: str) -> dict:
             "valido": True,
             "cdc": cdc,
             "tipo": "Nota de Crédito",
-            "estado": nc.get("sifen_estado") or "aprobado",
+            "estado": nc.get("sifen_estado") or "sin_respuesta",
             "documento_numero": nc.get("factura_numero"),
             "total": float(nc.get("monto") or 0),
             "fecha": str(nc.get("fecha")),

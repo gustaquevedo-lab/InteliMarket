@@ -86,4 +86,7 @@ strict = true
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
+# scripts/test_*.py se conectan a servidores y cajas reales: nunca recolectarlos.
+testpaths = ["api/tests"]
+norecursedirs = ["scripts", ".*", "node_modules"]
 asyncio_mode = "auto"

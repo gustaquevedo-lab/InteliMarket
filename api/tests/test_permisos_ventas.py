@@ -135,9 +135,10 @@ async def test_anular_exige_permiso_y_motivo(monkeypatch, perms, motivo, codigo)
 
 
 @pytest.mark.asyncio
-async def test_no_anula_factura_con_cdc_aprobado(monkeypatch):
+@pytest.mark.parametrize("sifen", ["aprobado", "sin_respuesta"])
+async def test_no_anula_factura_con_cdc_aprobado(monkeypatch, sifen):
     _estricto(monkeypatch)
-    venta = SimpleNamespace(estado="confirmado", cdc="0" * 44, sifen_estado="aprobado", company_id=uuid.uuid4())
+    venta = SimpleNamespace(estado="confirmado", cdc="0" * 44, sifen_estado=sifen, company_id=uuid.uuid4())
     monkeypatch.setattr(sales_service, "get_sale", AsyncMock(return_value=venta))
     with pytest.raises(ValueError, match="CDC"):
         await sales_service.cancel_sale(AsyncMock(), "x", motivo="m")

@@ -23,9 +23,15 @@ def _load_sync_incremental():
 def test_sifen_estado_from_fe_never_returns_pendiente():
     sync = _load_sync_incremental()
     cdc = "01800054270001001030507822026122110134340757"
-    assert sync._sifen_estado_from_fe(0, cdc) == "aprobado"
+    # Con CDC pero sin respuesta de la DNIT no se puede afirmar que este aprobado.
+    assert sync._sifen_estado_from_fe(0, cdc) == "sin_respuesta"
+    assert sync._sifen_estado_from_fe(None, cdc) == "sin_respuesta"
+    assert sync._sifen_estado_from_fe(5, cdc) == "sin_respuesta"
+    assert sync._sifen_estado_from_fe(2, cdc) == "rechazado_legacy"
+    assert sync._sifen_estado_from_fe(3, cdc) == "rechazado_legacy"
+    assert sync._sifen_estado_from_fe(4, cdc) == "aprobado"
     assert sync._sifen_estado_from_fe(1, cdc) == "aprobado"
-    assert sync._sifen_estado_from_fe(6, cdc) == "rechazado_legacy"
+    assert sync._sifen_estado_from_fe(6, cdc) == "cancelado_legacy"
     assert sync._sifen_estado_from_fe(0, "0") is None
     assert sync._sifen_estado_from_fe(0, None) is None
 

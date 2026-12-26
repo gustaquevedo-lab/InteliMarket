@@ -1725,7 +1725,8 @@ async def cancel_sale(
         return None
 
     # Regla 03-22: una factura aprobada por SIFEN no se anula sin su evento de cancelación.
-    if sale.cdc and sale.sifen_estado == "aprobado":
+    # "sin_respuesta" = firmada por el sistema anterior: puede estar aprobada, se trata igual.
+    if sale.cdc and sale.sifen_estado in ("aprobado", "sin_respuesta"):
         from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
         if await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO):
             raise ValueError(

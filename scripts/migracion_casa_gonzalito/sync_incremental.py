@@ -2926,6 +2926,10 @@ def sync_puntos_emision(pg, my):
 # ----------------------------------------------------------------------------
 # Post-proceso: recalcular IVA solo de las ventas/notas/compras tocadas esta corrida
 # ----------------------------------------------------------------------------
+# Catalogo feestado del legacy. 0 (pendiente) y 5 (enviado) = firmado, sin respuesta de la DNIT guardada.
+_ESTADO_FE = {1: "aprobado", 4: "aprobado", 2: "rechazado_legacy", 3: "rechazado_legacy", 6: "cancelado_legacy"}
+
+
 def _sifen_estado_from_fe(estado, cdc):
     """Mapea estado de feenvios a sales.sifen_estado.
     IMPORTANTE: nunca devolver 'pendiente'/'error_envio'/'rechazado' para documentos
@@ -2933,9 +2937,33 @@ def _sifen_estado_from_fe(estado, cdc):
     c = txt_keep(cdc, 50)
     if not c or c == "0":
         return None
-    if estado == 6:
-        return "rechazado_legacy"
-    return "aprobado"
+    return _ESTADO_FE.get(int(estado or 0), "sin_respuesta")
+
+
+def _refrescar_respuestas_sifen(pg, my, dias=45):
+    """La respuesta de SIFEN llega despues de la firma: se releen las recientes, no solo las filas nuevas."""
+    with my.cursor() as cur:
+        cur.execute(
+            "SELECT ESTADO, CDC FROM feenvios WHERE FECHA >= DATE_SUB(CURDATE(), INTERVAL %s DAY) "
+            "AND ESTADO <> 0", (dias,))
+        filas = cur.fetchall()
+    por_estado = {}
+    for estado, cdc in filas:
+        est = _sifen_estado_from_fe(estado, cdc)
+        if est and est != "sin_respuesta":
+            por_estado.setdefault(est, []).append(txt_keep(cdc, 50))
+    n = 0
+    if DRY_RUN:
+        return n
+    with pg.cursor() as cur:
+        for est, cdcs in por_estado.items():
+            for tabla in ("sales", "credit_notes"):
+                cur.execute(
+                    f"UPDATE {tabla} SET sifen_estado = %s WHERE company_id = %s AND cdc = ANY(%s) "
+                    "AND sifen_estado IS DISTINCT FROM %s", (est, COMPANY_ID, cdcs, est))
+                n += cur.rowcount
+    pg.commit()
+    return n
 
 
 def _parse_fechafirma(val):
@@ -3151,6 +3179,9 @@ def sync_sifen_datos(pg, my, full=FULL_RELOAD):
             set_watermark(pg, "sifen_feenvios", last_id=max_id)
         return max_id
 
+    cambios = _refrescar_respuestas_sifen(pg, my)
+    if cambios:
+        log(f"  sifen: {cambios} documentos con respuesta nueva")
     last_id, _ = get_watermark(pg, "sifen_feenvios")
     with my.cursor() as cur:
         cur.execute(

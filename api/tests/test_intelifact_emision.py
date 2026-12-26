@@ -177,3 +177,14 @@ async def test_reintentar_pendiente_usa_retry_y_si_ya_no_esta_pendiente_consulta
     r2 = await em.reintentar("https://if.test", "k", "1" * 44, transport=httpx.MockTransport(handler))
     assert calls[1].method == "GET" and calls[1].url.params["refresh"] == "true"
     assert r2["sifen_estado"] == "rechazado"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estado", ["sin_respuesta", "rechazado_legacy", "cancelado_legacy"])
+async def test_no_reemite_documentos_del_sistema_anterior(estado):
+    from unittest.mock import AsyncMock, MagicMock
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(mappings=lambda: MagicMock(
+        first=lambda: {"sifen_estado": estado, "cdc": "0" * 44, "company_id": "x"}))
+    with pytest.raises(ValueError, match="sistema anterior"):
+        await em.emitir_venta(db, "x")

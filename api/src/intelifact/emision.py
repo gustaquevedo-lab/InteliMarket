@@ -214,6 +214,10 @@ async def _guardar(db: AsyncSession, sale_id, r: dict, timbrado) -> None:
     await db.commit()
 
 
+# Documentos firmados por el sistema anterior: nunca se reemiten desde acá.
+ESTADOS_LEGACY = ("sin_respuesta", "rechazado_legacy", "cancelado_legacy")
+
+
 async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     venta = (await db.execute(text(
         "SELECT id, company_id, branch_id, customer_id, fecha, condicion, total, sifen_estado, cdc "
@@ -222,6 +226,8 @@ async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
         raise ValueError("Venta no encontrada")
     if venta["sifen_estado"] == "aprobado":
         return {"sifen_estado": "aprobado", "cdc": venta["cdc"], "error": None}
+    if venta["sifen_estado"] in ESTADOS_LEGACY:
+        raise ValueError("Esta factura ya la emitió el sistema anterior; no se vuelve a enviar")
     cfg = await config_activa(db, venta["company_id"])
     if not cfg:
         raise ValueError("Intelifact no está habilitado o le falta la URL o la clave para esta empresa")
