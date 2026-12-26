@@ -696,6 +696,8 @@ export interface SalesOrder {
   payment_ticket?: string | null
   sale_id?: string | null
   factura_numero?: string | null
+  return_id?: string | null
+  nota_credito_numero?: string | null
   pickup_pin?: string | null
   pickup_token?: string | null
   entregado_at?: string | null
@@ -4449,6 +4451,28 @@ export const api = {
       const fileBlob = new Blob([blob], { type: "application/pdf" })
       return URL.createObjectURL(fileBlob)
     },
+    openNotaCreditoPdf: async (returnId: string, copy: string = "ORIGINAL: CLIENTE") => {
+      const newWin = typeof window !== "undefined" ? window.open("about:blank", "_blank") : null
+      try {
+        const token = localStorage.getItem("access_token")
+        const url = `${API_BASE}/v1/returns/${returnId}/nota-credito/pdf?copy=${encodeURIComponent(copy)}`
+        const res = await fetch(url, { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+        if (!res.ok) throw new Error(`Error ${res.status} al generar el PDF Oficial de la Nota de Crédito`)
+        const blob = await res.blob()
+        const fileBlob = new Blob([blob], { type: "application/pdf" })
+        const blobUrl = URL.createObjectURL(fileBlob)
+        if (newWin && !newWin.closed) {
+          newWin.location.href = blobUrl
+        } else {
+          window.open(blobUrl, "_blank")
+        }
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 120000)
+        return blobUrl
+      } catch (err) {
+        if (newWin && !newWin.closed) newWin.close()
+        throw err
+      }
+    },
   },
   salesOrders: {
     list: (params?: { estado?: string; canal?: string; include_items?: boolean; limit?: number }) =>
@@ -4469,6 +4493,56 @@ export const api = {
         order: SalesOrder | null
       }>("/v1/sales-orders/verify-pickup", { code, company_id: COMPANY_ID }),
     confirmPickup: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/confirm-pickup`, {}),
+    deleteUnpaid: (id: string, opts?: { notify_customer?: boolean; motivo?: string }) => {
+      const qs = new URLSearchParams()
+      if (opts?.notify_customer) qs.set("notify_customer", "true")
+      if (opts?.motivo) qs.set("motivo", opts.motivo)
+      const suffix = qs.toString() ? `?${qs.toString()}` : ""
+      return client.delete<{ deleted: boolean; numero: string }>(`/v1/sales-orders/${id}${suffix}`)
+    },
+    getRefundableItems: (id: string) =>
+      client.get<{
+        order_id: string
+        numero: string
+        requires_auto_invoice: boolean
+        factura_numero: string | null
+        nota_credito_existente: string | null
+        lines: Array<{
+          key: string
+          sale_item_id: string | null
+          product_id: string | null
+          descripcion: string
+          cantidad_original: number
+          cantidad_ya_devuelta: number
+          cantidad_disponible: number
+          precio_unitario: number
+          iva_tasa: number
+        }>
+      }>(`/v1/sales-orders/${id}/refundable-items`),
+    returnWithCreditNote: (
+      id: string,
+      data: {
+        motivo: string
+        motivo_detalle?: string
+        send_whatsapp_nc?: boolean
+        items?: Array<{
+          sale_item_id?: string | null
+          product_id?: string | null
+          descripcion?: string
+          cantidad: number
+          condicion?: string
+        }>
+      }
+    ) =>
+      client.post<{
+        order: SalesOrder
+        return_id: string
+        return_numero: string
+        factura_numero: string
+        nota_credito_numero: string | null
+        auto_invoiced: boolean
+        total_acreditado: number
+      }>(`/v1/sales-orders/${id}/return-credit-note`, data),
   },
   verticals: {
     list: () => client.get<Vertical[]>("/v1/admin/verticals"),

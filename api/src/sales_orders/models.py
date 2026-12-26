@@ -45,6 +45,8 @@ class SalesOrder(Base):
     payment_ticket = Column(String(80))
     sale_id = Column(UUID(as_uuid=True))
     factura_numero = Column(String(40))
+    return_id = Column(UUID(as_uuid=True))
+    nota_credito_numero = Column(String(40))
     pickup_pin = Column(String(12))
     pickup_token = Column(String(120))
     entregado_at = Column(DateTime(timezone=True))

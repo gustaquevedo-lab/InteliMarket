@@ -5,7 +5,7 @@ import {
   ShoppingCart, Clock, RefreshCw,
   TrendingUp, DollarSign, User, Award, RotateCcw, Receipt,
   FileSpreadsheet, ArrowUpRight, Sparkles, Filter, ChevronRight,
-  ShieldCheck, AlertTriangle, QrCode
+  ShieldCheck, AlertTriangle, QrCode, Trash2
 } from "lucide-react"
 import { api, type SalesOrder, type Quote, type Customer, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
@@ -27,6 +27,7 @@ const ORDER_STATUS_META: Record<string, { label: string; class: string }> = {
   listo:                { label: "Listo para Despacho", class: "bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 border border-cyan-500/20" },
   facturado:            { label: "Facturado",         class: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" },
   completado:           { label: "Completado",        class: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" },
+  devuelto:             { label: "Devuelto (NC)",     class: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" },
   cancelado:            { label: "Cancelado",         class: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" },
   rechazado:            { label: "Rechazado",         class: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" },
 }
@@ -544,6 +545,11 @@ export default function PedidosCotizacionesPage() {
                               Fac: {o.factura_numero}
                             </div>
                           )}
+                          {o.nota_credito_numero && (
+                            <div className="text-[10px] font-mono text-rose-600 dark:text-rose-400">
+                              NC: {o.nota_credito_numero}
+                            </div>
+                          )}
                         </td>
                         <td className="p-4 text-slate-500 font-mono text-[11px]">
                           {formatDate(o.created_at)}
@@ -579,10 +585,34 @@ export default function PedidosCotizacionesPage() {
                             {o.estado === "pendiente_aprobacion" && (
                               <button
                                 onClick={() => handleApproveOrder(o)}
-                                className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition"
+                                className="p-2 text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 rounded-xl transition cursor-pointer"
                                 title="Aprobar pedido"
                               >
                                 <Check className="w-4 h-4" />
+                              </button>
+                            )}
+                            {o.payment_status !== "pagado" && !o.sale_id && (
+                              <button
+                                onClick={async () => {
+                                  const ok = await confirm({
+                                    title: `Eliminar Pedido ${o.numero || ""}`,
+                                    message: "Este pedido aún no fue pagado ni facturado. ¿Deseás eliminarlo definitivamente?",
+                                    confirmText: "Eliminar",
+                                    variant: "danger",
+                                  })
+                                  if (!ok) return
+                                  try {
+                                    await api.salesOrders.deleteUnpaid(o.id)
+                                    toast.success("Pedido eliminado", `Pedido ${o.numero || ""} eliminado.`)
+                                    fetchOrders()
+                                  } catch (err: any) {
+                                    toast.error("No se pudo eliminar", err?.message || "Verificá si ya tiene cobro o factura.")
+                                  }
+                                }}
+                                className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition cursor-pointer"
+                                title="Eliminar pedido no pagado"
+                              >
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             )}
                           </div>
@@ -800,6 +830,12 @@ export default function PedidosCotizacionesPage() {
                   <div className="flex justify-between gap-2">
                     <span className="text-slate-400">Factura Oficial:</span>
                     <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">{viewingOrder.factura_numero}</span>
+                  </div>
+                )}
+                {viewingOrder.nota_credito_numero && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Nota de Crédito:</span>
+                    <span className="font-mono font-black text-rose-600 dark:text-rose-400">{viewingOrder.nota_credito_numero}</span>
                   </div>
                 )}
                 {viewingOrder.entregado_at && (

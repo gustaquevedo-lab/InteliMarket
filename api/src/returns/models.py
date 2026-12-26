@@ -43,7 +43,7 @@ class ReturnItem(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     return_id = Column(UUID(as_uuid=True), ForeignKey("returns.id"), nullable=False)
     sale_item_id = Column(UUID(as_uuid=True))
-    product_id = Column(UUID(as_uuid=True), nullable=False)
+    product_id = Column(UUID(as_uuid=True), nullable=True)
     variant_id = Column(UUID(as_uuid=True))
     descripcion = Column(String(300))
     cantidad = Column(Numeric(10, 3), nullable=False)

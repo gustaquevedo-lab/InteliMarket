@@ -7,7 +7,7 @@ from decimal import Decimal
 
 class ReturnItemInput(BaseModel):
     sale_item_id: Optional[UUID] = None
-    product_id: UUID
+    product_id: Optional[UUID] = None
     variant_id: Optional[UUID] = None
     descripcion: Optional[str] = None
     cantidad: Decimal = Field(ge=Decimal("0.001"))
@@ -21,7 +21,7 @@ class ReturnItemResponse(BaseModel):
     id: UUID
     return_id: UUID
     sale_item_id: Optional[UUID] = None
-    product_id: UUID
+    product_id: Optional[UUID] = None
     variant_id: Optional[UUID] = None
     descripcion: Optional[str] = None
     product_name: Optional[str] = None

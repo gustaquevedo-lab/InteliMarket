@@ -133,11 +133,13 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
             item_base = (item_total / (Decimal("1") + iva_tasa / Decimal("100"))).quantize(Decimal("1"), rounding="ROUND_HALF_UP")
             iva_monto = item_total - item_base
 
-        # Si no viene descripción, buscamos el producto
+        # Si no viene descripción, buscamos el producto (si no es ítem de servicio sin product_id)
         desc = item_data.descripcion
-        if not desc:
+        if not desc and item_data.product_id:
             p_res = await db.execute(select(Product.nombre).where(Product.id == item_data.product_id))
             desc = p_res.scalar_one_or_none()
+        if not desc:
+            desc = "Servicio / Ítem"
 
         item = ReturnItem(
             return_id=return_obj.id,
@@ -312,6 +314,9 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     items_result = await db.execute(select(ReturnItem).where(ReturnItem.return_id == return_obj.id))
     return_items = list(items_result.scalars().all())
     for item in return_items:
+        if not item.product_id:
+            # Ítem de servicio (ej. SERVICIO DE DELIVERY A DOMICILIO): entra en la Nota de Crédito pero no mueve stock físico
+            continue
         qty = Decimal(str(item.cantidad or 0))
         if qty <= Decimal("0"):
             continue

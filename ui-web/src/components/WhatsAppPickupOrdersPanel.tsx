@@ -4,7 +4,7 @@ import {
   QrCode, Camera, Search, CheckCircle2, ShieldAlert, PackageCheck,
   Receipt, Printer, RefreshCw, Loader2, MapPin, Phone, Truck, Store,
   Clock, Lock, X, SwitchCamera, Flashlight, ShoppingBag, Banknote,
-  Sparkles, AlertTriangle
+  Sparkles, AlertTriangle, Trash2, RotateCcw, FileText
 } from "lucide-react"
 import { api, type SalesOrder, type Sale } from "../api"
 import { formatPYG } from "../utils/format"
@@ -19,7 +19,18 @@ interface WhatsAppPickupOrdersPanelProps {
   onPositiveAction?: () => void
 }
 
-type QueueFilter = "por_facturar" | "listos_retiro" | "entregados"
+type QueueFilter = "por_facturar" | "listos_retiro" | "entregados" | "devueltos"
+
+const MOTIVO_LABELS: Record<string, string> = {
+  devolucion_voluntaria: "Cancelación / Devolución voluntaria del cliente",
+  producto_defectuoso: "Producto defectuoso o dañado",
+  producto_equivocado: "Producto equivocado o faltante de stock",
+  cliente_insatisfecho: "Cliente insatisfecho",
+  error_venta: "Error en pedido o cobro",
+  vencimiento: "Problema de vencimiento",
+  dano_transporte: "Daño en transporte / Delivery",
+  otro: "Otro motivo",
+}
 
 function formatAsuncionDateTime(iso?: string | null): string {
   if (!iso) return "—"
@@ -132,6 +143,37 @@ export default function WhatsAppPickupOrdersPanel({
   // Visor Factura A4 (001-020)
   const [printingSale, setPrintingSale] = useState<Sale | null>(null)
   const [loadingSaleId, setLoadingSaleId] = useState<string | null>(null)
+  const [openingNcId, setOpeningNcId] = useState<string | null>(null)
+
+  // Modal Eliminar Pedido NO PAGADO
+  const [deletingOrder, setDeletingOrder] = useState<SalesOrder | null>(null)
+  const [deleteNotifyWa, setDeleteNotifyWa] = useState<boolean>(false)
+  const [deleteMotivo, setDeleteMotivo] = useState<string>("")
+  const [submittingDelete, setSubmittingDelete] = useState<boolean>(false)
+
+  // Modal Devolución & Nota de Crédito Oficial 001-020 (Pedidos PAGADOS)
+  const [returnModalOrder, setReturnModalOrder] = useState<SalesOrder | null>(null)
+  const [loadingRefundLines, setLoadingRefundLines] = useState<boolean>(false)
+  const [requiresAutoInvoice, setRequiresAutoInvoice] = useState<boolean>(false)
+  const [refundLines, setRefundLines] = useState<
+    Array<{
+      key: string
+      sale_item_id: string | null
+      product_id: string | null
+      descripcion: string
+      cantidad_original: number
+      cantidad_ya_devuelta: number
+      cantidad_disponible: number
+      precio_unitario: number
+      iva_tasa: number
+      selected: boolean
+      return_qty: number
+    }>
+  >([])
+  const [returnMotivo, setReturnMotivo] = useState<string>("devolucion_voluntaria")
+  const [returnDetalle, setReturnDetalle] = useState<string>("")
+  const [sendWhatsappNc, setSendWhatsappNc] = useState<boolean>(true)
+  const [submittingReturn, setSubmittingReturn] = useState<boolean>(false)
 
   // Regla Comercial de Delivery WhatsApp (Toggle Promo Gratis vs Cobrar Tarifa)
   const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(false)
@@ -227,6 +269,7 @@ export default function WhatsAppPickupOrdersPanel({
         (o) =>
           !o.entregado_at &&
           o.estado !== "completado" &&
+          o.estado !== "devuelto" &&
           !o.sale_id &&
           o.estado !== "listo" &&
           (o.payment_status === "pagado" || o.payment_status === "al_retirar")
@@ -255,10 +298,13 @@ export default function WhatsAppPickupOrdersPanel({
     const porFacturar: SalesOrder[] = []
     const listosRetiro: SalesOrder[] = []
     const entregados: SalesOrder[] = []
+    const devueltos: SalesOrder[] = []
 
     for (const o of orders) {
       if (o.estado === "cancelado" || o.estado === "rechazado") continue
-      if (o.entregado_at || o.estado === "completado") {
+      if (o.estado === "devuelto") {
+        devueltos.push(o)
+      } else if (o.entregado_at || o.estado === "completado") {
         entregados.push(o)
       } else if (o.sale_id || o.estado === "facturado" || o.estado === "listo") {
         listosRetiro.push(o)
@@ -266,7 +312,7 @@ export default function WhatsAppPickupOrdersPanel({
         porFacturar.push(o)
       }
     }
-    return { porFacturar, listosRetiro, entregados }
+    return { porFacturar, listosRetiro, entregados, devueltos }
   }, [orders])
 
   const visibleOrders =
@@ -274,7 +320,9 @@ export default function WhatsAppPickupOrdersPanel({
       ? buckets.porFacturar
       : queueFilter === "listos_retiro"
         ? buckets.listosRetiro
-        : buckets.entregados
+        : queueFilter === "entregados"
+          ? buckets.entregados
+          : buckets.devueltos
 
   const runVerifyCode = useCallback(
     async (rawCode: string) => {
@@ -421,6 +469,122 @@ export default function WhatsAppPickupOrdersPanel({
       toast.error("Error al abrir factura", err?.message || "No se pudo recuperar el comprobante.")
     } finally {
       setLoadingSaleId(null)
+    }
+  }
+
+  const handleOpenNotaCreditoPdf = async (returnId?: string | null) => {
+    if (!returnId) return
+    setOpeningNcId(returnId)
+    try {
+      await api.returns.openNotaCreditoPdf(returnId)
+    } catch (err: any) {
+      console.error("Error abriendo PDF de Nota de Crédito:", err)
+      toast.error("Error al abrir Nota de Crédito", err?.message || "No se pudo generar el PDF.")
+    } finally {
+      setOpeningNcId(null)
+    }
+  }
+
+  const openDeleteUnpaidModal = (o: SalesOrder) => {
+    setDeletingOrder(o)
+    setDeleteNotifyWa(false)
+    setDeleteMotivo("")
+  }
+
+  const handleConfirmDeleteUnpaid = async () => {
+    if (!deletingOrder) return
+    setSubmittingDelete(true)
+    try {
+      const res = await api.salesOrders.deleteUnpaid(deletingOrder.id, {
+        notify_customer: deleteNotifyWa,
+        motivo: deleteMotivo.trim() || undefined,
+      })
+      onPositiveAction?.()
+      toast.success("Pedido eliminado", `El pedido no pagado ${res.numero} fue eliminado de la bandeja.`)
+      setDeletingOrder(null)
+      await fetchWaOrders(true)
+    } catch (err: any) {
+      console.error("Error eliminando pedido no pagado:", err)
+      toast.error("No se puede eliminar", err?.message || "Verificá si el pedido ya registró un pago.")
+      await fetchWaOrders(true)
+    } finally {
+      setSubmittingDelete(false)
+    }
+  }
+
+  const openReturnCreditNoteModal = async (o: SalesOrder) => {
+    setReturnModalOrder(o)
+    setReturnMotivo("devolucion_voluntaria")
+    setReturnDetalle("")
+    setSendWhatsappNc(true)
+    setLoadingRefundLines(true)
+    try {
+      const info = await api.salesOrders.getRefundableItems(o.id)
+      setRequiresAutoInvoice(Boolean(info.requires_auto_invoice))
+      setRefundLines(
+        (info.lines || []).map((ln) => ({
+          ...ln,
+          selected: ln.cantidad_disponible > 0,
+          return_qty: ln.cantidad_disponible,
+        }))
+      )
+    } catch (err: any) {
+      console.error("Error cargando ítems reembolsables:", err)
+      toast.error("Error al cargar ítems", err?.message || "No se pudo preparar la devolución.")
+      setReturnModalOrder(null)
+    } finally {
+      setLoadingRefundLines(false)
+    }
+  }
+
+  const selectedRefundTotal = useMemo(() => {
+    return refundLines.reduce((acc, ln) => {
+      if (!ln.selected || ln.return_qty <= 0) return acc
+      return acc + Math.round(ln.return_qty * ln.precio_unitario)
+    }, 0)
+  }, [refundLines])
+
+  const handleConfirmReturnCreditNote = async () => {
+    if (!returnModalOrder) return
+    const chosen = refundLines.filter((ln) => ln.selected && ln.return_qty > 0)
+    if (chosen.length === 0) {
+      toast.warning("Seleccioná al menos un ítem", "Marcá los productos a incluir en la Nota de Crédito.")
+      return
+    }
+    setSubmittingReturn(true)
+    try {
+      const res = await api.salesOrders.returnWithCreditNote(returnModalOrder.id, {
+        motivo: returnMotivo,
+        motivo_detalle: returnDetalle.trim() || undefined,
+        send_whatsapp_nc: sendWhatsappNc,
+        items: chosen.map((ln) => ({
+          sale_item_id: ln.sale_item_id,
+          product_id: ln.product_id,
+          descripcion: ln.descripcion,
+          cantidad: ln.return_qty,
+          condicion: "buen_estado",
+        })),
+      })
+      onPositiveAction?.()
+      toast.success(
+        `Nota de Crédito ${res.nota_credito_numero || res.return_numero} emitida`,
+        res.auto_invoiced
+          ? `Se emitió Factura ${res.factura_numero} + Nota de Crédito ${res.nota_credito_numero || ""} por ${formatPYG(res.total_acreditado)}.`
+          : `Aplicada sobre Factura ${res.factura_numero} por ${formatPYG(res.total_acreditado)}.`
+      )
+      setReturnModalOrder(null)
+      await fetchWaOrders(true)
+      if (res.order?.estado === "devuelto") {
+        setQueueFilter("devueltos")
+      }
+    } catch (err: any) {
+      console.error("Error procesando Devolución / Nota de Crédito:", err)
+      toast.error(
+        "No se pudo emitir la Nota de Crédito",
+        err?.message || "Verificá la secuencia de Nota de Crédito en 001-020."
+      )
+    } finally {
+      setSubmittingReturn(false)
     }
   }
 
@@ -792,7 +956,7 @@ export default function WhatsAppPickupOrdersPanel({
       {/* ══════════════════════════════════════════════════════════════════
           2. FILTROS DE COLA OPERATIVA (POR FACTURAR / LISTOS / ENTREGADOS)
       ══════════════════════════════════════════════════════════════════ */}
-      <div className="grid grid-cols-3 gap-2 bg-slate-100 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-100 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800">
         <button
           type="button"
           onClick={() => setQueueFilter("por_facturar")}
@@ -841,6 +1005,21 @@ export default function WhatsAppPickupOrdersPanel({
           <span>Entregados</span>
           <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
             {buckets.entregados.length}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQueueFilter("devueltos")}
+          className={`py-2 px-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+            queueFilter === "devueltos"
+              ? "bg-white dark:bg-slate-800 text-rose-600 dark:text-rose-400 shadow-sm"
+              : "text-slate-500 dark:text-slate-400"
+          }`}
+        >
+          <span>Devueltos / NC</span>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-rose-500/15 text-rose-600 dark:text-rose-300">
+            {buckets.devueltos.length}
           </span>
         </button>
       </div>
@@ -963,15 +1142,20 @@ export default function WhatsAppPickupOrdersPanel({
                       </div>
                     </div>
 
-                    {/* Si ya tiene Factura 001-020 y PIN */}
-                    {(o.factura_numero || o.pickup_pin) && (
+                    {/* Si ya tiene Factura 001-020, Nota de Crédito y/o PIN */}
+                    {(o.factura_numero || o.nota_credito_numero || o.pickup_pin) && (
                       <div className="pt-1.5 mt-1 border-t border-slate-200/70 dark:border-slate-700/70 flex items-center justify-between gap-2 flex-wrap">
                         {o.factura_numero && (
                           <span className="text-[11px] font-mono font-black text-emerald-700 dark:text-emerald-400">
                             Factura {o.factura_numero}
                           </span>
                         )}
-                        {o.pickup_pin && !o.entregado_at && (
+                        {o.nota_credito_numero && (
+                          <span className="text-[11px] font-mono font-black text-rose-600 dark:text-rose-400">
+                            NC {o.nota_credito_numero}
+                          </span>
+                        )}
+                        {o.pickup_pin && !o.entregado_at && o.estado !== "devuelto" && (
                           <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
                             PIN Cliente: {o.pickup_pin}
                           </span>
@@ -1023,6 +1207,7 @@ export default function WhatsAppPickupOrdersPanel({
                   {/* Paso 1 opcional: Marcar En Preparación */}
                   {!o.entregado_at &&
                     !o.sale_id &&
+                    o.estado !== "devuelto" &&
                     o.estado !== "en_preparacion" &&
                     o.estado !== "listo" && (
                       <button
@@ -1036,7 +1221,7 @@ export default function WhatsAppPickupOrdersPanel({
                     )}
 
                   {/* Paso 2A: Pedido PAGADO -> Emitir Factura 001-020 + Enviar QR Retiro + PDF Oficial */}
-                  {!o.entregado_at && payBadge.isPaid && !o.sale_id && (
+                  {!o.entregado_at && o.estado !== "devuelto" && payBadge.isPaid && !o.sale_id && (
                     <button
                       type="button"
                       disabled={busy}
@@ -1053,7 +1238,7 @@ export default function WhatsAppPickupOrdersPanel({
                   )}
 
                   {/* Paso 2B: Pedido AL RETIRAR -> Avisar bolsa lista para pagar en caja */}
-                  {!o.entregado_at && !payBadge.isPaid && !payBadge.isAwaitingDigital && o.estado !== "listo" && (
+                  {!o.entregado_at && o.estado !== "devuelto" && !payBadge.isPaid && !payBadge.isAwaitingDigital && o.estado !== "listo" && (
                     <button
                       type="button"
                       disabled={busy}
@@ -1086,8 +1271,25 @@ export default function WhatsAppPickupOrdersPanel({
                     </button>
                   )}
 
+                  {/* Ver / Imprimir Nota de Crédito Oficial A4 si tiene devolución */}
+                  {o.return_id && (
+                    <button
+                      type="button"
+                      disabled={openingNcId === o.return_id}
+                      onClick={() => handleOpenNotaCreditoPdf(o.return_id)}
+                      className="px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-700 dark:text-rose-300 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {openingNcId === o.return_id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" />
+                      )}
+                      <span>Nota de Crédito PDF</span>
+                    </button>
+                  )}
+
                   {/* Paso 3: Confirmar entrega si ya está facturado o listo */}
-                  {!o.entregado_at && (o.sale_id || o.estado === "listo") && (
+                  {!o.entregado_at && o.estado !== "devuelto" && (o.sale_id || o.estado === "listo") && (
                     <button
                       type="button"
                       disabled={busy}
@@ -1100,6 +1302,34 @@ export default function WhatsAppPickupOrdersPanel({
                         <PackageCheck className="w-4 h-4" />
                       )}
                       <span>Confirmar Entrega</span>
+                    </button>
+                  )}
+
+                  {/* ACCIÓN A: ELIMINAR PEDIDO (Solo si NO fue pagado y NO tiene factura) */}
+                  {!payBadge.isPaid && !o.sale_id && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openDeleteUnpaidModal(o)}
+                      title="Eliminar pedido no pagado"
+                      className="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Eliminar</span>
+                    </button>
+                  )}
+
+                  {/* ACCIÓN B: DEVOLUCIÓN / NOTA DE CRÉDITO 001-020 (Si YA se pagó o facturó y no está 100% devuelto) */}
+                  {(payBadge.isPaid || !!o.sale_id) && o.estado !== "devuelto" && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => openReturnCreditNoteModal(o)}
+                      title="Emitir Devolución y Nota de Crédito Oficial 001-020"
+                      className="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 text-rose-600 dark:text-rose-400 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Devolución / NC</span>
                     </button>
                   )}
                 </div>
@@ -1195,6 +1425,333 @@ export default function WhatsAppPickupOrdersPanel({
                 className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
               >
                 Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════
+          MODAL CANÓNICO ELIMINAR PEDIDO NO PAGADO (REGLA 14)
+      ══════════════════════════════════════════════════════════════════ */}
+      {deletingOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !submittingDelete && setDeletingOrder(null)}
+        >
+          <div
+            className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <Trash2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                    Eliminar Pedido {deletingOrder.numero}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Solo permitido porque aún no registra cobro ni factura
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingDelete}
+                onClick={() => setDeletingOrder(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-3 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-800 space-y-1">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Cliente:</span>
+                  <strong className="text-slate-900 dark:text-white">{getCustomerName(deletingOrder)}</strong>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Importe:</span>
+                  <span className="font-mono font-black text-slate-900 dark:text-white whitespace-nowrap">
+                    {formatPYG(deletingOrder.total || 0)}
+                  </span>
+                </div>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={deleteNotifyWa}
+                  onChange={(e) => setDeleteNotifyWa(e.target.checked)}
+                  className="mt-0.5 rounded"
+                />
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Avisar anulación al cliente por WhatsApp
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Dejalo desmarcado si es un pedido de prueba o limpieza interna.
+                  </div>
+                </div>
+              </label>
+
+              {deleteNotifyWa && (
+                <div>
+                  <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                    Motivo para el cliente (opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={deleteMotivo}
+                    onChange={(e) => setDeleteMotivo(e.target.value)}
+                    placeholder="Ej: Anulado a solicitud del cliente / Sin stock"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-rose-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submittingDelete}
+                onClick={() => setDeletingOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={submittingDelete}
+                onClick={handleConfirmDeleteUnpaid}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {submittingDelete ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                <span>Eliminar Definitivamente</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════
+          MODAL CANÓNICO DEVOLUCIÓN Y NOTA DE CRÉDITO OFICIAL 001-020 (REGLA 14)
+      ══════════════════════════════════════════════════════════════════ */}
+      {returnModalOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !submittingReturn && setReturnModalOrder(null)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                  <RotateCcw className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                    Devolución y Nota de Crédito (001-020)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Pedido {returnModalOrder.numero} · {getCustomerName(returnModalOrder)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingReturn}
+                onClick={() => setReturnModalOrder(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              {requiresAutoInvoice ? (
+                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 leading-relaxed">
+                  <strong>Flujo Fiscal Automático (001-020):</strong> Como este pedido ya tiene cobro bancario acreditado pero aún no fue facturado, al confirmar el sistema emitirá primero la{" "}
+                  <strong>Factura Oficial 001-020</strong> (sin enviar QR de retiro) y acto seguido generará la{" "}
+                  <strong>Nota de Crédito Oficial 001-020</strong> vinculada, reponiendo el stock.
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-800 dark:text-blue-200 leading-relaxed">
+                  Se emitirá una <strong>Nota de Crédito Oficial 001-020</strong> vinculada a la Factura{" "}
+                  <strong className="font-mono">{returnModalOrder.factura_numero}</strong>, reponiendo automáticamente el stock de los productos devueltos.
+                </div>
+              )}
+
+              {/* Ítems a devolver (Total o Parcial) */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase text-slate-500">
+                    Ítems a incluir en la Nota de Crédito
+                  </span>
+                  {loadingRefundLines && <Loader2 className="w-4 h-4 animate-spin text-amber-500" />}
+                </div>
+
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                  {refundLines.map((ln, idx) => {
+                    const disabled = ln.cantidad_disponible <= 0
+                    return (
+                      <div key={ln.key} className="p-3 flex items-center justify-between gap-3">
+                        <label className="flex items-start gap-2.5 min-w-0 flex-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={disabled}
+                            checked={ln.selected && !disabled}
+                            onChange={(e) => {
+                              const checked = e.target.checked
+                              setRefundLines((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        selected: checked,
+                                        return_qty: checked ? x.cantidad_disponible : 0,
+                                      }
+                                    : x
+                                )
+                              )
+                            }}
+                            className="mt-0.5 rounded"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 dark:text-white leading-snug">
+                              {ln.descripcion}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {formatPYG(ln.precio_unitario)} c/u · Disp: {ln.cantidad_disponible}
+                              {ln.cantidad_ya_devuelta > 0 ? ` (Ya dev: ${ln.cantidad_ya_devuelta})` : ""}
+                            </div>
+                          </div>
+                        </label>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={disabled || !ln.selected || ln.return_qty <= 1}
+                            onClick={() =>
+                              setRefundLines((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, return_qty: Math.max(1, x.return_qty - 1) } : x
+                                )
+                              )
+                            }
+                            className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 font-black text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
+                          >
+                            -
+                          </button>
+                          <span className="w-8 text-center font-mono font-black text-slate-900 dark:text-white">
+                            {ln.selected ? ln.return_qty : 0}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={disabled || !ln.selected || ln.return_qty >= ln.cantidad_disponible}
+                            onClick={() =>
+                              setRefundLines((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? { ...x, return_qty: Math.min(x.cantidad_disponible, x.return_qty + 1) }
+                                    : x
+                                )
+                              )
+                            }
+                            className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 font-black text-slate-700 dark:text-slate-200 disabled:opacity-30 cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                  Motivo Fiscal de Nota de Crédito *
+                </label>
+                <select
+                  value={returnMotivo}
+                  onChange={(e) => setReturnMotivo(e.target.value)}
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none"
+                >
+                  {Object.entries(MOTIVO_LABELS).map(([k, lbl]) => (
+                    <option key={k} value={k}>
+                      {lbl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                  Observación / Medio de Reintegro (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={returnDetalle}
+                  onChange={(e) => setReturnDetalle(e.target.value)}
+                  placeholder="Ej: Reintegro por transferencia SIPAP / Faltante de stock"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-white outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={sendWhatsappNc}
+                  onChange={(e) => setSendWhatsappNc(e.target.checked)}
+                  className="mt-0.5 rounded"
+                />
+                <div>
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Enviar PDF de Nota de Crédito Oficial al WhatsApp del cliente
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Envía el comprobante SET/DNIT A4 en PDF directo a su chat sin costo dentro de la ventana activa.
+                  </div>
+                </div>
+              </label>
+
+              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-between">
+                <span className="font-black text-rose-700 dark:text-rose-300">
+                  Total a Acreditar en NC (001-020):
+                </span>
+                <span className="font-mono font-black text-base text-rose-700 dark:text-rose-300 whitespace-nowrap">
+                  {formatPYG(selectedRefundTotal)}
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submittingReturn}
+                onClick={() => setReturnModalOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={submittingReturn || loadingRefundLines || selectedRefundTotal <= 0}
+                onClick={handleConfirmReturnCreditNote}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {submittingReturn ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />}
+                <span>
+                  {requiresAutoInvoice
+                    ? "Facturar y Emitir Nota de Crédito"
+                    : "Emitir Nota de Crédito (001-020)"}
+                </span>
               </button>
             </div>
           </div>

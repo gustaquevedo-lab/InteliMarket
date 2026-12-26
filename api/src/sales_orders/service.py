@@ -347,6 +347,7 @@ async def invoice_and_notify_whatsapp_order(
     order_id: str,
     user_id: str | None = None,
     punto_emision: str = "001-020",
+    send_pickup_whatsapp: bool = True,
 ) -> dict:
     """
     Factura en 1 clic un pedido WhatsApp YA PAGADO por Bancard QR o PlugPay PIX usando
@@ -552,7 +553,7 @@ async def invoice_and_notify_whatsapp_order(
         log.warning(f"Advertencia en fire_sale_side_effects para venta {sale.numero}: {side_err}")
 
     # Enviar al WhatsApp del cliente ($0 dentro de ventana 24h): 1) Pase QR/PIN de Retiro, 2) PDF Factura Oficial Autoimpresor
-    if cust_phone:
+    if cust_phone and send_pickup_whatsapp:
         try:
             comp = await db.get(Company, order.company_id)
             tenant = await db.get(Tenant, comp.tenant_id) if comp else None
@@ -624,13 +625,13 @@ async def invoice_and_notify_whatsapp_order(
                 customer_address=cust_dir,
                 items=[
                     {
-                        "cantidad": float(it.cantidad),
-                        "descripcion": it.descripcion,
-                        "precio_unitario": float(it.precio_unitario),
-                        "total": float(it.total),
-                        "iva_tasa": float(it.iva_tasa if it.iva_tasa is not None else 10),
+                        "cantidad": float(si.cantidad),
+                        "descripcion": si.descripcion or "Producto",
+                        "precio_unitario": float(si.precio_unitario),
+                        "total": float((Decimal(str(si.cantidad)) * Decimal(str(si.precio_unitario))).quantize(Decimal("1"))),
+                        "iva_tasa": float(si.iva_tasa if si.iva_tasa is not None else 10),
                     }
-                    for it in items_rows
+                    for si in sale_items_inputs
                 ],
                 total_pyg=tot_int,
                 iva_10=int(round(float(sale.iva_10 or 0))),
@@ -784,6 +785,12 @@ async def verify_pickup_code(db: AsyncSession, company_id: str, raw_code: str) -
                     select(SalesOrder).where(SalesOrder.company_id == cid, SalesOrder.pickup_token == code).limit(1)
                 )
             ).scalar_one_or_none()
+        if not order and len(parts) >= 2:
+            order = (
+                await db.execute(
+                    select(SalesOrder).where(SalesOrder.company_id == cid, SalesOrder.numero == parts[1]).limit(1)
+                )
+            ).scalar_one_or_none()
     elif len(code) == 4 and code.isdigit():
         # Buscar primero pendientes de entrega con ese PIN; si no, buscar entregados para alertar doble retiro
         matches = list(
@@ -817,6 +824,15 @@ async def verify_pickup_code(db: AsyncSession, company_id: str, raw_code: str) -
         }
 
     serialized = await _serialize_order_dict(db, order, include_items=True)
+    if order.estado in ("devuelto", "cancelado", "rechazado"):
+        nc_msg = f" (Nota de Crédito {order.nota_credito_numero})" if order.nota_credito_numero else ""
+        return {
+            "valid": False,
+            "not_found": False,
+            "already_delivered": True,
+            "detail": f"⛔ ALERTA: ESTE PEDIDO FUE ANULADO / DEVUELTO{nc_msg}. NO ENTREGAR MERCADERÍA.",
+            "order": serialized,
+        }
     if order.entregado_at is not None or order.estado == "completado":
         tz_py = ZoneInfo("America/Asuncion")
         dt_str = order.entregado_at.astimezone(tz_py).strftime("%d/%m/%Y a las %H:%M hs") if order.entregado_at else "anteriormente"
@@ -920,3 +936,543 @@ async def confirm_order_pickup(
             pass
 
     return await get_order_with_items(db, str(order.id))
+
+
+async def _verify_if_order_actually_paid(db: AsyncSession, order: SalesOrder) -> bool:
+    """Reconciliación en vivo contra Bancard QR y PlugPay PIX para impedir borrar un pedido que ya recibió plata."""
+    from sqlalchemy import or_
+    from api.src.bancard_qr.models import BancardQrTransaction
+
+    if order.payment_status == "pagado" or order.sale_id is not None:
+        return True
+
+    pay_method = (order.payment_method or "").lower()
+    pay_ref = (order.payment_ref or "").strip()
+
+    b_tx = (
+        await db.execute(
+            select(BancardQrTransaction)
+            .where(
+                BancardQrTransaction.company_id == order.company_id,
+                BancardQrTransaction.status == "confirmed",
+                or_(
+                    BancardQrTransaction.hook_alias == pay_ref if pay_ref else False,
+                    BancardQrTransaction.description.ilike(f"%{order.numero}%"),
+                ),
+            )
+            .order_by(BancardQrTransaction.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if b_tx:
+        order.payment_status = "pagado"
+        order.payment_method = "bancard_qr"
+        order.payment_ref = b_tx.hook_alias
+        order.payment_ticket = b_tx.ticket_number or b_tx.hook_alias
+        await db.commit()
+        return True
+
+    if pay_method == "plugpay_pix" and pay_ref:
+        from api.src.plugpay import service as plugpay_service
+
+        try:
+            st_pix = await plugpay_service.get_pix_status(db, str(order.company_id), pay_ref)
+            code_p = st_pix.get("status") if isinstance(st_pix, dict) else None
+            if code_p is None and isinstance(st_pix, dict):
+                code_p = st_pix.get("Status")
+            if code_p == 1 or str(code_p).lower() in ("1", "approved", "paid", "confirmed"):
+                order.payment_status = "pagado"
+                await db.commit()
+                return True
+        except Exception:
+            pass
+
+    return False
+
+
+async def delete_unpaid_order(
+    db: AsyncSession,
+    order_id: str,
+    notify_customer: bool = False,
+    motivo: str | None = None,
+) -> dict:
+    """
+    Elimina físicamente un pedido que AÚN NO FUE PAGADO ni FACTURADO.
+    Si detecta pago acreditado o factura emitida, bloquea el borrado y exige Devolución / Nota de Crédito.
+    """
+    import re
+    from sqlalchemy.orm.attributes import flag_modified
+    from api.src.companies.models import Company
+    from api.src.tenants.models import Tenant
+    from api.src.customers.models import Customer
+    from api.src.whatsapp.models import WhatsAppConversation, WhatsAppMessage, MessageDirection, MessageStatus
+    from api.src.whatsapp.meta_cloud_client import meta_cloud_client
+
+    order = await get_order(db, order_id)
+    if not order:
+        raise ValueError("Pedido no encontrado")
+
+    if order.sale_id or order.factura_numero:
+        raise ValueError(
+            f"Este pedido ya tiene la Factura Oficial {order.factura_numero or ''} emitida. "
+            "No puede eliminarse; utilizá 'Devolución / Nota de Crédito (001-020)'."
+        )
+
+    is_paid = await _verify_if_order_actually_paid(db, order)
+    if is_paid:
+        raise ValueError(
+            "Este pedido ya registra un pago digital acreditado (Bancard QR / PIX). "
+            "Por normativa contable y fiscal no puede eliminarse; utilizá 'Devolución / Nota de Crédito (001-020)'."
+        )
+
+    order_num = order.numero
+    cust = await db.get(Customer, order.customer_id) if order.customer_id else None
+    cust_phone = re.sub(r"\D", "", (cust.telefono if cust and cust.telefono else "") or "")
+    if not cust_phone:
+        m_ph = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "")
+        if m_ph:
+            cust_phone = m_ph.group(1)
+
+    comp = await db.get(Company, order.company_id)
+    tenant = await db.get(Tenant, comp.tenant_id) if comp else None
+
+    if tenant and cust_phone:
+        tail = cust_phone[-8:] if len(cust_phone) >= 8 else cust_phone
+        conv = (
+            await db.execute(
+                select(WhatsAppConversation)
+                .where(
+                    WhatsAppConversation.tenant_id == tenant.id,
+                    WhatsAppConversation.phone.ilike(f"%{tail}%"),
+                )
+                .order_by(WhatsAppConversation.updated_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if conv and isinstance(conv.session_data, dict):
+            s_data = dict(conv.session_data)
+            if str(s_data.get("pending_order_id") or "") == str(order.id):
+                s_data["pending_order_id"] = None
+                s_data["pending_order_numero"] = None
+                s_data["pending_payment_ref"] = None
+                conv.session_data = s_data
+                flag_modified(conv, "session_data")
+
+        if notify_customer:
+            try:
+                meta_cfg = dict((tenant.config or {}).get("meta_whatsapp") or {}) if isinstance(tenant.config, dict) else {}
+                is_pt = cust_phone.startswith("55")
+                mot_line = f"\n📝 Motivo: _{motivo.strip()}_" if motivo and motivo.strip() else ""
+                cancel_txt = (
+                    f"ℹ️ *Pedido {order_num} cancelado*\n\n"
+                    f"Informamos que seu pedido não pago *{order_num}* foi cancelado.{mot_line}\n"
+                    f"Se desejar fazer um novo pedido no *Extra Supermercado Mayorista*, é só nos chamar por aqui! 🛒"
+                    if is_pt
+                    else f"ℹ️ *Pedido {order_num} anulado*\n\n"
+                    f"Te informamos que tu pedido pendiente de pago *{order_num}* fue anulado.{mot_line}\n"
+                    f"Cuando quieras hacer un nuevo pedido en *Extra Supermercado Mayorista*, escribinos por acá 🛒"
+                )
+                r_c = await meta_cloud_client.send_text_message(cust_phone, cancel_txt, cfg_override=meta_cfg)
+                if conv and r_c.get("success"):
+                    db.add(
+                        WhatsAppMessage(
+                            tenant_id=tenant.id,
+                            conversation_id=conv.id,
+                            direction=MessageDirection.outbound,
+                            content=cancel_txt,
+                            message_id=r_c.get("message_id"),
+                            status=MessageStatus.sent,
+                            sender_type="bot",
+                            sender_name="Atención al Cliente Extra",
+                        )
+                    )
+            except Exception:
+                pass
+
+    await db.delete(order)
+    await db.commit()
+    return {"deleted": True, "numero": order_num}
+
+
+async def get_order_refundable_items(db: AsyncSession, order_id: str) -> dict:
+    """
+    Devuelve las líneas disponibles para Devolución / Nota de Crédito de un pedido pagado.
+    Soporta tanto pedidos ya facturados en 001-020 como pedidos pagados pendientes de facturar.
+    """
+    from api.src.sales.models import Sale, SaleItem
+    from api.src.returns import service as returns_service
+
+    order = await get_order(db, order_id)
+    if not order:
+        raise ValueError("Pedido no encontrado")
+
+    if order.sale_id:
+        sale = await db.get(Sale, order.sale_id)
+        s_items = list(
+            (await db.execute(select(SaleItem).where(SaleItem.sale_id == order.sale_id))).scalars().all()
+        )
+        ya_dev = await returns_service.get_returned_quantities(db, order.sale_id)
+        lines = []
+        for si in s_items:
+            orig = Decimal(str(si.cantidad or 0))
+            prev_ret = ya_dev.get(str(si.id), Decimal("0"))
+            disp = max(Decimal("0"), orig - prev_ret)
+            lines.append({
+                "key": str(si.id),
+                "sale_item_id": str(si.id),
+                "product_id": str(si.product_id) if si.product_id else None,
+                "descripcion": si.descripcion or "Producto",
+                "cantidad_original": float(orig),
+                "cantidad_ya_devuelta": float(prev_ret),
+                "cantidad_disponible": float(disp),
+                "precio_unitario": float(si.precio_unitario or 0),
+                "iva_tasa": float(si.iva_tasa if si.iva_tasa is not None else 10),
+            })
+        return {
+            "order_id": str(order.id),
+            "numero": order.numero,
+            "requires_auto_invoice": False,
+            "factura_numero": sale.numero if sale else order.factura_numero,
+            "nota_credito_existente": order.nota_credito_numero,
+            "lines": lines,
+        }
+
+    o_items = list(
+        (await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
+    )
+    lines = [
+        {
+            "key": f"oi:{oi.id}",
+            "sale_item_id": None,
+            "product_id": str(oi.product_id) if oi.product_id else None,
+            "descripcion": oi.descripcion or "Producto",
+            "cantidad_original": float(oi.cantidad or 0),
+            "cantidad_ya_devuelta": 0.0,
+            "cantidad_disponible": float(oi.cantidad or 0),
+            "precio_unitario": float(oi.precio_unitario or 0),
+            "iva_tasa": float(oi.iva_tasa if oi.iva_tasa is not None else 10),
+        }
+        for oi in o_items
+    ]
+    deliv_fee = float(order.costo_delivery or 0)
+    if deliv_fee > 0:
+        lines.append({
+            "key": "delivery_service",
+            "sale_item_id": None,
+            "product_id": None,
+            "descripcion": "SERVICIO DE DELIVERY A DOMICILIO",
+            "cantidad_original": 1.0,
+            "cantidad_ya_devuelta": 0.0,
+            "cantidad_disponible": 1.0,
+            "precio_unitario": deliv_fee,
+            "iva_tasa": 10.0,
+        })
+    return {
+        "order_id": str(order.id),
+        "numero": order.numero,
+        "requires_auto_invoice": True,
+        "factura_numero": None,
+        "nota_credito_existente": order.nota_credito_numero,
+        "lines": lines,
+    }
+
+
+async def process_whatsapp_order_return_and_nc(
+    db: AsyncSession,
+    order_id: str,
+    user_id: str | None = None,
+    motivo: str = "devolucion_voluntaria",
+    motivo_detalle: str | None = None,
+    selected_items: list[dict] | None = None,
+    send_whatsapp_nc: bool = True,
+) -> dict:
+    """
+    Procesa la devolución total o parcial de un pedido WhatsApp PAGADO:
+    1) Si aún no tenía Factura 001-020, emite primero la Factura Oficial 001-020 (sin enviar pase QR de retiro).
+    2) Crea y aprueba la Devolución oficial reponiendo stock y emitiendo la Nota de Crédito Oficial 001-020.
+    3) Invalida el QR/PIN de retiro si la devolución es total, y envía el PDF de la Nota de Crédito al WhatsApp del cliente.
+    """
+    import logging
+    import re
+    from api.src.companies.models import Company
+    from api.src.companies.service import get_canonical_company_info
+    from api.src.tenants.models import Tenant
+    from api.src.customers.models import Customer
+    from api.src.sales.models import Sale, SaleItem
+    from api.src.returns.schemas import ReturnCreate, ReturnItemInput, ReturnApprove
+    from api.src.returns import service as returns_service, pdf_reports
+    from api.src.whatsapp.order_pdf import generate_autoimpresor_invoice_pdf
+    from api.src.whatsapp.meta_cloud_client import meta_cloud_client
+    from api.src.whatsapp import service as whatsapp_service
+    from api.src.whatsapp.models import WhatsAppMessage, MessageDirection, MessageStatus
+
+    log = logging.getLogger("sales_orders.wa_return")
+    order = await get_order(db, order_id)
+    if not order:
+        raise ValueError("Pedido no encontrado")
+
+    is_paid = await _verify_if_order_actually_paid(db, order)
+    if not is_paid and not order.sale_id:
+        raise ValueError(
+            "Este pedido no registra pago acreditado ni factura emitida. Podés eliminarlo directamente con 'Eliminar Pedido'."
+        )
+
+    auto_invoiced = False
+    if not order.sale_id:
+        await invoice_and_notify_whatsapp_order(
+            db,
+            order_id=str(order.id),
+            user_id=user_id,
+            punto_emision="001-020",
+            send_pickup_whatsapp=False,
+        )
+        auto_invoiced = True
+        order = await get_order(db, order_id)
+        if not order or not order.sale_id:
+            raise ValueError("No se pudo emitir la factura previa 001-020 para respaldar la Nota de Crédito.")
+
+    sale = await db.get(Sale, order.sale_id)
+    if not sale:
+        raise ValueError("No se encontró la venta asociada al pedido.")
+
+    sale_items = list(
+        (await db.execute(select(SaleItem).where(SaleItem.sale_id == sale.id))).scalars().all()
+    )
+    ya_devuelto = await returns_service.get_returned_quantities(db, sale.id)
+
+    ret_inputs: list[ReturnItemInput] = []
+    if selected_items:
+        used_sale_item_ids: set[str] = set()
+        for req in selected_items:
+            req_qty = Decimal(str(req.get("cantidad") or 0)).quantize(Decimal("0.001"))
+            if req_qty <= Decimal("0"):
+                continue
+            matched_si = None
+            req_sid = req.get("sale_item_id")
+            if req_sid:
+                matched_si = next((s for s in sale_items if str(s.id) == str(req_sid)), None)
+            if not matched_si:
+                req_pid = req.get("product_id")
+                req_desc = str(req.get("descripcion") or "").strip().upper()
+                for s in sale_items:
+                    if str(s.id) in used_sale_item_ids:
+                        continue
+                    if req_pid and s.product_id and str(s.product_id) == str(req_pid):
+                        matched_si = s
+                        break
+                    if not req_pid and not s.product_id and (s.descripcion or "").strip().upper() == req_desc:
+                        matched_si = s
+                        break
+            if not matched_si:
+                continue
+            used_sale_item_ids.add(str(matched_si.id))
+            disp = max(Decimal("0"), Decimal(str(matched_si.cantidad)) - ya_devuelto.get(str(matched_si.id), Decimal("0")))
+            if disp <= Decimal("0"):
+                continue
+            final_qty = min(req_qty, disp)
+            ret_inputs.append(
+                ReturnItemInput(
+                    sale_item_id=matched_si.id,
+                    product_id=matched_si.product_id,
+                    variant_id=matched_si.variant_id,
+                    descripcion=matched_si.descripcion,
+                    cantidad=final_qty,
+                    precio_unitario=matched_si.precio_unitario,
+                    iva_tasa=matched_si.iva_tasa if matched_si.iva_tasa is not None else Decimal("10"),
+                    motivo_detalle=motivo_detalle,
+                    condicion=str(req.get("condicion") or "buen_estado"),
+                )
+            )
+    else:
+        for s in sale_items:
+            disp = max(Decimal("0"), Decimal(str(s.cantidad)) - ya_devuelto.get(str(s.id), Decimal("0")))
+            if disp <= Decimal("0"):
+                continue
+            ret_inputs.append(
+                ReturnItemInput(
+                    sale_item_id=s.id,
+                    product_id=s.product_id,
+                    variant_id=s.variant_id,
+                    descripcion=s.descripcion,
+                    cantidad=disp,
+                    precio_unitario=s.precio_unitario,
+                    iva_tasa=s.iva_tasa if s.iva_tasa is not None else Decimal("10"),
+                    motivo_detalle=motivo_detalle,
+                    condicion="buen_estado",
+                )
+            )
+
+    if not ret_inputs:
+        raise ValueError("No quedan ítems disponibles para devolver en esta factura (ya fue devuelta en su totalidad).")
+
+    uid_uuid = None
+    if user_id:
+        try:
+            uid_uuid = uuid.UUID(str(user_id))
+        except Exception:
+            uid_uuid = None
+
+    clean_motivo = motivo if motivo in returns_service.RETURN_MOTIVOS else "devolucion_voluntaria"
+    ret_create = ReturnCreate(
+        company_id=order.company_id,
+        branch_id=order.branch_id,
+        sale_id=sale.id,
+        customer_id=order.customer_id,
+        tipo="devolucion",
+        motivo=clean_motivo,
+        motivo_detalle=(motivo_detalle or f"Devolución pedido WhatsApp {order.numero}").strip(),
+        moneda="PYG",
+        tipo_cambio=Decimal("1"),
+        items=ret_inputs,
+        observaciones=f"Devolución / Nota de Crédito WhatsApp · Pedido {order.numero} · Factura {sale.numero}",
+        user_id=uid_uuid,
+    )
+    created_ret = await returns_service.create_return(db, ret_create)
+    approved_ret = await returns_service.approve_return(
+        db,
+        str(created_ret.id),
+        ReturnApprove(aprobado_por=str(uid_uuid) if uid_uuid else None),
+    )
+    if not approved_ret:
+        raise ValueError("No se pudo aprobar la devolución ni generar la Nota de Crédito.")
+
+    nc_num = getattr(approved_ret, "nota_credito_numero", None)
+    nc_err = getattr(approved_ret, "nota_credito_error", None)
+    if nc_err and not nc_num:
+        raise ValueError(f"Error al numerar Nota de Crédito en 001-020: {nc_err}")
+
+    await db.refresh(sale)
+    order.return_id = approved_ret.id
+    order.nota_credito_numero = nc_num
+    if sale.estado == "devuelto":
+        order.estado = "devuelto"
+        order.pickup_pin = None
+        order.pickup_token = None
+    order.observaciones = (
+        f"{order.observaciones or ''}\n"
+        f"[↩️ DEVOLUCIÓN {approved_ret.numero} · NC {nc_num or 'S/N'} · ₲ {int(approved_ret.total or 0):,}]".replace(",", ".")
+    ).strip()
+    order.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+
+    if send_whatsapp_nc:
+        cust = await db.get(Customer, order.customer_id) if order.customer_id else None
+        cust_phone = re.sub(r"\D", "", (cust.telefono if cust and cust.telefono else "") or "")
+        if not cust_phone:
+            m_ph = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "")
+            if m_ph:
+                cust_phone = m_ph.group(1)
+        if cust_phone:
+            try:
+                comp = await db.get(Company, order.company_id)
+                tenant = await db.get(Tenant, comp.tenant_id) if comp else None
+                meta_cfg = dict((tenant.config or {}).get("meta_whatsapp") or {}) if tenant and isinstance(tenant.config, dict) else {}
+                is_pt = cust_phone.startswith("55")
+                company_info = await get_canonical_company_info(db, str(order.company_id))
+                ret_pdf_data = await returns_service.get_return_pdf_data(db, str(approved_ret.id), str(order.company_id))
+
+                conv = (
+                    await whatsapp_service.get_or_create_conversation(
+                        db, tenant.id, cust_phone, name=cust.razon_social if cust else cust_phone
+                    )
+                    if tenant
+                    else None
+                )
+
+                if auto_invoiced:
+                    inv_pdf = generate_autoimpresor_invoice_pdf(
+                        factura_numero=sale.numero,
+                        order_numero=order.numero,
+                        customer_name=(cust.razon_social if cust else None) or "CONSUMIDOR FINAL",
+                        customer_doc=(cust.ruc or cust.ci if cust else None) or "44444401-7",
+                        customer_address=(cust.direccion if cust else None) or order.direccion_entrega or "PEDRO JUAN CABALLERO",
+                        items=[
+                            {
+                                "cantidad": float(si.cantidad),
+                                "descripcion": si.descripcion or "Producto",
+                                "precio_unitario": float(si.precio_unitario),
+                                "total": float(si.total),
+                                "iva_tasa": float(si.iva_tasa if si.iva_tasa is not None else 10),
+                            }
+                            for si in sale_items
+                        ],
+                        total_pyg=int(round(float(sale.total or 0))),
+                        iva_10=int(round(float(sale.iva_10 or 0))),
+                        iva_5=int(round(float(sale.iva_5 or 0))),
+                        payment_label=f"PAGO DIGITAL ({order.payment_method or 'QR/PIX'})",
+                        pickup_pin=None,
+                        fecha_emision_utc=sale.created_at,
+                    )
+                    up_inv = await meta_cloud_client.upload_media(
+                        inv_pdf, mime_type="application/pdf", filename=f"Factura_{sale.numero}.pdf", cfg_override=meta_cfg
+                    )
+                    if up_inv.get("success"):
+                        await meta_cloud_client.send_document_message(
+                            phone=cust_phone,
+                            media_id=up_inv["media_id"],
+                            filename=f"Factura_{sale.numero}.pdf",
+                            caption=(
+                                f"🧾 Nota Fiscal {sale.numero} (emitida para regularização com Nota de Crédito)"
+                                if is_pt
+                                else f"🧾 Factura Oficial {sale.numero} (emitida como respaldo fiscal de tu Nota de Crédito)"
+                            ),
+                            cfg_override=meta_cfg,
+                        )
+
+                if ret_pdf_data:
+                    nc_pdf_bytes = pdf_reports.generate_nota_credito_pdf(
+                        company_info, ret_pdf_data, copy_type="ORIGINAL: CLIENTE"
+                    )
+                    nc_filename = f"Nota_Credito_{nc_num or approved_ret.numero}.pdf"
+                    up_nc = await meta_cloud_client.upload_media(
+                        nc_pdf_bytes, mime_type="application/pdf", filename=nc_filename, cfg_override=meta_cfg
+                    )
+                    tot_nc_int = int(round(float(approved_ret.total or 0)))
+                    tot_nc_fmt = "₲\u00A0" + f"{tot_nc_int:,}".replace(",", ".")
+                    det_line = f"\n📝 Detalle: _{motivo_detalle.strip()}_" if motivo_detalle and motivo_detalle.strip() else ""
+                    nc_caption = (
+                        f"↩️ *Nota de Crédito Oficial {nc_num or approved_ret.numero} — Pedido {order.numero}*\n"
+                        f"🧾 Ref. Nota Fiscal: *{sale.numero}*\n"
+                        f"💰 Valor creditado: *{tot_nc_fmt}*{det_line}"
+                        if is_pt
+                        else f"↩️ *Nota de Crédito Oficial {nc_num or approved_ret.numero} — Pedido {order.numero}*\n"
+                        f"🧾 Modifica Factura: *{sale.numero}*\n"
+                        f"💰 Monto acreditado: *{tot_nc_fmt}*{det_line}"
+                    )
+                    if up_nc.get("success"):
+                        r_nc = await meta_cloud_client.send_document_message(
+                            phone=cust_phone,
+                            media_id=up_nc["media_id"],
+                            filename=nc_filename,
+                            caption=nc_caption,
+                            cfg_override=meta_cfg,
+                        )
+                    else:
+                        r_nc = await meta_cloud_client.send_text_message(cust_phone, nc_caption, cfg_override=meta_cfg)
+                    if conv and r_nc.get("success"):
+                        db.add(
+                            WhatsAppMessage(
+                                tenant_id=tenant.id,
+                                conversation_id=conv.id,
+                                direction=MessageDirection.outbound,
+                                content=f"[PDF {nc_filename}] {nc_caption}",
+                                message_id=r_nc.get("message_id"),
+                                status=MessageStatus.sent,
+                                sender_type="bot",
+                                sender_name="Facturación Extra Supermercado",
+                            )
+                        )
+                        await db.commit()
+            except Exception as wa_err:
+                log.warning(f"No se pudo enviar PDF de Nota de Crédito {nc_num} por WhatsApp: {wa_err}")
+
+    updated_order = await get_order_with_items(db, str(order.id))
+    return {
+        "order": updated_order,
+        "return_id": str(approved_ret.id),
+        "return_numero": approved_ret.numero,
+        "factura_numero": sale.numero,
+        "nota_credito_numero": nc_num,
+        "auto_invoiced": auto_invoiced,
+        "total_acreditado": float(approved_ret.total or 0),
+    }

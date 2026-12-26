@@ -92,6 +92,8 @@ class SalesOrderResponse(BaseModel):
     payment_ticket: Optional[str] = None
     sale_id: Optional[UUID] = None
     factura_numero: Optional[str] = None
+    return_id: Optional[UUID] = None
+    nota_credito_numero: Optional[str] = None
     pickup_pin: Optional[str] = None
     pickup_token: Optional[str] = None
     entregado_at: Optional[datetime] = None

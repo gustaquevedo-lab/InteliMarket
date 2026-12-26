@@ -128,3 +128,50 @@ async def confirm_pickup(
         return await service.confirm_order_pickup(db, order_id, delivered_by_name=u_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.delete("/sales-orders/{order_id}")
+async def delete_unpaid_sales_order(
+    order_id: str,
+    notify_customer: bool = Query(False),
+    motivo: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.delete_unpaid_order(
+            db, order_id, notify_customer=notify_customer, motivo=motivo
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/sales-orders/{order_id}/refundable-items")
+async def get_order_refundable_items_endpoint(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.get_order_refundable_items(db, order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/sales-orders/{order_id}/return-credit-note")
+async def return_whatsapp_order_with_credit_note(
+    order_id: str,
+    body: dict = Body(...),
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.process_whatsapp_order_return_and_nc(
+            db=db,
+            order_id=order_id,
+            user_id=user.get("id"),
+            motivo=str(body.get("motivo") or "devolucion_voluntaria"),
+            motivo_detalle=body.get("motivo_detalle"),
+            selected_items=body.get("items"),
+            send_whatsapp_nc=bool(body.get("send_whatsapp_nc", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
