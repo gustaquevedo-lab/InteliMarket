@@ -254,9 +254,23 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
             items = (await bg_db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
             tot_int = int(round(float(order.total or 0)))
             tot_fmt = "₲\u00A0" + f"{tot_int:,}".replace(",", ".")
-            summary = "\n".join(f"• {int(it.cantidad)}× *{it.descripcion}* — ₲\u00A0{int(it.total):,}".replace(",", ".") for it in items)
+            sum_lines = [
+                f"• {int(it.cantidad)}× *{it.descripcion}* — ₲\u00A0{int(it.total):,}".replace(",", ".")
+                for it in items
+            ]
+            deliv_fee_int = int(round(float(order.costo_delivery or 0)))
+            if order.modalidad_entrega == "delivery":
+                if deliv_fee_int > 0:
+                    sum_lines.append(
+                        f"• 1× *Servicio de Delivery* — ₲\u00A0{deliv_fee_int:,}".replace(",", ".")
+                    )
+                else:
+                    sum_lines.append("• 🛵 *Servicio de Delivery* — GRATIS")
+            summary = "\n".join(sum_lines)
 
             if phone_digits and tenant:
+                from sqlalchemy.orm.attributes import flag_modified
+
                 is_pt = phone_digits.startswith("55")
                 bol_txt = f" (Boleta #{ticket_number})" if ticket_number else ""
                 msg_txt = (
@@ -267,8 +281,8 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
                     f"Recibimos tu pago Bancard QR de *{tot_fmt}*{bol_txt}. Nuestro equipo ya está separando tu pedido y en minutos te enviamos por acá tu *Factura Oficial + QR de Retiro* apenas esté listo 🛒"
                 )
                 send_r = await meta_cloud_client.send_text_message(phone_digits, msg_txt, cfg_override=meta_cfg)
+                conv = await whatsapp_service.get_or_create_conversation(bg_db, tenant.id, phone_digits, name=cust_name)
                 if send_r.get("success"):
-                    conv = await whatsapp_service.get_or_create_conversation(bg_db, tenant.id, phone_digits, name=cust_name)
                     bg_db.add(WhatsAppMessage(
                         tenant_id=tenant.id,
                         conversation_id=conv.id,
@@ -279,7 +293,39 @@ async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str |
                         sender_type="bot",
                         sender_name="ExtraBot Oficial",
                     ))
-                    await bg_db.commit()
+
+                # Si es Delivery y todavía no tiene pin GPS exacto, solicitar ubicación nativa automáticamente
+                has_gps = "maps.google.com" in str(order.direccion_entrega or "").lower()
+                if order.modalidad_entrega == "delivery" and not has_gps:
+                    gps_prompt = (
+                        f"📍 *Localização GPS para seu Delivery ({order.numero})*\n\n"
+                        f"Toque em *Enviar localização* abaixo para que nosso entregador chegue direto no seu endereço:"
+                        if is_pt
+                        else f"📍 *Ubicación GPS para tu Delivery ({order.numero})*\n\n"
+                        f"Tocá *Enviar ubicación* abajo para compartirnos tu punto exacto en el mapa y que nuestro repartidor llegue directo:"
+                    )
+                    gps_r = await meta_cloud_client.send_location_request(
+                        phone=phone_digits,
+                        body_text=gps_prompt,
+                        cfg_override=meta_cfg,
+                    )
+                    c_sess = dict(conv.session_data or {})
+                    c_sess["awaiting_post_paid_gps_order_id"] = str(order.id)
+                    c_sess["pending_payment_ref"] = None
+                    conv.session_data = c_sess
+                    flag_modified(conv, "session_data")
+                    if gps_r.get("success"):
+                        bg_db.add(WhatsAppMessage(
+                            tenant_id=tenant.id,
+                            conversation_id=conv.id,
+                            direction=MessageDirection.outbound,
+                            content=gps_prompt,
+                            message_id=gps_r.get("message_id"),
+                            status=MessageStatus.sent,
+                            sender_type="bot",
+                            sender_name="ExtraBot Oficial",
+                        ))
+                await bg_db.commit()
 
             await notify_supervision_new_order(
                 order_numero=order.numero,

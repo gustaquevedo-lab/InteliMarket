@@ -85,6 +85,7 @@ class SalesOrderResponse(BaseModel):
     user_id: Optional[UUID] = None
     canal_origen: Optional[str] = None
     modalidad_entrega: Optional[str] = None
+    costo_delivery: Optional[Decimal] = Decimal("0")
     payment_status: Optional[str] = None
     payment_method: Optional[str] = None
     payment_ref: Optional[str] = None

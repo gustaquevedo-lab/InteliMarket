@@ -11,6 +11,7 @@ import { formatPYG } from "../utils/format"
 import { useToast } from "../context/ToastContext"
 import { useBarcodeScannerCamera } from "../hooks/useBarcodeScannerCamera"
 import FacturaA4Modal from "../pages/sales/FacturaA4Modal"
+import CurrencyInput from "./CurrencyInput"
 
 interface WhatsAppPickupOrdersPanelProps {
   mode?: "pwa" | "erp"
@@ -131,6 +132,86 @@ export default function WhatsAppPickupOrdersPanel({
   // Visor Factura A4 (001-020)
   const [printingSale, setPrintingSale] = useState<Sale | null>(null)
   const [loadingSaleId, setLoadingSaleId] = useState<string | null>(null)
+
+  // Regla Comercial de Delivery WhatsApp (Toggle Promo Gratis vs Cobrar Tarifa)
+  const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(false)
+  const [deliveryFeePyg, setDeliveryFeePyg] = useState<number>(15000)
+  const [deliveryFreeMinPyg, setDeliveryFreeMinPyg] = useState<number>(0)
+  const [savingDeliveryCfg, setSavingDeliveryCfg] = useState<boolean>(false)
+  const [deliveryEditorOpen, setDeliveryEditorOpen] = useState<boolean>(false)
+
+  const fetchDeliverySettings = useCallback(async () => {
+    try {
+      const cfg = await api.whatsapp.getDeliverySettings()
+      setDeliveryEnabled(Boolean(cfg.delivery_charge_enabled))
+      setDeliveryFeePyg(Number(cfg.delivery_fee_pyg ?? 15000))
+      setDeliveryFreeMinPyg(Number(cfg.delivery_free_min_pyg ?? 0))
+    } catch (err) {
+      console.error("Error consultando configuración de Delivery WhatsApp:", err)
+    }
+  }, [])
+
+  useEffect(() => {
+    fetchDeliverySettings()
+  }, [fetchDeliverySettings])
+
+  const handleToggleDeliveryCharge = async () => {
+    const nextEnabled = !deliveryEnabled
+    setSavingDeliveryCfg(true)
+    try {
+      const res = await api.whatsapp.updateDeliverySettings({
+        delivery_charge_enabled: nextEnabled,
+        delivery_fee_pyg: deliveryFeePyg,
+        delivery_free_min_pyg: deliveryFreeMinPyg,
+      })
+      setDeliveryEnabled(res.delivery_charge_enabled)
+      setDeliveryFeePyg(res.delivery_fee_pyg)
+      setDeliveryFreeMinPyg(res.delivery_free_min_pyg)
+      if (res.delivery_charge_enabled) {
+        setDeliveryEditorOpen(true)
+        toast.success(
+          "Cobro de Delivery Activado",
+          `El bot sumará ${formatPYG(res.delivery_fee_pyg)} antes del pago y lo incluirá en la factura 001-020.`
+        )
+      } else {
+        toast.success(
+          "Promo Delivery Gratis Activada",
+          "Los pedidos por WhatsApp se cotizan con envío sin cargo (₲\u00A00)."
+        )
+      }
+    } catch (err: any) {
+      toast.error("No se pudo cambiar el modo de Delivery", err?.message || "Intentá de nuevo.")
+    } finally {
+      setSavingDeliveryCfg(false)
+    }
+  }
+
+  const handleSaveDeliveryAmounts = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setSavingDeliveryCfg(true)
+    try {
+      const res = await api.whatsapp.updateDeliverySettings({
+        delivery_charge_enabled: deliveryEnabled,
+        delivery_fee_pyg: deliveryFeePyg,
+        delivery_free_min_pyg: deliveryFreeMinPyg,
+      })
+      setDeliveryEnabled(res.delivery_charge_enabled)
+      setDeliveryFeePyg(res.delivery_fee_pyg)
+      setDeliveryFreeMinPyg(res.delivery_free_min_pyg)
+      setDeliveryEditorOpen(false)
+      onPositiveAction?.()
+      toast.success(
+        "Tarifa de Delivery Guardada",
+        res.delivery_charge_enabled
+          ? `Costo: ${formatPYG(res.delivery_fee_pyg)}${res.delivery_free_min_pyg > 0 ? ` · Gratis desde ${formatPYG(res.delivery_free_min_pyg)}` : ""}`
+          : "Modo Promo Delivery Gratis activo."
+      )
+    } catch (err: any) {
+      toast.error("No se pudo guardar la tarifa", err?.message || "Verificá los importes.")
+    } finally {
+      setSavingDeliveryCfg(false)
+    }
+  }
 
   const fetchWaOrders = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
@@ -527,6 +608,16 @@ export default function WhatsAppPickupOrdersPanel({
                       </span>
                     </div>
                   ))}
+                  {verifyResult.order.modalidad_entrega === "delivery" && (
+                    <div className="py-1.5 flex items-center justify-between gap-2 text-blue-300">
+                      <span className="font-bold">🛵 Servicio de Delivery</span>
+                      <span className="font-mono font-black whitespace-nowrap">
+                        {Number(verifyResult.order.costo_delivery || 0) > 0
+                          ? formatPYG(Number(verifyResult.order.costo_delivery))
+                          : "GRATIS"}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-1">
@@ -582,6 +673,119 @@ export default function WhatsAppPickupOrdersPanel({
               </div>
             )}
           </div>
+        )}
+      </div>
+
+      {/* ══════════════════════════════════════════════════════════════════
+          1-B. REGLA COMERCIAL DE DELIVERY WHATSAPP (TOGGLE GRATIS VS CON COSTO)
+      ══════════════════════════════════════════════════════════════════ */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 sm:p-4 shadow-xs space-y-3">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                deliveryEnabled
+                  ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                  : "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+              }`}
+            >
+              <Truck className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs font-black text-slate-900 dark:text-white">
+                  Delivery por WhatsApp
+                </span>
+                {deliveryEnabled ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 whitespace-nowrap">
+                    CON COSTO · {formatPYG(deliveryFeePyg)}
+                    {deliveryFreeMinPyg > 0 ? ` (Gratis ≥ ${formatPYG(deliveryFreeMinPyg)})` : ""}
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                    PROMO DELIVERY GRATIS ACTIVA
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
+                Se suma automáticamente antes del QR/PIX y entra como ítem fiscal en la Factura 001-020.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setDeliveryEditorOpen((v) => !v)}
+              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            >
+              {deliveryEditorOpen ? "Ocultar tarifa" : "Tarifa"}
+            </button>
+
+            <button
+              type="button"
+              disabled={savingDeliveryCfg}
+              onClick={handleToggleDeliveryCharge}
+              title={deliveryEnabled ? "Pasar a Promo Delivery Gratis" : "Activar cobro de Delivery"}
+              className={`w-12 h-7 rounded-full transition-colors relative cursor-pointer shrink-0 p-0.5 disabled:opacity-50 ${
+                deliveryEnabled ? "bg-amber-500" : "bg-emerald-500"
+              }`}
+            >
+              <span
+                className={`block w-6 h-6 rounded-full bg-white shadow-md transform transition-transform ${
+                  deliveryEnabled ? "translate-x-5" : "translate-x-0"
+                }`}
+              />
+            </button>
+          </div>
+        </div>
+
+        {deliveryEditorOpen && (
+          <form
+            onSubmit={handleSaveDeliveryAmounts}
+            className="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end"
+          >
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 mb-1">
+                Monto a cobrar por Delivery
+              </label>
+              <CurrencyInput
+                currency="PYG"
+                prefix="₲"
+                value={deliveryFeePyg}
+                onChangeValue={(num) => setDeliveryFeePyg(num)}
+                placeholder="15.000"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pr-3 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] font-black uppercase text-slate-500 dark:text-slate-400 mb-1">
+                Gratis superando compra de (0 = siempre)
+              </label>
+              <CurrencyInput
+                currency="PYG"
+                prefix="₲"
+                value={deliveryFreeMinPyg}
+                onChangeValue={(num) => setDeliveryFreeMinPyg(num)}
+                placeholder="0"
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pr-3 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingDeliveryCfg}
+              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {savingDeliveryCfg ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4" />
+              )}
+              <span>Guardar Tarifa</span>
+            </button>
+          </form>
         )}
       </div>
 
@@ -801,6 +1005,16 @@ export default function WhatsAppPickupOrdersPanel({
                         </span>
                       </div>
                     ))}
+                    {isDelivery && (
+                      <div className="py-1.5 flex items-center justify-between gap-2 text-blue-600 dark:text-blue-400">
+                        <span className="font-extrabold">🛵 Servicio de Delivery</span>
+                        <span className="font-mono font-black whitespace-nowrap shrink-0">
+                          {Number(o.costo_delivery || 0) > 0
+                            ? formatPYG(Number(o.costo_delivery))
+                            : "GRATIS"}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 

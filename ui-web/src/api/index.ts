@@ -689,6 +689,7 @@ export interface SalesOrder {
   direccion_entrega?: string
   canal_origen?: string | null
   modalidad_entrega?: string | null
+  costo_delivery?: number | null
   payment_status?: string | null
   payment_method?: string | null
   payment_ref?: string | null
@@ -3214,7 +3215,35 @@ export const api = {
     disconnect: () => client.post<{ success: boolean }>("/v1/whatsapp/disconnect"),
     sendTestMessage: (data: { phone: string; message: string; media_url?: string; provider?: string; template_name?: string; template_language?: string; template_params?: string[] }) => client.post<{ success: boolean; message_id?: string }>("/v1/whatsapp/test", data),
     getMetaStatus: () => client.get<any>("/v1/whatsapp/meta/status"),
-    saveMetaConfig: (data: { phone_number_id?: string; waba_id?: string; verify_token?: string; access_token?: string; app_secret?: string; api_version?: string; order_alert_phones?: string }) => client.post<any>("/v1/whatsapp/meta/config", data),
+    saveMetaConfig: (data: {
+      phone_number_id?: string
+      waba_id?: string
+      verify_token?: string
+      access_token?: string
+      app_secret?: string
+      api_version?: string
+      order_alert_phones?: string
+      delivery_charge_enabled?: boolean
+      delivery_fee_pyg?: number
+      delivery_free_min_pyg?: number
+    }) => client.post<any>("/v1/whatsapp/meta/config", data),
+    getDeliverySettings: () =>
+      client.get<{
+        delivery_charge_enabled: boolean
+        delivery_fee_pyg: number
+        delivery_free_min_pyg: number
+      }>("/v1/whatsapp/delivery-settings"),
+    updateDeliverySettings: (data: {
+      delivery_charge_enabled?: boolean
+      delivery_fee_pyg?: number
+      delivery_free_min_pyg?: number
+    }) =>
+      client.put<{
+        success: boolean
+        delivery_charge_enabled: boolean
+        delivery_fee_pyg: number
+        delivery_free_min_pyg: number
+      }>("/v1/whatsapp/delivery-settings", data),
     getMetaTemplates: () => client.get<{ configured: boolean; items: any[]; error?: string }>("/v1/whatsapp/meta/templates"),
     createMetaTemplate: (data: { name: string; category: string; language: string; body_text: string; examples?: string[] }) => client.post<any>("/v1/whatsapp/meta/templates", data),
     sendMetaTest: (data: { phone: string; message?: string; template_name?: string; template_language?: string; template_params?: string[] }) => client.post<any>("/v1/whatsapp/meta/test", data),

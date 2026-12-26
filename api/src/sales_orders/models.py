@@ -38,6 +38,7 @@ class SalesOrder(Base):
     user_id = Column(UUID(as_uuid=True))
     canal_origen = Column(String(40))
     modalidad_entrega = Column(String(40))
+    costo_delivery = Column(Numeric(15, 0), nullable=False, server_default="0")
     payment_status = Column(String(40), server_default="pendiente")
     payment_method = Column(String(60))
     payment_ref = Column(String(120))

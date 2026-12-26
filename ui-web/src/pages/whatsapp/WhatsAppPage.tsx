@@ -13,6 +13,8 @@ import { PieChart, Pie, Cell, Tooltip, Legend } from "recharts"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { Modal } from "../../components/Modal"
+import CurrencyInput from "../../components/CurrencyInput"
+import { formatPYG } from "../../utils/format"
 import { LiveChatHub } from "./components/livechat/LiveChatHub"
 import { AITrainingLab } from "./components/AITrainingLab"
 import {
@@ -246,6 +248,9 @@ export default function WhatsAppPage() {
     access_token: "",
     app_secret: "",
     order_alert_phones: "",
+    delivery_charge_enabled: false,
+    delivery_fee_pyg: 15000,
+    delivery_free_min_pyg: 0,
   })
   const [savingMeta, setSavingMeta] = useState(false)
   const [metaTemplates, setMetaTemplates] = useState<any[]>([])
@@ -414,6 +419,9 @@ export default function WhatsAppPage() {
         waba_id: res?.waba_id || prev.waba_id,
         verify_token: res?.verify_token || prev.verify_token,
         order_alert_phones: res?.order_alert_phones ?? prev.order_alert_phones,
+        delivery_charge_enabled: Boolean(res?.delivery_charge_enabled ?? prev.delivery_charge_enabled),
+        delivery_fee_pyg: Number(res?.delivery_fee_pyg ?? prev.delivery_fee_pyg ?? 15000),
+        delivery_free_min_pyg: Number(res?.delivery_free_min_pyg ?? prev.delivery_free_min_pyg ?? 0),
       }))
       if (res?.configured && res?.waba_id) {
         const tplRes = await api.whatsapp.getMetaTemplates().catch(() => null)
@@ -3218,6 +3226,77 @@ export default function WhatsAppPage() {
               <p className="text-[11px] text-slate-500 mt-1">
                 Cada vez que ingrese un pedido del Catálogo de WhatsApp o el cliente confirme pago, se envía una alerta automática con el detalle completo a estos números.
               </p>
+            </div>
+            <div className="md:col-span-2 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-black text-slate-800 dark:text-white">
+                      🛵 Cobro de Delivery por WhatsApp
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                        metaForm.delivery_charge_enabled
+                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                          : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                      }`}
+                    >
+                      {metaForm.delivery_charge_enabled
+                        ? `COBRANDO ${formatPYG(metaForm.delivery_fee_pyg)}`
+                        : "PROMO DELIVERY GRATIS"}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Sincronizado con la pestaña <strong>Pedidos WA</strong> de la app Extra Supervisor y /sales-orders. Se resuelve antes del QR/PIX y se incluye en la Factura 001-020.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMetaForm((prev) => ({
+                      ...prev,
+                      delivery_charge_enabled: !prev.delivery_charge_enabled,
+                    }))
+                  }
+                  className={`w-12 h-7 rounded-full transition-colors relative cursor-pointer p-0.5 ${
+                    metaForm.delivery_charge_enabled ? "bg-amber-500" : "bg-emerald-500"
+                  }`}
+                >
+                  <span
+                    className={`block w-6 h-6 rounded-full bg-white shadow-md transform transition-transform ${
+                      metaForm.delivery_charge_enabled ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Monto de Delivery a facturar
+                  </label>
+                  <CurrencyInput
+                    currency="PYG"
+                    prefix="₲"
+                    value={metaForm.delivery_fee_pyg}
+                    onChangeValue={(num) => setMetaForm((prev) => ({ ...prev, delivery_fee_pyg: num }))}
+                    placeholder="15.000"
+                    className="input text-xs font-mono font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                    Envío gratis en compras desde (0 = cobrar siempre)
+                  </label>
+                  <CurrencyInput
+                    currency="PYG"
+                    prefix="₲"
+                    value={metaForm.delivery_free_min_pyg}
+                    onChangeValue={(num) => setMetaForm((prev) => ({ ...prev, delivery_free_min_pyg: num }))}
+                    placeholder="0"
+                    className="input text-xs font-mono font-bold"
+                  />
+                </div>
+              </div>
             </div>
             <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3 pt-2">
               <div className="text-xs text-slate-500">

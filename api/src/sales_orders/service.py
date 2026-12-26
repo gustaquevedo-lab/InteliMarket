@@ -458,6 +458,37 @@ async def invoice_and_notify_whatsapp_order(
         except Exception:
             uid_uuid = None
 
+    sale_items_inputs = [
+        SaleItemInput(
+            product_id=it.product_id,
+            variant_id=it.variant_id,
+            descripcion=it.descripcion,
+            cantidad=it.cantidad,
+            precio_unitario=it.precio_unitario,
+            descuento_pct=it.descuento_pct or Decimal("0"),
+            iva_tasa=it.iva_tasa if it.iva_tasa is not None else Decimal("10"),
+        )
+        for it in items_rows
+    ]
+    deliv_fee = Decimal(str(order.costo_delivery or 0)).quantize(Decimal("1"))
+    if deliv_fee > Decimal("0"):
+        sale_items_inputs.append(
+            SaleItemInput(
+                product_id=None,
+                variant_id=None,
+                descripcion="SERVICIO DE DELIVERY A DOMICILIO",
+                cantidad=Decimal("1"),
+                precio_unitario=deliv_fee,
+                descuento_pct=Decimal("0"),
+                iva_tasa=Decimal("10"),
+            )
+        )
+    expected_sale_total = sum(
+        (Decimal(str(si.cantidad)) * Decimal(str(si.precio_unitario))).quantize(Decimal("1"))
+        for si in sale_items_inputs
+    )
+    paid_amount = expected_sale_total if expected_sale_total > Decimal("0") else Decimal(str(order.total or 0))
+
     sale_payload = SaleCreate(
         company_id=order.company_id,
         branch_id=order.branch_id,
@@ -476,25 +507,14 @@ async def invoice_and_notify_whatsapp_order(
         destino_referencia=f"{payment_human} · Pedido {order.numero}",
         observaciones=f"Canal Oficial WhatsApp · Pedido {order.numero} · {payment_human}",
         user_id=uid_uuid,
-        items=[
-            SaleItemInput(
-                product_id=it.product_id,
-                variant_id=it.variant_id,
-                descripcion=it.descripcion,
-                cantidad=it.cantidad,
-                precio_unitario=it.precio_unitario,
-                descuento_pct=it.descuento_pct or Decimal("0"),
-                iva_tasa=it.iva_tasa if it.iva_tasa is not None else Decimal("10"),
-            )
-            for it in items_rows
-        ],
+        items=sale_items_inputs,
         payments=[
             SalePaymentInput(
                 forma_pago=canonical_forma,
                 proveedor=canonical_prov,
-                monto=Decimal(str(order.total or 0)),
+                monto=paid_amount,
                 moneda="PYG",
-                monto_pyg=Decimal(str(order.total or 0)),
+                monto_pyg=paid_amount,
                 referencia=voucher_ref,
             )
         ],

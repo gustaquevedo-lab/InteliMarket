@@ -2378,7 +2378,88 @@ async def get_meta_cloud_status(
         "access_token_masked": _mask_secret(creds["access_token"]),
         "has_app_secret": bool(creds["app_secret"]),
         "order_alert_phones": str(meta_cfg.get("order_alert_phones") or ""),
+        "delivery_charge_enabled": bool(meta_cfg.get("delivery_charge_enabled", False)),
+        "delivery_fee_pyg": max(0, int(round(float(meta_cfg.get("delivery_fee_pyg") or 15000)))),
+        "delivery_free_min_pyg": max(0, int(round(float(meta_cfg.get("delivery_free_min_pyg") or 0)))),
         **live_status,
+    }
+
+
+@router.get("/delivery-settings")
+async def get_whatsapp_delivery_settings(
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Obtiene la configuración comercial del toggle de Delivery WhatsApp (compartido entre PWA Supervisor, Pedidos y WhatsApp)."""
+    tenant_id = UUID(user["tenant_id"])
+    meta_cfg = await _get_tenant_meta_cfg(db, tenant_id)
+    raw_en = meta_cfg.get("delivery_charge_enabled", False)
+    enabled = (
+        raw_en
+        if isinstance(raw_en, bool)
+        else str(raw_en).strip().lower() in ("1", "true", "yes", "on")
+    )
+    try:
+        fee = max(0, int(round(float(meta_cfg.get("delivery_fee_pyg") or 15000))))
+    except (ValueError, TypeError):
+        fee = 15000
+    try:
+        free_min = max(0, int(round(float(meta_cfg.get("delivery_free_min_pyg") or 0))))
+    except (ValueError, TypeError):
+        free_min = 0
+    return {
+        "delivery_charge_enabled": enabled,
+        "delivery_fee_pyg": fee,
+        "delivery_free_min_pyg": free_min,
+    }
+
+
+@router.put("/delivery-settings")
+async def update_whatsapp_delivery_settings(
+    body: dict,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """Actualiza en tiempo real el toggle de Delivery Gratis vs Con Costo y su tarifa en Guaraníes."""
+    from api.src.tenants.models import Tenant
+    from sqlalchemy.orm.attributes import flag_modified
+
+    tenant_id = UUID(user["tenant_id"])
+    tenant = await db.get(Tenant, tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant no encontrado")
+
+    t_cfg = dict(tenant.config or {})
+    meta_cfg = dict(t_cfg.get("meta_whatsapp") or {})
+
+    if "delivery_charge_enabled" in body:
+        v_en = body["delivery_charge_enabled"]
+        meta_cfg["delivery_charge_enabled"] = (
+            v_en if isinstance(v_en, bool) else str(v_en).strip().lower() in ("1", "true", "yes", "on")
+        )
+    if "delivery_fee_pyg" in body and body["delivery_fee_pyg"] is not None:
+        try:
+            fee_val = max(0, int(round(float(body["delivery_fee_pyg"]))))
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Monto de delivery inválido")
+        meta_cfg["delivery_fee_pyg"] = fee_val
+    if "delivery_free_min_pyg" in body and body["delivery_free_min_pyg"] is not None:
+        try:
+            min_val = max(0, int(round(float(body["delivery_free_min_pyg"]))))
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Monto mínimo para envío gratis inválido")
+        meta_cfg["delivery_free_min_pyg"] = min_val
+
+    t_cfg["meta_whatsapp"] = meta_cfg
+    tenant.config = t_cfg
+    flag_modified(tenant, "config")
+    await db.commit()
+
+    return {
+        "success": True,
+        "delivery_charge_enabled": bool(meta_cfg.get("delivery_charge_enabled", False)),
+        "delivery_fee_pyg": max(0, int(round(float(meta_cfg.get("delivery_fee_pyg") or 15000)))),
+        "delivery_free_min_pyg": max(0, int(round(float(meta_cfg.get("delivery_free_min_pyg") or 0)))),
     }
 
 
@@ -2403,6 +2484,21 @@ async def save_meta_cloud_config(
     for field in ("phone_number_id", "waba_id", "verify_token", "api_version", "order_alert_phones"):
         if field in body and body[field] is not None:
             meta_cfg[field] = str(body[field]).strip()
+    if "delivery_charge_enabled" in body:
+        v_en = body["delivery_charge_enabled"]
+        meta_cfg["delivery_charge_enabled"] = (
+            v_en if isinstance(v_en, bool) else str(v_en).strip().lower() in ("1", "true", "yes", "on")
+        )
+    if "delivery_fee_pyg" in body and body["delivery_fee_pyg"] is not None:
+        try:
+            meta_cfg["delivery_fee_pyg"] = max(0, int(round(float(body["delivery_fee_pyg"]))))
+        except (ValueError, TypeError):
+            pass
+    if "delivery_free_min_pyg" in body and body["delivery_free_min_pyg"] is not None:
+        try:
+            meta_cfg["delivery_free_min_pyg"] = max(0, int(round(float(body["delivery_free_min_pyg"]))))
+        except (ValueError, TypeError):
+            pass
     for secret_field in ("access_token", "app_secret"):
         if secret_field in body and str(body[secret_field] or "").strip():
             meta_cfg[secret_field] = str(body[secret_field]).strip()
@@ -2928,72 +3024,136 @@ async def _handle_meta_extrabot_inbound(
         flag_modified(conv, "session_data")
         return
 
-    # 1.a Carrito recibido desde el Catálogo Oficial de WhatsApp (type == 'order')
+    # 1.a-pre Recepción de pin GPS post-pago para pedido Delivery existente
+    if m.get("message_type") == "location" and isinstance(m.get("location"), dict) and sess.get("checkout_step") != "awaiting_delivery_location":
+        loc_obj_post = m.get("location") or {}
+        if loc_obj_post.get("latitude") is not None:
+            from api.src.sales_orders.models import SalesOrder
+            from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
+
+            target_oid = sess.get("awaiting_post_paid_gps_order_id") or sess.get("pending_order_id")
+            ord_gps = None
+            if target_oid:
+                try:
+                    ord_gps = await db.get(SalesOrder, UUID(str(target_oid)))
+                except Exception:
+                    ord_gps = None
+            if not ord_gps:
+                tail_p = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+                comp_id_g = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+                ord_gps = (
+                    await db.execute(
+                        select(SalesOrder)
+                        .where(
+                            SalesOrder.company_id == comp_id_g,
+                            SalesOrder.canal_origen == "whatsapp",
+                            SalesOrder.entregado_at.is_(None),
+                            SalesOrder.estado != "cancelado",
+                            SalesOrder.observaciones.ilike(f"%{tail_p}%"),
+                        )
+                        .order_by(SalesOrder.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+            if ord_gps:
+                lat_p, lng_p = loc_obj_post.get("latitude"), loc_obj_post.get("longitude")
+                extra_p = " ".join(x for x in [loc_obj_post.get("name"), loc_obj_post.get("address")] if x).strip()
+                maps_p = f"https://maps.google.com/?q={lat_p},{lng_p}"
+                prev_dir = (ord_gps.direccion_entrega or "").strip()
+                if prev_dir and "maps.google.com" not in prev_dir.lower():
+                    ord_gps.direccion_entrega = f"{maps_p} ({prev_dir})"
+                else:
+                    ord_gps.direccion_entrega = f"{maps_p}" + (f" ({extra_p})" if extra_p else "")
+                ord_gps.modalidad_entrega = "delivery"
+                sess["awaiting_post_paid_gps_order_id"] = None
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                ack_gps = (
+                    f"📍 *Localização GPS vinculada ao pedido {ord_gps.numero}!*\n\n"
+                    f"Nosso entregador já recebeu seu ponto exato no mapa: {maps_p} 🛵"
+                    if is_pt
+                    else f"📍 *¡Ubicación GPS vinculada a tu pedido {ord_gps.numero}!*\n\n"
+                    f"Nuestro equipo de Delivery ya tiene tu punto exacto en el mapa: {maps_p} 🛵"
+                )
+                await _send_and_record(ack_gps)
+                try:
+                    await notify_supervision_new_order(
+                        order_numero=ord_gps.numero,
+                        customer_name=push_name or clean_phone,
+                        customer_phone=clean_phone,
+                        total_pyg=int(round(float(ord_gps.total or 0))),
+                        items_summary=f"📍 GPS actualizado: {ord_gps.direccion_entrega}",
+                        alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                        payment_label="📍 UBICACIÓN GPS RECIBIDA PARA DELIVERY",
+                    )
+                except Exception:
+                    pass
+                return
+
+    # 1.a Carrito recibido desde el Catálogo Oficial de WhatsApp (type == 'order') -> Resolver Retiro vs Delivery ANTES del pago
     if m.get("message_type") == "order" and m.get("order_items"):
-        from api.src.whatsapp.catalog_commerce import create_sales_order_from_whatsapp_cart
+        from api.src.whatsapp.catalog_commerce import (
+            compute_whatsapp_delivery_fee,
+            resolve_catalog_order_items_to_quick_cart,
+        )
 
         comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
-        ord_res = await create_sales_order_from_whatsapp_cart(
+        q_cart = await resolve_catalog_order_items_to_quick_cart(
             db=db,
-            tenant_id=tenant_id,
             company_id=comp_id,
             clean_phone=clean_phone,
-            push_name=push_name,
             order_items=m.get("order_items") or [],
         )
-        sess["pending_order_id"] = ord_res["order_id"]
-        sess["pending_order_numero"] = ord_res["numero"]
-        sess["pending_order_total"] = ord_res["total"]
-        sess["pending_order_doc"] = ord_res["customer_doc"]
-        sess["pending_order_items_summary"] = ord_res["items_summary"]
-        sess["pending_order_customer_name"] = ord_res["customer_name"]
-        sess["pending_order_created_at"] = datetime.now(timezone.utc).isoformat()
-        sess["pending_order_confirmed"] = False
-        sess["pending_order_reminded"] = False
-        sess["awaiting_pix_cpf"] = False
+        sess["wa_quick_cart"] = q_cart
+        sess["checkout_step"] = None
         conv.session_data = sess
         flag_modified(conv, "session_data")
 
-        # Alerta inmediata vía Evolution API ($0) a los números de Supervisión configurados
-        try:
-            from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
-            await notify_supervision_new_order(
-                order_numero=ord_res["numero"],
-                customer_name=ord_res["customer_name"],
-                customer_phone=clean_phone,
-                total_pyg=ord_res["total"],
-                items_summary=ord_res["items_summary"],
-                alert_phones_raw=meta_cfg.get("order_alert_phones"),
-                payment_label="Recién ingresado (eligiendo medio de pago)",
-            )
-        except Exception as alert_err:
-            logger.warning(f"Alerta supervisión falló: {alert_err}")
-
+        tot_cat = sum(int(x.get("quantity") or 1) * int(x.get("item_price") or 0) for x in q_cart)
+        lines_cat = [
+            f"• {int(x.get('quantity') or 1)}× *{x.get('nombre')}* — {_fmt_pyg_wa(int(x.get('quantity') or 1) * int(x.get('item_price') or 0))}"
+            for x in q_cart[:15]
+        ]
+        d_rule = compute_whatsapp_delivery_fee(meta_cfg, tot_cat)
         if is_pt:
-            ord_txt = (
-                f"🛒 *Recebemos seu pedido {ord_res['numero']}!*\n\n"
-                f"{ord_res['items_summary']}\n\n"
-                f"💰 *Total estimado:* {_fmt_pyg_wa(ord_res['total'])}\n\n"
-                f"Como você prefere pagar para agilizar a separação no *Extra Supermercado Mayorista*? 👇"
+            deliv_note = (
+                "🎉 *Delivery: GRÁTIS ativo!*"
+                if d_rule["is_free"]
+                else f"🛵 *Taxa de Delivery:* {_fmt_pyg_wa(d_rule['applied_fee'])}"
+                + (f" _(Grátis acima de {_fmt_pyg_wa(d_rule['free_min'])})_" if d_rule["free_min"] > 0 else "")
             )
-            pay_btns = [
-                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
-                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
-                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar na retirada"},
+            cat_prompt = (
+                f"🛒 *Recebemos seu carrinho no Extra Supermercado!*\n\n"
+                + "\n".join(lines_cat)
+                + f"\n\n💰 *Subtotal em produtos:* *{_fmt_pyg_wa(tot_cat)}*\n"
+                f"{deliv_note}\n\n"
+                f"Como você prefere receber seu pedido antes de gerar o pagamento? 👇"
+            )
+            cat_btns = [
+                {"id": "btn_fulfill_pickup", "title": "🏬 Vou retirar"},
+                {"id": "btn_fulfill_delivery", "title": "🛵 Entrega Delivery"},
+                {"id": "btn_search_add", "title": "➕ Somar produto"},
             ]
         else:
-            ord_txt = (
-                f"🛒 *¡Recibimos tu pedido {ord_res['numero']}!*\n\n"
-                f"{ord_res['items_summary']}\n\n"
-                f"💰 *Total estimado:* {_fmt_pyg_wa(ord_res['total'])}\n\n"
-                f"¿Cómo preferís pagar para empezar a prepararlo en *Extra Supermercado Mayorista*? 👇"
+            deliv_note = (
+                "🎉 *Envío Delivery: ¡GRATIS activo!*"
+                if d_rule["is_free"]
+                else f"🛵 *Costo de Delivery:* {_fmt_pyg_wa(d_rule['applied_fee'])}"
+                + (f" _(Gratis en compras desde {_fmt_pyg_wa(d_rule['free_min'])})_" if d_rule["free_min"] > 0 else "")
             )
-            pay_btns = [
-                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Pagar Bancard QR"},
-                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
-                {"id": "btn_pay_cash_pickup", "title": "💵 Pagar al retirar"},
+            cat_prompt = (
+                f"🛒 *¡Recibimos tu carrito en Extra Supermercado!*\n\n"
+                + "\n".join(lines_cat)
+                + f"\n\n💰 *Subtotal en productos:* *{_fmt_pyg_wa(tot_cat)}*\n"
+                f"{deliv_note}\n\n"
+                f"¿Cómo preferís recibir tu pedido antes de pasar al pago? 👇"
+            )
+            cat_btns = [
+                {"id": "btn_fulfill_pickup", "title": "🏬 Paso a retirar"},
+                {"id": "btn_fulfill_delivery", "title": "🛵 Envío Delivery"},
+                {"id": "btn_search_add", "title": "➕ Sumar producto"},
             ]
-        await _send_and_record(ord_txt, buttons=pay_btns)
+        await _send_and_record(cat_prompt, buttons=cat_btns)
         return
 
     # 1.a.2 Procesar pago de carrito WhatsApp (Bancard QR / PlugPay PIX / Efectivo al retirar)
@@ -3155,6 +3315,7 @@ async def _handle_meta_extrabot_inbound(
                 logger.warning(f"Error consultando estado PIX {ref}: {chk_err}")
 
         if is_paid:
+            ord_obj = None
             if p_oid:
                 ord_obj = await db.get(SalesOrder, UUID(str(p_oid)))
                 if ord_obj:
@@ -3167,6 +3328,13 @@ async def _handle_meta_extrabot_inbound(
                     if f"ref={ref}" not in (ord_obj.observaciones or ""):
                         ord_obj.observaciones = f"{ord_obj.observaciones or ''}\n[✅ PAGO {gw} ACREDITADO ref={ref}]".strip()
             sess["pending_payment_ref"] = None
+            needs_post_gps = bool(
+                ord_obj
+                and ord_obj.modalidad_entrega == "delivery"
+                and "maps.google.com" not in str(ord_obj.direccion_entrega or "").lower()
+            )
+            if needs_post_gps and ord_obj:
+                sess["awaiting_post_paid_gps_order_id"] = str(ord_obj.id)
             conv.session_data = sess
             flag_modified(conv, "session_data")
             ok_txt = (
@@ -3177,6 +3345,32 @@ async def _handle_meta_extrabot_inbound(
                 f"Recibimos tu pago de *{_fmt_pyg_wa(p_tot)}* con éxito. Nuestro equipo ya está preparando tu pedido en *Extra Supermercado Mayorista* 🛒"
             )
             await _send_and_record(ok_txt, buttons=[{"id": "btn_human", "title": "👤 Falar c/ humano" if is_pt else "👤 Hablar c/ asesor"}])
+            if needs_post_gps and ord_obj:
+                gps_txt = (
+                    f"📍 *Localização GPS para seu Delivery ({ord_obj.numero})*\n\n"
+                    f"Toque em *Enviar localização* abaixo para que nosso entregador chegue direto no seu endereço:"
+                    if is_pt
+                    else f"📍 *Ubicación GPS para tu Delivery ({ord_obj.numero})*\n\n"
+                    f"Tocá *Enviar ubicación* abajo para compartirnos tu punto exacto en el mapa y que nuestro repartidor llegue directo:"
+                )
+                gps_res = await meta_cloud_client.send_location_request(
+                    phone=clean_phone,
+                    body_text=gps_txt,
+                    cfg_override=meta_cfg,
+                )
+                if gps_res.get("success"):
+                    db.add(
+                        WhatsAppMessage(
+                            tenant_id=tenant_id,
+                            conversation_id=conv.id,
+                            direction=MessageDirection.outbound,
+                            content=gps_txt,
+                            message_id=gps_res.get("message_id"),
+                            status=MessageStatus.sent,
+                            sender_type="bot",
+                            sender_name="ExtraBot Oficial",
+                        )
+                    )
             try:
                 await notify_supervision_new_order(
                     order_numero=str(p_num),
@@ -3338,6 +3532,7 @@ async def _handle_meta_extrabot_inbound(
             order_items=cart,
             fulfillment_mode=fulfillment_mode,
             delivery_info=delivery_info,
+            meta_cfg=meta_cfg,
         )
         sess["wa_quick_cart"] = []
         sess["checkout_step"] = None
@@ -3469,16 +3664,39 @@ async def _handle_meta_extrabot_inbound(
 
     if btn_id == "btn_fulfill_delivery":
         if sess.get("wa_quick_cart"):
+            from api.src.whatsapp.catalog_commerce import compute_whatsapp_delivery_fee
+
+            cart_now = list(sess.get("wa_quick_cart") or [])
+            sub_now = sum(int(x.get("quantity") or 1) * int(x.get("item_price") or 0) for x in cart_now)
+            d_rule = compute_whatsapp_delivery_fee(meta_cfg, sub_now)
+            fee_now = int(d_rule["applied_fee"])
+            tot_with_deliv = sub_now + fee_now
+
             sess["checkout_step"] = "awaiting_delivery_location"
             conv.session_data = sess
             flag_modified(conv, "session_data")
-            loc_prompt = (
-                "📍 *Onde entregamos seu pedido?*\n\n"
-                "Toque em *Enviar localização* abaixo para mandar seu GPS exato, ou digite seu endereço com referência:"
-                if is_pt
-                else "📍 *¿Dónde te enviamos tu pedido?*\n\n"
-                "Tocá *Enviar ubicación* abajo para mandarnos tu GPS exacto, o escribí tu dirección y referencia:"
-            )
+            if is_pt:
+                fee_info = (
+                    f"🎉 *Taxa de Delivery: GRÁTIS!*\n💰 Total a pagar: *{_fmt_pyg_wa(tot_with_deliv)}*"
+                    if d_rule["is_free"]
+                    else f"🛵 Taxa de Delivery: *{_fmt_pyg_wa(fee_now)}*\n💰 Total com entrega: *{_fmt_pyg_wa(tot_with_deliv)}*"
+                )
+                loc_prompt = (
+                    f"📍 *Onde entregamos seu pedido?*\n"
+                    f"{fee_info}\n\n"
+                    f"Toque em *Enviar localização* abaixo para mandar seu GPS exato, ou digite seu endereço com referência:"
+                )
+            else:
+                fee_info = (
+                    f"🎉 *Envío Delivery: ¡GRATIS!*\n💰 Total a pagar: *{_fmt_pyg_wa(tot_with_deliv)}*"
+                    if d_rule["is_free"]
+                    else f"🛵 Costo de Delivery: *{_fmt_pyg_wa(fee_now)}*\n💰 Total con envío (incluido en tu factura): *{_fmt_pyg_wa(tot_with_deliv)}*"
+                )
+                loc_prompt = (
+                    f"📍 *¿Dónde te enviamos tu pedido?*\n"
+                    f"{fee_info}\n\n"
+                    f"Tocá *Enviar ubicación* abajo para mandarnos tu GPS exacto, o escribí tu dirección y referencia:"
+                )
             loc_res = await meta_cloud_client.send_location_request(
                 phone=clean_phone,
                 body_text=loc_prompt,
@@ -3504,11 +3722,21 @@ async def _handle_meta_extrabot_inbound(
     if btn_id == "btn_checkout_next":
         cart = list(sess.get("wa_quick_cart") or [])
         if cart:
+            from api.src.whatsapp.catalog_commerce import compute_whatsapp_delivery_fee
+
             tot = sum(int(x.get("quantity") or 1) * int(x.get("item_price") or 0) for x in cart)
+            d_rule = compute_whatsapp_delivery_fee(meta_cfg, tot)
             if is_pt:
+                deliv_line = (
+                    "🎉 *Delivery: GRÁTIS ativo!*"
+                    if d_rule["is_free"]
+                    else f"🛵 *Taxa de Delivery:* {_fmt_pyg_wa(d_rule['applied_fee'])}"
+                    + (f" _(Grátis acima de {_fmt_pyg_wa(d_rule['free_min'])})_" if d_rule["free_min"] > 0 else "")
+                )
                 f_txt = (
                     f"🚚 *Como você prefere receber seu pedido?*\n"
-                    f"💰 Total em produtos: *{_fmt_pyg_wa(tot)}*"
+                    f"💰 Subtotal em produtos: *{_fmt_pyg_wa(tot)}*\n"
+                    f"{deliv_line}"
                 )
                 f_btns = [
                     {"id": "btn_fulfill_pickup", "title": "🏬 Vou retirar"},
@@ -3516,9 +3744,16 @@ async def _handle_meta_extrabot_inbound(
                     {"id": "btn_search_add", "title": "➕ Somar produto"},
                 ]
             else:
+                deliv_line = (
+                    "🎉 *Envío Delivery: ¡GRATIS activo!*"
+                    if d_rule["is_free"]
+                    else f"🛵 *Costo de Delivery:* {_fmt_pyg_wa(d_rule['applied_fee'])}"
+                    + (f" _(Gratis en compras desde {_fmt_pyg_wa(d_rule['free_min'])})_" if d_rule["free_min"] > 0 else "")
+                )
                 f_txt = (
                     f"🚚 *¿Cómo preferís recibir tu pedido?*\n"
-                    f"💰 Total en productos: *{_fmt_pyg_wa(tot)}*"
+                    f"💰 Subtotal en productos: *{_fmt_pyg_wa(tot)}*\n"
+                    f"{deliv_line}"
                 )
                 f_btns = [
                     {"id": "btn_fulfill_pickup", "title": "🏬 Paso a retirar"},

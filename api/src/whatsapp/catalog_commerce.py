@@ -127,6 +127,150 @@ async def build_meta_catalog_csv(
     return out.getvalue()
 
 
+def compute_whatsapp_delivery_fee(
+    meta_cfg: Optional[Dict[str, Any]],
+    products_subtotal_pyg: int,
+) -> Dict[str, Any]:
+    """
+    Calcula la tarifa de Delivery aplicable según el toggle comercial de WhatsApp:
+    - delivery_charge_enabled == False -> Promo Delivery Gratis (₲ 0)
+    - delivery_charge_enabled == True  -> Cobra delivery_fee_pyg, salvo que delivery_free_min_pyg > 0
+      y products_subtotal_pyg >= delivery_free_min_pyg.
+    """
+    cfg = meta_cfg or {}
+    raw_enabled = cfg.get("delivery_charge_enabled", False)
+    enabled = (
+        raw_enabled
+        if isinstance(raw_enabled, bool)
+        else str(raw_enabled).strip().lower() in ("1", "true", "yes", "on")
+    )
+    try:
+        fee = max(0, int(round(float(cfg.get("delivery_fee_pyg") or 0))))
+    except (ValueError, TypeError):
+        fee = 0
+    try:
+        free_min = max(0, int(round(float(cfg.get("delivery_free_min_pyg") or 0))))
+    except (ValueError, TypeError):
+        free_min = 0
+
+    sub = max(0, int(products_subtotal_pyg or 0))
+    if not enabled or fee <= 0:
+        return {
+            "enabled": False,
+            "applied_fee": 0,
+            "is_free": True,
+            "reason": "promo_gratis",
+            "configured_fee": fee,
+            "free_min": free_min,
+        }
+    if free_min > 0 and sub >= free_min:
+        return {
+            "enabled": True,
+            "applied_fee": 0,
+            "is_free": True,
+            "reason": "min_alcanzado",
+            "configured_fee": fee,
+            "free_min": free_min,
+        }
+    return {
+        "enabled": True,
+        "applied_fee": fee,
+        "is_free": False,
+        "reason": "tarifa_fija",
+        "configured_fee": fee,
+        "free_min": free_min,
+    }
+
+
+async def resolve_catalog_order_items_to_quick_cart(
+    db: AsyncSession,
+    company_id: UUID,
+    clean_phone: str,
+    order_items: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Convierte ítems entrantes del Catálogo Nativo de WhatsApp al formato wa_quick_cart con precios reales y ofertas 1x1."""
+    from api.src.customers.models import Customer
+    from api.src.marketing.models import CustomerOffer
+    from api.src.products.models import Product
+
+    tail = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+    cust = None
+    if tail:
+        cust = (
+            await db.execute(
+                select(Customer)
+                .where(
+                    Customer.company_id == company_id,
+                    Customer.activo.is_(True),
+                    Customer.telefono.ilike(f"%{tail}%"),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    cart_out: List[Dict[str, Any]] = []
+    now_utc = datetime.now(timezone.utc)
+    for raw_it in order_items:
+        ret_id = str(raw_it.get("product_retailer_id") or "").strip()
+        try:
+            qty_i = max(1, int(round(float(raw_it.get("quantity") or 1))))
+        except (ValueError, TypeError):
+            qty_i = 1
+        prod = None
+        if raw_it.get("product_id"):
+            try:
+                prod = await db.get(Product, UUID(str(raw_it["product_id"])))
+            except Exception:
+                prod = None
+        if not prod and ret_id:
+            prod = (
+                await db.execute(
+                    select(Product)
+                    .where(Product.company_id == company_id, Product.sku == ret_id)
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if not prod:
+                try:
+                    prod = await db.get(Product, UUID(ret_id))
+                except Exception:
+                    prod = None
+
+        base_price = float(
+            prod.precio_venta if prod and prod.precio_venta else raw_it.get("item_price") or 0
+        )
+        eff_price = base_price
+        if cust and prod:
+            active_off = (
+                await db.execute(
+                    select(CustomerOffer)
+                    .where(
+                        CustomerOffer.customer_id == cust.id,
+                        CustomerOffer.product_id == prod.id,
+                        CustomerOffer.usado.is_(False),
+                        or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+                    )
+                    .order_by(CustomerOffer.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if active_off:
+                v = float(active_off.valor or 0)
+                if active_off.tipo == "descuento_porcentaje" and base_price > 0:
+                    eff_price = base_price * (1.0 - v / 100.0)
+                elif v > 0:
+                    eff_price = v
+
+        cart_out.append({
+            "product_id": str(prod.id) if prod else "",
+            "product_retailer_id": str(prod.sku if prod and prod.sku else ret_id),
+            "nombre": prod.nombre if prod else f"Producto {ret_id}",
+            "item_price": int(round(eff_price)),
+            "quantity": qty_i,
+        })
+    return cart_out
+
+
 async def create_sales_order_from_whatsapp_cart(
     db: AsyncSession,
     tenant_id: UUID,
@@ -136,6 +280,8 @@ async def create_sales_order_from_whatsapp_cart(
     order_items: List[Dict[str, Any]],
     fulfillment_mode: str = "catalogo",
     delivery_info: Optional[str] = None,
+    delivery_fee_pyg: Optional[int] = None,
+    meta_cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Convierte un carrito recibido desde WhatsApp (Catálogo u Ofertas Te Extrañamos) en un SalesOrder real."""
     from api.src.customers.models import Customer
@@ -258,8 +404,25 @@ async def create_sales_order_from_whatsapp_cart(
             await db.execute(select(Product.id).where(Product.company_id == company_id).limit(1))
         ).scalar_one_or_none()
 
+    applied_delivery_fee = 0
     if fulfillment_mode == "delivery":
-        modality_note = f"🛵 DELIVERY · Dirección/GPS: {delivery_info or 'Pendiente'}"
+        if delivery_fee_pyg is not None:
+            applied_delivery_fee = max(0, int(delivery_fee_pyg))
+        else:
+            d_calc = compute_whatsapp_delivery_fee(meta_cfg, int(subtotal_total))
+            applied_delivery_fee = int(d_calc["applied_fee"])
+
+    deliv_dec = Decimal(str(applied_delivery_fee))
+    if deliv_dec > Decimal("0"):
+        iva_d = (deliv_dec / Decimal("11")).quantize(Decimal("1"))
+        iva_10_total += iva_d
+        base_10_total += deliv_dec - iva_d
+
+    grand_total = subtotal_total + deliv_dec
+
+    if fulfillment_mode == "delivery":
+        fee_lbl = _fmt_pyg(applied_delivery_fee) if applied_delivery_fee > 0 else "GRATIS"
+        modality_note = f"🛵 DELIVERY ({fee_lbl}) · Dirección/GPS: {delivery_info or 'Pendiente'}"
     elif fulfillment_mode == "retiro_tienda":
         modality_note = "🏬 RETIRO EN TIENDA (Pick-up preparado)"
     else:
@@ -274,14 +437,15 @@ async def create_sales_order_from_whatsapp_cart(
         moneda="PYG",
         tipo_cambio=Decimal("1"),
         condicion="contado",
-        subtotal=subtotal_total,
+        subtotal=grand_total,
         descuento_total=Decimal("0"),
         base_gravada_10=base_10_total,
         base_gravada_5=base_5_total,
         base_exenta=base_exenta_total,
         iva_10=iva_10_total,
         iva_5=iva_5_total,
-        total=subtotal_total,
+        total=grand_total,
+        costo_delivery=deliv_dec,
         direccion_entrega=delivery_info if fulfillment_mode == "delivery" else None,
         canal_origen="whatsapp",
         modalidad_entrega="delivery" if fulfillment_mode == "delivery" else "retiro_tienda",
@@ -319,10 +483,17 @@ async def create_sales_order_from_whatsapp_cart(
         f"• {int(l['cantidad']) if l['cantidad'] == int(l['cantidad']) else l['cantidad']}× *{l['nombre']}* — {_fmt_pyg(l['total'])}"
         for l in resolved_lines[:15]
     ]
+    if fulfillment_mode == "delivery":
+        if applied_delivery_fee > 0:
+            summary_lines.append(f"• 1× *Servicio de Delivery* — {_fmt_pyg(applied_delivery_fee)}")
+        else:
+            summary_lines.append("• 🛵 *Servicio de Delivery* — *¡GRATIS!*")
     return {
         "order_id": str(order.id),
         "numero": order.numero,
-        "total": int(subtotal_total),
+        "products_subtotal": int(subtotal_total),
+        "delivery_fee": int(applied_delivery_fee),
+        "total": int(grand_total),
         "items_count": len(resolved_lines),
         "items_summary": "\n".join(summary_lines),
         "customer_id": str(cust.id) if cust else None,
