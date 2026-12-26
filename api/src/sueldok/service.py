@@ -1686,6 +1686,8 @@ async def sync_payroll_dossier_from_sueldok(
             sueldok_run_id=str(ag.get("id")),
             masa_salarial_bruta=total_ag,
             total_neto=total_ag,
+            total_ips_obrero=0.0,
+            total_ips_patronal=0.0,
             lotes_banco=lotes_banco,
             lotes_efectivo=lotes_efectivo,
             lote_cheque=lote_cheque,
