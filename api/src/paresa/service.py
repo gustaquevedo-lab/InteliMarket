@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import date, datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP
 from typing import Optional
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from api.src.common.money import gs
 
 
 def clean_paresa_text(val: object, max_len: Optional[int] = None) -> str:
@@ -49,6 +51,11 @@ def build_paresa_filename(prefijo: str, now: Optional[datetime] = None) -> str:
     return f"{prefijo}{ts}.txt"
 
 
+# Regla 08-01: igual que el legacy, el filtro es por proveedor y no por tener CODISAP (casi todo el catálogo tiene).
+# El legacy toma '%PAR%REFRE%' con SERVICIO=0; la ficha "... S.A." es de servicios y acá no hay esa marca.
+PROVEEDOR_PARESA = "UPPER(TRIM(sup.razon_social)) = 'PARAGUAY REFRESCOS'"
+
+
 async def generate_venta_txt(
     db: AsyncSession,
     company_id: str,
@@ -81,88 +88,12 @@ async def generate_venta_txt(
         sess_filter = "rs.estado = 'cerrada' AND COALESCE((rs.closed_at AT TIME ZONE 'America/Asuncion')::date, rs.fecha) = :fec"
         params = {"cid": company_id, "fec": fecha_cierre}
 
-    # Ventas (excluye notas de crédito y anuladas)
-    sales_sql = text(f"""
-        SELECT
-            s.numero,
-            COALESCE(NULLIF(p.codisap, ''), p.sku) AS codisap,
-            COALESCE(NULLIF(c.nombre_fantasia, ''), NULLIF(c.razon_social, ''), 'ND') AS nombre_com,
-            COALESCE((rs.closed_at AT TIME ZONE 'America/Asuncion')::date, rs.fecha) AS fecciere,
-            si.cantidad,
-            p.unidades_por_caja,
-            COALESCE(p.caja_unitaria_factor, 1.0) AS caja_unit_factor,
-            c.cod_subramo,
-            c.paresa_parclie,
-            c.codigo_legacy,
-            c.razon_social,
-            si.precio_unitario,
-            COALESCE(si.descuento_monto, 0) AS descuento_monto,
-            si.total AS linea_total,
-            rs.id AS route_session_id,
-            rs.legacy_caja_id,
-            COALESCE(pc.nombre, '') AS categoria,
-            COALESCE(pl.nombre, '') AS linea
-        FROM route_sessions rs
-        JOIN sales s ON (s.route_session_id = rs.id OR EXISTS (
-            SELECT 1 FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
-            WHERE ts.route_session_id = rs.id AND so.sale_id = s.id
-        ))
-        JOIN sale_items si ON si.sale_id = s.id
-        JOIN products p ON p.id = si.product_id
-        LEFT JOIN suppliers sup ON sup.id = p.supplier_id
-        LEFT JOIN customers c ON c.id = s.customer_id
-        LEFT JOIN product_categories pc ON pc.id = COALESCE(p.category_id, p.categoria_id)
-        LEFT JOIN product_lines pl ON pl.id = p.linea_id
-        WHERE rs.company_id = :cid
-          AND {sess_filter}
-          AND s.estado <> 'anulado'
-          AND LOWER(COALESCE(s.tipo_comprobante, '')) NOT IN ('notacredito', 'nota_credito')
-          AND COALESCE(p.unidades_por_caja, 0) > 0
-          AND COALESCE(p.tipo, 'producto') <> 'servicio'
-          AND (sup.razon_social ILIKE '%PAR%REFRE%' OR p.codisap IS NOT NULL)
-        ORDER BY s.numero, p.sku
-    """)
-    sale_rows = (await db.execute(sales_sql, params)).fetchall()
-
-    # Notas de crédito (08-03: solo devoluciones de mercadería, NO notas por descuento)
-    nc_sql = text(f"""
-        SELECT
-            s.numero,
-            COALESCE(NULLIF(p.codisap, ''), p.sku) AS codisap,
-            COALESCE(NULLIF(c.nombre_fantasia, ''), NULLIF(c.razon_social, ''), 'ND') AS nombre_com,
-            COALESCE((rs.closed_at AT TIME ZONE 'America/Asuncion')::date, rs.fecha) AS fecciere,
-            si.cantidad,
-            p.unidades_por_caja,
-            COALESCE(p.caja_unitaria_factor, 1.0) AS caja_unit_factor,
-            c.cod_subramo,
-            c.paresa_parclie,
-            c.codigo_legacy,
-            c.razon_social,
-            si.precio_unitario,
-            COALESCE(si.descuento_monto, 0) AS descuento_monto,
-            si.total AS linea_total,
-            rs.id AS route_session_id,
-            rs.legacy_caja_id,
-            COALESCE(pc.nombre, '') AS categoria,
-            COALESCE(pl.nombre, '') AS linea
-        FROM route_sessions rs
-        JOIN sales s ON (
-            s.route_session_id = rs.id
-            OR EXISTS (
-                SELECT 1 FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
-                WHERE ts.route_session_id = rs.id AND so.sale_id = s.id
-            )
-        )
-        JOIN sale_items si ON si.sale_id = s.id
-        JOIN products p ON p.id = si.product_id
-        LEFT JOIN suppliers sup ON sup.id = p.supplier_id
-        LEFT JOIN customers c ON c.id = s.customer_id
-        LEFT JOIN product_categories pc ON pc.id = COALESCE(p.category_id, p.categoria_id)
-        LEFT JOIN product_lines pl ON pl.id = p.linea_id
-        WHERE rs.company_id = :cid
-          AND {sess_filter}
-          AND s.estado <> 'anulado'
-          AND LOWER(COALESCE(s.tipo_comprobante, '')) IN ('notacredito', 'nota_credito')
+    # Documentos de cada caja: las migradas se enlazan por sales.legacy_caja_id (fac_ventas/notacredito.ID_CAJA);
+    # las propias por sales.route_session_id o por las paradas del viaje.
+    def _docs_sql(es_nc: bool):
+        tipo = "IN" if es_nc else "NOT IN"
+        sin_descuento = """
+          AND COALESCE(s.es_descuento, false) = false
           AND NOT EXISTS (
               SELECT 1 FROM notas_credito_debito nc
               WHERE nc.numero = s.numero AND COALESCE(nc.es_descuento, false) = true
@@ -172,13 +103,67 @@ async def generate_venta_txt(
               WHERE cn.company_id = s.company_id
                 AND cn.es_descuento = true
                 AND (cn.numero = s.numero OR (s.numero LIKE 'NC%' AND cn.numero = substr(s.numero, 3)))
-          )
+          )""" if es_nc else ""
+        return text(f"""
+        WITH ses AS (
+            SELECT rs.id, rs.legacy_caja_id,
+                   COALESCE((rs.closed_at AT TIME ZONE 'America/Asuncion')::date, rs.fecha) AS fecciere
+            FROM route_sessions rs
+            WHERE rs.company_id = :cid AND {sess_filter}
+        ), docs AS (
+            SELECT ses.id AS sid, s.id AS sale_id FROM ses
+            JOIN sales s ON s.legacy_caja_id = ses.legacy_caja_id
+            UNION
+            SELECT ses.id, s.id FROM ses
+            JOIN sales s ON s.route_session_id = ses.id AND s.legacy_caja_id IS NULL
+            UNION
+            SELECT ses.id, s.id FROM ses
+            JOIN trip_stops ts ON ts.route_session_id = ses.id
+            JOIN sales_orders so ON so.id = ts.sales_order_id
+            JOIN sales s ON s.id = so.sale_id AND s.legacy_caja_id IS NULL
+        )
+        SELECT
+            -- numero fiscal (NUMFAC / NUMNOTACRED); en las migradas s.numero es el id interno del legacy
+            COALESCE(NULLIF(s.factura_numero, ''), s.numero) AS numero,
+            COALESCE(NULLIF(p.codisap, ''), p.sku) AS codisap,
+            COALESCE(NULLIF(pn.nombre_fantasia, ''), NULLIF(pn.razon_social, ''),
+                     NULLIF(c.nombre_fantasia, ''), NULLIF(c.razon_social, ''), 'ND') AS nombre_com,
+            ses.fecciere,
+            si.cantidad,
+            p.unidades_por_caja,
+            COALESCE(p.caja_unitaria_factor, 1.0) AS caja_unit_factor,
+            c.cod_subramo,
+            c.paresa_parclie,
+            c.codigo_legacy,
+            COALESCE(pn.razon_social, c.razon_social) AS razon_social,
+            si.precio_unitario,
+            si.total AS linea_total,
+            ses.id AS route_session_id,
+            ses.legacy_caja_id,
+            COALESCE(pc.nombre, '') AS categoria,
+            COALESCE(pl.nombre, '') AS linea
+        FROM docs d
+        JOIN ses ON ses.id = d.sid
+        JOIN sales s ON s.id = d.sale_id
+        JOIN sale_items si ON si.sale_id = s.id
+        JOIN products p ON p.id = si.product_id
+        JOIN suppliers sup ON sup.id = p.supplier_id
+        LEFT JOIN customers c ON c.id = s.customer_id
+        -- nombre y razón social salen del cliente PARCLIE (9999 = mostrador), como en el legacy
+        LEFT JOIN customers pn ON pn.company_id = :cid AND pn.codigo_legacy = COALESCE(c.paresa_parclie, '9999')
+        LEFT JOIN product_categories pc ON pc.id = COALESCE(p.category_id, p.categoria_id)
+        LEFT JOIN product_lines pl ON pl.id = p.linea_id
+        WHERE s.estado <> 'anulado'
+          AND LOWER(COALESCE(s.tipo_comprobante, '')) {tipo} ('notacredito', 'nota_credito'){sin_descuento}
           AND COALESCE(p.unidades_por_caja, 0) > 0
           AND COALESCE(p.tipo, 'producto') <> 'servicio'
-          AND (sup.razon_social ILIKE '%PAR%REFRE%' OR p.codisap IS NOT NULL)
-        ORDER BY s.numero, p.sku
+          AND {PROVEEDOR_PARESA}
+        ORDER BY 1, p.sku
     """)
-    nc_rows = (await db.execute(nc_sql, params)).fetchall()
+
+    sale_rows = (await db.execute(_docs_sql(False), params)).fetchall()
+    # Notas de crédito (08-03: solo devoluciones de mercadería, NO notas por descuento)
+    nc_rows = (await db.execute(_docs_sql(True), params)).fetchall()
 
     out_rows: list[list] = []
     cajas_total = Decimal("0")
@@ -192,15 +177,20 @@ async def generate_venta_txt(
         for r in db_rows:
             qty = abs(Decimal(str(r.cantidad or 0)))
             upc = Decimal(str(r.unidades_por_caja or 1))
-            cajas = (qty / upc).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP) * sign
-            desc_total = abs(Decimal(str(r.descuento_monto or 0)))
+            # ROUND() de MySQL sobre double redondea el medio al par (0.625 -> 0.62): igual que el legacy
+            cajas = (qty / upc).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN) * sign
             prec_lista = Decimal(str(r.precio_unitario or 0))
-            desc_unit = (desc_total / qty) if qty > 0 else Decimal("0")
-            prec_neto = (prec_lista - desc_unit).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            monto = (abs(Decimal(str(r.linea_total or 0))) * sign).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            total = abs(Decimal(str(r.linea_total or 0)))
+            monto = gs(total) * sign
+            # El descuento sale de precio x cantidad - total (las líneas migradas no traen descuento_monto).
+            # PRECVENTA y DESCUENTO son unitarios, como en el legacy.
+            desc_total = prec_lista * qty - total
+            desc_unit = gs(desc_total / qty) if qty > 0 and desc_total >= 1 else Decimal("0")
+            prec_neto = prec_lista - desc_unit
 
             has_sub = bool(r.cod_subramo and str(r.cod_subramo).strip() not in ("", "0"))
-            parclie = (r.paresa_parclie or r.codigo_legacy or "9999") if (is_nc or has_sub) else "9999"
+            # 08-03/08-04: la nota lleva su propio cliente; la venta, el PARCLIE de zparruta division 2
+            parclie = (r.codigo_legacy if is_nc else r.paresa_parclie if has_sub else None) or "9999"
             razon = "VENTAS MOSTRADOR" if (not is_nc and parclie == "9999") else clean_paresa_text(r.razon_social or "ND", 40)
             row = [
                 format_paresa_numfac(r.numero, is_nc=is_nc),
@@ -214,7 +204,7 @@ async def generate_venta_txt(
                 int(prec_lista),
                 int(prec_neto),
                 0,
-                int(desc_total * sign),
+                int(desc_unit),
             ]
             if caja_unitaria:
                 cu = (cajas * Decimal(str(r.caja_unit_factor or 1))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
@@ -315,17 +305,17 @@ async def generate_clientes_txt(db: AsyncSession, company_id: str) -> dict:
 async def generate_articulos_txt(db: AsyncSession, company_id: str) -> dict:
     """Regla 08-07: Articulos_ PARESA activos con existencia total de todos los depósitos."""
     rows_db = (await db.execute(
-        text("""
+        text(f"""
             SELECT COALESCE(NULLIF(p.codisap, ''), p.sku) AS codisap,
                    p.nombre,
                    COALESCE(p.costo_promedio, 0) AS precio,
                    COALESCE(p.unidades_por_caja, 1) AS unidad,
                    COALESCE((SELECT SUM(s.cantidad) FROM stock s WHERE s.product_id = p.id), 0) AS existencia
             FROM products p
-            LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+            JOIN suppliers sup ON sup.id = p.supplier_id
             WHERE p.company_id = :cid
               AND p.activo = true
-              AND (sup.razon_social ILIKE '%PAR%REFRE%' OR p.codisap IS NOT NULL)
+              AND {PROVEEDOR_PARESA}
             ORDER BY codisap
         """),
         {"cid": company_id},

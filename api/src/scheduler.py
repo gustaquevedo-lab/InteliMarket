@@ -1,17 +1,20 @@
+import asyncio
 import logging
 from datetime import datetime, timezone, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import select, text
+from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import engine, async_session_factory
 from api.src.tenants.models import Tenant
-from api.src.backups.service import create_backup
+from api.src.backups.service import create_backup, cleanup_expired, get_backup_dir
 from api.src.backups.models import BackupScheduleConfig
 
 logger = logging.getLogger("intelimarket.scheduler")
+ASUNCION_TZ = ZoneInfo("America/Asuncion")
 
 scheduler = AsyncIOScheduler()
 
@@ -46,10 +49,14 @@ async def run_scheduled_backups():
                         backup_type="automatic",
                         notes="Scheduled backup",
                     )
+                    # La falla ya la registra create_backup. Sin un respaldo bueno no se borra nada viejo.
+                    if backup.status != "completed":
+                        continue
                     logger.info(f"Backup completed for tenant {tenant.slug}")
 
                     if max_backups:
                         await cleanup_tenant_backups(db, str(tenant.id), max_backups)
+                    await cleanup_expired(db)
                 except Exception as e:
                     logger.error(f"Failed to backup tenant {tenant.slug}: {e}")
         except Exception as e:
@@ -213,7 +220,7 @@ async def cleanup_tenant_backups(db: AsyncSession, tenant_id: str, max_backups: 
 
     result = await db.execute(
         select(Backup)
-        .where(Backup.tenant_id == tenant_id)
+        .where(Backup.tenant_id == tenant_id, Backup.status == "completed")
         .order_by(Backup.created_at.desc())
     )
     backups = result.scalars().all()
@@ -221,6 +228,7 @@ async def cleanup_tenant_backups(db: AsyncSession, tenant_id: str, max_backups: 
     if len(backups) > max_backups:
         to_delete = backups[max_backups:]
         for b in to_delete:
+            (get_backup_dir() / b.filename).unlink(missing_ok=True)
             await db.delete(b)
         await db.commit()
         logger.info(f"Cleaned up {len(to_delete)} old backups for tenant {tenant_id}")
@@ -247,7 +255,7 @@ def update_schedule(config: dict):
         trigger_kwargs["hour"] = hour
         trigger_kwargs["day"] = day_of_month if day_of_month is not None else 1
 
-    trigger = CronTrigger(**trigger_kwargs)
+    trigger = CronTrigger(timezone=ASUNCION_TZ, **trigger_kwargs)
 
     if scheduler.get_job("daily_tenant_backups"):
         scheduler.reschedule_job(
@@ -261,6 +269,9 @@ def update_schedule(config: dict):
             id="daily_tenant_backups",
             name="Scheduled Tenant Backups",
             replace_existing=True,
+            misfire_grace_time=3600,
+            coalesce=True,
+            max_instances=1,
         )
 
     # Dunning automatico — todos los dias a las 9:00 AM (horario habil,
@@ -321,16 +332,14 @@ def update_schedule(config: dict):
     logger.info(f"Scheduler updated: {frequency} at {hour:02d}:{minute:02d}")
 
 
+async def _apply_saved_schedule():
+    update_schedule(await get_schedule_config())
+
+
 def start_scheduler():
     scheduler.start()
-
-    import asyncio
-    try:
-        loop = asyncio.get_event_loop()
-        config = loop.run_until_complete(get_schedule_config())
-    except Exception:
-        config = {"frequency": "daily", "hour": 2, "minute": 0}
-
-    update_schedule(config)
+    update_schedule({"frequency": "daily", "hour": 2, "minute": 0})
+    # Se llama desde el lifespan (loop ya corriendo): la configuracion guardada se aplica en una tarea
+    asyncio.get_running_loop().create_task(_apply_saved_schedule())
     logger.info("Scheduler started.")
     return scheduler

@@ -22,6 +22,39 @@ from api.src.products.models import Product, ProductCategory
 from api.src.price_lists.models import PriceList, PriceListItem
 from api.src.inventory.models import Stock, Warehouse
 from api.src.sales.models import Sale, SaleItem
+from api.src.companies.models import Company
+from api.src.common.money import gs
+
+
+async def tienda_habilitada(db: AsyncSession, company_id: str) -> bool:
+    """La tienda publica esta apagada salvo companies.config["tienda_online"] = true."""
+    try:
+        company_uuid = UUID(str(company_id))
+    except ValueError:
+        return False
+    config = (await db.execute(select(Company.config).where(Company.id == company_uuid))).scalar_one_or_none()
+    return (config or {}).get("tienda_online") is True
+
+
+def _precio_publico(p) -> float:
+    precio = gs(p.precio_venta)
+    # Si no tiene precio pero tiene último costo, aplicar margen 25%
+    if precio <= 0 and p.ultimo_costo:
+        precio = gs(Decimal(str(p.ultimo_costo)) * Decimal("1.25"))
+    return float(precio)
+
+
+async def _stock_disponible(db: AsyncSession, company_uuid: UUID, product_ids: list) -> dict:
+    """Existencia real (cantidad - reservada) sumada en los depositos de la empresa."""
+    if not product_ids:
+        return {}
+    rows = await db.execute(
+        select(Stock.product_id, func.sum(Stock.cantidad - func.coalesce(Stock.cantidad_reservada, 0)))
+        .join(Warehouse, Warehouse.id == Stock.warehouse_id)
+        .where(Warehouse.company_id == company_uuid, Warehouse.activo == True, Stock.product_id.in_(product_ids))
+        .group_by(Stock.product_id)
+    )
+    return {pid: max(float(qty or 0), 0) for pid, qty in rows.all()}
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -99,7 +132,7 @@ async def login_customer(db: AsyncSession, data: dict) -> dict:
 
 
 # ═══════════════════════════════════════════════════════════════
-#  CATALOGO PUBLICO SUPER EXTRA CON DATOS REALES
+#  CATALOGO PUBLICO
 # ═══════════════════════════════════════════════════════════════
 
 async def get_catalog(
@@ -137,26 +170,23 @@ async def get_catalog(
     query = query.order_by(Product.nombre.asc()).offset((page - 1) * per_page).limit(per_page)
     rows = (await db.execute(query)).all()
 
+    stock = await _stock_disponible(db, company_uuid, [p.id for p, _ in rows])
     result = []
     for p, cat_name in rows:
-        precio_final = float(p.precio_venta or 0)
-        # Si no tiene precio pero tiene último costo, aplicar margen 25%
-        if precio_final <= 0 and p.ultimo_costo:
-            precio_final = float(p.ultimo_costo) * 1.25
 
         result.append({
             "id": str(p.id),
             "sku": p.sku,
             "nombre": p.nombre,
-            "descripcion": p.descripcion or f"{p.nombre} · Super Extra",
+            "descripcion": p.descripcion or p.nombre,
             "codigo_barra": p.codigo_barra,
             "unidad_medida": p.unidad_medida or "UN",
             "categoria_id": str(p.categoria_id) if p.categoria_id else None,
             "categoria_nombre": cat_name or "Almacén General",
-            "precio": precio_final,
-            "stock": 50, # Stock garantizado para ecommerce
+            "precio": _precio_publico(p),
+            "stock": stock.get(p.id, 0),
             "imagen_url": getattr(p, "imagen_url", None),
-            "descuento": 10 if (p.id.int % 5 == 0) else None, # Promociones dinámicas
+            "descuento": None,
         })
 
     return {"products": result, "total": total, "page": page, "per_page": per_page}
@@ -167,7 +197,7 @@ async def get_product_detail(db: AsyncSession, company_id: str, product_id: str)
     query = (
         select(Product, ProductCategory.nombre.label("categoria_nombre"))
         .outerjoin(ProductCategory, Product.categoria_id == ProductCategory.id)
-        .where(Product.id == UUID(product_id), Product.company_id == company_uuid)
+        .where(Product.id == UUID(product_id), Product.company_id == company_uuid, Product.activo == True)
     )
     res = await db.execute(query)
     row = res.first()
@@ -175,21 +205,19 @@ async def get_product_detail(db: AsyncSession, company_id: str, product_id: str)
         raise ValueError("Producto no encontrado")
 
     p, cat_name = row
-    precio_final = float(p.precio_venta or 0)
-    if precio_final <= 0 and p.ultimo_costo:
-        precio_final = float(p.ultimo_costo) * 1.25
+    stock = await _stock_disponible(db, company_uuid, [p.id])
 
     return {
         "id": str(p.id),
         "sku": p.sku,
         "nombre": p.nombre,
-        "descripcion": p.descripcion or f"Producto fresco de primera calidad seleccionado por Super Extra.",
+        "descripcion": p.descripcion or p.nombre,
         "codigo_barra": p.codigo_barra,
         "unidad_medida": p.unidad_medida or "UN",
         "categoria_id": str(p.categoria_id) if p.categoria_id else None,
         "categoria_nombre": cat_name or "Almacén General",
-        "precio": precio_final,
-        "stock": 50,
+        "precio": _precio_publico(p),
+        "stock": stock.get(p.id, 0),
         "imagen_url": getattr(p, "imagen_url", None),
         "iva_tasa": float(p.iva_tasa or 10),
     }

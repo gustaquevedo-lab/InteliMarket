@@ -115,7 +115,10 @@ def _notify_backup_failure(schema_name: str, error_msg: str, backup_dir: Path) -
     logger.error(line.strip())
     try:
         backup_dir.mkdir(parents=True, exist_ok=True)
-        with (backup_dir / "backup_failures.log").open("a", encoding="utf-8") as fh:
+        failures = backup_dir / "backup_failures.log"
+        failures.touch(mode=0o600)
+        failures.chmod(0o600)
+        with failures.open("a", encoding="utf-8") as fh:
             fh.write(line)
     except Exception as log_exc:
         logger.error("No se pudo escribir backup_failures.log: %s", log_exc)
@@ -139,6 +142,16 @@ def _notify_backup_failure(schema_name: str, error_msg: str, backup_dir: Path) -
                 pass
         except Exception as hook_exc:
             logger.error("No se pudo enviar alerta webhook de backup: %s", hook_exc)
+
+
+def _prepare_private_file(backup_dir: Path, path: Path) -> None:
+    """Deja el directorio y el archivo accesibles solo para el dueño antes de volcar datos."""
+    try:
+        backup_dir.chmod(0o700)
+    except OSError as exc:
+        logger.warning("No se pudo restringir %s: %s", backup_dir, exc)
+    path.touch(mode=0o600)
+    path.chmod(0o600)
 
 
 def _run_pg_dump_to_file(pg_cfg: dict, schema_name: str, part_path: Path, timeout: int) -> None:
@@ -196,6 +209,7 @@ async def create_backup(
         password = pg_cfg.get("password", "")
         timeout = int(settings.backup_timeout_seconds or 1800)
 
+        _prepare_private_file(backup_dir, part_path)
         await asyncio.to_thread(_run_pg_dump_to_file, pg_cfg, schema_name, part_path, timeout)
         part_path.replace(filepath)
 
@@ -273,6 +287,11 @@ async def cleanup_expired(db: AsyncSession) -> int:
     )
     expired = result.scalars().all()
     backup_dir = get_backup_dir()
+    # .part abandonados: el proceso se reinicio a mitad de un volcado
+    limite = datetime.now().timestamp() - 86400
+    for part in backup_dir.glob("*.dump.part"):
+        if part.stat().st_mtime < limite:
+            part.unlink(missing_ok=True)
     count = 0
     for backup in expired:
         filepath = backup_dir / backup.filename

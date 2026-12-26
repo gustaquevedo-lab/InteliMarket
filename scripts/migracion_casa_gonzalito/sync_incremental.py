@@ -266,9 +266,9 @@ def _valid_mod_ts(val):
     return dt
 
 
-def _fetch_chunked_by_pk(my, sql_template, pk_col_idx, batch_size=2000, sleep_s=0.1):
+def _fetch_chunked_by_pk(my, sql_template, pk_col_idx, batch_size=2000, sleep_s=0.1, start_pk=0):
     """Genera lotes paginados por PK entero para no sobrecargar el MySQL productivo legacy."""
-    last_pk = 0
+    last_pk = start_pk
     while True:
         with my.cursor() as cur:
             cur.execute(sql_template, (last_pk, batch_size))
@@ -1947,7 +1947,17 @@ def sync_plan_de_cuentas(pg, my):
     return {str(cod) for (cod, *_r) in legacy_rows}
 
 
-def _sync_asiento_table(pg, my, table, cuentas_validas):
+CONTAB_MARGEN_IDS = 20000  # IDASIENTO hacia atras (~1 mes): alcanza lo que el legacy re-fecho antes de la ventana
+
+
+def contab_desde() -> date:
+    """Inicio de la ventana contable: CONTAB_DESDE o el dia 1 de hace ~2 meses."""
+    if os.getenv("CONTAB_DESDE"):
+        return date.fromisoformat(os.environ["CONTAB_DESDE"])
+    return (date.today() - timedelta(days=75)).replace(day=1)
+
+
+def _sync_asiento_table(pg, my, table, cuentas_validas, hasta=None):
     watermark_key = table  # "assiento" | "assiento1" | "assientohist"
     last_id, _ = get_watermark(pg, watermark_key)
     with my.cursor() as cur:
@@ -1962,7 +1972,7 @@ def _sync_asiento_table(pg, my, table, cuentas_validas):
     for (iid, idcuenta, numerdoc, fecha, concepto, monto, dh) in legacy_rows:
         max_id = max(max_id, iid)
         fc = safe_dt(fecha)
-        if not fc:
+        if not fc or (hasta and fc.date() >= hasta):
             continue
         cod = str(idcuenta) if idcuenta else None
         account_id = uuid.uuid5(NS, f"cuenta:{cod}") if cod and cod in cuentas_validas else None
@@ -1982,7 +1992,8 @@ def _sync_asiento_table(pg, my, table, cuentas_validas):
 def sync_asientos(pg, my):
     cuentas_validas = {txt_keep(c, 20) for c in legacy_id_set(my, "plan_de_cuentas", "CODICUENT")}
     for table in ("assientohist", "assiento", "assiento1"):
-        _sync_asiento_table(pg, my, table, cuentas_validas)
+        # assiento desde la ventana lo escribe solo sync_contabilidad_ventana (dos escritores = filas viejas)
+        _sync_asiento_table(pg, my, table, cuentas_validas, contab_desde() if table == "assiento" else None)
 
 
 # ----------------------------------------------------------------------------
@@ -2558,7 +2569,7 @@ def sync_paresa_maestros(pg, my):
         subramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
         cur.execute("SELECT CODLOC, DESCRIPCION FROM zparesalocalidad")
         locs = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
-        cur.execute("SELECT IDCLIENTES, CODRAMO, CODSUB, LOCALIDAD FROM clientes")
+        cur.execute("SELECT IDCLIENTES, CODRAMO, CODSUB, LOCALIDAD, NOMBRE FROM clientes")
         cli_base = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
         cur.execute("SELECT CODICLIE, PARCLIE, CODFUNC, IDZONA, IDLOCALIDAD FROM zparruta WHERE IDDIVISION = 2")
         zpar = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
@@ -2580,7 +2591,7 @@ def sync_paresa_maestros(pg, my):
             cur.executemany("UPDATE products SET codisap = %s, cuenta_servicio = %s WHERE id = %s", p_upd)
 
         c_upd = []
-        for idc, (c_ramo, c_sub, _loc) in cli_base.items():
+        for idc, (c_ramo, c_sub, _loc, nombre) in cli_base.items():
             zp = zpar.get(idc)
             parclie = txt_keep(zp[0], 20) if zp else None
             vfunc = txt_keep(zp[1], 20) if zp else None
@@ -2591,13 +2602,15 @@ def sync_paresa_maestros(pg, my):
             c_upd.append((
                 idc, cr, ramos.get(cr) if cr else None, cs, subramos.get(cs) if cs else None,
                 idloc, locs.get(idloc) if idloc else None, parclie, vfunc, idzona,
+                txt_keep(txt(nombre), 150),  # nombre comercial (NOMBRE del archivo PARESA)
                 uuid.uuid5(NS, f"cli:{idc}"),
             ))
         if c_upd:
             cur.executemany(
                 """UPDATE customers SET codigo_legacy=%s, cod_ramo=%s, ramo_nombre=%s,
                    cod_subramo=%s, subramo_nombre=%s, paresa_localidad_cod=%s, paresa_localidad=%s,
-                   paresa_parclie=%s, paresa_vendedor_cod=%s, paresa_zona_cod=%s
+                   paresa_parclie=%s, paresa_vendedor_cod=%s, paresa_zona_cod=%s,
+                   nombre_fantasia=COALESCE(NULLIF(nombre_fantasia, ''), %s)
                    WHERE id = %s""",
                 c_upd,
             )
@@ -2810,55 +2823,104 @@ def sync_cta_cte_personal(pg, my):
 
 
 def sync_contabilidad_ventana(pg, my):
-    """Reglas 09-01, 09-02, 09-15: resincroniza assiento en ventana (altas, cambios, bajas) con GROUPO y FECHADOC."""
-    desde = os.getenv("CONTAB_DESDE", "2026-10-01")
-    with pg.cursor() as cur:
-        cur.execute("SELECT codigo_legacy, id FROM general_ledger_accounts WHERE company_id = %s", (COMPANY_ID,))
-        acc_map = {str(k).strip(): v for (k, v) in cur.fetchall() if k is not None}
+    """Reglas 09-01, 09-02, 09-15: resincroniza assiento en ventana (altas, cambios, bajas) con GROUPO y FECHADOC.
+    Trae por rango de PK desde un margen antes de la ventana, asi actualiza tambien las lineas que el legacy
+    re-fecho hacia atras. Borra e inserta en una sola transaccion."""
+    desde = contab_desde()
     with my.cursor() as cur:
-        cur.execute(
-            "SELECT IDASIENTO, IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, GROUPO "
-            "FROM assiento WHERE FECHA >= %s ORDER BY IDASIENTO",
-            (desde,),
-        )
-        leg_rows = cur.fetchall()
+        cur.execute("SELECT MIN(IDASIENTO) FROM assiento WHERE FECHA >= %s", (desde,))
+        primero = cur.fetchone()[0]
+    if primero is None:
+        log(f"  contab_ventana: sin lineas desde {desde}, no se toca nada")
+        return
+    sql = ("SELECT IDASIENTO, IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, GROUPO "
+           "FROM assiento WHERE IDASIENTO > %s ORDER BY IDASIENTO LIMIT %s")
+    leg_rows = [r for lote in _fetch_chunked_by_pk(my, sql, 0, start_pk=max(0, int(primero) - CONTAB_MARGEN_IDS))
+                for r in lote]
     if DRY_RUN:
         log(f"  contab_ventana (DRY_RUN): {len(leg_rows)} lineas desde {desde}")
         return
+    with pg.cursor() as cur:
+        cur.execute("SELECT codigo_legacy, id FROM general_ledger_accounts WHERE company_id = %s", (COMPANY_ID,))
+        acc_map = {str(k).strip(): v for (k, v) in cur.fetchall() if k is not None}
     rows = []
-    leg_ids = []
     for (ida, idcta, idcaja, ndoc, fdoc, conc, monto, fecha, dh, grupo) in leg_rows:
-        acc_id = acc_map.get(str(idcta).strip()) if idcta is not None else None
-        if not acc_id:
-            continue
         fe = safe_dt(fecha)
-        fd = safe_dt(fdoc)
         if not fe:
             continue
+        fd = safe_dt(fdoc)
         lid = int(ida)
-        leg_ids.append(lid)
         rows.append((
-            uuid.uuid5(NS, f"asiento:{lid}"), COMPANY_ID, acc_id,
-            txt_keep(ndoc, 50), fe.date(), fd.date() if fd else fe.date(),
+            uuid.uuid5(NS, f"asiento:{lid}"), COMPANY_ID, acc_map.get(str(idcta).strip()),
+            txt_keep(ndoc, 20), fe.date(), fd.date() if fd else fe.date(),
             txt_keep(conc, 255), money(monto), "debe" if not dh else "haber",
             f"legacy:{lid}", int(grupo) if grupo is not None else None,
             int(idcaja) if idcaja is not None else None, lid,
         ))
-    # Borrar y reinsertar la ventana para reflejar bajas exactas del legacy (09-02)
     with pg.cursor() as cur:
         cur.execute(
-            "DELETE FROM general_ledger_entries WHERE company_id = %s AND fecha >= %s AND (origen_legacy LIKE 'legacy:%%' OR legacy_id IS NOT NULL)",
-            (COMPANY_ID, desde),
+            "DELETE FROM general_ledger_entries WHERE company_id = %s AND (id = ANY(%s) OR "
+            "(fecha >= %s AND (origen_legacy LIKE 'legacy:%%' OR origen_legacy = 'assiento')))",
+            (COMPANY_ID, [r[0] for r in rows], desde),
         )
         deleted = cur.rowcount
-    pg.commit()
-    n = upsert(
+    n = upsert(  # el commit de upsert confirma tambien el borrado
         pg, "general_ledger_entries",
         ["id", "company_id", "account_id", "numero_documento", "fecha", "fecha_doc",
          "concepto", "monto", "tipo", "origen_legacy", "grupo_comprobante", "legacy_caja_id", "legacy_id"],
         rows,
     )
-    log(f"  contab_ventana: {n} lineas sincronizadas desde {desde} ({deleted} previas reemplazadas)")
+    log(f"  contab_ventana: {n} lineas sincronizadas, ventana desde {desde} ({deleted} previas reemplazadas)")
+
+
+# ----------------------------------------------------------------------------
+# V8: puntos de expedicion en uso (numeracion). No emite ni activa la emision.
+# ----------------------------------------------------------------------------
+def sync_puntos_emision(pg, my):
+    """Deja en punto_emision_secuencias el proximo numero (ultimo del legacy + 1) de cada punto del timbrado
+    vigente con documentos en el ultimo año. Solo avanza; repetible."""
+    hoy = date.today()
+    with my.cursor() as cur:
+        cur.execute("SELECT TIPOCOMPROBANTE, PREFIJO, TIMBRADO FROM timbrados WHERE FINAL >= %s", (hoy,))
+        timbrados = cur.fetchall()
+    n = 0
+    for (tipo_leg, prefijo, timbrado) in timbrados:
+        pref = (txt_keep(prefijo) or "").zfill(9)  # serie(3) + establecimiento(3) + punto(3)
+        if (txt_keep(tipo_leg) or "").upper() == "CREDITO":
+            tipo, tabla, col = "nota_credito", "notacredito", "NUMNOTACRED"
+        else:
+            tipo, tabla, col = "factura", "fac_ventas", "NUMFAC"
+        base = int(pref) * 10 ** 7
+        with my.cursor() as cur:  # ultimo numero usado: rango sobre el indice del numero
+            cur.execute(f"SELECT {col}, FECHA FROM {tabla} WHERE {col} BETWEEN %s AND %s ORDER BY {col} DESC LIMIT 1",
+                        (base + 1, base + 9999999))
+            r = cur.fetchone()
+        fecha = safe_dt(r[1]) if r else None
+        if not fecha or (hoy - fecha.date()).days > 365:
+            continue
+        proximo = int(r[0]) - base + 1
+        est, punto = pref[3:6], pref[6:9]
+        log(f"  puntos_emision: {est}-{punto} {tipo} proximo {proximo}{' [DRY RUN]' if DRY_RUN else ''}")
+        n += 1
+        if DRY_RUN:
+            continue
+        with pg.cursor() as cur:
+            cur.execute("UPDATE punto_emision_secuencias SET numero_actual = GREATEST(numero_actual, %s), updated_at = now() "
+                        "WHERE company_id = %s AND establecimiento = %s AND punto_emision = %s AND tipo_documento = %s "
+                        "AND timbrado_id IN (SELECT id FROM sifen_timbrados WHERE company_id = %s AND numero = %s)",
+                        (proximo, COMPANY_ID, est, punto, tipo, COMPANY_ID, str(timbrado)))
+            if cur.rowcount == 0:
+                cur.execute("INSERT INTO punto_emision_secuencias (id, company_id, timbrado_id, establecimiento, "
+                            "punto_emision, tipo_documento, numero_actual, numero_final, activo, created_at, updated_at) "
+                            "SELECT %s, %s, id, %s, %s, %s, %s, 9999999, true, now(), now() FROM sifen_timbrados "
+                            "WHERE company_id = %s AND numero = %s AND activo "
+                            "ORDER BY (tipo_comprobante = %s) DESC, id LIMIT 1",
+                            (uuid.uuid5(NS, f"punto:{timbrado}:{est}:{punto}:{tipo}"), COMPANY_ID, est, punto, tipo,
+                             proximo, COMPANY_ID, str(timbrado), tipo))
+                if cur.rowcount == 0:
+                    log(f"  puntos_emision: falta el timbrado {timbrado} en InteliMarket, {est}-{punto} no se carga")
+        pg.commit()
+    return n
 
 
 # ----------------------------------------------------------------------------
@@ -3216,8 +3278,13 @@ def make_func_resolver(pg, my):
     return resolve
 
 
+# Carga sin cobrador (IDCOBRADOR=0 en el legacy). cobrador_id es NOT NULL en route_sessions/trips y no es FK:
+# el uuid nulo no corresponde a ningun usuario (la pantalla muestra el nombre vacio) y no exige tocar el esquema.
+SIN_COBRADOR = uuid.UUID(int=0)
+
+
 def ventana_cajas(pg, my):
-    """Cajas a procesar en esta corrida: dict por IDCAJA. Descarta cargas sin cobrador asignado."""
+    """Cajas a procesar en esta corrida: dict por IDCAJA (incluye las cargas sin cobrador)."""
     from datetime import timedelta
     last_id, _ = get_watermark(pg, "viajes")
     desde = (date.fromisoformat(os.environ["VIAJES_DESDE"]) if os.getenv("VIAJES_DESDE")
@@ -3240,10 +3307,9 @@ def ventana_cajas(pg, my):
         fmin = min(c["fecha"] for c in cajas)
         cajas = [c for c in cajas if c["fecha"] > fmin]
     sin_cobr = [c for c in cajas if not c["cobr"]]
-    cajas = [c for c in cajas if c["cobr"]]
     if sin_cobr:
         log(f"  viajes: {len(sin_cobr)} cargas sin cobrador asignado (IDCOBRADOR=0, Gs. "
-            f"{sum(c['arendir'] for c in sin_cobr):,}) no se importan")
+            f"{sum(c['arendir'] for c in sin_cobr):,}) se importan sin cobrador")
     return {c["id"]: c for c in cajas}, (last_id, lo, desde)
 
 
@@ -3361,7 +3427,7 @@ def leer_cajas_legacy(my, lo, hi):
 def limpiar_formato_antiguo(pg, cajas):
     """Antes habia una sesion por (cobrador, fecha) con ids uuid5 'rsesion:<cobr>:<fecha>': se borran las que el sync
     habia creado en esta ventana (sus liquidaciones/items caen en cascada); las nuevas son una por caja."""
-    viejas = {(c["cobr"], c["fecha"]) for c in cajas.values()}
+    viejas = {(c["cobr"], c["fecha"]) for c in cajas.values() if c["cobr"]}
     sids = [uuid.uuid5(NS, f"rsesion:{c}:{f.isoformat()}") for c, f in viejas]
     n = 0
     for ch in _chunks(sids, 2000):
@@ -3400,7 +3466,7 @@ def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
         if ya.get(sid_de[i], "abierta") != "abierta":
             saltadas += 1  # sesion ya cerrada (por el sync o por IM): no se toca
             continue
-        cu = resolve(c["cobr"])
+        cu = resolve(c["cobr"]) or SIN_COBRADOR
         sess.append((sid_de[i], COMPANY_ID, cu, None, c["fecha"], "cerrada" if c["ciere"] else "abierta", 0,
                      datetime.combine(c["fecha"], datetime.min.time()), (c["fcierre"] if c["ciere"] else None),
                      resolve(c["func"]) or cu, i, c.get("sucursal", "1")))
@@ -3471,15 +3537,16 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
     grupos = {}
     for c in cajas.values():
         if c["id"] in res or c["arendir"] > 0:  # carga sin rescamion: viaje 'SIN-CAMION' (sus facturas deben rendir)
-            grupos.setdefault((c["cobr"], c["fecha"]), []).append(c)
+            # sin cobrador no se consolida: un viaje por caja
+            grupos.setdefault((c["cobr"] or f"caja:{c['id']}", c["fecha"]), []).append(c)
     ocupados = _ocupados(pg, "trips", min((k[1] for k in grupos), default=date.today()))
     tid_de = {k: uuid.uuid5(NS, f"trip:{k[0]}:{k[1].isoformat()}") for k in grupos}
     ya = _estados(pg, "trips", list(tid_de.values()))
 
     trips, plan, multi_camion = [], [], 0
     for k, cs in grupos.items():
-        tid, cu = tid_de[k], resolve(k[0])
-        ajeno = ocupados.get((cu, k[1]))
+        tid, cu = tid_de[k], (resolve(cs[0]["cobr"]) or SIN_COBRADOR)
+        ajeno = None if cu == SIN_COBRADOR else ocupados.get((cu, k[1]))
         if (ajeno and ajeno != tid) or ya.get(tid, "en_ruta") != "en_ruta":
             continue
         rs = [r for c in cs for r in res.get(c["id"], [])] or [(0, 0, 0)]
@@ -3537,6 +3604,13 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
     upsert(pg, "trip_stops", ["id", "trip_id", "sales_order_id", "customer_id", "orden_visita", "estado"], stops)
     upsert(pg, "trip_stop_items", ["id", "stop_id", "sales_order_item_id", "product_id", "cantidad_asignada",
                                    "cantidad_entregada"], sti)
+    # si una carga que estaba sin cobrador ya lo tiene, sus paradas pasaron a otro viaje: borrar el vacio
+    sueltos = [uuid.uuid5(NS, f"trip:caja:{c['id']}:{c['fecha'].isoformat()}") for c in cajas.values() if c["cobr"]]
+    if not DRY_RUN and sueltos:
+        with pg.cursor() as cur:
+            cur.execute("DELETE FROM trips t WHERE t.id = ANY(%s) AND t.estado = 'en_ruta' "
+                        "AND NOT EXISTS (SELECT 1 FROM trip_stops s WHERE s.trip_id = t.id)", (sueltos,))
+        pg.commit()
     # cada parada rinde a la caja/salida de su factura; cada sesion apunta a su viaje (si el viaje existe)
     if not DRY_RUN:
         with pg.cursor() as cur:
@@ -3557,6 +3631,29 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
         f"en IM, {multi_camion} dias con >1 camion (se guarda el primero)")
 
 
+def vincular_docs_caja(pg, my, lo, hi):
+    """Enlaza facturas y notas de credito migradas con su caja legacy (ID_CAJA, indexado) para PARESA 08-01/08-03.
+    No usa sales.route_session_id: la rendicion sumaria las notas como facturas. Repetible."""
+    docs = [(idc, False, uuid.uuid5(NS, f"fac:{i}")) for (i, idc) in _rango(
+        my, "SELECT IDFACVENTAS, ID_CAJA FROM fac_ventas WHERE ID_CAJA BETWEEN %s AND %s", lo, hi)]
+    docs += [(idc, bool(d), uuid.uuid5(NS, f"nc:{i}")) for (i, idc, d) in _rango(
+        my, "SELECT IDNOTACREDITO, ID_CAJA, DESCUENTO FROM notacredito WHERE ID_CAJA BETWEEN %s AND %s", lo, hi)]
+    if DRY_RUN or not docs:
+        log(f"  docs_caja: {len(docs)} documentos (cajas {lo}..{hi}){' [DRY RUN]' if DRY_RUN else ''}")
+        return len(docs)
+    with pg.cursor() as cur:
+        # los que el legacy saco de una caja del rango
+        cur.execute("UPDATE sales SET legacy_caja_id = NULL WHERE company_id = %s AND legacy_caja_id BETWEEN %s AND %s "
+                    "AND NOT (id = ANY(%s))", (COMPANY_ID, lo, hi, [d[2] for d in docs]))
+        cur.executemany(
+            "UPDATE sales SET legacy_caja_id = %s, es_descuento = %s WHERE id = %s "
+            "AND (legacy_caja_id IS DISTINCT FROM %s OR es_descuento IS DISTINCT FROM %s)",
+            [(idc, desc, sid, idc, desc) for (idc, desc, sid) in docs])
+    pg.commit()
+    log(f"  docs_caja: {len(docs)} documentos enlazados a su caja ({lo}..{hi})")
+    return len(docs)
+
+
 def sync_viajes_y_cajas(pg, my):
     last_id, _ = get_watermark(pg, "viajes")
     patente_de = sync_camiones(pg, my)
@@ -3566,6 +3663,7 @@ def sync_viajes_y_cajas(pg, my):
     sesiones = sync_cajas_ruta(pg, my, cajas, resolve, recalc=recalc)
     sync_viajes(pg, my, cajas, resolve, patente_de, sesiones)
     if cajas:
+        vincular_docs_caja(pg, my, min(cajas), max(cajas))
         set_watermark(pg, "viajes", last_id=max(max(cajas), last_id))
 
 
@@ -3597,6 +3695,7 @@ def main():
         "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
         "relacionglobal": lambda: sync_relacionglobal(pg, my),
         "contab_ventana": lambda: sync_contabilidad_ventana(pg, my),
+        "puntos_emision": lambda: sync_puntos_emision(pg, my),
         "cta_cte_personal": lambda: sync_cta_cte_personal(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
         "stock": None,       # necesita valid_wh, se arma abajo
@@ -3650,8 +3749,8 @@ def main():
         sync_paresa_maestros(pg, my)
     if ONLY == "relacionglobal":
         sync_relacionglobal(pg, my)
-    if ONLY == "contab_ventana":
-        sync_contabilidad_ventana(pg, my)
+    if not ONLY or ONLY == "puntos_emision":
+        sync_puntos_emision(pg, my)
     if not ONLY or ONLY == "precios":
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":
@@ -3717,6 +3816,9 @@ def main():
     if not ONLY or ONLY == "contabilidad":
         sync_plan_de_cuentas(pg, my)
         sync_asientos(pg, my)
+    # ~70.000 lineas del MySQL productivo: una vez por dia, de madrugada, no en cada corrida horaria
+    if ONLY in ("contabilidad", "contab_ventana") or (not ONLY and datetime.now(ZoneInfo("America/Asuncion")).hour == 5):
+        sync_contabilidad_ventana(pg, my)
 
     log("\n[4g] Efectivo por caja + pedidos de vendedores de ruta")
     if not ONLY or ONLY == "efectivo":

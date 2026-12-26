@@ -41,7 +41,7 @@ MYSQL = dict(
     host=os.getenv("MYSQL_HOST", "127.0.0.1"),
     port=int(os.getenv("MYSQL_PORT", "3306")),
     user=os.getenv("MYSQL_USER", "etl"),
-    password=os.getenv("MYSQL_PASSWORD", "etl"),
+    password=os.getenv("MYSQL_PASSWORD", ""),
     database=os.getenv("MYSQL_DB", "columbia"),
     charset="latin1",
 )
@@ -160,6 +160,8 @@ def iva_monto_incluido(total, tasa):
 # Conexiones
 # ----------------------------------------------------------------------------
 def mysql_conn():
+    if not MYSQL["password"]:
+        raise SystemExit("Falta MYSQL_PASSWORD en el entorno")
     return pymysql.connect(**MYSQL)
 
 

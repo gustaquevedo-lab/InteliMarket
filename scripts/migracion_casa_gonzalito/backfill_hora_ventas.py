@@ -11,11 +11,15 @@ sys.path.insert(0, ".")
 import pymysql
 import psycopg
 
+from sync_incremental import MYSQL, PG_DSN  # credenciales del entorno o ~/.gonzalito_sync.env
+
+if not MYSQL["password"]:
+    raise SystemExit("Falta MYSQL_PASSWORD (variable de entorno o ~/.gonzalito_sync.env)")
+
 NS = uuid.UUID("c0a5a600-0000-4000-8000-000000000001")
 
-my = pymysql.connect(host="192.168.1.103", user="im_sync_ro", password="SyncGonzalito2026ro",
-                      database="columbia", charset="latin1")
-pg = psycopg.connect("postgresql://intelimarket:intelimarket_dev@localhost:5432/intelimarket")
+my = pymysql.connect(**MYSQL)
+pg = psycopg.connect(PG_DSN)
 
 BATCH = 20000
 

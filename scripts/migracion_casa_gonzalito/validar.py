@@ -12,7 +12,7 @@ MYSQL = dict(
     host=os.getenv("MYSQL_HOST", "127.0.0.1"),
     port=int(os.getenv("MYSQL_PORT", "3306")),
     user=os.getenv("MYSQL_USER", "etl"),
-    password=os.getenv("MYSQL_PASSWORD", "etl"),
+    password=os.getenv("MYSQL_PASSWORD", ""),
     database=os.getenv("MYSQL_DB", "columbia"),
     charset="latin1",
 )
@@ -26,6 +26,8 @@ def q1(cur, sql):
 
 
 def main():
+    if not MYSQL["password"]:
+        raise SystemExit("Falta MYSQL_PASSWORD en el entorno")
     my = pymysql.connect(**MYSQL)
     pg = psycopg.connect(PG_DSN)
     mc, pc = my.cursor(), pg.cursor()

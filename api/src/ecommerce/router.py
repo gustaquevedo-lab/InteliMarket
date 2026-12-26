@@ -9,12 +9,23 @@ from api.src.ecommerce import service
 from api.src.ecommerce.auth import require_ecommerce_customer
 from api.src.common.rate_limit import login_rate_limit
 
+DEFAULT_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
+
+
+async def require_tienda_online(company_id: str, db: AsyncSession) -> None:
+    if not await service.tienda_habilitada(db, company_id):
+        raise HTTPException(404, "Tienda online no habilitada")
+
+
+async def require_tienda_default(db: AsyncSession = Depends(get_db)) -> None:
+    await require_tienda_online(DEFAULT_COMPANY_ID, db)
+
+
 router = APIRouter(
     prefix="/api/v1/ecommerce",
     tags=["ecommerce"],
+    dependencies=[Depends(require_tienda_default)],
 )
-
-DEFAULT_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -28,6 +39,7 @@ async def register(
 ):
     try:
         data["company_id"] = data.get("company_id") or DEFAULT_COMPANY_ID
+        await require_tienda_online(data["company_id"], db)
         return await service.register_customer(db, data)
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -40,6 +52,7 @@ async def login(
 ):
     try:
         data["company_id"] = data.get("company_id") or DEFAULT_COMPANY_ID
+        await require_tienda_online(data["company_id"], db)
         return await service.login_customer(db, data)
     except ValueError as e:
         raise HTTPException(401, str(e))
