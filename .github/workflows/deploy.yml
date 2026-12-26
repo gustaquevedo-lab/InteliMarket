@@ -84,8 +84,19 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Check SSH deploy secret
+        id: check-ssh
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [[ -n "$DEPLOY_HOST" ]]; then
+            echo "has_host=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_host=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Deploy via SSH
-        if: ${{ secrets.DEPLOY_HOST }}
+        if: steps.check-ssh.outputs.has_host == 'true'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.DEPLOY_HOST }}
