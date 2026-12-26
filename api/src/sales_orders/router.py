@@ -79,15 +79,34 @@ async def orders_kpi(company_id: str, db: AsyncSession = Depends(get_db)):
     return await service.get_orders_kpi(db, company_id)
 
 
+@router.post("/sales-orders/{order_id}/ask-billing")
+async def ask_whatsapp_order_billing(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.notify_ready_and_ask_billing(db, order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("/sales-orders/{order_id}/invoice-and-ready")
 async def invoice_and_ready_whatsapp_order(
     order_id: str,
+    body: dict | None = Body(None),
     user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
     try:
+        payload = body or {}
         return await service.invoice_and_notify_whatsapp_order(
-            db, order_id, user_id=user.get("id"), punto_emision="001-020"
+            db,
+            order_id,
+            user_id=user.get("id"),
+            punto_emision="001-020",
+            billing_mode=payload.get("billing_mode"),
+            billing_ruc=payload.get("billing_ruc"),
+            billing_razon_social=payload.get("billing_razon_social"),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

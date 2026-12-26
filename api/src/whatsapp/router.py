@@ -2988,6 +2988,223 @@ async def _handle_meta_extrabot_inbound(
         # Caso 3: Teléfono aún no registrado -> ofrecer alta rápida Extra Club gratis
         await _deliver_option_c_card()
 
+    # 1.0 Respuesta del cliente a consulta de Facturación ("Con RUC" vs "Sin Nombre") cuando su pedido está listo
+    if sess.get("awaiting_billing_order_id") and not wants_human:
+        from api.src.sales_orders.models import SalesOrder
+        from api.src.sales_orders import service as sales_orders_service
+        from api.src.customers.router import lookup_ruc
+
+        b_oid = str(sess.get("awaiting_billing_order_id"))
+        b_step = str(sess.get("awaiting_billing_step") or "choose_mode")
+        b_ord = None
+        try:
+            b_ord = await db.get(SalesOrder, UUID(b_oid))
+        except Exception:
+            b_ord = None
+
+        def _clear_billing_sess():
+            for k in (
+                "awaiting_billing_order_id",
+                "awaiting_billing_order_numero",
+                "awaiting_billing_step",
+                "awaiting_billing_known_ruc",
+                "awaiting_billing_known_name",
+                "awaiting_billing_candidate_ruc",
+                "awaiting_billing_candidate_name",
+            ):
+                sess.pop(k, None)
+
+        if not b_ord or b_ord.sale_id or b_ord.estado in ("cancelado", "devuelto"):
+            _clear_billing_sess()
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+        else:
+            # Opción A: Botón o texto "Sin Nombre"
+            if btn_id == "btn_bill_sin_nombre" or (
+                not btn_id and re.match(r"^\s*(sin nombre|sem nome|consumidor final)\s*[!.]*\s*$", low)
+            ):
+                _clear_billing_sess()
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                await db.commit()
+                try:
+                    await sales_orders_service.invoice_and_notify_whatsapp_order(
+                        db,
+                        order_id=str(b_ord.id),
+                        punto_emision="001-020",
+                        send_pickup_whatsapp=True,
+                        billing_mode="sin_nombre",
+                    )
+                except Exception as inv_err:
+                    logger.error(f"Error auto-facturando Sin Nombre pedido {b_ord.numero}: {inv_err}")
+                    await _send_and_record(
+                        "Recibimos tu elección *Sin Nombre*. Pasá por Atención al Cliente para retirar tu pedido 🛒"
+                    )
+                return
+
+            # Opción B: Usar el RUC/Cédula ya registrado del cliente
+            if btn_id == "btn_bill_use_saved":
+                k_ruc = str(sess.get("awaiting_billing_known_ruc") or "").strip()
+                k_name = str(sess.get("awaiting_billing_known_name") or "").strip()
+                _clear_billing_sess()
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                await db.commit()
+                try:
+                    await sales_orders_service.invoice_and_notify_whatsapp_order(
+                        db,
+                        order_id=str(b_ord.id),
+                        punto_emision="001-020",
+                        send_pickup_whatsapp=True,
+                        billing_mode="con_ruc",
+                        billing_ruc=k_ruc,
+                        billing_razon_social=k_name,
+                    )
+                except Exception as inv_err:
+                    logger.error(f"Error auto-facturando RUC guardado pedido {b_ord.numero}: {inv_err}")
+                    await _send_and_record(
+                        f"Registramos tu RUC *{k_ruc}*. Pasá por Atención al Cliente para retirar tu pedido 🛒"
+                    )
+                return
+
+            # Opción C: Confirmar el RUC buscado en padrón DNIT/TSJE
+            if btn_id == "btn_bill_confirm_yes":
+                c_ruc = str(sess.get("awaiting_billing_candidate_ruc") or "").strip()
+                c_name = str(sess.get("awaiting_billing_candidate_name") or "").strip()
+                if c_ruc:
+                    _clear_billing_sess()
+                    conv.session_data = sess
+                    flag_modified(conv, "session_data")
+                    await db.commit()
+                    try:
+                        await sales_orders_service.invoice_and_notify_whatsapp_order(
+                            db,
+                            order_id=str(b_ord.id),
+                            punto_emision="001-020",
+                            send_pickup_whatsapp=True,
+                            billing_mode="con_ruc",
+                            billing_ruc=c_ruc,
+                            billing_razon_social=c_name or None,
+                        )
+                    except Exception as inv_err:
+                        logger.error(f"Error auto-facturando RUC confirmado pedido {b_ord.numero}: {inv_err}")
+                        await _send_and_record(
+                            f"Registramos tu RUC *{c_ruc}*. Pasá por Atención al Cliente para retirar tu pedido 🛒"
+                        )
+                    return
+
+            # Opción D: Pedir ingreso de nuevo RUC
+            if btn_id == "btn_bill_other_ruc":
+                sess["awaiting_billing_step"] = "enter_ruc"
+                sess["awaiting_billing_candidate_ruc"] = None
+                sess["awaiting_billing_candidate_name"] = None
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                ask_ruc = (
+                    "🪪 Digite o número de *RUC ou Documento* para sua Nota Fiscal (ex.: `80012345-6` ou `3456789`):"
+                    if is_pt
+                    else "🪪 Escribí el número de *RUC o Cédula* para tu Factura Oficial (ej.: `80012345-6` o `3456789`):"
+                )
+                await _send_and_record(
+                    ask_ruc,
+                    buttons=[{"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome" if is_pt else "👤 Sin Nombre"}],
+                )
+                return
+
+            # Paso texto 1: El cliente escribe el RUC (o escribe un RUC directo aunque aún estuviera en choose_mode)
+            if not btn_id and b_step in ("enter_ruc", "choose_mode"):
+                m_doc = re.search(r"(\d[\d.\-]{4,14})", msg_txt)
+                if m_doc:
+                    raw_ruc_token = m_doc.group(1)
+                    extra_typed_name = msg_txt.replace(raw_ruc_token, "").strip(" ,.:;-").upper()
+                    try:
+                        lkp = await lookup_ruc(raw_ruc_token, db)
+                        res_ruc = str(lkp.get("ruc") or raw_ruc_token).strip()
+                        res_name = str(lkp.get("razon_social") or lkp.get("nombre") or "").strip().upper()
+                    except Exception:
+                        res_ruc = raw_ruc_token
+                        res_name = ""
+
+                    final_cand_name = res_name or (extra_typed_name if len(extra_typed_name) >= 3 else "")
+                    sess["awaiting_billing_candidate_ruc"] = res_ruc
+                    if final_cand_name:
+                        sess["awaiting_billing_candidate_name"] = final_cand_name
+                        sess["awaiting_billing_step"] = "confirm_ruc"
+                        conv.session_data = sess
+                        flag_modified(conv, "session_data")
+                        conf_txt = (
+                            f"🧾 *Confirme os dados para sua Nota Fiscal ({b_ord.numero}):*\n\n"
+                            f"• *RUC:* {res_ruc}\n"
+                            f"• *Razão Social:* {final_cand_name}\n\n"
+                            f"Emitimos sua nota com estes dados? 👇"
+                            if is_pt
+                            else f"🧾 *Confirmá los datos para tu Factura Oficial ({b_ord.numero}):*\n\n"
+                            f"• *RUC:* {res_ruc}\n"
+                            f"• *Razón Social:* {final_cand_name}\n\n"
+                            f"¿Emitimos tu factura con estos datos? 👇"
+                        )
+                        conf_btns = (
+                            [
+                                {"id": "btn_bill_confirm_yes", "title": "✅ Sim, faturar"},
+                                {"id": "btn_bill_other_ruc", "title": "✏️ Outro RUC"},
+                                {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome"},
+                            ]
+                            if is_pt
+                            else [
+                                {"id": "btn_bill_confirm_yes", "title": "✅ Sí, facturar"},
+                                {"id": "btn_bill_other_ruc", "title": "✏️ Otro RUC"},
+                                {"id": "btn_bill_sin_nombre", "title": "👤 Sin Nombre"},
+                            ]
+                        )
+                        await _send_and_record(conf_txt, buttons=conf_btns)
+                        return
+                    else:
+                        sess["awaiting_billing_step"] = "enter_razon_social"
+                        conv.session_data = sess
+                        flag_modified(conv, "session_data")
+                        ask_nm = (
+                            f"✍️ Registramos o RUC *{res_ruc}*. Agora digite o *Nome ou Razão Social* completo para a Nota Fiscal:"
+                            if is_pt
+                            else f"✍️ Registramos el RUC *{res_ruc}*. Ahora escribí el *Nombre o Razón Social* completo para la factura:"
+                        )
+                        await _send_and_record(ask_nm)
+                        return
+
+            # Paso texto 2: El cliente escribe la Razón Social cuando el RUC no figuraba en el padrón local
+            if not btn_id and b_step == "enter_razon_social" and len(msg_txt.strip()) >= 3:
+                c_ruc = str(sess.get("awaiting_billing_candidate_ruc") or "").strip()
+                typed_rs = msg_txt.strip().upper()[:180]
+                sess["awaiting_billing_candidate_name"] = typed_rs
+                sess["awaiting_billing_step"] = "confirm_ruc"
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                conf_txt = (
+                    f"🧾 *Confirme os dados para sua Nota Fiscal ({b_ord.numero}):*\n\n"
+                    f"• *RUC:* {c_ruc}\n"
+                    f"• *Razão Social:* {typed_rs}\n\n"
+                    f"Emitimos sua nota com estes dados? 👇"
+                    if is_pt
+                    else f"🧾 *Confirmá los datos para tu Factura Oficial ({b_ord.numero}):*\n\n"
+                    f"• *RUC:* {c_ruc}\n"
+                    f"• *Razón Social:* {typed_rs}\n\n"
+                    f"¿Emitimos tu factura con estos datos? 👇"
+                )
+                conf_btns = (
+                    [
+                        {"id": "btn_bill_confirm_yes", "title": "✅ Sim, faturar"},
+                        {"id": "btn_bill_other_ruc", "title": "✏️ Outro RUC"},
+                        {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome"},
+                    ]
+                    if is_pt
+                    else [
+                        {"id": "btn_bill_confirm_yes", "title": "✅ Sí, facturar"},
+                        {"id": "btn_bill_other_ruc", "title": "✏️ Otro RUC"},
+                        {"id": "btn_bill_sin_nombre", "title": "👤 Sin Nombre"},
+                    ]
+                )
+                await _send_and_record(conf_txt, buttons=conf_btns)
+                return
+
     # 1. Solicitud de asesor humano
     if wants_human:
         sess["human_takeover"] = True

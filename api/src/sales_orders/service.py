@@ -342,12 +342,171 @@ async def _generate_unique_pickup_pin(db: AsyncSession, company_id: uuid.UUID) -
     return f"{random.randint(100000, 999999)}"
 
 
+async def notify_ready_and_ask_billing(
+    db: AsyncSession,
+    order_id: str,
+) -> dict:
+    """
+    Marca la bolsa del pedido pagado como armada y consulta al cliente por WhatsApp ($0 ventana 24h)
+    si desea su Factura Oficial 001-020 con RUC (su RUC registrado u otro RUC) o Sin Nombre (44444401-7).
+    Cuando el cliente responde, el webhook emite automáticamente la factura 001-020 y le envía su Pase QR + PDF.
+    """
+    import re
+    from sqlalchemy.orm.attributes import flag_modified
+    from api.src.companies.models import Company
+    from api.src.tenants.models import Tenant
+    from api.src.customers.models import Customer
+    from api.src.customers.router import lookup_ruc
+    from api.src.whatsapp.meta_cloud_client import meta_cloud_client
+    from api.src.whatsapp import service as whatsapp_service
+    from api.src.whatsapp.models import WhatsAppMessage, MessageDirection, MessageStatus
+
+    order = await get_order(db, order_id)
+    if not order:
+        raise ValueError("Pedido no encontrado")
+
+    if order.sale_id and order.factura_numero:
+        return await get_order_with_items(db, str(order.id))
+
+    is_paid = await _verify_if_order_actually_paid(db, order)
+    if not is_paid:
+        raise ValueError(
+            "Este pedido aún NO registra pago digital acreditado. Si es 'Pagar al retirar', usá 'Bolsa Lista (Cobrar en Caja)'."
+        )
+
+    cust = await db.get(Customer, order.customer_id) if order.customer_id else None
+    cust_phone = re.sub(r"\D", "", (cust.telefono if cust and cust.telefono else "") or "")
+    if not cust_phone:
+        m_ph = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "")
+        if m_ph:
+            cust_phone = m_ph.group(1)
+    if not cust_phone:
+        raise ValueError("El pedido no tiene un teléfono WhatsApp asociado. Usá 'Facturar Manual' para elegir RUC o Sin Nombre.")
+
+    # Detectar si el cliente ya tiene RUC o Cédula válida en su ficha (distinto de S/R o 44444401-7)
+    known_ruc = None
+    known_name = None
+    if cust:
+        raw_doc = (cust.ruc or cust.ci or "").strip()
+        if raw_doc and raw_doc.upper() != "S/R" and not raw_doc.startswith("44444401"):
+            try:
+                lkp = await lookup_ruc(raw_doc, db)
+                known_ruc = lkp.get("ruc") or raw_doc
+                known_name = (cust.razon_social or lkp.get("razon_social") or "").strip() or None
+            except Exception:
+                known_ruc = raw_doc
+                known_name = (cust.razon_social or "").strip() or None
+
+    comp = await db.get(Company, order.company_id)
+    tenant = await db.get(Tenant, comp.tenant_id) if comp else None
+    if not tenant:
+        raise ValueError("Tenant no encontrado para despacho WhatsApp.")
+    meta_cfg = dict((tenant.config or {}).get("meta_whatsapp") or {}) if isinstance(tenant.config, dict) else {}
+    is_pt = cust_phone.startswith("55")
+
+    if known_ruc and known_name:
+        saved_btn_title = (
+            (f"🧾 RUC {known_ruc}" if len(f"🧾 RUC {known_ruc}") <= 20 else "🧾 Meu RUC salvo")
+            if is_pt
+            else (f"🧾 RUC {known_ruc}" if len(f"🧾 RUC {known_ruc}") <= 20 else "🧾 Mi RUC registrado")
+        )
+        msg_body = (
+            f"🎉 *Seu pedido {order.numero} já está separado e pronto!*\n\n"
+            f"Para emitir sua *Nota Fiscal Oficial* e enviar seu *QR de Retirada*, como prefere sua nota? 👇\n\n"
+            f"• Titular salvo: *{known_name}*\n"
+            f"• RUC / Doc.: *{known_ruc}*"
+            if is_pt
+            else f"🎉 *¡Tu pedido {order.numero} ya está armado y listo!*\n\n"
+            f"Para emitir tu *Factura Oficial* y enviarte tu *QR de Retiro*, ¿cómo querés que salga tu factura? 👇\n\n"
+            f"• Titular registrado: *{known_name}*\n"
+            f"• RUC / Doc.: *{known_ruc}*"
+        )
+        btns = (
+            [
+                {"id": "btn_bill_use_saved", "title": saved_btn_title},
+                {"id": "btn_bill_other_ruc", "title": "🏢 Informar outro"},
+                {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome"},
+            ]
+            if is_pt
+            else [
+                {"id": "btn_bill_use_saved", "title": saved_btn_title},
+                {"id": "btn_bill_other_ruc", "title": "🏢 Cargar otro RUC"},
+                {"id": "btn_bill_sin_nombre", "title": "👤 Sin Nombre"},
+            ]
+        )
+    else:
+        msg_body = (
+            f"🎉 *Seu pedido {order.numero} já está separado e pronto!*\n\n"
+            f"Para emitir sua *Nota Fiscal Oficial* e enviar seu *QR de Retirada*, deseja nota com *RUC* ou *Sem Nome*? 👇"
+            if is_pt
+            else f"🎉 *¡Tu pedido {order.numero} ya está armado y listo!*\n\n"
+            f"Para emitir tu *Factura Oficial* y enviarte tu *QR de Retiro*, ¿querés tu factura con *RUC* o *Sin Nombre*? 👇"
+        )
+        btns = (
+            [
+                {"id": "btn_bill_other_ruc", "title": "🧾 Informar RUC"},
+                {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome"},
+            ]
+            if is_pt
+            else [
+                {"id": "btn_bill_other_ruc", "title": "🧾 Cargar mi RUC"},
+                {"id": "btn_bill_sin_nombre", "title": "👤 Sin Nombre"},
+            ]
+        )
+
+    send_res = await meta_cloud_client.send_interactive_buttons(
+        phone=cust_phone,
+        body_text=msg_body,
+        buttons=btns,
+        footer_text="Extra Supermercado Mayorista",
+        cfg_override=meta_cfg,
+    )
+    if not send_res.get("success"):
+        raise ValueError(f"No se pudo enviar la consulta por WhatsApp: {send_res.get('detail') or 'Error de Meta API'}")
+
+    order.estado = "en_preparacion"
+    order.billing_mode = "esperando_cliente"
+    order.updated_at = datetime.now(timezone.utc)
+
+    conv = await whatsapp_service.get_or_create_conversation(
+        db, tenant.id, cust_phone, name=cust.razon_social if cust else cust_phone
+    )
+    c_sess = dict(conv.session_data or {})
+    c_sess["awaiting_billing_order_id"] = str(order.id)
+    c_sess["awaiting_billing_order_numero"] = order.numero
+    c_sess["awaiting_billing_step"] = "choose_mode"
+    c_sess["awaiting_billing_known_ruc"] = known_ruc
+    c_sess["awaiting_billing_known_name"] = known_name
+    c_sess["awaiting_billing_candidate_ruc"] = None
+    c_sess["awaiting_billing_candidate_name"] = None
+    conv.session_data = c_sess
+    flag_modified(conv, "session_data")
+
+    db.add(
+        WhatsAppMessage(
+            tenant_id=tenant.id,
+            conversation_id=conv.id,
+            direction=MessageDirection.outbound,
+            content=msg_body,
+            message_id=send_res.get("message_id"),
+            status=MessageStatus.sent,
+            sender_type="bot",
+            sender_name="Facturación Extra Supermercado",
+        )
+    )
+    await db.commit()
+    return await get_order_with_items(db, str(order.id))
+
+
 async def invoice_and_notify_whatsapp_order(
     db: AsyncSession,
     order_id: str,
     user_id: str | None = None,
     punto_emision: str = "001-020",
     send_pickup_whatsapp: bool = True,
+    billing_mode: str | None = None,
+    billing_ruc: str | None = None,
+    billing_razon_social: str | None = None,
 ) -> dict:
     """
     Factura en 1 clic un pedido WhatsApp YA PAGADO por Bancard QR o PlugPay PIX usando
@@ -433,14 +592,97 @@ async def invoice_and_notify_whatsapp_order(
         raise ValueError("El pedido no contiene productos para facturar.")
 
     cust = await db.get(Customer, order.customer_id) if order.customer_id else None
-    cust_name = (cust.razon_social if cust else None) or "CONSUMIDOR FINAL"
-    cust_doc = (cust.ruc or cust.ci if cust else None) or "44444401-7"
     cust_dir = (cust.direccion or cust.ciudad if cust else None) or order.direccion_entrega or "PEDRO JUAN CABALLERO"
     cust_phone = re.sub(r"\D", "", (cust.telefono if cust and cust.telefono else "") or "")
     if not cust_phone:
         m_ph = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "")
         if m_ph:
             cust_phone = m_ph.group(1)
+
+    # Resolver modalidad fiscal elegida por el cliente o por Supervisión: "sin_nombre" vs "con_ruc"
+    eff_mode = (billing_mode or order.billing_mode or "").strip().lower()
+    req_ruc = (billing_ruc or order.billing_ruc or "").strip()
+    req_name = (billing_razon_social or order.billing_razon_social or "").strip()
+
+    sale_customer_id = order.customer_id
+    sale_cust_name: str | None = None
+    sale_cust_doc: str | None = None
+
+    if eff_mode == "sin_nombre" or req_ruc.startswith("44444401"):
+        cust_name = "SIN NOMBRE"
+        cust_doc = "44444401-7"
+        sale_customer_id = None
+        sale_cust_name = None
+        sale_cust_doc = None
+        order.billing_mode = "sin_nombre"
+        order.billing_ruc = "44444401-7"
+        order.billing_razon_social = "SIN NOMBRE"
+    elif req_ruc:
+        from api.src.customers.router import lookup_ruc
+
+        resolved_ruc = req_ruc
+        resolved_name = req_name
+        try:
+            lkp = await lookup_ruc(req_ruc, db)
+            resolved_ruc = lkp.get("ruc") or req_ruc
+            if not resolved_name:
+                resolved_name = (lkp.get("razon_social") or lkp.get("nombre") or "").strip()
+        except Exception:
+            pass
+        if not resolved_name:
+            resolved_name = (cust.razon_social if cust else None) or "CLIENTE"
+        cust_name = resolved_name.upper()
+        cust_doc = resolved_ruc
+        order.billing_mode = "con_ruc"
+        order.billing_ruc = cust_doc
+        order.billing_razon_social = cust_name
+
+        # Verificar si el RUC elegido coincide con el cliente titular del pedido o es otro RUC (ej. empresa del cliente)
+        req_digits = re.sub(r"\D", "", cust_doc.split("-")[0])
+        cust_digits = re.sub(r"\D", "", ((cust.ruc or cust.ci or "").split("-")[0])) if cust else ""
+        if cust and (not cust_digits or cust.ruc in (None, "", "S/R")):
+            # El socio no tenía RUC cargado en su ficha: completar su propia ficha
+            cust.ruc = cust_doc
+            if not cust.razon_social or cust.razon_social.upper().startswith("CLIENTE"):
+                cust.razon_social = cust_name
+            sale_customer_id = cust.id
+            sale_cust_name = cust_name
+            sale_cust_doc = cust_doc
+        elif cust and req_digits and req_digits == cust_digits:
+            sale_customer_id = cust.id
+            sale_cust_name = cust_name
+            sale_cust_doc = cust_doc
+        else:
+            # Facturar a un tercero/empresa sin pisar la ficha personal Extra Club del comprador
+            sale_customer_id = None
+            sale_cust_name = cust_name
+            sale_cust_doc = cust_doc
+    else:
+        raw_c_doc = (cust.ruc or cust.ci if cust else "") or ""
+        if cust and raw_c_doc.strip() and raw_c_doc.strip().upper() != "S/R" and not raw_c_doc.strip().startswith("44444401"):
+            from api.src.customers.router import lookup_ruc
+
+            try:
+                lkp_c = await lookup_ruc(raw_c_doc, db)
+                cust_doc = lkp_c.get("ruc") or raw_c_doc.strip()
+            except Exception:
+                cust_doc = raw_c_doc.strip()
+            cust_name = (cust.razon_social or "CONSUMIDOR FINAL").upper()
+            sale_customer_id = cust.id
+            sale_cust_name = cust_name
+            sale_cust_doc = cust_doc
+            order.billing_mode = "con_ruc"
+            order.billing_ruc = cust_doc
+            order.billing_razon_social = cust_name
+        else:
+            cust_name = "SIN NOMBRE"
+            cust_doc = "44444401-7"
+            sale_customer_id = None
+            sale_cust_name = None
+            sale_cust_doc = None
+            order.billing_mode = "sin_nombre"
+            order.billing_ruc = "44444401-7"
+            order.billing_razon_social = "SIN NOMBRE"
 
     is_pix = "pix" in pay_method
     canonical_forma = "PIX" if is_pix else "QR"
@@ -493,9 +735,9 @@ async def invoice_and_notify_whatsapp_order(
     sale_payload = SaleCreate(
         company_id=order.company_id,
         branch_id=order.branch_id,
-        customer_id=order.customer_id,
-        customer_nombre=cust_name,
-        customer_doc=cust_doc,
+        customer_id=sale_customer_id,
+        customer_nombre=sale_cust_name,
+        customer_doc=sale_cust_doc,
         customer_direccion=cust_dir,
         customer_telefono=cust_phone or None,
         punto_emision=punto_emision,
@@ -506,7 +748,7 @@ async def invoice_and_notify_whatsapp_order(
         es_administrativa=True,
         destino_pago="transferencia",
         destino_referencia=f"{payment_human} · Pedido {order.numero}",
-        observaciones=f"Canal Oficial WhatsApp · Pedido {order.numero} · {payment_human}",
+        observaciones=f"Canal Oficial WhatsApp · Pedido {order.numero} · {payment_human} · Facturado a: {cust_name} ({cust_doc})",
         user_id=uid_uuid,
         items=sale_items_inputs,
         payments=[
@@ -522,6 +764,16 @@ async def invoice_and_notify_whatsapp_order(
     )
 
     sale = await sales_service.create_sale(db, sale_payload)
+
+    # Si el socio pidió factura "Sin Nombre" o a RUC de su empresa, acreditar igualmente sus puntos Extra Club y canjear su oferta 1-a-1 personal
+    if order.customer_id and sale.customer_id != order.customer_id:
+        try:
+            async with db.begin_nested():
+                loyalty_clone = sale_payload.model_copy(update={"customer_id": order.customer_id})
+                await sales_service._award_loyalty_points(db, sale, loyalty_clone)
+                await sales_service._redeem_customer_offers(db, sale, loyalty_clone)
+        except Exception as loy_err:
+            log.warning(f"Advertencia acreditando puntos/ofertas a socio {order.customer_id}: {loy_err}")
 
     # Si fue cobrado con PlugPay PIX, vincular sale_id en plugpay_transactions
     if is_pix and pay_ref:

@@ -90,6 +90,9 @@ class SalesOrderResponse(BaseModel):
     payment_method: Optional[str] = None
     payment_ref: Optional[str] = None
     payment_ticket: Optional[str] = None
+    billing_mode: Optional[str] = None
+    billing_ruc: Optional[str] = None
+    billing_razon_social: Optional[str] = None
     sale_id: Optional[UUID] = None
     factura_numero: Optional[str] = None
     return_id: Optional[UUID] = None

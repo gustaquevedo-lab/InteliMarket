@@ -694,6 +694,9 @@ export interface SalesOrder {
   payment_method?: string | null
   payment_ref?: string | null
   payment_ticket?: string | null
+  billing_mode?: string | null
+  billing_ruc?: string | null
+  billing_razon_social?: string | null
   sale_id?: string | null
   factura_numero?: string | null
   return_id?: string | null
@@ -4482,7 +4485,15 @@ export const api = {
     update: (id: string, data: Partial<SalesOrder>) => client.put<SalesOrder>(`/v1/sales-orders/${id}`, data),
     changeStatus: (id: string, estado: string, motivo?: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/status?estado=${encodeURIComponent(estado)}${motivo ? `&motivo=${encodeURIComponent(motivo)}` : ""}`),
     approve: (id: string, aprobado_por: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/approve?aprobado_por=${encodeURIComponent(aprobado_por)}`),
-    invoiceAndReady: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/invoice-and-ready`, {}),
+    askBilling: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/ask-billing`, {}),
+    invoiceAndReady: (
+      id: string,
+      data?: {
+        billing_mode?: "sin_nombre" | "con_ruc"
+        billing_ruc?: string
+        billing_razon_social?: string
+      }
+    ) => client.post<SalesOrder>(`/v1/sales-orders/${id}/invoice-and-ready`, data || {}),
     prepareUnpaid: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/prepare-unpaid`, {}),
     verifyPickup: (code: string) =>
       client.post<{

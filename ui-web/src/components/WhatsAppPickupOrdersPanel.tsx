@@ -4,7 +4,7 @@ import {
   QrCode, Camera, Search, CheckCircle2, ShieldAlert, PackageCheck,
   Receipt, Printer, RefreshCw, Loader2, MapPin, Phone, Truck, Store,
   Clock, Lock, X, SwitchCamera, Flashlight, ShoppingBag, Banknote,
-  Sparkles, AlertTriangle, Trash2, RotateCcw, FileText
+  Sparkles, AlertTriangle, Trash2, RotateCcw, FileText, Send, UserCheck
 } from "lucide-react"
 import { api, type SalesOrder, type Sale } from "../api"
 import { formatPYG } from "../utils/format"
@@ -174,6 +174,14 @@ export default function WhatsAppPickupOrdersPanel({
   const [returnDetalle, setReturnDetalle] = useState<string>("")
   const [sendWhatsappNc, setSendWhatsappNc] = useState<boolean>(true)
   const [submittingReturn, setSubmittingReturn] = useState<boolean>(false)
+
+  // Modal Facturación Manual en Mostrador (elegir Con RUC vs Sin Nombre si el cliente ya está presente o no respondió WhatsApp)
+  const [manualInvoiceOrder, setManualInvoiceOrder] = useState<SalesOrder | null>(null)
+  const [manualBillingMode, setManualBillingMode] = useState<"con_ruc" | "sin_nombre">("con_ruc")
+  const [manualRuc, setManualRuc] = useState<string>("")
+  const [manualRazonSocial, setManualRazonSocial] = useState<string>("")
+  const [lookingUpRuc, setLookingUpRuc] = useState<boolean>(false)
+  const [submittingManualInvoice, setSubmittingManualInvoice] = useState<boolean>(false)
 
   // Regla Comercial de Delivery WhatsApp (Toggle Promo Gratis vs Cobrar Tarifa)
   const [deliveryEnabled, setDeliveryEnabled] = useState<boolean>(false)
@@ -387,6 +395,93 @@ export default function WhatsAppPickupOrdersPanel({
       toast.error("No se pudo actualizar", err?.message || "Intentá de nuevo.")
     } finally {
       setActionOrderId(null)
+    }
+  }
+
+  const handleAskBillingOnWhatsApp = async (o: SalesOrder) => {
+    setActionOrderId(o.id)
+    try {
+      await api.salesOrders.askBilling(o.id)
+      onPositiveAction?.()
+      toast.success(
+        "Consulta de RUC enviada al WhatsApp",
+        `Apenas ${getCustomerName(o)} elija "Con RUC" o "Sin Nombre", la Factura 001-020 y su QR de retiro se emiten solos.`
+      )
+      await fetchWaOrders(true)
+    } catch (err: any) {
+      console.error("Error enviando consulta de RUC por WhatsApp:", err)
+      toast.error("No se pudo enviar consulta", err?.message || "Podés usar 'Facturar Manual'.")
+    } finally {
+      setActionOrderId(null)
+    }
+  }
+
+  const openManualInvoiceModal = (o: SalesOrder) => {
+    const doc = getCustomerDoc(o)
+    const hasValidDoc = doc && doc !== "—" && doc.toUpperCase() !== "S/R" && !doc.startsWith("44444401")
+    setManualInvoiceOrder(o)
+    setManualBillingMode(hasValidDoc ? "con_ruc" : "sin_nombre")
+    setManualRuc(hasValidDoc ? doc : "")
+    setManualRazonSocial(hasValidDoc ? getCustomerName(o) : "")
+  }
+
+  const handleLookupManualRuc = async (rawDoc?: string) => {
+    const q = (rawDoc ?? manualRuc).trim()
+    if (!q || q.replace(/\D/g, "").length < 4) {
+      toast.warning("Ingresá un RUC o Cédula", "Escribí al menos los números del documento para buscar en DNIT/TSJE.")
+      return
+    }
+    setLookingUpRuc(true)
+    try {
+      const res = await api.customers.lookupRuc(q)
+      if (res?.ruc) setManualRuc(res.ruc)
+      if (res?.razon_social || res?.nombre) {
+        setManualRazonSocial((res.razon_social || res.nombre || "").toUpperCase())
+        toast.success("Encontrado en Padrón", `${res.razon_social || res.nombre} (${res.fuente})`)
+      } else {
+        toast.info("DV calculado", "Ingresá el nombre o razón social manualmente.")
+      }
+    } catch (err: any) {
+      toast.error("Error consultando RUC", err?.message || "Ingresá la razón social manualmente.")
+    } finally {
+      setLookingUpRuc(false)
+    }
+  }
+
+  const handleConfirmManualInvoice = async () => {
+    if (!manualInvoiceOrder) return
+    if (manualBillingMode === "con_ruc" && (!manualRuc.trim() || !manualRazonSocial.trim())) {
+      toast.warning("Datos incompletos", "Ingresá el RUC y la Razón Social, o seleccioná 'Sin Nombre'.")
+      return
+    }
+    setSubmittingManualInvoice(true)
+    try {
+      const updated = await api.salesOrders.invoiceAndReady(manualInvoiceOrder.id, {
+        billing_mode: manualBillingMode,
+        billing_ruc: manualBillingMode === "con_ruc" ? manualRuc.trim() : "44444401-7",
+        billing_razon_social: manualBillingMode === "con_ruc" ? manualRazonSocial.trim() : "SIN NOMBRE",
+      })
+      onPositiveAction?.()
+      toast.success(
+        `Factura ${updated.factura_numero || "001-020"} emitida`,
+        `Facturado a ${updated.billing_razon_social || "SIN NOMBRE"} (${updated.billing_ruc || "44444401-7"}). Se envió QR y PDF al cliente.`
+      )
+      setManualInvoiceOrder(null)
+      await fetchWaOrders(true)
+      if (verifyResult?.order?.id === manualInvoiceOrder.id) {
+        setVerifyResult({
+          valid: true,
+          already_delivered: false,
+          detail: "Factura emitida y pase listo para entrega.",
+          order: updated,
+        })
+      }
+      setQueueFilter("listos_retiro")
+    } catch (err: any) {
+      console.error("Error en facturación manual 001-020:", err)
+      toast.error("Error al facturar en 001-020", err?.message || "Verificá los datos.")
+    } finally {
+      setSubmittingManualInvoice(false)
     }
   }
 
@@ -785,19 +880,15 @@ export default function WhatsAppPickupOrdersPanel({
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-1">
-                  {verifyResult.order.payment_status === "pagado" && !verifyResult.order.sale_id && (
+                    {verifyResult.order.payment_status === "pagado" && !verifyResult.order.sale_id && (
                     <button
                       type="button"
                       disabled={actionOrderId === verifyResult.order.id}
-                      onClick={() => handleInvoiceAndNotify(verifyResult.order!)}
+                      onClick={() => openManualInvoiceModal(verifyResult.order!)}
                       className="flex-1 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
-                      {actionOrderId === verifyResult.order.id ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Receipt className="w-4 h-4" />
-                      )}
-                      <span>Emitir Factura 001-020 Primero</span>
+                      <Receipt className="w-4 h-4" />
+                      <span>Facturar 001-020 (RUC / Sin Nombre)</span>
                     </button>
                   )}
 
@@ -1076,9 +1167,14 @@ export default function WhatsAppPickupOrdersPanel({
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5 mt-0.5">
                         <Clock className="w-3 h-3" />
                         <span>{formatAsuncionDateTime(o.created_at)}</span>
-                        {o.estado === "en_preparacion" && (
+                        {o.estado === "en_preparacion" && o.billing_mode !== "esperando_cliente" && (
                           <span className="px-2 py-0.2 rounded-md bg-purple-500/15 text-purple-600 dark:text-purple-300 font-bold text-[10px]">
                             Armando bolsa
+                          </span>
+                        )}
+                        {!o.sale_id && o.billing_mode === "esperando_cliente" && (
+                          <span className="px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-600 dark:text-blue-300 font-black text-[10px] animate-pulse">
+                            Esperando RUC / Sin Nombre en WhatsApp
                           </span>
                         )}
                       </div>
@@ -1148,6 +1244,11 @@ export default function WhatsAppPickupOrdersPanel({
                         {o.factura_numero && (
                           <span className="text-[11px] font-mono font-black text-emerald-700 dark:text-emerald-400">
                             Factura {o.factura_numero}
+                            {o.billing_mode === "sin_nombre"
+                              ? " · SIN NOMBRE"
+                              : o.billing_ruc
+                                ? ` · RUC ${o.billing_ruc}`
+                                : ""}
                           </span>
                         )}
                         {o.nota_credito_numero && (
@@ -1220,21 +1321,38 @@ export default function WhatsAppPickupOrdersPanel({
                       </button>
                     )}
 
-                  {/* Paso 2A: Pedido PAGADO -> Emitir Factura 001-020 + Enviar QR Retiro + PDF Oficial */}
+                  {/* Paso 2A: Pedido PAGADO -> 1) Avisar Pedido Listo + Consultar RUC / Sin Nombre en WhatsApp (auto-factura al responder), y 2) Opción Manual en Mostrador */}
                   {!o.entregado_at && o.estado !== "devuelto" && payBadge.isPaid && !o.sale_id && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleInvoiceAndNotify(o)}
-                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50"
-                    >
-                      {busy ? (
-                        <Loader2 className="w-4 h-4 animate-spin" />
-                      ) : (
-                        <Receipt className="w-4 h-4" />
-                      )}
-                      <span>Facturar (001-020) y Avisar Listo</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleAskBillingOnWhatsApp(o)}
+                        className="flex-1 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-emerald-500 hover:from-emerald-500 hover:to-emerald-400 text-white font-black text-xs flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-500/20 transition cursor-pointer disabled:opacity-50"
+                      >
+                        {busy ? (
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                        ) : (
+                          <Send className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {o.billing_mode === "esperando_cliente"
+                            ? "Reenviar Consulta RUC"
+                            : "Pedido Listo · Consultar RUC"}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => openManualInvoiceModal(o)}
+                        title="Emitir Factura 001-020 manualmente (elegir RUC o Sin Nombre en mostrador)"
+                        className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span>Facturar Manual</span>
+                      </button>
+                    </>
                   )}
 
                   {/* Paso 2B: Pedido AL RETIRAR -> Avisar bolsa lista para pagar en caja */}
@@ -1425,6 +1543,167 @@ export default function WhatsAppPickupOrdersPanel({
                 className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-bold text-slate-300 hover:text-white cursor-pointer"
               >
                 Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════════════
+          MODAL CANÓNICO FACTURACIÓN MANUAL EN MOSTRADOR (RUC VS SIN NOMBRE · REGLA 14)
+      ══════════════════════════════════════════════════════════════════ */}
+      {manualInvoiceOrder && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !submittingManualInvoice && setManualInvoiceOrder(null)}
+        >
+          <div
+            className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+                  <Receipt className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-black text-sm text-slate-900 dark:text-white">
+                    Emitir Factura 001-020 · {manualInvoiceOrder.numero}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Definir RUC o Sin Nombre y enviar QR + PDF al cliente
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingManualInvoice}
+                onClick={() => setManualInvoiceOrder(null)}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setManualBillingMode("con_ruc")}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    manualBillingMode === "con_ruc"
+                      ? "bg-emerald-50 dark:bg-emerald-950/40 border-emerald-500 text-emerald-900 dark:text-emerald-200"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  <div className="font-black text-xs flex items-center gap-1.5">
+                    <UserCheck className="w-4 h-4" />
+                    <span>Factura con RUC</span>
+                  </div>
+                  <div className="text-[10.5px] opacity-80 mt-0.5">
+                    Padrón DNIT / TSJE automático
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setManualBillingMode("sin_nombre")}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    manualBillingMode === "sin_nombre"
+                      ? "bg-amber-50 dark:bg-amber-950/40 border-amber-500 text-amber-900 dark:text-amber-200"
+                      : "bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400"
+                  }`}
+                >
+                  <div className="font-black text-xs">Sin Nombre</div>
+                  <div className="text-[10.5px] opacity-80 mt-0.5 font-mono">
+                    RUC 44444401-7
+                  </div>
+                </button>
+              </div>
+
+              {manualBillingMode === "con_ruc" ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                      RUC o Cédula *
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={manualRuc}
+                        onChange={(e) => setManualRuc(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault()
+                            handleLookupManualRuc()
+                          }
+                        }}
+                        placeholder="Ej: 80012345-6 o 4801062"
+                        className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={lookingUpRuc}
+                        onClick={() => handleLookupManualRuc()}
+                        className="px-3 py-2 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        {lookingUpRuc ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                        <span>Buscar</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-black uppercase text-slate-500 mb-1">
+                      Nombre o Razón Social *
+                    </label>
+                    <input
+                      type="text"
+                      value={manualRazonSocial}
+                      onChange={(e) => setManualRazonSocial(e.target.value)}
+                      placeholder="Nombre completo o Razón Social"
+                      className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-bold text-slate-900 dark:text-white outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    Se emitirá como: SIN NOMBRE (RUC 44444401-7)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Si el comprador es socio Extra Club, sus puntos y ofertas personalizadas se acreditan igualmente en su cuenta.
+                  </div>
+                </div>
+              )}
+
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-between">
+                <span className="font-black text-emerald-700 dark:text-emerald-300">
+                  Total a Facturar (001-020):
+                </span>
+                <span className="font-mono font-black text-base text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                  {formatPYG(manualInvoiceOrder.total || 0)}
+                </span>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submittingManualInvoice}
+                onClick={() => setManualInvoiceOrder(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={submittingManualInvoice}
+                onClick={handleConfirmManualInvoice}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {submittingManualInvoice ? <Loader2 className="w-4 h-4 animate-spin" /> : <Receipt className="w-4 h-4" />}
+                <span>Emitir Factura 001-020</span>
               </button>
             </div>
           </div>
