@@ -336,6 +336,34 @@ class MetaCloudClient:
             logger.error(f"Error subiendo media a Meta Cloud API: {exc}")
             return {"success": False, "detail": str(exc)}
 
+    async def send_document_message(
+        self,
+        phone: str,
+        media_id: str,
+        filename: str,
+        caption: Optional[str] = None,
+        cfg_override: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Envía un documento PDF oficial (ej. Factura Autoimpresor 001-020-XXXXXXX) dentro de la ventana de 24h."""
+        creds = resolve_meta_credentials(cfg_override)
+        if not creds["access_token"] or not creds["phone_number_id"]:
+            return {"success": False, "detail": "Meta Cloud API no configurado"}
+        to_phone = _digits_phone(phone)
+        doc_obj: Dict[str, Any] = {
+            "id": str(media_id),
+            "filename": filename[:120],
+        }
+        if caption:
+            doc_obj["caption"] = caption[:1024]
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_phone,
+            "type": "document",
+            "document": doc_obj,
+        }
+        return await self._post_message(creds, payload)
+
     async def send_catalog_message(
         self,
         phone: str,

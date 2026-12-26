@@ -662,8 +662,48 @@ export interface SectionTrackingRow { section_id: string; section_nombre: string
 export interface CashierProductSummary { vendedor_id: string | null; cajera_nombre: string; product_id: string | null; producto_nombre: string; rule_id: string | null; monto_fijo_actual: number; unidades: number; tickets: number; total_comision: number; pendiente_pago: number }
 export interface Return { id: string; company_id?: string; sale_id?: string; sale?: Sale; customer_id?: string; customer?: Customer; numero?: string; sale_numero?: string; nota_credito_numero?: string; nota_credito_error?: string; fecha?: string; estado?: string; motivo?: string; motivo_detalle?: string; observaciones?: string; aprobado_por?: string; subtotal?: number; total_iva?: number; total?: number; items?: ReturnItem[]; created_at?: string; updated_at?: string }
 export interface ReturnItem { id?: string; devolucion_id?: string; producto_id?: string; producto?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; motivo?: string; estado?: string; condicion?: string; descripcion?: string; total?: number; created_at?: string }
-export interface SalesOrder { id: string; company_id?: string; customer_id?: string; customer?: Customer; numero?: string; fecha?: string; fecha_entrega?: string; estado?: string; prioridad?: string; subtotal?: number; total_iva?: number; total?: number; observaciones?: string; condicion?: string; moneda?: string; iva_10?: number; iva_5?: number; descuento_total?: number; fecha_entrega_solicitada?: string; fecha_entrega_estimada?: string; direccion_entrega?: string; items?: SalesOrderItem[]; created_at?: string; updated_at?: string }
-export interface SalesOrderItem { id?: string; pedido_id?: string; producto_id?: string; producto?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; descuento?: number; total?: number; entregado?: number; pendiente?: number; created_at?: string }
+export interface SalesOrder {
+  id: string
+  company_id?: string
+  customer_id?: string
+  customer?: Customer
+  customer_nombre?: string | null
+  customer_doc?: string | null
+  customer_telefono?: string | null
+  numero?: string
+  fecha?: string
+  fecha_entrega?: string
+  estado?: string
+  prioridad?: string
+  subtotal?: number
+  total_iva?: number
+  total?: number
+  observaciones?: string
+  condicion?: string
+  moneda?: string
+  iva_10?: number
+  iva_5?: number
+  descuento_total?: number
+  fecha_entrega_solicitada?: string
+  fecha_entrega_estimada?: string
+  direccion_entrega?: string
+  canal_origen?: string | null
+  modalidad_entrega?: string | null
+  payment_status?: string | null
+  payment_method?: string | null
+  payment_ref?: string | null
+  payment_ticket?: string | null
+  sale_id?: string | null
+  factura_numero?: string | null
+  pickup_pin?: string | null
+  pickup_token?: string | null
+  entregado_at?: string | null
+  entregado_por_nombre?: string | null
+  items?: SalesOrderItem[]
+  created_at?: string
+  updated_at?: string
+}
+export interface SalesOrderItem { id?: string; pedido_id?: string; producto_id?: string; product_id?: string; descripcion?: string; producto?: Product; product?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; descuento?: number; total?: number; entregado?: number; pendiente?: number; created_at?: string }
 export interface ProductVariant { id: string; product_id?: string; producto?: Product; tipo?: string; valor?: string; sku_variante?: string; codigo_barra?: string; precio_extra?: number; stock?: number; activo?: boolean; created_at?: string }
 export interface PackBarcode { id: string; product_id: string; company_id: string; codigo_barra: string; etiqueta: string; unidades_por_paquete: number; activo: boolean; created_at?: string; updated_at?: string; product_nombre?: string; product_sku?: string }
 export interface FractionationSummaryProduct { id: string; codigo_barra?: string | null; nombre: string; costo_promedio?: number | null; precio_promedio?: number | null; stock_actual?: number | null }
@@ -4382,12 +4422,24 @@ export const api = {
     },
   },
   salesOrders: {
-    list: (params?: { estado?: string }) => client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),
+    list: (params?: { estado?: string; canal?: string; include_items?: boolean; limit?: number }) =>
+      client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),
     get: (id: string) => client.get<SalesOrder>(`/v1/sales-orders/${id}`),
     create: (data: Partial<SalesOrder>) => client.post<SalesOrder>("/v1/sales-orders", data),
     update: (id: string, data: Partial<SalesOrder>) => client.put<SalesOrder>(`/v1/sales-orders/${id}`, data),
     changeStatus: (id: string, estado: string, motivo?: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/status?estado=${encodeURIComponent(estado)}${motivo ? `&motivo=${encodeURIComponent(motivo)}` : ""}`),
     approve: (id: string, aprobado_por: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/approve?aprobado_por=${encodeURIComponent(aprobado_por)}`),
+    invoiceAndReady: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/invoice-and-ready`, {}),
+    prepareUnpaid: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/prepare-unpaid`, {}),
+    verifyPickup: (code: string) =>
+      client.post<{
+        valid: boolean
+        not_found?: boolean
+        already_delivered?: boolean
+        detail: string
+        order: SalesOrder | null
+      }>("/v1/sales-orders/verify-pickup", { code, company_id: COMPANY_ID }),
+    confirmPickup: (id: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/confirm-pickup`, {}),
   },
   verticals: {
     list: () => client.get<Vertical[]>("/v1/admin/verticals"),

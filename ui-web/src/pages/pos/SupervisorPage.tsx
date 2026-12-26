@@ -6,12 +6,13 @@ import {
   User as UserIcon, ArrowLeft, Volume2, VolumeX,
   ArrowUpRight, Flame, Bell, Download, PackageSearch, ListChecks,
   CreditCard, ClipboardCheck, Boxes, Radio, PackageCheck, Send, FileText, Inbox,
-  Pencil, Settings, MoreVertical, Lock
+  Pencil, Settings, MoreVertical, Lock, ShoppingCart
 } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { useTheme } from "../../context/ThemeContext"
 import { api, COMPANY_ID } from "../../api"
+import WhatsAppPickupOrdersPanel from "../../components/WhatsAppPickupOrdersPanel"
 
 const SUPERVISOR_ROLES = ["supervisor", "admin"]
 
@@ -169,7 +170,7 @@ function timeSince(iso: string) {
 const displayFont = { fontFamily: "'Archivo Expanded', system-ui, sans-serif" }
 const monoFont = { fontFamily: "'IBM Plex Mono', 'SF Mono', monospace" }
 
-type Tab = "inicio" | "cajas" | "stock" | "equipo"
+type Tab = "inicio" | "cajas" | "whatsapp" | "stock" | "equipo"
 
 type PendingItem =
   | { kind: "auth"; id: string; created_at: string; data: AuthRequest }
@@ -727,9 +728,12 @@ export default function SupervisorPage() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [creditApprovals, setCreditApprovals] = useState<CreditApprovalRequest[]>([])
   const [lowStock, setLowStock] = useState<LowStockItem[]>([])
+  const [waOrdersPending, setWaOrdersPending] = useState(0)
   const [now, setNow] = useState(new Date())
   const prevCreditRef = useRef(0)
   const prevStockRef = useRef(0)
+  const prevWaOrdersRef = useRef(0)
+  const isInitializedWaRef = useRef(false)
 
   useEffect(() => {
     const onBeforeInstall = (e: Event) => {
@@ -771,6 +775,34 @@ export default function SupervisorPage() {
       setCreditApprovals(list)
     } catch {
       // Ignorar fallo puntual
+    }
+  }, [emitSound])
+
+  // ── PEDIDOS WHATSAPP PAGADOS / POR ARMAR (001-020) ───────────────────────
+  const fetchWaOrdersSummary = useCallback(async () => {
+    try {
+      const list = await api.salesOrders.list({ canal: "whatsapp", limit: 50 })
+      const pending = (list || []).filter(
+        (o) =>
+          !o.entregado_at &&
+          o.estado !== "cancelado" &&
+          o.estado !== "completado" &&
+          !o.sale_id &&
+          o.estado !== "listo"
+      ).length
+      if (isInitializedWaRef.current && pending > prevWaOrdersRef.current) {
+        setAlarmMuted(false)
+        emitSound("nuevo_pedido")
+        systemNotify(
+          "Nuevo Pedido WhatsApp",
+          `${pending} pedido(s) de WhatsApp listos para preparar y facturar (001-020).`
+        )
+      }
+      isInitializedWaRef.current = true
+      prevWaOrdersRef.current = pending
+      setWaOrdersPending(pending)
+    } catch {
+      // Ignorar fallo puntual en sondeo
     }
   }, [emitSound])
 
@@ -874,6 +906,7 @@ export default function SupervisorPage() {
         fetchPending(),
         fetchData(),
         fetchCreditApprovals(),
+        fetchWaOrdersSummary(),
       ])
       clearTimeout(timeoutTimer)
       setLastSync(new Date())
@@ -885,7 +918,7 @@ export default function SupervisorPage() {
     } finally {
       setIsSyncing(false)
     }
-  }, [isAuthorized, fetchPending, fetchData, fetchCreditApprovals])
+  }, [isAuthorized, fetchPending, fetchData, fetchCreditApprovals, fetchWaOrdersSummary])
 
   // ── SCREEN WAKE LOCK BLINDADO (EVITA SUSPENSIÓN Y CONGELAMIENTO EN CELULAR) ─
   const wakeLockRef = useRef<any>(null)
@@ -1553,6 +1586,7 @@ try {
   const tabs: { key: Tab; label: string; icon: typeof Home; badge?: number }[] = [
     { key: "inicio", label: "Autorizar", icon: ShieldAlert, badge: totalPendientes },
     { key: "cajas", label: "Radar", icon: Wallet, badge: cashDropAlerts.length },
+    { key: "whatsapp", label: "Pedidos WA", icon: ShoppingCart, badge: waOrdersPending },
     { key: "stock", label: "Stock", icon: Boxes, badge: lowStock.length },
     { key: "equipo", label: "Equipo", icon: Users },
   ]
@@ -2342,6 +2376,14 @@ try {
         )}
 
         {/* ══════════════════════ TAB 3: STOCK CRÍTICO & CONSULTA ══════════════════════ */}
+        {tab === "whatsapp" && (
+          <WhatsAppPickupOrdersPanel
+            mode="pwa"
+            onPendingCountChange={setWaOrdersPending}
+            onPositiveAction={() => emitSound("positivo")}
+          />
+        )}
+
         {tab === "stock" && (
           <div className="space-y-4">
             <div>
@@ -2475,9 +2517,9 @@ try {
 
       </div>
 
-      {/* ── BARRA INFERIOR DE NAVEGACIÓN TÁCTIL (4 PESTAÑAS) ── */}
+      {/* ── BARRA INFERIOR DE NAVEGACIÓN TÁCTIL (5 PESTAÑAS) ── */}
       <div className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800/80 pt-2 pb-[max(env(safe-area-inset-bottom),24px)] shadow-lg">
-        <div className="grid grid-cols-4 w-full max-w-lg mx-auto px-1 py-1">
+        <div className="grid grid-cols-5 w-full max-w-lg mx-auto px-1 py-1">
           {tabs.map((t) => {
             const Icon = t.icon
             const active = tab === t.key

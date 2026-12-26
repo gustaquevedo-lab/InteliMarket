@@ -5,13 +5,14 @@ import {
   ShoppingCart, Clock, RefreshCw,
   TrendingUp, DollarSign, User, Award, RotateCcw, Receipt,
   FileSpreadsheet, ArrowUpRight, Sparkles, Filter, ChevronRight,
-  ShieldCheck, AlertTriangle
+  ShieldCheck, AlertTriangle, QrCode
 } from "lucide-react"
 import { api, type SalesOrder, type Quote, type Customer, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
+import WhatsAppPickupOrdersPanel from "../../components/WhatsAppPickupOrdersPanel"
 
 /* ═══════════════════════════════════════════════════════════════════════
    METADATOS DE ESTADOS (ESTILO FACTURACIÓN)
@@ -49,7 +50,8 @@ export default function PedidosCotizacionesPage() {
   const confirm = useConfirm()
   const { user } = useAuth()
 
-  const [tab, setTab] = useState<"orders" | "quotes">("orders")
+  const [tab, setTab] = useState<"whatsapp" | "orders" | "quotes">("whatsapp")
+  const [waPendingBadge, setWaPendingBadge] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
 
   // ── PEDIDOS ──────────────────────────────────────────────────────────
@@ -304,7 +306,7 @@ export default function PedidosCotizacionesPage() {
               Recargar
             </button>
 
-            {tab === "orders" ? (
+            {tab !== "quotes" ? (
               <button
                 onClick={() => setShowCreateOrder(true)}
                 className="px-5 py-2.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-orange-300 hover:from-amber-300 hover:to-orange-200 transition shadow-lg shadow-amber-500/25 flex items-center gap-2"
@@ -329,27 +331,27 @@ export default function PedidosCotizacionesPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {tab === "orders" ? "Monto Pedidos Activos" : "Monto Cotizado Activo"}
+                {tab !== "quotes" ? "Monto Pedidos Activos" : "Monto Cotizado Activo"}
               </span>
               <span className="text-[10px] font-bold text-amber-400">Total</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
-              {formatPYG(tab === "orders" ? orderKpi.monto : quoteKpi.monto)}
+              {formatPYG(tab !== "quotes" ? orderKpi.monto : quoteKpi.monto)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {tab === "orders" ? `${orderKpi.total} pedidos registrados` : `${quoteKpi.total} presupuestos`}
+              {tab !== "quotes" ? `${orderKpi.total} pedidos registrados` : `${quoteKpi.total} presupuestos`}
             </p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {tab === "orders" ? "Pendientes Aprobación" : "Cotizaciones Vigentes"}
+                {tab !== "quotes" ? "Pendientes Aprobación" : "Cotizaciones Vigentes"}
               </span>
               <span className="text-[10px] font-bold text-orange-400">Atención</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-orange-400">
-              {tab === "orders" ? orderKpi.pendientes : quoteKpi.vigentes}
+              {tab !== "quotes" ? orderKpi.pendientes : quoteKpi.vigentes}
             </p>
             <p className="text-[11px] text-slate-400">Requieren gestión comercial</p>
           </div>
@@ -357,12 +359,12 @@ export default function PedidosCotizacionesPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {tab === "orders" ? "En Preparación / Despacho" : "Aceptadas / Convertidas"}
+                {tab !== "quotes" ? "En Preparación / Despacho" : "Aceptadas / Convertidas"}
               </span>
               <span className="text-[10px] font-bold text-blue-400">Flujo</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-blue-300">
-              {tab === "orders" ? orderKpi.en_curso : quoteKpi.aceptadas}
+              {tab !== "quotes" ? orderKpi.en_curso : quoteKpi.aceptadas}
             </p>
             <p className="text-[11px] text-slate-400">En ruta de facturación</p>
           </div>
@@ -370,12 +372,12 @@ export default function PedidosCotizacionesPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {tab === "orders" ? "Completados / Facturados" : "Tasa de Conversión"}
+                {tab !== "quotes" ? "Completados / Facturados" : "Tasa de Conversión"}
               </span>
               <span className="text-[10px] font-mono text-emerald-400">Cierre</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {tab === "orders" ? orderKpi.completados : `${quoteKpi.total > 0 ? Math.round((quoteKpi.aceptadas / quoteKpi.total) * 100) : 0}%`}
+              {tab !== "quotes" ? orderKpi.completados : `${quoteKpi.total > 0 ? Math.round((quoteKpi.aceptadas / quoteKpi.total) * 100) : 0}%`}
             </p>
             <p className="text-[11px] text-slate-400">Efectividad de cierre</p>
           </div>
@@ -385,8 +387,29 @@ export default function PedidosCotizacionesPage() {
       {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
         <button
+          onClick={() => setTab("whatsapp")}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
+            tab === "whatsapp"
+              ? "bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm ring-1 ring-slate-200 dark:ring-slate-700 font-extrabold"
+              : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-800"
+          }`}
+        >
+          <QrCode className="w-4 h-4" />
+          <span>Pedidos WhatsApp & Retiro (001-020)</span>
+          <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+            waPendingBadge > 0
+              ? "bg-rose-500 text-white"
+              : tab === "whatsapp"
+                ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300"
+                : "bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-300"
+          }`}>
+            {waPendingBadge}
+          </span>
+        </button>
+
+        <button
           onClick={() => setTab("orders")}
-          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer ${
             tab === "orders"
               ? "bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-400 shadow-sm ring-1 ring-slate-200 dark:ring-slate-700 font-extrabold"
               : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-white/50 dark:hover:bg-slate-800"
@@ -418,6 +441,19 @@ export default function PedidosCotizacionesPage() {
           </span>
         </button>
       </div>
+
+      {/* ══════════════════════ TAB 0: PEDIDOS WHATSAPP & VALIDADOR RETIRO (001-020) ══════════════════════ */}
+      {tab === "whatsapp" && (
+        <WhatsAppPickupOrdersPanel
+          mode="erp"
+          onPendingCountChange={(n) => {
+            setWaPendingBadge(n)
+          }}
+          onPositiveAction={() => {
+            fetchOrders()
+          }}
+        />
+      )}
 
       {/* ══════════════════════ TAB 1: PEDIDOS DE VENTA ══════════════════════ */}
       {tab === "orders" && (
@@ -502,7 +538,12 @@ export default function PedidosCotizacionesPage() {
                     filteredOrders.map(o => (
                       <tr key={o.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                         <td className="p-4 font-mono font-bold text-slate-900 dark:text-white">
-                          {o.numero || `PED-${o.id.slice(-6)}`}
+                          <div>{o.numero || `PED-${o.id.slice(-6)}`}</div>
+                          {o.factura_numero && (
+                            <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400">
+                              Fac: {o.factura_numero}
+                            </div>
+                          )}
                         </td>
                         <td className="p-4 text-slate-500 font-mono text-[11px]">
                           {formatDate(o.created_at)}
@@ -745,6 +786,28 @@ export default function PedidosCotizacionesPage() {
                 )}
                 <div className="flex justify-between gap-2"><span className="text-slate-400">Prioridad:</span><span className="font-bold uppercase text-amber-500">{viewingOrder.prioridad}</span></div>
                 <div className="flex justify-between gap-2"><span className="text-slate-400">Condición:</span><span className="font-bold uppercase text-blue-500">{viewingOrder.condicion}</span></div>
+                {viewingOrder.payment_status && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Pago:</span>
+                    <span className={`font-bold uppercase ${viewingOrder.payment_status === "pagado" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-500"}`}>
+                      {viewingOrder.payment_status === "pagado"
+                        ? `PAGADO (${viewingOrder.payment_method || "digital"}${viewingOrder.payment_ticket ? ` #${viewingOrder.payment_ticket}` : ""})`
+                        : "AL RETIRAR EN CAJA"}
+                    </span>
+                  </div>
+                )}
+                {viewingOrder.factura_numero && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Factura Oficial:</span>
+                    <span className="font-mono font-black text-emerald-600 dark:text-emerald-400">{viewingOrder.factura_numero}</span>
+                  </div>
+                )}
+                {viewingOrder.entregado_at && (
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Entregado por:</span>
+                    <span className="font-bold text-emerald-600 dark:text-emerald-400">{viewingOrder.entregado_por_nombre || "Supervisión"}</span>
+                  </div>
+                )}
                 {viewingOrder.observaciones && (
                   <div className="pt-2 mt-2 border-t border-slate-200/70 dark:border-slate-700/70">
                     <span className="text-[10px] font-bold uppercase text-slate-400 block mb-0.5">Observaciones / Origen</span>

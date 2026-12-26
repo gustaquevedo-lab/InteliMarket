@@ -282,6 +282,10 @@ async def create_sales_order_from_whatsapp_cart(
         iva_10=iva_10_total,
         iva_5=iva_5_total,
         total=subtotal_total,
+        direccion_entrega=delivery_info if fulfillment_mode == "delivery" else None,
+        canal_origen="whatsapp",
+        modalidad_entrega="delivery" if fulfillment_mode == "delivery" else "retiro_tienda",
+        payment_status="pendiente",
         observaciones=(
             f"[WhatsApp Oficial] Cliente: {cust.razon_social if cust else (push_name or clean_phone)} · "
             f"Tel: +{clean_phone} · {modality_note}"
@@ -377,6 +381,8 @@ async def generate_payment_qr_for_order(
                 return {"success": False, "detail": "Bancard no devolvió imagen ni cadena QR"}
             if order:
                 order.estado = "aprobado"
+                order.payment_method = "bancard_qr"
+                order.payment_ref = tx.hook_alias
                 order.observaciones = f"{order.observaciones or ''}\n[Bancard QR] alias={tx.hook_alias} · {_fmt_pyg(total_pyg)}".strip()
                 await db.flush()
             caption = (
@@ -472,6 +478,8 @@ async def generate_payment_qr_for_order(
             )
             if order:
                 order.estado = "aprobado"
+                order.payment_method = "plugpay_pix"
+                order.payment_ref = ref_id
                 brl_note = f" ({brl_fmt})" if brl_fmt else ""
                 order.observaciones = f"{order.observaciones or ''}\n[PlugPay PIX] ref={ref_id} · {_fmt_pyg(total_pyg)}{brl_note}".strip()
                 await db.flush()
@@ -502,6 +510,8 @@ async def generate_payment_qr_for_order(
     # Pago al retirar / contra entrega
     if order:
         order.estado = "aprobado"
+        order.payment_method = "efectivo_retiro"
+        order.payment_status = "al_retirar"
         order.observaciones = f"{order.observaciones or ''}\n[Pago al retirar / contra entrega confirmado vía WhatsApp]".strip()
         await db.flush()
     caption = (

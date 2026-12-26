@@ -637,3 +637,82 @@ def render_payment_qr_png(
     buf = io.BytesIO()
     img.convert("RGB").save(buf, format="PNG", optimize=True)
     return buf.getvalue()
+
+
+def render_pickup_pass_png(
+    order_numero: str,
+    factura_numero: str,
+    customer_name: str,
+    pickup_pin: str,
+    pickup_token: str,
+    total_fmt: str,
+    is_pt: bool = False,
+) -> bytes:
+    """Renderiza el Pase Oficial de Retiro Rápido (QR de un solo uso + PIN de 4 dígitos) para Atención al Cliente."""
+    W, H = 760, 980
+    img = Image.new("RGBA", (W, H), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+
+    draw.rectangle((0, 0, W, 154), fill=NAVY_BG)
+    draw.rectangle((0, 154, W, 166), fill=EMERALD)
+
+    logo_path = next((p for p in _LOGO_CANDIDATES if p.exists()), None)
+    if logo_path:
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            logo.thumbnail((220, 74), Image.Resampling.LANCZOS)
+            pill_w = logo.width + 36
+            pill_h = logo.height + 20
+            px0 = (W - pill_w) // 2
+            draw.rounded_rectangle((px0, 28, px0 + pill_w, 28 + pill_h), radius=16, fill=WHITE)
+            img.paste(logo, (px0 + 18, 28 + 10), logo)
+        except Exception:
+            pass
+
+    hdr_lbl = "PASSE DE RETIRADA RÁPIDA (PAGO)" if is_pt else "PASE DE RETIRO RÁPIDO · YA PAGADO"
+    f_hdr, hdr_lbl = _fit_text(draw, hdr_lbl, "bold", 26, 18, W - 80)
+    hw = draw.textlength(hdr_lbl, font=f_hdr)
+    draw.text(((W - hw) / 2, 186), hdr_lbl, font=f_hdr, fill=EMERALD)
+
+    qr_img = _build_qr_pil(pickup_token, target_px=430, preserve_case=True, error_level="H")
+    qx = (W - qr_img.width) // 2
+    qy = 236
+    draw.rounded_rectangle(
+        (qx - 18, qy - 18, qx + qr_img.width + 18, qy + qr_img.height + 18),
+        radius=24,
+        fill=(240, 253, 244, 255),
+        outline=(16, 185, 129, 255),
+        width=4,
+    )
+    img.paste(qr_img, (qx, qy))
+
+    # Pastilla gigante de PIN de 4 dígitos
+    pin_box_y = 696
+    draw.rounded_rectangle((130, pin_box_y, W - 130, pin_box_y + 88), radius=20, fill=NAVY_BG)
+    pin_lbl = f"PIN: {pickup_pin}"
+    f_pin = _fnt("bold", 44)
+    pw = draw.textlength(pin_lbl, font=f_pin)
+    draw.text(((W - pw) / 2, pin_box_y + 18), pin_lbl, font=f_pin, fill=ORANGE)
+
+    clean_name = (customer_name or "CLIENTE").strip().upper()
+    f_name, clean_name = _fit_text(draw, clean_name, "bold", 24, 16, W - 80)
+    nw = draw.textlength(clean_name, font=f_name)
+    draw.text(((W - nw) / 2, 804), clean_name, font=f_name, fill=NAVY_BG)
+
+    meta_line = f"{order_numero}  ·  FACTURA {factura_numero}  ·  {total_fmt}"
+    f_meta, meta_line = _fit_text(draw, meta_line, "bold", 20, 14, W - 60)
+    mw = draw.textlength(meta_line, font=f_meta)
+    draw.text(((W - mw) / 2, 844), meta_line, font=f_meta, fill=(51, 65, 85, 255))
+
+    foot = (
+        "Retire direto no Balcão de Atendimento / Supervisão (sem fila)"
+        if is_pt
+        else "Retirá directo en Atención al Cliente / Supervisión (sin fila en cajas)"
+    )
+    f_foot, foot = _fit_text(draw, foot, "bold", 18, 14, W - 50)
+    fw = draw.textlength(foot, font=f_foot)
+    draw.text(((W - fw) / 2, 904), foot, font=f_foot, fill=EMERALD)
+
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, format="PNG", optimize=True)
+    return buf.getvalue()

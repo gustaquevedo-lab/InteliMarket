@@ -181,7 +181,117 @@ async def handle_callback(db: AsyncSession, payload: dict) -> dict:
         await db.rollback()
         return {"status": "error", "messages": [{"level": "error", "key": "ConfirmedError", "description": "No se pudo procesar la notificacion del lado del comercio"}]}
 
+    # Si es un cobro del canal WhatsApp (punto_emision == 'WA' o Pedido WA-...), actualizar pedido y avisar en background (<50ms response a Bancard)
+    if txn.status == "confirmed" and (txn.punto_emision == "WA" or "WA-" in (txn.description or "")):
+        import asyncio
+        asyncio.create_task(_notify_whatsapp_bancard_paid_bg(str(txn.hook_alias), txn.ticket_number, txn.description))
+
     return {"status": "success", "messages": [{"level": "success", "key": "Confirmed", "description": "Pago recibido con exito"}]}
+
+
+async def _notify_whatsapp_bancard_paid_bg(hook_alias: str, ticket_number: str | None, description: str | None) -> None:
+    """Actualiza SalesOrder como PAGADO y avisa automáticamente al cliente y a Supervisión cuando Bancard dispara el webhook."""
+    import logging
+    import re
+    from sqlalchemy import or_
+    from api.src.db import async_session_factory
+    from api.src.auth.models import User  # noqa: F401
+    from api.src.companies.models import Company
+    from api.src.tenants.models import Tenant
+    from api.src.customers.models import Customer
+    from api.src.sales_orders.models import SalesOrder, SalesOrderItem
+    from api.src.whatsapp.meta_cloud_client import meta_cloud_client
+    from api.src.whatsapp import service as whatsapp_service
+    from api.src.whatsapp.models import WhatsAppMessage, MessageDirection, MessageStatus
+    from api.src.whatsapp.catalog_commerce import notify_supervision_new_order
+
+    log = logging.getLogger("bancard_qr.wa_callback")
+    try:
+        m_num = re.search(r"(WA-\d{6}-\d{3,6})", str(description or ""))
+        ord_num_hint = m_num.group(1) if m_num else None
+
+        async with async_session_factory() as bg_db:
+            conds = [SalesOrder.payment_ref == hook_alias]
+            if ord_num_hint:
+                conds.append(SalesOrder.numero == ord_num_hint)
+            order = (
+                await bg_db.execute(select(SalesOrder).where(or_(*conds)).order_by(SalesOrder.created_at.desc()).limit(1))
+            ).scalar_one_or_none()
+            if not order:
+                return
+            already_paid = order.payment_status == "pagado"
+            order.payment_status = "pagado"
+            order.payment_method = "bancard_qr"
+            order.payment_ref = hook_alias
+            if ticket_number:
+                order.payment_ticket = str(ticket_number)
+            if order.estado in ("borrador", "pendiente_aprobacion"):
+                order.estado = "aprobado"
+            if f"ref={hook_alias}" not in (order.observaciones or ""):
+                t_lbl = f" boleta={ticket_number}" if ticket_number else ""
+                order.observaciones = f"{order.observaciones or ''}\n[✅ PAGO bancard_qr ACREDITADO ref={hook_alias}{t_lbl}]".strip()
+            await bg_db.commit()
+
+            if already_paid:
+                return
+
+            comp = await bg_db.get(Company, order.company_id)
+            tenant = await bg_db.get(Tenant, comp.tenant_id) if comp else None
+            meta_cfg = dict((tenant.config or {}).get("meta_whatsapp") or {}) if tenant and isinstance(tenant.config, dict) else {}
+
+            phone_digits = ""
+            cust_name = "Cliente"
+            if order.customer_id:
+                cust = await bg_db.get(Customer, order.customer_id)
+                if cust:
+                    cust_name = cust.razon_social or cust_name
+                    phone_digits = re.sub(r"\D", "", cust.telefono or "")
+            if not phone_digits:
+                m_ph = re.search(r"Tel:\s*\+?(\d{8,15})", order.observaciones or "")
+                if m_ph:
+                    phone_digits = m_ph.group(1)
+
+            items = (await bg_db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
+            tot_int = int(round(float(order.total or 0)))
+            tot_fmt = "₲\u00A0" + f"{tot_int:,}".replace(",", ".")
+            summary = "\n".join(f"• {int(it.cantidad)}× *{it.descripcion}* — ₲\u00A0{int(it.total):,}".replace(",", ".") for it in items)
+
+            if phone_digits and tenant:
+                is_pt = phone_digits.startswith("55")
+                bol_txt = f" (Boleta #{ticket_number})" if ticket_number else ""
+                msg_txt = (
+                    f"✅ *Pagamento confirmado automaticamente — Pedido {order.numero}!*\n\n"
+                    f"Recebemos seu pagamento Bancard QR de *{tot_fmt}*{bol_txt}. Nossa equipe já está separando seu pedido e enviaremos sua *Nota Fiscal + QR de Retirada* por aqui assim que estiver pronto! 🛒"
+                    if is_pt
+                    else f"✅ *¡Pago acreditado automáticamente — Pedido {order.numero}!*\n\n"
+                    f"Recibimos tu pago Bancard QR de *{tot_fmt}*{bol_txt}. Nuestro equipo ya está separando tu pedido y en minutos te enviamos por acá tu *Factura Oficial + QR de Retiro* apenas esté listo 🛒"
+                )
+                send_r = await meta_cloud_client.send_text_message(phone_digits, msg_txt, cfg_override=meta_cfg)
+                if send_r.get("success"):
+                    conv = await whatsapp_service.get_or_create_conversation(bg_db, tenant.id, phone_digits, name=cust_name)
+                    bg_db.add(WhatsAppMessage(
+                        tenant_id=tenant.id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=msg_txt,
+                        message_id=send_r.get("message_id"),
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot Oficial",
+                    ))
+                    await bg_db.commit()
+
+            await notify_supervision_new_order(
+                order_numero=order.numero,
+                customer_name=cust_name,
+                customer_phone=phone_digits,
+                total_pyg=tot_int,
+                items_summary=summary or "(ver detalle en PWA Extra Supervisor)",
+                alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                payment_label=f"✅ PAGO BANCARD QR ACREDITADO (Boleta #{ticket_number or hook_alias}) — LISTO P/ FACTURAR EN PWA",
+            )
+    except Exception as exc:
+        log.warning(f"Error en notificación background de pago WhatsApp {hook_alias}: {exc}")
 
 
 def _safe_json(resp: httpx.Response) -> dict:

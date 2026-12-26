@@ -3134,11 +3134,14 @@ async def _handle_meta_extrabot_inbound(
         p_tot = int(sess.get("pending_order_total") or 0)
         comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
         is_paid = False
+        paid_ticket = None
         if gw == "bancard_qr" and ref:
             from api.src.bancard_qr import service as bancard_qr_service
             async with async_session_factory() as chk_db:
                 tx = await bancard_qr_service.get_by_hook_alias(chk_db, str(comp_id), str(ref))
                 is_paid = bool(tx and tx.status == "confirmed")
+                if tx and tx.ticket_number:
+                    paid_ticket = str(tx.ticket_number)
         elif gw == "plugpay_pix" and ref:
             from api.src.plugpay import service as plugpay_service
             try:
@@ -3155,8 +3158,14 @@ async def _handle_meta_extrabot_inbound(
             if p_oid:
                 ord_obj = await db.get(SalesOrder, UUID(str(p_oid)))
                 if ord_obj:
-                    ord_obj.estado = "aprobado"
-                    ord_obj.observaciones = f"{ord_obj.observaciones or ''}\n[✅ PAGO {gw} ACREDITADO ref={ref}]".strip()
+                    ord_obj.estado = "aprobado" if ord_obj.estado in ("borrador", "pendiente_aprobacion") else ord_obj.estado
+                    ord_obj.payment_status = "pagado"
+                    ord_obj.payment_method = str(gw or "")
+                    ord_obj.payment_ref = str(ref or "")
+                    if paid_ticket:
+                        ord_obj.payment_ticket = paid_ticket
+                    if f"ref={ref}" not in (ord_obj.observaciones or ""):
+                        ord_obj.observaciones = f"{ord_obj.observaciones or ''}\n[✅ PAGO {gw} ACREDITADO ref={ref}]".strip()
             sess["pending_payment_ref"] = None
             conv.session_data = sess
             flag_modified(conv, "session_data")

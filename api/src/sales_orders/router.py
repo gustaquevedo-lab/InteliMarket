@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
@@ -22,16 +22,27 @@ async def get_order(order_id: str, db: AsyncSession = Depends(get_db)):
     return result
 
 
-@router.get("/companies/{company_id}/sales-orders", response_model=list[SalesOrderResponse])
+@router.get("/companies/{company_id}/sales-orders")
 async def list_orders(
     company_id: str,
     customer_id: str | None = Query(None),
     estado: str | None = Query(None),
+    canal: str | None = Query(None),
+    include_items: bool = Query(False),
     limit: int = Query(50, le=500),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_orders(db, company_id, customer_id, estado, limit=limit, offset=offset)
+    return await service.list_orders(
+        db,
+        company_id,
+        customer_id,
+        estado,
+        canal_origen=canal,
+        include_items=include_items,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.put("/sales-orders/{order_id}", response_model=SalesOrderResponse)
@@ -66,3 +77,54 @@ async def approve_order(order_id: str, aprobado_por: str = Query(...), db: Async
 @router.get("/companies/{company_id}/sales-orders/kpi")
 async def orders_kpi(company_id: str, db: AsyncSession = Depends(get_db)):
     return await service.get_orders_kpi(db, company_id)
+
+
+@router.post("/sales-orders/{order_id}/invoice-and-ready")
+async def invoice_and_ready_whatsapp_order(
+    order_id: str,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.invoice_and_notify_whatsapp_order(
+            db, order_id, user_id=user.get("id"), punto_emision="001-020"
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/sales-orders/{order_id}/prepare-unpaid")
+async def prepare_unpaid_whatsapp_order(
+    order_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        return await service.prepare_unpaid_whatsapp_order(db, order_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/sales-orders/verify-pickup")
+async def verify_pickup(
+    body: dict = Body(...),
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        cid = str(body.get("company_id") or user.get("company_id") or "00000000-0000-0000-0000-000000000010")
+        return await service.verify_pickup_code(db, cid, str(body.get("code") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/sales-orders/{order_id}/confirm-pickup")
+async def confirm_pickup(
+    order_id: str,
+    user: dict = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        u_name = str(user.get("nombre") or user.get("email") or "Supervisión")
+        return await service.confirm_order_pickup(db, order_id, delivered_by_name=u_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

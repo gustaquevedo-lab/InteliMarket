@@ -83,6 +83,21 @@ class SalesOrderResponse(BaseModel):
     vendedor_id: Optional[UUID] = None
     aprobado_por: Optional[UUID] = None
     user_id: Optional[UUID] = None
+    canal_origen: Optional[str] = None
+    modalidad_entrega: Optional[str] = None
+    payment_status: Optional[str] = None
+    payment_method: Optional[str] = None
+    payment_ref: Optional[str] = None
+    payment_ticket: Optional[str] = None
+    sale_id: Optional[UUID] = None
+    factura_numero: Optional[str] = None
+    pickup_pin: Optional[str] = None
+    pickup_token: Optional[str] = None
+    entregado_at: Optional[datetime] = None
+    entregado_por_nombre: Optional[str] = None
+    customer_nombre: Optional[str] = None
+    customer_doc: Optional[str] = None
+    customer_telefono: Optional[str] = None
     created_at: datetime
     updated_at: datetime
 
