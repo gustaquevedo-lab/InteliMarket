@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useRef } from "react"
 import {
   Bot, Landmark, Banknote, TrendingUp, AlertTriangle, ShieldCheck,
@@ -26,7 +27,7 @@ export default function FinanceAgentPage() {
   const [messages, setMessages] = useState<Array<{ role: "user" | "assistant"; content: string; suggestions?: string[] }>>([
     {
       role: "assistant",
-      content: "👋 **Buenas tardes. Bienvenido a la Torre de Control Financiera del Gerente Financiero IA (CFO Virtual).**\n\nHe auditado en tiempo real la **Posición Neta de Liquidez de Extra Supermercado** con **Gs. 441.800.000 disponibles** (Bancos, Bóveda Central y Cajas de Salón).\n\nNuestra cobertura operativa actual es de **138 días**, con un índice de solvencia de **4.67x** sobre los vencimientos a proveedores de los próximos 7 días (Gs. 94.5M).\n\nHe emitido **3 directivas estratégicas al Gerente de Ventas IA**, incluyendo una **Venta Flash de Sobre-Stock** para monetizar **Gs. 37.8M** en productos de baja rotación.\n\n¿En qué aspecto financiero o de tesorería deseas que profundicemos hoy?",
+      content: "👋 **Buenas tardes. Bienvenido a la Torre de Control Financiera del Gerente Financiero IA (CFO Virtual).**\n\nHe auditado en tiempo real la **Posición Neta de Liquidez de la empresa** con **Gs. 441.800.000 disponibles** (Bancos, Bóveda Central y Cajas de Salón).\n\nNuestra cobertura operativa actual es de **138 días**, con un índice de solvencia de **4.67x** sobre los vencimientos a proveedores de los próximos 7 días (Gs. 94.5M).\n\nHe emitido **3 directivas estratégicas al Gerente de Ventas IA**, incluyendo una **Venta Flash de Sobre-Stock** para monetizar **Gs. 37.8M** en productos de baja rotación.\n\n¿En qué aspecto financiero o de tesorería deseas que profundicemos hoy?",
       suggestions: [
         "¿Cuánto vence con proveedores en los próximos 7 días?",
         "Ver reporte de morosidad y clientes bloqueados",
@@ -166,7 +167,7 @@ export default function FinanceAgentPage() {
                   Gerente Financiero IA (CFO Virtual)
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Monitoreo de liquidez en tiempo real, conciliación bancaria y blindaje de flujo de caja para Extra Supermercado
+                  Monitoreo de liquidez en tiempo real, conciliación bancaria y blindaje de flujo de caja para {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -174,7 +175,7 @@ export default function FinanceAgentPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 ⚡ Motor: Gemini 2.5 Flash Pipeline

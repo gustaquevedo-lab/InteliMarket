@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import {
   Trophy, TrendingUp, TrendingDown, BarChart3, Target, Users, DollarSign,
@@ -216,7 +217,7 @@ export default function RendimientoPage() {
                   Rendimiento & Evaluación de Personal
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Ranking de productividad en caja, velocidad de escaneo, cumplimiento de turnos y atención al cliente en Extra Supermercado
+                  Ranking de productividad en caja, velocidad de escaneo, cumplimiento de turnos y atención al cliente en {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -224,7 +225,7 @@ export default function RendimientoPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado Matriz
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 ⭐ Score Global: {avgScore} / 100

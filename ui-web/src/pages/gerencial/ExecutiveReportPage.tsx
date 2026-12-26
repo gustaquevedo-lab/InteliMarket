@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useCallback } from "react"
 import {
   TrendingUp, ArrowUpRight, ArrowDownRight, DollarSign, Calendar,
@@ -119,7 +120,7 @@ export default function ExecutiveReportPage() {
                   Reportes Gerenciales & Estado de Resultados (P&L)
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Estado de resultados integral, márgenes de contribución, OpEx y utilidad neta de Extra Supermercado S.A.
+                  Estado de resultados integral, márgenes de contribución, OpEx y utilidad neta de {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -127,7 +128,7 @@ export default function ExecutiveReportPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado · GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 📈 EBITDA 11.9% ({formatPYG(pl.ebitda)})

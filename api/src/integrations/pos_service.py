@@ -1,4 +1,4 @@
-"""POS Integrations Service — Real-time live transactions from POS Bancard & Dinelco (Ñemuha / Extra Supermercado)"""
+"""POS Integrations Service — Real-time live transactions from POS Bancard & Dinelco (Ñemuha)"""
 
 import os
 import pymysql

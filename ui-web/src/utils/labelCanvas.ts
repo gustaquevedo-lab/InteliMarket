@@ -6,6 +6,7 @@
 // Solo sirve para la Zebra: acepta imágenes en hexadecimal (^GFA). La Pantum
 // rechaza cualquier dato binario, por eso allá se usa TSPL nativo.
 
+import { getEmpresa } from "./company"
 import { code128Widths } from "./code128"
 
 /**
@@ -42,7 +43,7 @@ export interface DisenoGondola {
 
 export const DISENO_GONDOLA_DEFAULT: DisenoGondola = {
   mostrar_encabezado: true,
-  texto_encabezado: "EXTRA SUPERMERCADO",
+  texto_encabezado: "",
   mostrar_nombre: true,
   fuente_nombre: 46,
   mostrar_barcode: true,
@@ -122,7 +123,7 @@ export function renderGondola(
   let y = 10
   if (d.mostrar_encabezado) {
     ctx.font = `bold 22px ${d.familia_texto}`
-    ctx.fillText(d.texto_encabezado || "", 22, y)
+    ctx.fillText(d.texto_encabezado || getEmpresa().nombre.toUpperCase(), 22, y)
     y += 28
   }
 

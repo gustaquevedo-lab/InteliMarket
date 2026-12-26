@@ -1112,7 +1112,7 @@ export default function RbacPage() {
                   <input
                     type="email"
                     required
-                    placeholder="usuario@extrasuper.com.py"
+                    placeholder="usuario@miempresa.com.py"
                     value={form.email}
                     onChange={e => setForm({ ...form, email: e.target.value })}
                     className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-900 text-gray-900 dark:text-white outline-none focus:border-emerald-500 font-mono"

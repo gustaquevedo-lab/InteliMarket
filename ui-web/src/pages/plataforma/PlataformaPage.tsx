@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { Suspense, lazy, useCallback, useEffect, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { Activity, Bug, BellRing, Building2, Cpu, Plug, Radar, ScrollText, ShieldCheck } from "lucide-react"
@@ -78,7 +79,7 @@ export default function PlataformaPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                     <ShieldCheck className="w-3 h-3 text-indigo-400" />
-                    EXTRA SUPERMERCADO · SRE &amp; STATUS
+                    {getEmpresa().nombre.toUpperCase()} · SRE &amp; STATUS
                   </span>
                   {ov && ov.environment_api !== "production" && (
                     <span className="ml-1 px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-[10px] uppercase font-mono">

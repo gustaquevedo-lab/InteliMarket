@@ -1,6 +1,6 @@
 """Generador de PDF para Recibos Oficiales de Gastos y Reportes Analíticos de Tesorería.
 Diseño institucional de alta calidad (ReportLab) con membrete corporativo:
-GRUPO SANTA TERESA E.A.S. / Extra Supermercado Mayorista / RUC 80150377-9.
+Los datos de la empresa emisora salen de la tabla companies.
 Zona horaria estricta: America/Asuncion.
 """
 
@@ -22,6 +22,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import os
+from api.src.common.company import rotulo, unir
 
 ASUNCION_TZ = ZoneInfo("America/Asuncion")
 
@@ -60,7 +61,7 @@ class _NumberedCanvas(pdfcanvas.Canvas):
     def __init__(self, *args, footer_left="", **kwargs):
         super().__init__(*args, **kwargs)
         self._saved_states = []
-        self._footer_left = footer_left or "InteliMarket ERP — Grupo Santa Teresa E.A.S."
+        self._footer_left = footer_left or "InteliMarket ERP"
 
     def showPage(self):
         self._saved_states.append(dict(self.__dict__))
@@ -133,18 +134,24 @@ def _get_styles():
 
 
 def _build_corporate_header(company: dict, doc_title: str, doc_code: str, styles: dict) -> list:
-    """Construye el encabezado corporativo con datos de Grupo Santa Teresa E.A.S."""
-    razon_social = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc = company.get("ruc") or "80150377-9"
-    timbrado = company.get("timbrado") or "18545636"
-    direccion = company.get("direccion") or "Avda. San Blas e/ Avda. Perú - Ciudad del Este, Paraguay"
+    """Construye el encabezado corporativo con datos de la empresa."""
+    razon_social = company.get("razon_social") or ""
+    fantasia = company.get("nombre_fantasia") or razon_social
+    ruc = company.get("ruc") or ""
+    timbrado = company.get("timbrado") or ""
+    direccion = company.get("direccion") or ""
 
     left_flow = [
         Paragraph(fantasia.upper(), styles["title"]),
-        Paragraph(f"<b>Razón Social:</b> {razon_social}", styles["subtitle"]),
-        Paragraph(f"<b>RUC:</b> {ruc} &nbsp;|&nbsp; <b>Timbrado Oficial:</b> {timbrado}", styles["subtitle"]),
-        Paragraph(f"<b>Dirección:</b> {direccion}", styles["subtitle"]),
+        *[
+            Paragraph(linea, styles["subtitle"])
+            for linea in (
+                rotulo("<b>Razón Social:</b> ", razon_social),
+                unir(rotulo("<b>RUC:</b> ", ruc), rotulo("<b>Timbrado Oficial:</b> ", timbrado), sep=" &nbsp;|&nbsp; "),
+                rotulo("<b>Dirección:</b> ", direccion),
+            )
+            if linea
+        ],
     ]
 
     now_asuncion = datetime.now(ASUNCION_TZ).strftime("%d/%m/%Y %H:%M")
@@ -567,6 +574,6 @@ def generate_expenses_analytical_report_pdf(
 
     doc.build(
         story,
-        canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=f"Reporte Consolidado de Gastos {doc_code} — Extra Supermercado", **kwargs)
+        canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=unir(f"Reporte Consolidado de Gastos {doc_code}", company.get("nombre_fantasia") or company.get("razon_social"), sep=" — "), **kwargs)
     )
     return buf.getvalue()

@@ -660,7 +660,7 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
             <input
               className="w-full p-2.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white outline-none focus:border-blue-500"
               type="email"
-              placeholder="usuario@extrasuper.com.py"
+              placeholder="usuario@miempresa.com.py"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
             />

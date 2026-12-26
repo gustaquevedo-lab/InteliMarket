@@ -107,7 +107,7 @@ export default function InteliFactPage() {
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {field("ruc", "RUC", "80150377")}
+          {field("ruc", "RUC", "80000000")}
           {field("dv", "DV", "9")}
           {field("razon_social", "Razón Social")}
           {field("nombre_fantasia", "Nombre Fantasía")}

@@ -45,6 +45,8 @@ from api.src.purchases import sifen_xml_parser
 from api.src.purchases import returns_service
 
 
+from api.src.common.company import datos_empresa
+
 router = APIRouter(prefix="/api/v1", tags=["purchases"], dependencies=[Depends(require_auth)])
 
 
@@ -512,9 +514,7 @@ async def purchase_kpis(company_id: str, db: AsyncSession = Depends(get_db)):
 
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc, "logo_url": row.logo_url} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 @router.get("/companies/{company_id}/purchase-reports/export/spend-by-supplier.pdf")

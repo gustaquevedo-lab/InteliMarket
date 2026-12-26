@@ -21,13 +21,13 @@ from api.src.inventory.schemas import (
 )
 from api.src.inventory import service, export_service, pdf_reports
 
+from api.src.common.company import datos_empresa
+
 router = APIRouter(prefix="/api/v1", tags=["inventory"], dependencies=[Depends(require_auth)])
 
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc, "logo_url": row.logo_url} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 # ---------------------------------------------------------------------------

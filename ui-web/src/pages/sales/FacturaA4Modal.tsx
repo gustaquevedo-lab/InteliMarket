@@ -1,3 +1,4 @@
+import { useEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo, useRef } from "react"
 import {
   Printer, FileDown, X, ShieldCheck, Loader2, Layers, Receipt
@@ -112,8 +113,8 @@ export default function FacturaA4Modal({
   sale,
   customer,
   onClose,
-  timbrado = "18545636",
-  timbradoVencimiento = "31/12/2026",
+  timbrado = "",
+  timbradoVencimiento = "",
 }: FacturaA4ModalProps) {
   const [items, setItems] = useState<any[]>(sale.items || [])
   const [loadingItems, setLoadingItems] = useState(false)
@@ -154,46 +155,18 @@ export default function FacturaA4Modal({
     }
   }, [sale])
 
-  // Cargar datos de la empresa desde Configuración (localStorage o API)
-  const [companyData, setCompanyData] = useState<any>(() => {
-    try {
-      const saved = localStorage.getItem("pos_company_data")
-      if (saved) return JSON.parse(saved)
-      const tplSaved = localStorage.getItem("pos_receipt_template_config")
-      if (tplSaved) return JSON.parse(tplSaved)
-    } catch {}
-    return null
-  })
-
-  useEffect(() => {
-    let cancelled = false
-    api.companies.list()
-      .then((comps) => {
-        if (!cancelled && Array.isArray(comps) && comps.length > 0) {
-          const comp = comps[0]
-          setCompanyData(comp)
-          localStorage.setItem("pos_company_data", JSON.stringify(comp))
-        }
-      })
-      .catch((e) => console.warn("No se pudo cargar la empresa desde API:", e))
-    return () => { cancelled = true }
-  }, [])
-
-  // Datos fiscales de emisor oficiales (Extra Supermercado) tomados de Configuración
+  // Datos fiscales del emisor: tabla companies
+  const emp = useEmpresa()
   const emisor = {
-    razonSocial: companyData?.razon_social || "GRUPO SANTA TERESA E.A.S.",
-    nombreFantasia: companyData?.nombre_fantasia || companyData?.nombre || "Extra Supermercado Mayorista",
-    ruc: companyData?.ruc || "80150377-9",
-    actividad: companyData?.actividad_principal || "Venta al por mayor y menor de mercaderías generales en supermercado",
-    direccion: companyData?.direccion || "Alejo Garcia esquina Carlos Antonio López",
-    ciudad: companyData?.ciudad
-      ? `${companyData.ciudad}${companyData.departamento ? `, ${companyData.departamento}` : ""} - Paraguay`
-      : "Pedro Juan Caballero, Amambay - Paraguay",
-    telefono: companyData?.telefono || "+595992052200",
+    razonSocial: emp.razon,
+    nombreFantasia: emp.nombre,
+    ruc: emp.ruc,
+    actividad: emp.actividad,
+    direccion: emp.direccion,
+    ciudad: emp.ciudad,
+    telefono: emp.telefono,
   }
-
-  // Timbrado oficial obtenido de Configuración
-  const numTimbrado = companyData?.timbrado_numero || (companyData?.config as any)?.timbrado_dnit || timbrado || "18545636"
+  const numTimbrado = emp.timbrado || timbrado
 
   const [fetchedCustomer, setFetchedCustomer] = useState<Customer | null>(null)
 
@@ -644,8 +617,8 @@ export default function FacturaA4Modal({
                     {/* Lado Izquierdo: Emisor */}
                     <div className="col-span-8 flex items-start gap-2.5">
                       <img
-                        src="/logo_extra.png"
-                        alt="Extra Supermercado Mayorista"
+                        src={emp.logo || undefined}
+                        alt={emp.nombre}
                         className="h-11 w-auto object-contain flex-shrink-0"
                         onError={(e) => {
                           (e.target as HTMLElement).style.display = "none"
@@ -662,10 +635,10 @@ export default function FacturaA4Modal({
                           {emisor.actividad}
                         </p>
                         <p className="text-[8.5px] text-gray-700 leading-tight">
-                          {emisor.direccion} · {emisor.ciudad}
+                          {[emisor.direccion, emisor.ciudad].filter(Boolean).join(" · ")}
                         </p>
                         <p className="text-[8.5px] text-gray-700 font-mono">
-                          Tel: {emisor.telefono}
+                          {emisor.telefono && `Tel: ${emisor.telefono}`}
                         </p>
                       </div>
                     </div>
@@ -687,7 +660,7 @@ export default function FacturaA4Modal({
                       )}
                       <div className="text-[8.5px] font-bold leading-tight">TIMBRADO Nº {numTimbrado}</div>
                       <div className="text-[7.5px] text-gray-600 leading-tight">
-                        Válido hasta: {timbradoVencimiento}
+                        {timbradoVencimiento && `Válido hasta: ${timbradoVencimiento}`}
                       </div>
                       <div className="text-[9px] font-mono font-black mt-0.5 leading-tight">
                         RUC: {emisor.ruc}

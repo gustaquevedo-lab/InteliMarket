@@ -27,6 +27,7 @@ from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import Paragraph, Spacer, Table, TableStyle, KeepTogether
 
+from api.src.common.company import unir
 from api.src.integrated_finance.pdf_reports import (
     _base_doc, _base_landscape_doc, _company_header, _company_landscape_header,
     _fmt_gs, _build, _totals_table,
@@ -569,7 +570,7 @@ def generate_cierre_sesion_individual_pdf(
         ["Cajero/a:", Paragraph(f"<b>{s.get('cajero_nombre') or '—'}</b>", styles["Normal"]), "Caja / Terminal:", Paragraph(f"<b>{s.get('register_nombre') or '—'}</b>", styles["Normal"])],
         ["Fecha Apertura:", apertura_str, "Fecha Cierre:", cierre_str],
         ["Estado Sesión:", s.get("estado", "cerrada").upper(), "ID Sesión:", str(s.get("id", "—"))[:8].upper()],
-        ["TOTAL FACTURADO:", Paragraph(f"<font color='#047857' size=8.5><b>{_fmt_gs(tot_facturado_gs)}</b></font> <font color='#475569'>({cant_tickets} tickets)</font>", styles["Normal"]), "Régimen Fiscal:", Paragraph("<b>Extra Supermercado (PYG)</b>", styles["Normal"])],
+        ["TOTAL FACTURADO:", Paragraph(f"<font color='#047857' size=8.5><b>{_fmt_gs(tot_facturado_gs)}</b></font> <font color='#475569'>({cant_tickets} tickets)</font>", styles["Normal"]), "Régimen Fiscal:", Paragraph(f"<b>{unir(company.get('nombre_fantasia'), '(PYG)', sep=' ')}</b>", styles["Normal"])],
     ]
     t_meta = Table(meta_data, colWidths=[28 * mm, 64 * mm, 30 * mm, 64 * mm])
     t_meta.setStyle(TableStyle([
@@ -1256,7 +1257,7 @@ def generate_ventas_por_cajero_pdf(
     firmas = [
         ["_________________________________________", "_________________________________________"],
         ["RESPONSABLE DE AUDITORÍA / CAJAS", "GERENCIA DE ADMINISTRACIÓN Y FINANZAS"],
-        ["Extra Supermercado Mayorista", "GRUPO SANTA TERESA E.A.S."],
+        [company.get("nombre_fantasia") or "", company.get("razon_social") or ""],
     ]
     t_firmas = Table(firmas, colWidths=[93 * mm, 93 * mm])
     t_firmas.setStyle(TableStyle([
@@ -1386,7 +1387,7 @@ def generate_ventas_por_medio_pago_pdf(
     firmas = [
         ["_________________________________________", "_________________________________________"],
         ["RESPONSABLE DE TESORERÍA / BÓVEDA", "GERENCIA DE ADMINISTRACIÓN Y FINANZAS"],
-        ["Extra Supermercado Mayorista", "GRUPO SANTA TERESA E.A.S."],
+        [company.get("nombre_fantasia") or "", company.get("razon_social") or ""],
     ]
     t_firmas = Table(firmas, colWidths=[93 * mm, 93 * mm])
     t_firmas.setStyle(TableStyle([
@@ -1639,7 +1640,7 @@ def generate_punteo_vouchers_pdf(
     firmas = [
         ["_________________________________________", "_________________________________________", "_________________________________________"],
         ["FIRMA CAJERO/A", "FIRMA SUPERVISOR DE CAJA", "FIRMA AUDITORÍA / TESORERÍA"],
-        [s.get("cajero_nombre") or "Cajero/a", "Supervisor de Turno", "GRUPO SANTA TERESA E.A.S."],
+        [s.get("cajero_nombre") or "Cajero/a", "Supervisor de Turno", company.get("razon_social") or ""],
     ]
     t_firmas = Table(firmas, colWidths=[62 * mm, 62 * mm, 62 * mm])
     t_firmas.setStyle(TableStyle([
@@ -1661,7 +1662,7 @@ def generate_session_sales_pdf(
     generated_by: str = "",
 ) -> bytes:
     """Informe Detallado de Ventas de la Sesión en formato A4 Portrait.
-    Incluye membrete fiscal institucional de Extra Supermercado, métricas
+    Incluye membrete fiscal de la empresa, métricas
     clave, desglose consolidado por medios de pago y el listado comprobante
     por comprobante con hora paraguaya, cliente, RUC y montos."""
     buffer = io.BytesIO()
@@ -1881,7 +1882,7 @@ def generate_acta_verificacion_tesoreria_pdf(
         ["Cajero/a:", Paragraph(f"<b>{cajero_nombre}</b>", styles["Normal"]), "Caja / Terminal:", Paragraph(f"<b>{caja_nombre}</b>", styles["Normal"])],
         ["Turno / ID:", Paragraph(f"<b>{turno_id}</b>", styles["Normal"]), "Estado:", Paragraph("<font color='#047857'><b>✓ VERIFICADA EN BÓVEDA</b></font>", styles["Normal"])],
         ["Apertura / Cierre:", f"{apertura_str} a {cierre_str}", "Fecha Verificación:", f"{fecha_verif_str} (PYT)"],
-        ["Tesorera Actuante:", Paragraph(f"<b>{tesorera_nombre}</b>", styles["Normal"]), "Régimen:", Paragraph("<b>Extra Supermercado (PYG)</b>", styles["Normal"])],
+        ["Tesorera Actuante:", Paragraph(f"<b>{tesorera_nombre}</b>", styles["Normal"]), "Régimen:", Paragraph(f"<b>{unir(company.get('nombre_fantasia'), '(PYG)', sep=' ')}</b>", styles["Normal"])],
     ]
     t_meta = Table(meta_data, colWidths=[28 * mm, 64 * mm, 30 * mm, 64 * mm])
     t_meta.setStyle(TableStyle([
@@ -1897,7 +1898,7 @@ def generate_acta_verificacion_tesoreria_pdf(
     # 2. DECLARACIÓN DE ASUNCIÓN DE CUSTODIA (BÓVEDA)
     clausula_texto = (
         f"<b>DECLARACIÓN DE RECEPCIÓN Y CUSTODIA EN BÓVEDA:</b> Por la presente, el Departamento de Tesorería de "
-        f"<b>{company.get('nombre_fantasia', 'Extra Supermercado')}</b> certifica haber realizado el recuento físico "
+        f"<b>{company.get('nombre_fantasia') or company.get('razon_social') or 'la empresa'}</b> certifica haber realizado el recuento físico "
         f"de los fondos rendidos y el cotejo del 100% de los comprobantes de pago no efectivo correspondientes a este turno. "
         f"Con la firma de este documento, Tesorería <b>asume formalmente la custodia y responsabilidad patrimonial</b> "
         f"de los valores detallados a continuación, deslindando al cajero/a de los fondos entregados conforme."

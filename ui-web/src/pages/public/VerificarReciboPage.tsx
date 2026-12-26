@@ -72,7 +72,7 @@ export default function VerificarReciboPage() {
           <h2 className="text-lg font-bold text-white mb-2">Comprobante No Válido</h2>
           <p className="text-xs text-slate-400 mb-6">{error || "No se encontró registro de este recibo de cobranza."}</p>
           <div className="text-[11px] text-slate-400 border-t border-slate-700/60 pt-4">
-            GRUPO SANTA TERESA E.A.S. · Extra Supermercado Mayorista
+            Verificación de recibos en línea
           </div>
         </div>
       </div>
@@ -91,10 +91,10 @@ export default function VerificarReciboPage() {
           
           <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4 border-b border-slate-800 pb-5">
             <div className="flex items-center gap-3">
-              <img src="/logo_extra.png" alt="Extra Supermercado" className="h-12 w-auto object-contain" onError={(e) => { (e.target as any).style.display = 'none' }} />
+              {empresa.logo_url && <img src={empresa.logo_url} alt={empresa.nombre_fantasia || empresa.razon_social} className="h-12 w-auto object-contain" onError={(e) => { (e.target as any).style.display = 'none' }} />}
               <div>
-                <h1 className="text-base font-extrabold text-white">{empresa.nombre_fantasia || "Extra Supermercado Mayorista"}</h1>
-                <p className="text-xs text-slate-400">{empresa.razon_social || "GRUPO SANTA TERESA E.A.S."} · RUC: {empresa.ruc || "80150377-9"}</p>
+                <h1 className="text-base font-extrabold text-white">{empresa.nombre_fantasia || empresa.razon_social}</h1>
+                <p className="text-xs text-slate-400">{empresa.razon_social}{empresa.ruc && ` · RUC: ${empresa.ruc}`}</p>
               </div>
             </div>
 
@@ -207,7 +207,7 @@ export default function VerificarReciboPage() {
         {/* Footer y Acciones */}
         <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left">
           <div className="text-[11px] text-slate-400">
-            Comprobante fiscal respaldado por el sistema de gestión Extra Supermercado.
+            Comprobante fiscal respaldado por el sistema de gestión de {empresa.nombre_fantasia || empresa.razon_social}.
           </div>
           <button
             onClick={handleDownloadPdf}

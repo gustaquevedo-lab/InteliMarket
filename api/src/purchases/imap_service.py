@@ -1,6 +1,6 @@
 """Servicio de lectura e ingesta automática de Facturas Electrónicas XML desde cuenta IMAP (cPanel).
 
-Permite conectar a la cuenta de correo corporativo (ej. facturaelectronica@superextra.com.py),
+Permite conectar a la cuenta de correo corporativo (ej. facturaelectronica@suempresa.com.py),
 descargar adjuntos XML (y ZIP que contengan XML), parsear los DTE de SIFEN,
 registrar proveedores y facturas con sus ítems detallados, y dejarlas listas para
 la recepción en muelle y el 3-way matching.

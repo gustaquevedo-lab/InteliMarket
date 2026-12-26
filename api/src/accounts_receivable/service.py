@@ -2145,8 +2145,8 @@ async def void_receivable_payment(
     await db.execute(
         text("""
             UPDATE receivable_payments
-            SET anulado = true, anulado_por = :uid, anulado_motivo = :motivo, anulado_at = NOW(),
-                observaciones = CONCAT(COALESCE(observaciones, ''), ' [ANULADO: ', :motivo, ']')
+            SET anulado = true, anulado_por = :uid, anulado_motivo = CAST(:motivo AS varchar), anulado_at = NOW(),
+                observaciones = CONCAT(COALESCE(observaciones, ''), ' [ANULADO: ', CAST(:motivo AS varchar), ']')
             WHERE id = :pid
         """),
         {"pid": payment_id, "uid": user_id, "motivo": motivo},
@@ -2324,7 +2324,7 @@ async def bounce_client_cheque(
         text("""
             UPDATE checks
             SET estado = 'rechazado', es_diferido = false,
-                observaciones = CONCAT(COALESCE(observaciones, ''), '\n[rechazado] ', :motivo),
+                observaciones = CONCAT(COALESCE(observaciones, ''), '\n[rechazado] ', CAST(:motivo AS varchar)),
                 updated_at = NOW()
             WHERE id = :chid
         """),

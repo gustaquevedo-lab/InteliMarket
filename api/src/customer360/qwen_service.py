@@ -1,6 +1,6 @@
 """
 Servicio de Perfilado de Clientes con IA Local (Qwen 2.5 en Ollama)
-InteliMarket — Extra Supermercado
+InteliMarket
 """
 
 import os
@@ -12,6 +12,7 @@ from typing import Dict, Any, Optional, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text, select
 
+from api.src.common.company import datos_empresa
 from api.src.config import settings
 from api.src.customers.models import Customer
 
@@ -142,9 +143,11 @@ async def profile_customer_with_qwen(db: AsyncSession, customer_id: str) -> Dict
     vector = await get_customer_consumption_vector(db, customer)
     idioma = vector["idioma"]
 
-    # Construir prompt especializado para Retail de Supermercado
+    nombre_emp = (await datos_empresa(db, customer.company_id))["nombre"]
+
+    # Construir prompt especializado
     system_prompt = (
-        "Eres el Director de Inteligencia de Clientes y Fidelización de Extra Supermercado, un gran supermercado en la frontera Pedro Juan Caballero (Paraguay) y Ponta Porã (Brasil).\n"
+        f"Eres el Director de Inteligencia de Clientes y Fidelización de {nombre_emp}, en Paraguay.\n"
         "Tu misión es analizar el vector de compras de un cliente y generar un perfil conductual fresco, moderno y certero, descartando arquetipos genéricos antiguos.\n"
         "Debes responder ÚNICAMENTE un objeto JSON bien formado sin texto adicional ni bloques de markdown."
     )
@@ -180,7 +183,7 @@ Genera un JSON con esta estructura exacta:
 {{
   "arquetipo": "Título de arquetipo único e intuitivo (ej: 'Comprador Familiar Gourmet', 'Abastecedor Mayorista de Frontera', 'Cazador de Ofertas Frescos', 'Cliente Bimonetario Fronterizo', 'Comprador Express de Al Paso')",
   "tags": ["3 a 5 tags concisos en minúsculas con guiones bajos, ej: 'frecuente_finde', 'amante_carnes', 'sensible_precio', 'bimonetario_reales', 'ticket_alto'"],
-  "esencia": "2 a 3 frases fluidas describiendo quién es, qué valora en Extra Supermercado y cuál es su motivación de compra.",
+  "esencia": "2 a 3 frases fluidas describiendo quién es, qué valora en {nombre_emp} y cuál es su motivación de compra.",
   "categorias_gancho": ["2 a 3 nombres de categorías que más le interesan"],
   "producto_sugerido_promo": "Nombre exacto del producto ideal para ofrecerle un descuento especial de recuperación 'Te Extrañamos'",
   "gancho_mensaje": "Texto de mensaje cálido y convincente para WhatsApp, mencionando que pensamos en él/ella y que le tenemos un precio especial exclusivo en su producto preferido directamente en caja al dar su cédula."
@@ -228,16 +231,16 @@ Genera un JSON con esta estructura exacta:
             "arquetipo": default_arquetipo,
             "tags": default_tags,
             "esencia": (
-                f"Cliente com histórico de {vector['total_tickets']} compras no Extra Supermercado. Preferência destacada em {fav_prod_name}."
+                f"Cliente com histórico de {vector['total_tickets']} compras conosco. Preferência destacada em {fav_prod_name}."
                 if is_pt else
-                f"Cliente con historial de {vector['total_tickets']} compras en Extra Supermercado. Preferencia destacada en {fav_prod_name}."
+                f"Cliente con historial de {vector['total_tickets']} compras con nosotros. Preferencia destacada en {fav_prod_name}."
             ),
             "categorias_gancho": [p["categoria"] for p in vector["top_productos"][:2]] or ["Almacén"],
             "producto_sugerido_promo": fav_prod_name,
             "gancho_mensaje": (
-                f"Olá {vector['cliente_nombre'].split()[0]}! No Extra Supermercado estamos com saudades. Preparamos uma oferta irresistível no seu produto preferido {fav_prod_name}. Passe no caixa e informe seu documento!"
+                f"Olá {vector['cliente_nombre'].split()[0]}! Estamos com saudades. Preparamos uma oferta irresistível no seu produto preferido {fav_prod_name}. Passe no caixa e informe seu documento!"
                 if is_pt else
-                f"¡Hola {vector['cliente_nombre'].split()[0]}! En Extra Supermercado te extrañamos. Te preparamos un descuento especial en tu producto preferido {fav_prod_name}. ¡Pedilo en caja con tu cédula!"
+                f"¡Hola {vector['cliente_nombre'].split()[0]}! Te extrañamos. Te preparamos un descuento especial en tu producto preferido {fav_prod_name}. ¡Pedilo en caja con tu cédula!"
             )
         }
 

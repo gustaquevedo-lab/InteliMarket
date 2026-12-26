@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import {
   Tag, Percent, Plus, Search, CheckCircle2, XCircle, AlertTriangle,
@@ -143,7 +144,7 @@ export default function PromotionsPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-rose-300">
                 🏷️ {promotions.filter((p: any) => p.activo).length} Promociones activas

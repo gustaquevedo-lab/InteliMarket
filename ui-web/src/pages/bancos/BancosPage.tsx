@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import { api, type BankAccount } from "../../api"
 import { formatPYG, getTodayAsuncion } from "../../utils/format"
@@ -174,18 +175,7 @@ export default function BancosPage() {
       ])
 
       const rawBanks = b.status === "fulfilled" && Array.isArray(b.value) ? b.value : []
-      // Directiva inmutable Extra Supermercado: Purgar y eliminar cualquier cuenta en BRL
-      const brlAccounts = rawBanks.filter((acc: BankAccount) => acc.moneda === "BRL")
-      if (brlAccounts.length > 0) {
-        for (const brlAcc of brlAccounts) {
-          try {
-            await api.financial.banks.delete(brlAcc.id)
-          } catch (purgeErr) {
-            console.error("Error al purgar cuenta BRL:", purgeErr)
-          }
-        }
-      }
-      const validBanks = rawBanks.filter((acc: BankAccount) => acc.moneda !== "BRL")
+      const validBanks = rawBanks
       setBanks(validBanks)
 
       if (d.status === "fulfilled") setBankDashboard(d.value)
@@ -697,7 +687,7 @@ export default function BancosPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 💵 {formatPYG(totalLiquidezPyg)} liquidez total
@@ -1909,7 +1899,7 @@ export default function BancosPage() {
                 <div><label className="label-field">Moneda</label><select className="input-field" value={bankForm.moneda} onChange={e => setBankForm({ ...bankForm, moneda: e.target.value })}><option value="PYG">PYG (Guaraní)</option><option value="USD">USD (Dólar)</option></select></div>
               </div>
               <div><label className="label-field">Saldo Inicial</label><CurrencyInput currency={bankForm.moneda === "USD" ? "USD" : "PYG"} className="input-field font-mono text-right" value={bankForm.saldo_inicial} onChangeValue={(num, formatted) => setBankForm({ ...bankForm, saldo_inicial: String(num) })} /></div>
-              <div><label className="label-field">Titular de la Cuenta</label><input className="input-field" placeholder="Ej: Extra Supermercado S.A." value={bankForm.titular} onChange={e => setBankForm({ ...bankForm, titular: e.target.value })} /></div>
+              <div><label className="label-field">Titular de la Cuenta</label><input className="input-field" placeholder="Ej: Mi Empresa S.A." value={bankForm.titular} onChange={e => setBankForm({ ...bankForm, titular: e.target.value })} /></div>
             </div>
             <div className="p-6 border-t flex justify-end gap-3">
               <button onClick={() => setShowBankForm(false)} className="btn-ghost text-xs">Cancelar</button>
@@ -1970,7 +1960,7 @@ export default function BancosPage() {
               </div>
               <div>
                 <label className="label-field">Titular de la Cuenta</label>
-                <input className="input-field" placeholder="Ej: Extra Supermercado S.A." value={editBankForm.titular} onChange={e => setEditBankForm({ ...editBankForm, titular: e.target.value })} />
+                <input className="input-field" placeholder="Ej: Mi Empresa S.A." value={editBankForm.titular} onChange={e => setEditBankForm({ ...editBankForm, titular: e.target.value })} />
               </div>
               <div>
                 <label className="label-field">Umbral de Saldo Mínimo (Alerta)</label>
@@ -2106,7 +2096,7 @@ export default function BancosPage() {
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-bold text-gray-900 dark:text-white">Emitir Nuevo Cheque</h3>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-900/60 dark:text-purple-300">
-                        Extra Supermercado
+                        {getEmpresa().nombre}
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -2437,7 +2427,7 @@ export default function BancosPage() {
                       Registro de Movimiento Bancario
                     </h3>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                      Extra Supermercado — Transferencias, comisiones, impuestos o traspasos entre cuentas
+                      {getEmpresa().nombre} — Transferencias, comisiones, impuestos o traspasos entre cuentas
                     </p>
                   </div>
                 </div>
@@ -2996,7 +2986,7 @@ export default function BancosPage() {
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-bold text-gray-900 dark:text-white">Depósito Bancario</h3>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 dark:bg-sky-900/60 dark:text-sky-300">
-                        Extra Supermercado
+                        {getEmpresa().nombre}
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -3120,7 +3110,7 @@ export default function BancosPage() {
                       </select>
                       {destAccount && (
                         <div className="mt-1.5 flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 px-1">
-                          <span>Titular: <strong>{destAccount.titular || "Extra Supermercado"}</strong></span>
+                          <span>Titular: <strong>{destAccount.titular || getEmpresa().nombre}</strong></span>
                           <span className="font-mono">Saldo actual: <strong className="text-gray-800 dark:text-gray-200">Gs. {Number(destAccount.saldo_actual || 0).toLocaleString("es-PY")}</strong></span>
                         </div>
                       )}

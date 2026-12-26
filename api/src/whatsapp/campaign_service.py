@@ -8,6 +8,7 @@ import re
 from sqlalchemy import select, func, and_, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import con_empresa, empresa_de
 from api.src.whatsapp.models import (
     WhatsAppCampaign, WhatsAppCampaignRecipient, WhatsAppAutomationRule,
     WhatsAppTemplate, WhatsAppConfig, WhatsAppConversation, WhatsAppMessage,
@@ -289,26 +290,26 @@ async def send_campaign_batch(db: AsyncSession, campaign_id: UUID, batch_size: i
 # ═══════════════════════════════════════════════════════════════
 
 async def seed_default_rules(db: AsyncSession, tenant_id: UUID):
-    """Inicializa reglas automáticas estándar para Extra Supermercado."""
+    """Inicializa reglas automáticas estándar para la empresa."""
     defaults = [
         {
             "name": "Envío de Ticket Digital + Puntos ExtraClub",
             "trigger_event": AutomationTriggerEvent.sale_created.value,
-            "message_template": "🛒 *¡Gracias por tu compra en Extra Supermercado!*\n\n📄 Ticket Digital: *#{NUMERO}*\n💰 Total: *Gs. {TOTAL}*\n⭐ Sumaste *{PUNTOS} Puntos ExtraClub*.\n\n¡Te esperamos pronto en nuestras sucursales!",
+            "message_template": "🛒 *¡Gracias por tu compra en {empresa}!*\n\n📄 Ticket Digital: *#{NUMERO}*\n💰 Total: *Gs. {TOTAL}*\n⭐ Sumaste *{PUNTOS} Puntos ExtraClub*.\n\n¡Te esperamos pronto en nuestras sucursales!",
             "delay_minutes": 0,
             "active": True,
         },
         {
             "name": "Aviso de Pago y Acreditación de Saldo",
             "trigger_event": AutomationTriggerEvent.payment_received.value,
-            "message_template": "💵 *Pago Acreditado — Extra Supermercado*\nConfirmamos la recepción de tu pago por *Gs. {MONTO}*. ¡Muchas gracias por tu puntualidad!",
+            "message_template": "💵 *Pago Acreditado — {empresa}*\nConfirmamos la recepción de tu pago por *Gs. {MONTO}*. ¡Muchas gracias por tu puntualidad!",
             "delay_minutes": 0,
             "active": True,
         },
         {
             "name": "Alerta Preventiva de Cuota por Vencer",
             "trigger_event": AutomationTriggerEvent.payment_overdue.value,
-            "message_template": "🔔 *Recordatorio de Cuota — Extra Supermercado*\nEstimado/a cliente, te informamos que tenés una cuota de crédito pendiente de pago.\nPodés abonar en caja de cualquier sucursal o por transferencia bancaria.",
+            "message_template": "🔔 *Recordatorio de Cuota — {empresa}*\nEstimado/a cliente, te informamos que tenés una cuota de crédito pendiente de pago.\nPodés abonar en caja de cualquier sucursal o por transferencia bancaria.",
             "delay_minutes": 0,
             "active": True,
         },
@@ -320,7 +321,7 @@ async def seed_default_rules(db: AsyncSession, tenant_id: UUID):
             "active": True,
         },
     ]
-    for r_data in defaults:
+    for r_data in con_empresa(defaults, await empresa_de(db, tenant_id)):
         db.add(WhatsAppAutomationRule(tenant_id=tenant_id, **r_data))
     await db.commit()
 

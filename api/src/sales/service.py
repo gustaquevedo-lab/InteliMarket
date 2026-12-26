@@ -1,5 +1,6 @@
 """Sales service"""
 
+from api.src.common.company import datos_empresa, logo_origen, rotulo, unir
 from api.src.common.money import gs, iva_incluido
 import logging
 import base64
@@ -27,29 +28,20 @@ from api.src.fiscal import service as fiscal_service
 
 logger = logging.getLogger(__name__)
 
-_CACHED_LOGO_BYTES: bytes | None = None
+_CACHED_LOGO_BYTES: dict = {}
 
 
-def get_escpos_logo_bytes(max_width_px: int = 384) -> bytes:
-    """Genera la trama monocroma ESC/POS (GS v 0) del logo oficial para tickets térmicos de 80mm."""
-    global _CACHED_LOGO_BYTES
-    if _CACHED_LOGO_BYTES is not None:
-        return _CACHED_LOGO_BYTES
-
-    candidate_paths = [
-        "/home/intellihouse/intelimarket/ui-web/public/logo_extra.png",
-        "/home/intellihouse/intelimarket/ui-web-dist/logo_extra.png",
-        os.path.join(os.path.dirname(__file__), "../../../ui-web/public/logo_extra.png"),
-        os.path.join(os.path.dirname(__file__), "../../../ui-web-dist/logo_extra.png"),
-    ]
-    logo_file = next((p for p in candidate_paths if os.path.exists(p)), None)
-    if not logo_file:
-        _CACHED_LOGO_BYTES = b""
+def get_escpos_logo_bytes(origen, max_width_px: int = 384) -> bytes:
+    """Genera la trama monocroma ESC/POS (GS v 0) del logo de la empresa para tickets térmicos de 80mm."""
+    if not origen:
         return b""
+    clave = origen if isinstance(origen, str) else None
+    if clave in _CACHED_LOGO_BYTES:
+        return _CACHED_LOGO_BYTES[clave]
 
     try:
         from PIL import Image
-        im = Image.open(logo_file).convert("RGBA")
+        im = Image.open(origen).convert("RGBA")
         scale = min(1.0, max_width_px / im.width)
         w = max(1, round(im.width * scale))
         h = max(1, round(im.height * scale))
@@ -66,11 +58,12 @@ def get_escpos_logo_bytes(max_width_px: int = 384) -> bytes:
         xh = (w_bytes >> 8) & 0xFF
         yl = h & 0xFF
         yh = (h >> 8) & 0xFF
-        _CACHED_LOGO_BYTES = b"\x1dv0\x00" + bytes([xl, xh, yl, yh]) + bits
-        return _CACHED_LOGO_BYTES
+        trama = b"\x1dv0\x00" + bytes([xl, xh, yl, yh]) + bits
+        if clave:
+            _CACHED_LOGO_BYTES[clave] = trama
+        return trama
     except Exception as e:
         logger.warning("No se pudo generar bitmap ESC/POS del logo: %s", e)
-        _CACHED_LOGO_BYTES = b""
         return b""
 
 
@@ -1255,15 +1248,19 @@ async def build_sale_receipt_escpos(
     tipo_doc = "FACTURA CREDITO" if is_credito else "FACTURA CONTADO"
 
     lines = []
-    lines.append("EXTRA PARAGUAY".center(W))
-    lines.append("SUPERMERCADO MAYORISTA".center(W))
-    lines.append("GRUPO SANTA TERESA E.A.S.".center(W))
-    lines.append("RUC: 80150377-9".center(W))
-    lines.append("Alejo Garcia esquina Carlos Antonio Lopez".center(W))
-    lines.append("Pedro Juan Caballero".center(W))
-    lines.append("+595992052200".center(W))
-    lines.append('"Ahorro de verdad!"'.center(W))
-    lines.append("Timbrado No: 18545636 - Valido hasta: 31/12/2026".center(W))
+    emp = await datos_empresa(db, sale.company_id)
+    for dato in (
+        emp["nombre"],
+        emp["razon_social"] if emp["razon_social"] != emp["nombre"] else "",
+        rotulo("RUC: ", emp["ruc"]),
+        emp["direccion"],
+        emp["ciudad"],
+        emp["telefono"],
+        f'"{emp["eslogan"]}"' if emp["eslogan"] else "",
+        unir(rotulo("Timbrado No: ", emp["timbrado"]), rotulo("Valido hasta: ", emp["timbrado_hasta"]), sep=" - "),
+    ):
+        if dato:
+            lines.append(dato[:W].center(W))
     lines.append(dashes())
     lines.append(f"{tipo_doc} No: {sale.numero or ''}")
     if sale.numero_interno:
@@ -1371,14 +1368,14 @@ async def build_sale_receipt_escpos(
     b_stream.extend(ESC + b"3\x22")     # Interlineado (34 puntos)
     b_stream.extend(ESC + b"a\x01")     # Centrado cabecera
 
-    logo_bytes = get_escpos_logo_bytes()
+    logo_bytes = get_escpos_logo_bytes(logo_origen(emp))
     if logo_bytes:
         b_stream.extend(logo_bytes + b"\n")
 
     b_stream.extend(ESC + b"a\x00")     # Alineación izquierda
     b_stream.extend(ESC + b"t\x00")
     for l in lines:
-        if any(w in l for w in ["EXTRA SUPERMERCADO", "TOTAL", "FACTURA", "Firma", "GRACIAS"]):
+        if (emp["nombre"] and emp["nombre"][:W] in l) or any(w in l for w in ["TOTAL", "FACTURA", "Firma", "GRACIAS"]):
             b_stream.extend(ESC + b"E\x01")
             b_stream.extend(l.encode("latin1", errors="replace") + b"\n")
             b_stream.extend(ESC + b"E\x00")

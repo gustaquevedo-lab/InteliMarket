@@ -4,6 +4,7 @@ from fastapi.responses import StreamingResponse
 from datetime import date
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import datos_empresa
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.gerencial import service
@@ -71,9 +72,7 @@ async def export_pnl_pdf(
     user=Depends(require_auth),
 ):
     pnl = await service.get_pnl_data(db, user["company_id"], desde, hasta)
-    comp_r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": user["company_id"]})
-    comp = comp_r.first()
-    company = {"razon_social": comp.razon_social, "ruc": comp.ruc, "logo_url": comp.logo_url} if comp else {"razon_social": "Empresa", "ruc": "N/A"}
+    company = await datos_empresa(db, user["company_id"])
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
     pdf_bytes = pdf_reports.generate_pnl_pdf(company, pnl, generated_by)
     return StreamingResponse(

@@ -24,23 +24,14 @@ from api.src.integrated_finance import pdf_reports
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 
+from api.src.common.company import datos_empresa
+from api.src.config import get_settings
+
 router = APIRouter(prefix="/api/v1", tags=["accounts-receivable"])
 
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(
-        text("SELECT razon_social, ruc, logo_url, nombre_fantasia, direccion, ciudad FROM companies WHERE id = :cid"),
-        {"cid": company_id}
-    )
-    row = r.first()
-    return {
-        "razon_social": (row.razon_social if row and row.razon_social else None) or "GRUPO SANTA TERESA E.A.S.",
-        "ruc": (row.ruc if row and row.ruc else None) or "80150377-9",
-        "logo_url": row.logo_url if row else None,
-        "nombre_fantasia": getattr(row, "nombre_fantasia", None) or "Extra Supermercado Mayorista",
-        "direccion": getattr(row, "direccion", None) or "Alejo Garcia esq. Carlos Antonio López",
-        "ciudad": getattr(row, "ciudad", None) or "Pedro Juan Caballero",
-    }
+    return await datos_empresa(db, company_id)
 
 
 
@@ -200,9 +191,7 @@ async def customer_statement_pdf(company_id: str, customer_id: str, db: AsyncSes
         for r in docs_r.all()
     ]
 
-    comp_r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    comp = comp_r.first()
-    company = {"razon_social": comp.razon_social, "ruc": comp.ruc, "logo_url": comp.logo_url} if comp else {"razon_social": "Empresa", "ruc": "N/A"}
+    company = await datos_empresa(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
 
     pdf_bytes = pdf_reports.generate_account_statement_pdf(
@@ -230,7 +219,7 @@ async def export_deuda_detallada_pdf(
     user=Depends(require_auth),
 ):
     """Genera el reporte detallado de cuentas por cobrar en PDF con la nueva estética
-    institucional (idéntica a Arqueo de Caja), con logo de Extra Supermercado,
+    institucional (idéntica a Arqueo de Caja), con logo de la empresa,
     KPI cards, desglose por cliente y detalle completo de facturas."""
     data = await service.get_deuda_detallada_data(
         db, company_id, customer_id=customer_id, empresa_vinculada=empresa_vinculada, solo_con_saldo=solo_con_saldo
@@ -296,13 +285,14 @@ async def export_payment_receipt_pdf(
 
     company = await _get_company_info(db, company_id)
 
-    # Determinar URL base pública para el QR (prioriza dominio oficial intelimarket.superextra.com.py)
+    # Determinar URL base pública para el QR (PUBLIC_APP_URL del .env; si no, el host del pedido)
     forwarded_host = request.headers.get("x-forwarded-host") or request.headers.get("host")
     forwarded_proto = request.headers.get("x-forwarded-proto", "https")
-    if forwarded_host and "superextra.com.py" in forwarded_host:
-        base_url = f"{forwarded_proto}://{forwarded_host}"
+    cfg = get_settings()
+    if "public_app_url" in cfg.model_fields_set:
+        base_url = cfg.public_app_url.rstrip("/")
     else:
-        base_url = os.getenv("PUBLIC_APP_URL", "https://intelimarket.superextra.com.py")
+        base_url = f"{forwarded_proto}://{forwarded_host}" if forwarded_host else ""
 
     pdf_bytes = ar_pdf_reports.generate_recibo_a6_pdf(company, receipt_data, verification_base_url=base_url)
 
@@ -354,9 +344,9 @@ async def verify_payment_receipt(
             "empresa_vinculada": data.get("empresa_vinculada_nombre"),
         },
         "empresa": {
-            "razon_social": data.get("comp_razon_social") or "GRUPO SANTA TERESA E.A.S.",
-            "nombre_fantasia": data.get("comp_nombre_fantasia") or "Extra Supermercado Mayorista",
-            "ruc": data.get("comp_ruc") or "80150377-9",
+            "razon_social": data.get("comp_razon_social") or "",
+            "nombre_fantasia": data.get("comp_nombre_fantasia") or "",
+            "ruc": data.get("comp_ruc") or "",
         },
         "allocations": [
             {

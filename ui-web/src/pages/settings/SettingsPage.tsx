@@ -42,7 +42,7 @@ const DEFAULT_KIOSK_CONFIG: KioskConfig = {
   mostrar_escala_precios: true,
   mostrar_beneficios_club: true,
   extra_club_descuento_pct: 10,
-  mensaje_bienvenida: "Bienvenido a Extra Supermercado",
+  mensaje_bienvenida: "Bienvenido",
   banners: [
     {
       id: "b-01",
@@ -272,21 +272,9 @@ export default function SettingsPage() {
   // 1. Estado de Datos de Empresa (Conectado a DB)
   const [company, setCompany] = useState<Company>({
     id: COMPANY_ID,
-    nombre: "Extra Supermercado Mayorista",
-    nombre_fantasia: "Extra Supermercado Mayorista",
-    razon_social: "GRUPO SANTA TERESA E.A.S.",
-    ruc: "80150377-9",
-    direccion: "Alejo Garcia esquina Carlos Antonio López",
-    telefono: "+595992052200",
-    email: "contacto@superextra.com.py",
-    logo_url: "/uploads/logos/logo_00000000-0000-0000-0000-000000000010.png?t=1787497787",
+    nombre: "",
     activo: true,
-    config: {
-      timbrado_dnit: "18545636",
-      establecimiento: "001",
-      ciudad: "Pedro Juan Caballero",
-      departamento: "Amambay",
-    },
+    config: {},
   })
 
   // 2. Estado de Divisas y Cotizaciones en Cajas
@@ -356,7 +344,7 @@ export default function SettingsPage() {
       const compRes = await api.companies.list()
       if (Array.isArray(compRes) && compRes.length > 0) {
         const comp = compRes[0]
-        const fantasia = comp.nombre_fantasia || comp.nombre || "Extra Supermercado Mayorista"
+        const fantasia = comp.nombre_fantasia || comp.razon_social || ""
         const fullComp = { ...comp, nombre: fantasia, nombre_fantasia: fantasia }
         setCompany(fullComp)
         localStorage.setItem("pos_company_data", JSON.stringify(fullComp))
@@ -366,13 +354,14 @@ export default function SettingsPage() {
         const mergedTemplate: ReceiptTemplateConfig = {
           ...DEFAULT_RECEIPT_CONFIG,
           ...(dbReceiptTemplate || {}),
-          nombre_fantasia: fantasia || DEFAULT_RECEIPT_CONFIG.nombre_fantasia,
-          razon_social: comp.razon_social || DEFAULT_RECEIPT_CONFIG.razon_social,
-          ruc: comp.ruc || DEFAULT_RECEIPT_CONFIG.ruc,
-          direccion: comp.direccion || DEFAULT_RECEIPT_CONFIG.direccion,
-          telefono: comp.telefono || DEFAULT_RECEIPT_CONFIG.telefono,
-          logo_url: comp.logo_url || DEFAULT_RECEIPT_CONFIG.logo_url,
-          timbrado: String((comp.config as any)?.timbrado_dnit || dbReceiptTemplate?.timbrado || DEFAULT_RECEIPT_CONFIG.timbrado)
+          nombre_fantasia: fantasia,
+          razon_social: comp.razon_social || "",
+          ruc: comp.ruc || "",
+          direccion: comp.direccion || "",
+          ciudad: [comp.ciudad, comp.departamento].filter(Boolean).join(", "),
+          telefono: comp.telefono || "",
+          logo_url: comp.logo_url || "",
+          timbrado: String((comp.config as any)?.timbrado_dnit || (comp as any).timbrado_numero || "")
         }
         setReceiptConfig(mergedTemplate)
         localStorage.setItem("pos_receipt_template_config", JSON.stringify(mergedTemplate))
@@ -480,7 +469,6 @@ export default function SettingsPage() {
       const fantasia = company.nombre_fantasia || company.nombre || ""
       const updatedConfig = {
         ...(company.config || {}),
-        timbrado_dnit: (company.config as any)?.timbrado_dnit || "18545636",
         receipt_template: receiptConfig,
       }
       const payload: Partial<Company> = {
@@ -713,7 +701,7 @@ export default function SettingsPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 {company.razon_social} (RUC {company.ruc})
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-cyan-300">
                 🧾 Ticket Térmico 80mm ESC/POS
@@ -766,7 +754,7 @@ export default function SettingsPage() {
             </div>
           </div>
           <p className="text-2xl font-black font-mono text-blue-600 dark:text-blue-400">
-            {company.ruc || "80150377-9"}
+            {company.ruc}
           </p>
           <div className="flex items-center justify-between text-xs text-slate-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-800">
             <span>Establecimiento: <strong className="text-slate-700 dark:text-slate-200 font-mono">001 Central</strong></span>
@@ -1492,30 +1480,30 @@ export default function SettingsPage() {
                         {(company.logo_url || receiptConfig.logo_url) ? (
                           <img
                             src={company.logo_url || receiptConfig.logo_url}
-                            alt="Extra Supermercado"
+                            alt={receiptConfig.nombre_fantasia}
                             className="max-h-12 w-auto object-contain filter grayscale contrast-150"
                           />
                         ) : (
                           <div className="border-2 border-black px-3 py-1 font-black text-xs tracking-widest">
-                            ★ EXTRA SUPERMERCADO ★
+                            ★ {receiptConfig.nombre_fantasia} ★
                           </div>
                         )}
                       </div>
                     )}
                     <div className="font-black text-xs uppercase tracking-wide">
-                      {receiptConfig.nombre_fantasia || "EXTRA SUPERMERCADO"}
+                      {receiptConfig.nombre_fantasia}
                     </div>
                     <div className="font-bold text-[10px]">
-                      {receiptConfig.razon_social || "EXTRA SUPERMERCADO S.A."}
+                      {receiptConfig.razon_social}
                     </div>
                     <div className="text-[10px]">
-                      RUC: {receiptConfig.ruc || "80092451-2"} · Tel: {receiptConfig.telefono || "+595992052200"}
+                      RUC: {receiptConfig.ruc}{receiptConfig.telefono && ` · Tel: ${receiptConfig.telefono}`}
                     </div>
                     <div className="text-[9.5px]">
-                      {receiptConfig.direccion || "Alejo García c/ Carlos Antonio López"}
+                      {receiptConfig.direccion}
                     </div>
                     <div className="text-[9.5px]">
-                      {receiptConfig.ciudad || "Pedro Juan Caballero · Paraguay"}
+                      {receiptConfig.ciudad}
                     </div>
                     {receiptConfig.slogan && (
                       <div className="text-[9px] italic pt-0.5">
@@ -1523,10 +1511,10 @@ export default function SettingsPage() {
                       </div>
                     )}
                     <div className="text-[9.5px] pt-1 font-bold">
-                      Timbrado Nº: {receiptConfig.timbrado || "18545636"}
+                      Timbrado Nº: {receiptConfig.timbrado}
                     </div>
                     <div className="text-[9px] text-slate-700">
-                      Válido hasta: {receiptConfig.timbrado_vencimiento || "31/12/2026"}
+                      Válido hasta: {receiptConfig.timbrado_vencimiento}
                     </div>
                   </div>
 
@@ -1829,7 +1817,7 @@ export default function SettingsPage() {
                           </svg>
                         </div>
                         <div className="text-[7px] text-slate-800 mt-0.5 break-all leading-none font-mono">
-                          CDC: 01{(receiptConfig.ruc || "80150377-9").replace("-", "").padStart(9, "0")}001012000004829120260829123456789
+                          CDC: 01{(receiptConfig.ruc || "").replace("-", "").padStart(9, "0")}001012000004829120260829123456789
                         </div>
                         <div className="text-[7.5px] text-slate-700 font-bold">
                           Consulte en: https://ekuatia.set.gov.py/consultas
@@ -2004,7 +1992,7 @@ export default function SettingsPage() {
               <label className="text-xs font-bold text-gray-500 uppercase block mb-1">Timbrado DNIT:</label>
               <input
                 type="text"
-                value={String((company.config as any)?.timbrado_dnit || "18545636")}
+                value={String((company.config as any)?.timbrado_dnit || "")}
                 onChange={e => {
                   const val = e.target.value
                   setCompany({ ...company, config: { ...(company.config || {}), timbrado_dnit: val } })

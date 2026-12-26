@@ -504,8 +504,8 @@ class EvolutionClient:
         phone: str,
         text: str,
         buttons: list[dict[str, Any]],
-        title: str = "Extra Supermercado",
-        footer: str = "Extra Supermercado Mayorista",
+        title: str = "",
+        footer: str = "",
         instance_name: Optional[str] = None,
         delay_ms: int = 1000,
     ) -> Dict[str, Any]:
@@ -539,7 +539,7 @@ class EvolutionClient:
             if btn_type == "reply":
                 btn_obj["id"] = str(btn_id)
             elif btn_type == "url":
-                btn_obj["url"] = b.get("url", "https://superextra.com.py")
+                btn_obj["url"] = b.get("url", "")
             elif btn_type == "call":
                 btn_obj["phoneNumber"] = b.get("phoneNumber", "+595981000000")
             formatted_buttons.append(btn_obj)
@@ -591,8 +591,8 @@ class EvolutionClient:
         text: str,
         sections: list[dict[str, Any]],
         button_text: str = "Ver Opciones 📋",
-        title: str = "Extra Supermercado",
-        footer: str = "Extra Supermercado Mayorista",
+        title: str = "",
+        footer: str = "",
         instance_name: Optional[str] = None,
         delay_ms: int = 1000,
     ) -> Dict[str, Any]:

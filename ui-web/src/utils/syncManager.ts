@@ -1,5 +1,6 @@
 /** Offline sync manager — catalog caching, retry queue, crash recovery */
 
+import { getEmpresa } from "./company"
 import { offlineDB, type CachedProduct, type CachedCustomer, type PendingSale, type CachedReceipt, type CachedTerminal, type CachedCreditAccount } from "./offlineDB"
 import { api, COMPANY_ID } from "../api"
 import { syncSupervisorPins } from "./localAuth"
@@ -344,8 +345,9 @@ export function generateOfflineReceipt(
   iva5: number,
   paymentMethod: string,
   customerName: string | null,
-  branchName: string = "EXTRA SUPERMERCADO S.A.",
+  branchName: string = "",
 ): string {
+  const emp = getEmpresa()
   const now = new Date().toLocaleString("es-PY")
   const lines = items.map((i) => {
     const precio = i.precio.toLocaleString("es-PY")
@@ -366,9 +368,9 @@ export function generateOfflineReceipt(
   .total { font-size: 14px; font-weight: bold; }
 </style></head><body>
 <div class="center">
-  <h3 style="margin:0; font-size: 13px;">${branchName}</h3>
-  <p style="margin:2px 0;font-size:10px;">RUC: 80150377-9 | Timbrado DNIT: 18545636</p>
-  <p style="margin:1px 0;font-size:9px;">Avda. Principal esq. Curupayty Nº 1450</p>
+  <h3 style="margin:0; font-size: 13px;">${branchName || emp.nombre}</h3>
+  ${emp.ruc ? `<p style="margin:2px 0;font-size:10px;">RUC: ${emp.ruc}${emp.timbrado ? ` | Timbrado DNIT: ${emp.timbrado}` : ""}</p>` : ""}
+  ${emp.direccion ? `<p style="margin:1px 0;font-size:9px;">${emp.direccion}</p>` : ""}
   <p style="margin:2px 0;font-size:10px;">${now}</p>
 </div>
 <div class="line"></div>

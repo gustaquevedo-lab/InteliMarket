@@ -25,7 +25,7 @@ export const crmCategory: ManualCategory = {
         "Cajas de cobro conectadas al servidor para sincronización automática de precios de oferta.",
       ],
       workflowOverview:
-        "Este módulo es el cerebro promocional de Extra Supermercado. Permite crear ofertas por tiempo limitado, liquidar lotes de corto vencimiento y gestionar acuerdos comerciales con proveedores. Cuando una promoción se activa, el Punto de Venta (POS) en las cajas reconoce automáticamente el artículo y aplica el descuento en el carrito respetando límites por cliente, horarios relámpago y días de la semana. Posteriormente, el sistema liquida las unidades vendidas para emitir el reclamo formal de Nota de Crédito por Sell-Out al proveedor.",
+        "Este módulo es el cerebro promocional de la empresa. Permite crear ofertas por tiempo limitado, liquidar lotes de corto vencimiento y gestionar acuerdos comerciales con proveedores. Cuando una promoción se activa, el Punto de Venta (POS) en las cajas reconoce automáticamente el artículo y aplica el descuento en el carrito respetando límites por cliente, horarios relámpago y días de la semana. Posteriormente, el sistema liquida las unidades vendidas para emitir el reclamo formal de Nota de Crédito por Sell-Out al proveedor.",
       description:
         "La central de promociones más avanzada del supermercado. Incluye 6 pestañas de control (Activas, Corto Vencimiento, Liquidación Sell-Out, Pendientes, Pausadas e Histórico) y un modal exhaustivo con más de 10 mecánicas de descuento, financiamiento co-participado, límites anti-revendedores, terminación psicológica de precios y simulador de margen antes de guardar.",
       tabs: [
@@ -67,7 +67,7 @@ export const crmCategory: ManualCategory = {
           detail:
             "Seleccione de dónde proviene el subsidio del descuento:\n" +
             "• Sell-Out (NC Proveedor): El proveedor absorbe la diferencia de precio. Por cada unidad cobrada en el POS, el sistema acumula el crédito para exigir la Nota de Crédito al proveedor.\n" +
-            "• Co-Financiado: Acuerdo mixto donde se define el porcentaje exacto de aporte del proveedor (ej. 70%) y el aporte que asume Extra Supermercado (ej. 30%).\n" +
+            "• Co-Financiado: Acuerdo mixto donde se define el porcentaje exacto de aporte del proveedor (ej. 70%) y el aporte que asume la empresa (ej. 30%).\n" +
             "• Sell-In: Descuento que ya vino bonificado en la factura de compra del lote.\n" +
             "• Gasto Comercial Tienda: Financiado 100% por el supermercado como iniciativa propia.",
         },
@@ -175,7 +175,7 @@ export const crmCategory: ManualCategory = {
             "7. Al guardar, las cajas ya cobran a ₲ 4.500. Al terminar la semana, la pestaña 'Liquidación Sell-Out' muestra: 1.500 kilos vendidos x ₲ 1.000 = ₲ 1.500.000 a reclamar.",
           ],
           keyLesson:
-            "Las ofertas con Sell-Out permiten competir con precios agresivos sin sacrificar el margen de ganancia de Extra Supermercado, siempre que se carguen correctamente vinculadas al proveedor.",
+            "Las ofertas con Sell-Out permiten competir con precios agresivos sin sacrificar el margen de ganancia de la empresa, siempre que se carguen correctamente vinculadas al proveedor.",
         },
         {
           title: "Caso 2: Rescate urgente de yogures con fecha de expiración en 4 días (Corto Vencimiento)",
@@ -251,7 +251,7 @@ export const crmCategory: ManualCategory = {
       color: "pink",
       role: "Atención al Cliente, Encargados de Fidelización y Cajeros",
       description:
-        "El programa de fidelidad de Extra Supermercado: los clientes acumulan puntos con cada compra en caja (según su RUC o Cédula), escalan en categorías (Bronce, Plata, Oro y VIP) y canjean recompensas en góndola o descuentos en su ticket.",
+        "El programa de fidelidad de la empresa: los clientes acumulan puntos con cada compra en caja (según su RUC o Cédula), escalan en categorías (Bronce, Plata, Oro y VIP) y canjean recompensas en góndola o descuentos en su ticket.",
       tabs: [
         { id: "miembros", label: "Socios ExtraClub" },
         { id: "rfm", label: "Segmentación RFM" },
@@ -298,7 +298,7 @@ export const crmCategory: ManualCategory = {
       color: "purple",
       role: "Atención al Cliente y Marketing",
       description:
-        "Terminal de autoservicio (kiosco táctil) donde los clientes escanean su ticket de compra fiscal para participar en los sorteos de electrodomésticos, canastas y vehículos organizados por Extra Supermercado.",
+        "Terminal de autoservicio (kiosco táctil) donde los clientes escanean su ticket de compra fiscal para participar en los sorteos de electrodomésticos, canastas y vehículos organizados por la empresa.",
       steps: [
         {
           title: "1. Escaneo del Ticket Fiscal en el Kiosco",
@@ -312,7 +312,7 @@ export const crmCategory: ManualCategory = {
       mocks: {
         kiosco: {
           type: "recibo",
-          title: "Cupón de Sorteo Emitido — «Gran Premio Extra Supermercado»",
+          title: "Cupón de Sorteo Emitido — «Gran Premio»",
           caption: "Cupón #44129 · Cliente: María Benítez · Ticket #1042 · 3 chances por compra mayor a ₲ 100.000.",
         },
       },

@@ -3187,8 +3187,8 @@ export const api = {
     delete: (id: string) => client.delete<void>(`/v1/price-lists/${id}`),
     items: (listId: string) => client.get<PriceListItem[]>(`/v1/price-lists/${listId}/items`),
     addItem: (listId: string, data: Partial<PriceListItem>) => client.post<PriceListItem>(`/v1/price-lists/${listId}/items`, data),
-    updateItem: (listId: string, itemId: string, data: Partial<PriceListItem>) => client.patch<PriceListItem>(`/v1/price-lists/${listId}/items/${itemId}`, data),
-    removeItem: (listId: string, itemId: string) => client.delete<void>(`/v1/price-lists/${listId}/items/${itemId}`),
+    updateItem: (_listId: string, itemId: string, data: Partial<PriceListItem>) => client.patch<PriceListItem>(`/v1/price-lists/items/${itemId}`, data),
+    removeItem: (_listId: string, itemId: string) => client.delete<void>(`/v1/price-lists/items/${itemId}`),
     resolvePrice: (customerId: string, productId: string, quantity = 1) => client.get<{ precio: number; price_list_id: string; source: string } | null>("/v1/price-lists/lookup", { customer_id: customerId, product_id: productId, quantity }),
     tiersSummary: () => client.get<{ total_lists: number; active_lists: number; total_tiers: number; total_products_with_tiers: number; breakdown: { min_qty: number; count: number }[] }>("/v1/price-lists/tiers-summary"),
     productsWithTiers: (params?: { search?: string; min_qty?: number; limit?: number; offset?: number }) => client.get<{ total: number; items: any[]; limit: number; offset: number }>("/v1/price-lists/products-with-tiers", params as any),
@@ -3379,9 +3379,9 @@ export const api = {
     verify: (paymentId: string) => client.get<{ payment_id: string; status: string; card_brand: string; card_last4: string; installments: number; authorization_code: string }>(`/v1/dinelco/verify/${paymentId}`),
   },
   portal: {
-    customerSales: (customerId: string) => client.get<Sale[]>(`/api/public/portal/customers/${customerId}/sales`),
-    customerBalance: (customerId: string) => client.get<{ saldo: number; limite_credito: number }>(`/api/public/portal/customers/${customerId}/balance`),
-    customerInfo: (customerId: string) => client.get<PortalCustomer>(`/api/public/portal/customers/${customerId}`),
+    customerSales: (customerId: string) => client.get<Sale[]>(`/api/public/portal/customer/${customerId}/sales`),
+    customerBalance: (customerId: string) => client.get<{ saldo_utilizado?: number; limite_credito?: number }>(`/api/public/portal/customer/${customerId}/credit`).then((c) => ({ saldo: c.saldo_utilizado ?? 0, limite_credito: c.limite_credito ?? 0 })),
+    customerInfo: (customerId: string) => client.get<PortalCustomer>(`/api/public/portal/customer/${customerId}`),
   },
   commercialAgreements: {
     list: (companyId: string, params?: { supplier_id?: string; estado?: string; vigentes?: boolean; limit?: number; offset?: number }) => client.get<CommercialAgreement[]>(`/v1/companies/${companyId}/commercial-agreements`, params as any),
@@ -4333,7 +4333,7 @@ export const api = {
     sendMessage: (companyId: string, data: any) => client.post<any>("/v1/asistente-virtual/message", { company_id: companyId, ...data }),
 
     listConversations: (companyId: string) => client.get<any[]>("/v1/asistente-virtual/conversations", { company_id: companyId }),
-    getMessages: (companyId: string, convId: string) => client.get<any[]>(`/v1/asistente-virtual/conversations/${convId}`, { company_id: companyId }),
+    getMessages: (companyId: string, convId: string) => client.get<any[]>(`/v1/asistente-virtual/conversations/${convId}/messages`, { company_id: companyId }),
     endConversation: (companyId: string, convId: string, resolved: boolean) => client.post<any>(`/v1/asistente-virtual/conversations/${convId}/end`, { company_id: companyId, resolved }),
 
     listTickets: (companyId: string) => client.get<any[]>("/v1/asistente-virtual/tickets", { company_id: companyId }),
@@ -5145,13 +5145,13 @@ export const api = {
 
   // ===== Metas de Ventas (Inteliforce) =====
   salesTargets: {
-    listReps: (params?: { company_id?: string }) => client.get<any[]>("/v1/sales-targets/reps", params),
-    createRep: (data: any) => client.post<any>("/v1/sales-targets/reps", data),
-    updateRep: (id: string, data: any) => client.put<any>(`/v1/sales-targets/reps/${id}`, data),
-    getRepProgress: (id: string, inicio?: string, fin?: string) => client.get<any>(`/v1/sales-targets/reps/${id}/progress`, { inicio, fin }),
+    listReps: (params?: { company_id?: string }) => client.get<any[]>(`/v1/companies/${params?.company_id || COMPANY_ID}/sales-reps`),
+    createRep: (data: any) => client.post<any>(`/v1/companies/${COMPANY_ID}/sales-reps`, data),
+    updateRep: (id: string, data: any) => client.put<any>(`/v1/sales-reps/${id}`, data),
+    getRepProgress: (id: string, inicio?: string, fin?: string) => client.get<any>(`/v1/sales-reps/${id}/progress`, { inicio, fin }),
     suggestTargets: (params?: Record<string, any>) => client.get<any>("/v1/sales-targets/suggest", params),
     publishTargets: (data: any) => client.post<any>("/v1/sales-targets/publish", data),
-    getCascadeStatus: (id: string, inicio?: string, fin?: string) => client.get<any>(`/v1/sales-targets/reps/${id}/cascade-status`, { inicio, fin }),
+    getCascadeStatus: (id: string, inicio?: string, fin?: string) => client.get<any>(`/v1/sales-reps/${id}/cascade`, { inicio, fin }),
   },
 
   // ===== Inteliforce (app vendedores) =====

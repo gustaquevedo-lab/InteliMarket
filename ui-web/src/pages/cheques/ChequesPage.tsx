@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import {
   CreditCard, Search, Plus, Filter, Download, Eye, CheckCircle2,
@@ -257,7 +258,7 @@ export default function ChequesPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 💼 {formatPYG(analytics.montoCartera)} en custodia
@@ -569,7 +570,7 @@ export default function ChequesPage() {
                     <div className="flex items-center gap-2">
                       <h3 className="text-base font-bold text-gray-900 dark:text-white">Registrar Cheque en Tesorería</h3>
                       <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700 dark:bg-purple-900/60 dark:text-purple-300">
-                        Extra Supermercado
+                        {getEmpresa().nombre}
                       </span>
                     </div>
                     <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
@@ -625,7 +626,7 @@ export default function ChequesPage() {
                       <div>
                         <span className="text-xs font-bold text-purple-900 dark:text-purple-200">Emisión de Cheque Propio (Pago Proveedor)</span>
                         <p className="text-[11px] text-purple-700/80 dark:text-purple-300/80 mt-0.5">
-                          El cheque se librará contra una cuenta corriente de Extra Supermercado para cancelar obligaciones comerciales.
+                          El cheque se librará contra una cuenta corriente de {getEmpresa().nombre} para cancelar obligaciones comerciales.
                         </p>
                       </div>
                     </div>
@@ -676,7 +677,7 @@ export default function ChequesPage() {
                           </select>
                           {selectedAccount && (
                             <div className="mt-1.5 flex items-center justify-between text-[11px] text-gray-500 dark:text-gray-400 px-1">
-                              <span>Titular: <strong>{selectedAccount.titular || "Extra Supermercado"}</strong></span>
+                              <span>Titular: <strong>{selectedAccount.titular || getEmpresa().nombre}</strong></span>
                               <span className="font-mono">Saldo actual: <strong className="text-gray-800 dark:text-gray-200">Gs. {Number(selectedAccount.saldo_actual || 0).toLocaleString("es-PY")}</strong></span>
                             </div>
                           )}
@@ -951,7 +952,7 @@ export default function ChequesPage() {
                         <ShieldCheck className="w-4 h-4" />
                       </div>
                       <div className="text-[11px]">
-                        <strong>Custodia Garantizada:</strong> El cheque se registrará con estado <em>"En Cartera"</em> en la Bóveda Central de Extra Supermercado hasta su depósito bancario o cobro por ventanilla.
+                        <strong>Custodia Garantizada:</strong> El cheque se registrará con estado <em>"En Cartera"</em> en la Bóveda Central de {getEmpresa().nombre} hasta su depósito bancario o cobro por ventanilla.
                       </div>
                     </div>
                   )}

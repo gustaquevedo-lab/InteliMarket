@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { createPortal } from "react-dom"
@@ -2866,7 +2867,7 @@ export default function POSPage() {
         const comps = await api.companies.list()
         if (Array.isArray(comps) && comps.length > 0) {
           const c = comps[0]
-          const fantasia = c.nombre_fantasia || c.nombre || "Extra Supermercado Mayorista"
+          const fantasia = c.nombre_fantasia || c.razon_social || ""
           const merged = { ...c, nombre: fantasia, nombre_fantasia: fantasia }
           localStorage.setItem("pos_company_data", JSON.stringify(merged))
           if ((c.config as any)?.receipt_template) {
@@ -3246,7 +3247,7 @@ export default function POSPage() {
       const saved = localStorage.getItem("pos_company_data")
       if (saved) companyData = JSON.parse(saved)
     } catch (e) {}
-    const fantasia = companyData.nombre_fantasia || companyData.nombre || "Extra Supermercado Mayorista"
+    const fantasia = companyData.nombre_fantasia || companyData.razon_social || ""
     const logoUrl = localStorage.getItem("pos_logo_data_url") || ""
     return `
       <div style="font-family: 'Consolas','Segoe UI',monospace; font-size: 10.5px; line-height: 1.3; width: 100%; color: #000;">
@@ -3600,9 +3601,10 @@ export default function POSPage() {
           const W = ESCPOS_LINE_WIDTH
           let t = ESCPOS_INIT
           t += ESCPOS_ALIGN_CENTER
-          t += ESCPOS_BOLD_ON + "EXTRA SUPERMERCADO MAYORISTA\n" + ESCPOS_BOLD_OFF
-          t += "GRUPO SANTA TERESA E.A.S.\n"
-          t += "RUC: 80150377-9\n"
+          const emp = getEmpresa()
+          t += ESCPOS_BOLD_ON + escposStripAccents(emp.nombre) + "\n" + ESCPOS_BOLD_OFF
+          if (emp.razon) t += escposStripAccents(emp.razon) + "\n"
+          if (emp.ruc) t += `RUC: ${emp.ruc}\n`
           t += ESCPOS_BOLD_ON + "CIERRE DE TURNO / ARQUEO DE CAJA\n" + ESCPOS_BOLD_OFF
           t += escposDashes(W) + "\n"
           t += ESCPOS_ALIGN_LEFT
@@ -4218,9 +4220,9 @@ export default function POSPage() {
         t += ESCPOS_ALIGN_CENTER
 
         // 1. Encabezado configurable
-        const encabezado = camp.ticket_encabezado?.trim() || tpl.nombre_fantasia || "EXTRA SUPERMERCADO MAYORISTA"
+        const encabezado = camp.ticket_encabezado?.trim() || getEmpresa().nombre
         t += ESCPOS_BOLD_ON + escposStripAccents(encabezado) + ESCPOS_BOLD_OFF + '\n'
-        t += "Pedro Juan Caballero - Paraguay\n"
+        if (getEmpresa().ciudad) t += escposStripAccents(getEmpresa().ciudad) + "\n"
         t += escposDashes(W) + '\n'
 
         // 2. Subtítulo del Sorteo y Premio
@@ -4230,7 +4232,7 @@ export default function POSPage() {
         if (camp.premio_destacado) {
           t += escposWrapText(`Premio: ${camp.premio_destacado}`, W, 'center')
         }
-        if (camp.patrocinador && camp.patrocinador !== "Extra Supermercado") {
+        if (camp.patrocinador && camp.patrocinador !== getEmpresa().nombre) {
           t += escposWrapText(`Patrocinador: ${camp.patrocinador}`, W, 'center')
         }
 
@@ -6000,7 +6002,7 @@ export default function POSPage() {
     t += ESCPOS_ALIGN_CENTER
     t += escposProviderBadge('PLUGPAY')
     t += ESCPOS_BOLD_ON + 'COMPROBANTE PIX' + ESCPOS_BOLD_OFF + '\n'
-    t += 'EXTRA SUPERMERCADO\n'
+    t += escposStripAccents(getEmpresa().nombre) + '\n'
     t += ESCPOS_ALIGN_LEFT
     t += escposDashes(W) + '\n'
     t += `${new Date().toLocaleString("es-PY")} - Caja (${puntoEmision})\n`
@@ -6044,7 +6046,7 @@ export default function POSPage() {
     t += ESCPOS_ALIGN_CENTER
     t += escposProviderBadge('PLUGPAY')
     t += ESCPOS_BOLD_ON + 'COMPROBANTE CRÉDITO BRASIL' + ESCPOS_BOLD_OFF + '\n'
-    t += 'EXTRA SUPERMERCADO\n'
+    t += escposStripAccents(getEmpresa().nombre) + '\n'
     t += ESCPOS_ALIGN_LEFT
     t += escposDashes(W) + '\n'
     t += `${new Date().toLocaleString("es-PY")} - Caja (${puntoEmision})\n`
@@ -6085,7 +6087,7 @@ export default function POSPage() {
     t += ESCPOS_ALIGN_CENTER
     t += escposProviderBadge('BANCARD QR')
     t += ESCPOS_BOLD_ON + 'COMPROBANTE QR' + ESCPOS_BOLD_OFF + '\n'
-    t += 'EXTRA SUPERMERCADO\n'
+    t += escposStripAccents(getEmpresa().nombre) + '\n'
     t += ESCPOS_ALIGN_LEFT
     t += escposDashes(W) + '\n'
     t += `${new Date().toLocaleString("es-PY")} - Caja (${puntoEmision})\n`
@@ -6130,9 +6132,9 @@ export default function POSPage() {
       if (Array.isArray(comps) && comps.length > 0) companyData = comps[0]
     } catch (e) {}
 
-    const fantasia = companyData.nombre_fantasia || companyData.nombre || "Extra Supermercado Mayorista"
-    const razon = companyData.razon_social || "GRUPO SANTA TERESA E.A.S."
-    const rucEmpresa = companyData.ruc || "80150377-9"
+    const fantasia = companyData.nombre_fantasia || companyData.razon_social || getEmpresa().nombre
+    const razon = companyData.razon_social || getEmpresa().razon
+    const rucEmpresa = companyData.ruc || getEmpresa().ruc
     const tpl = JSON.parse(localStorage.getItem("pos_receipt_template_config") || "{}")
 
     // Mismo logo cacheado que ya usa el ticket de venta (localStorage
@@ -6158,8 +6160,8 @@ export default function POSPage() {
     }
 
     if (!logoImpreso) t += ESCPOS_BOLD_ON + escposStripAccents(fantasia) + '\n' + ESCPOS_BOLD_OFF
-    t += escposStripAccents(razon) + '\n'
-    t += `RUC: ${escposStripAccents(rucEmpresa)}\n`
+    if (razon) t += escposStripAccents(razon) + '\n'
+    if (rucEmpresa) t += `RUC: ${escposStripAccents(rucEmpresa)}\n`
     t += escposDashes(W) + '\n'
     t += ESCPOS_DOUBLE_ON + ESCPOS_BOLD_ON + 'NOTA DE CREDITO' + ESCPOS_DOUBLE_OFF + ESCPOS_BOLD_OFF + '\n'
     if (isReprint) t += ESCPOS_BOLD_ON + '*** REIMPRESION ***' + ESCPOS_BOLD_OFF + '\n'
@@ -7018,7 +7020,7 @@ export default function POSPage() {
           const comps = await api.companies.list()
           if (Array.isArray(comps) && comps.length > 0) {
             companyData = comps[0]
-            const fantasia = companyData.nombre_fantasia || companyData.nombre || "Extra Supermercado Mayorista"
+            const fantasia = companyData.nombre_fantasia || companyData.razon_social || ""
             companyData.nombre = fantasia
             companyData.nombre_fantasia = fantasia
           }
@@ -7068,14 +7070,15 @@ export default function POSPage() {
       }
 
       const logoWidth = tpl.logo_ancho_px || 160
-      const fantasia = companyData.nombre_fantasia || companyData.nombre || tpl.nombre_fantasia || "Extra Supermercado Mayorista"
-      const razon = companyData.razon_social || tpl.razon_social || "GRUPO SANTA TERESA E.A.S."
-      const rucEmpresa = companyData.ruc || tpl.ruc || "80150377-9"
-      const timbrado = String((companyData.config as any)?.timbrado_dnit || companyData.timbrado_numero || tpl.timbrado || "18545636")
-      const timbradoVenc = tpl.timbrado_vencimiento || "31/12/2026"
-      const direccion = companyData.direccion || tpl.direccion || "Alejo Garcia esquina Carlos Antonio López"
-      const ciudad = companyData.ciudad || tpl.ciudad || "Pedro Juan Caballero · Paraguay"
-      const tel = companyData.telefono || tpl.telefono || "+595992052200"
+      const emp = getEmpresa()
+      const fantasia = companyData.nombre_fantasia || companyData.razon_social || emp.nombre
+      const razon = companyData.razon_social || emp.razon
+      const rucEmpresa = companyData.ruc || emp.ruc
+      const timbrado = String((companyData.config as any)?.timbrado_dnit || companyData.timbrado_numero || emp.timbrado)
+      const timbradoVenc = emp.timbradoVence
+      const direccion = companyData.direccion || emp.direccion
+      const ciudad = companyData.ciudad || emp.ciudad
+      const tel = companyData.telefono || emp.telefono
       const slogan = tpl.slogan || ""
       const font = tpl.fuente_ticket || "Consolas"
       const fontSize = tpl.tamano_fuente_px || 10.5
@@ -7117,7 +7120,7 @@ export default function POSPage() {
       const msgInvitacion = tpl.mensaje_invitacion_club || `🎁 ¿Aún no eres socio Extra Club? Regístrate gratis en caja y acumula 1 punto por cada Gs. ${divisorPyg.toLocaleString("es-PY")} en premios y beneficios exclusivos.`
       const showMarketing = tpl.habilitar_mensaje_marketing && tpl.mensaje_marketing
       const showCupon = tpl.habilitar_cupon_descuento && tpl.cupon_codigo
-      const cuponCod = tpl.cupon_codigo || "EXTRA10OFF"
+      const cuponCod = tpl.cupon_codigo || ""
       const cuponDesc = tpl.cupon_descripcion || "10% de descuento en tu próxima compra"
       const cuponDias = tpl.cupon_validez_dias || 15
       const showQrSifen = tpl.mostrar_qr_sifen !== false
@@ -7391,11 +7394,11 @@ export default function POSPage() {
               </div>
             ` : `<div style="font-size: 14px; font-weight: 900; letter-spacing: 0.5px; line-height: 1.15;">${fantasia}</div>`}
             <div style="font-size: 10.5px; font-weight: bold;">${razon}</div>
-            <div style="font-size: 9.5px;">RUC: ${rucEmpresa} · Tel: ${tel}</div>
+            <div style="font-size: 9.5px;">${[rucEmpresa && `RUC: ${rucEmpresa}`, tel && `Tel: ${tel}`].filter(Boolean).join(" · ")}</div>
             <div style="font-size: 9.5px;">${direccion}</div>
             <div style="font-size: 9.5px;">${ciudad}</div>
             ${slogan ? `<div style="font-size: 9px; font-style: italic; margin-top: 2px;">"${slogan}"</div>` : ''}
-            <div style="font-size: 9.5px; margin-top: 2px;">Timbrado Nº: ${timbrado} · Válido hasta: ${timbradoVenc}</div>
+            <div style="font-size: 9.5px; margin-top: 2px;">${timbrado ? `Timbrado Nº: ${timbrado}` : ""}${timbradoVenc ? ` · Válido hasta: ${timbradoVenc}` : ""}</div>
           </div>
           
           <div style="border-top: 1px dashed #000; border-bottom: 1px dashed #000; padding: 3px 0; margin: 3px 0; font-size: 10px;">
@@ -7805,13 +7808,13 @@ export default function POSPage() {
         if (!logoImpreso) {
           t += ESCPOS_BOLD_ON + escposStripAccents(fantasia) + '\n' + ESCPOS_BOLD_OFF
         }
-        t += escposStripAccents(razon) + '\n'
-        t += `RUC: ${escposStripAccents(rucEmpresa)}\n`
-        t += escposStripAccents(direccion) + '\n'
-        t += escposStripAccents(ciudad) + '\n'
-        t += escposStripAccents(tel) + '\n'
+        if (razon) t += escposStripAccents(razon) + '\n'
+        if (rucEmpresa) t += `RUC: ${escposStripAccents(rucEmpresa)}\n`
+        if (direccion) t += escposStripAccents(direccion) + '\n'
+        if (ciudad) t += escposStripAccents(ciudad) + '\n'
+        if (tel) t += escposStripAccents(tel) + '\n'
         if (slogan) t += `"${escposStripAccents(slogan)}"\n`
-        t += `Timbrado No: ${timbrado} - Valido hasta: ${timbradoVenc}\n`
+        if (timbrado) t += `Timbrado No: ${timbrado}${timbradoVenc ? ` - Valido hasta: ${timbradoVenc}` : ''}\n`
         t += ESCPOS_ALIGN_LEFT
         t += escposDashes(W) + '\n'
         t += ESCPOS_BOLD_ON + `${escposStripAccents(tipoComprobanteLabel)} No: ${numeroComprobante}` + ESCPOS_BOLD_OFF + '\n'
@@ -8007,7 +8010,7 @@ export default function POSPage() {
             const promoTit = (it as any).oferta_personalizada_titulo || "Promo Te Extrañamos"
             t += escposWrapText(`* ${promoTit}: ${escposStripAccents(it.nombre)}`, W) + '\n'
           })
-          t += '¡Gracias por volver a Extra Supermercado!\n'
+          t += `¡Gracias por volver a ${escposStripAccents(getEmpresa().nombre)}!\n`
           t += ESCPOS_ALIGN_LEFT
         }
 
@@ -12951,7 +12954,7 @@ export default function POSPage() {
                             </div>
 
                             <div className="p-2 rounded-xl bg-blue-50/50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/50 text-[10px] text-blue-700 dark:text-blue-300">
-                              ℹ️ <strong>Cuenta Destino Única:</strong> Los fondos ingresan a la cuenta habilitada de GRUPO SANTA TERESA E.A.S.
+                              ℹ️ <strong>Cuenta Destino Única:</strong> Los fondos ingresan a la cuenta habilitada de {getEmpresa().razon}
                             </div>
                           </div>
                         )}

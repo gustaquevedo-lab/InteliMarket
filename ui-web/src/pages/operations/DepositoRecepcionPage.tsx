@@ -806,7 +806,7 @@ export default function DepositoRecepcionPage() {
                   type="text"
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
-                  placeholder="deposito@superextra.com.py"
+                  placeholder="deposito@miempresa.com.py"
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700/80 rounded-2xl pl-11 pr-3 py-3.5 text-base text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500 transition-all font-medium"
                 />
               </div>
@@ -845,19 +845,6 @@ export default function DepositoRecepcionPage() {
             </button>
           </form>
 
-          {/* Acceso Rápido Asistido */}
-          <div className="mt-5 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginEmail("admin@superextra.com.py")
-                setLoginPassword("admin123")
-              }}
-              className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
-            >
-              Autocompletar con Administrador de Muelle
-            </button>
-          </div>
         </div>
 
         {/* Footer Seguro Android */}

@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useRef } from "react"
 import {
   ShieldCheck, LogOut, RefreshCcw, Wallet, AlertTriangle, Clock, Loader2,
@@ -1384,7 +1385,7 @@ try {
               <ShieldCheck className="w-5 h-5" />
             </div>
             <span className="text-xs font-black tracking-widest uppercase text-amber-400" style={displayFont}>
-              EXTRA SUPERMERCADO
+              {getEmpresa().nombre.toUpperCase()}
             </span>
           </div>
           <button
@@ -3117,7 +3118,7 @@ try {
                     Ajustes de Supervisión
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {user?.nombre || "Supervisor"} · Extra Supermercado
+                    {user?.nombre || "Supervisor"} · {getEmpresa().nombre}
                   </div>
                 </div>
               </div>

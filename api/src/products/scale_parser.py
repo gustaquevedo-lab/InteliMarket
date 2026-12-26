@@ -22,7 +22,7 @@ def parse_scale_barcode(raw_code: str) -> Optional[ScaleBarcodeMatch]:
     extrae el código base del producto, el PLU y el valor fraccionado (monto o peso).
 
     Convenciones soportadas:
-    1. Formato Extra Supermercado / Ñemuha (Balmak Edge / Toledo):
+    1. Formato Ñemuha (Balmak Edge / Toledo):
        '2000' + PLU 3 dígitos + 5 dígitos importe/peso + 1 dígito verificador (13 dígitos)
        Ejemplo: '2000988005408' -> Base: '2000988', PLU: 988, Valor: 540 o 5400
     2. Formato Toledo / Systel de 4 dígitos:

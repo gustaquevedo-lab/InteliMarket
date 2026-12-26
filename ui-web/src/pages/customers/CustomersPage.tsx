@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import { useState, useEffect, useMemo, useRef } from "react"
 import { useNavigate } from "react-router-dom"
@@ -44,21 +45,6 @@ export const normalizeSearchText = (str: string | null | undefined): string => {
     .replace(/[\u0300-\u036f]/g, "")
     .trim()
 }
-
-// Lista curada de convenios activos de Extra Supermercado (fallback si el endpoint no tiene datos aún)
-const CONVENIOS_PREDEFINIDOS = [
-  { empresa_nombre: "CASA GONZALITO S.R.L.", empresa_ruc: "80005427" },
-  { empresa_nombre: "PREFORMAX PARAGUAY SOCIEDAD ANONIMA", empresa_ruc: "80079528-8" },
-  { empresa_nombre: "PAPA IVAR COMPANY SRL", empresa_ruc: "80020131-0" },
-  { empresa_nombre: "GRUPO SANTA TERESA E.A.S.", empresa_ruc: "80150377-9" },
-  { empresa_nombre: "SUPER MIX S.A.", empresa_ruc: "80035754-0" },
-  { empresa_nombre: "EXTRA S.A", empresa_ruc: "80087538-9" },
-  { empresa_nombre: "DISTRIBUIDORA SANTA MARIA E.A.S.", empresa_ruc: "80156059-4" },
-  { empresa_nombre: "SERVICIOS DE INTERNET FTTH EAS 595", empresa_ruc: "80146080-8" },
-  { empresa_nombre: "COMERCIAL MANDUVI SOCIEDAD ANONIMA", empresa_ruc: "80068688-8" },
-  { empresa_nombre: "GOSI SAICI", empresa_ruc: "80007412-2" },
-  { empresa_nombre: "CLIENTE INDEPENDIENTE", empresa_ruc: "18888888" },
-]
 
 export default function CustomersPage() {
   const navigate = useNavigate()
@@ -139,7 +125,6 @@ export default function CustomersPage() {
 
       if (agreements.status === "fulfilled" && Array.isArray(agreements.value) && agreements.value.length > 0) {
         const map = new Map<string, string>()
-        CONVENIOS_PREDEFINIDOS.forEach(c => map.set(c.empresa_nombre.toUpperCase(), c.empresa_ruc))
         agreements.value.forEach((a: any) => {
           if (a.empresa_nombre) {
             map.set(a.empresa_nombre.toUpperCase(), a.empresa_ruc || "")
@@ -148,7 +133,7 @@ export default function CustomersPage() {
         const combined = Array.from(map.entries()).map(([nombre, ruc]) => ({ empresa_nombre: nombre, empresa_ruc: ruc }))
         setCorporateAgreements(combined)
       } else {
-        setCorporateAgreements(CONVENIOS_PREDEFINIDOS)
+        setCorporateAgreements([])
       }
     } catch {
       toast.error("Error", "Error al sincronizar con el servidor")
@@ -636,7 +621,7 @@ export default function CustomersPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 🏢 {kpis.conConvenio} en Convenios Empresas
@@ -1340,7 +1325,7 @@ export default function CustomersPage() {
                         type="text"
                         value={form.ruc}
                         onChange={e => setForm(f => ({ ...f, ruc: e.target.value }))}
-                        placeholder="Ej: 80150377-9"
+                        placeholder="Ej: 80000000-0"
                         className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2 text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400"
                       />
                       <button
@@ -1366,7 +1351,7 @@ export default function CustomersPage() {
                     type="text"
                     value={form.razon_social}
                     onChange={e => setForm(f => ({ ...f, razon_social: e.target.value }))}
-                    placeholder="Ej: GRUPO SANTA TERESA E.A.S. o JUAN CARLOS PÉREZ"
+                    placeholder="Ej: MI EMPRESA S.A. o JUAN CARLOS PÉREZ"
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2.5 text-xs font-bold text-slate-900 dark:text-white"
                   />
                 </div>
@@ -1378,7 +1363,7 @@ export default function CustomersPage() {
                       type="text"
                       value={form.nombre_fantasia}
                       onChange={e => setForm(f => ({ ...f, nombre_fantasia: e.target.value }))}
-                      placeholder="Ej: Extra Supermercado"
+                      placeholder="Ej: Mi Empresa"
                       className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 py-2 text-xs text-slate-900 dark:text-white"
                     />
                   </div>
@@ -1888,7 +1873,7 @@ export default function CustomersPage() {
                       <CreditCard className="w-4 h-4" />
                     </div>
                     <div>
-                      <h4 className="font-extrabold text-slate-900 dark:text-white text-xs">Línea de Crédito Extra Supermercado</h4>
+                      <h4 className="font-extrabold text-slate-900 dark:text-white text-xs">Línea de Crédito {getEmpresa().nombre}</h4>
                       <p className="text-[11px] text-slate-500">Cupo máximo autorizado para compras a plazo y Extra Club</p>
                     </div>
                   </div>

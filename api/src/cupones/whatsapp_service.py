@@ -45,7 +45,7 @@ async def send_cupon_whatsapp_confirmation(
     nombre: str,
     nro_ticket: str,
     cantidad_cupones: int,
-    nombre_fantasia: str = "Extra Supermercado",
+    nombre_fantasia: str = "",
     template: Optional[str] = None,
     sorteo_nombre: Optional[str] = None,
     db: Any = None,
@@ -56,7 +56,7 @@ async def send_cupon_whatsapp_confirmation(
     resolviendo prioritariamente la plantilla oficial 'cupon.sorteo' configurada por el usuario.
     """
     plural_cupon = "cupón" if cantidad_cupones == 1 else "cupones"
-    sorteo_txt = sorteo_nombre or "Gran Sorteo Aniversario Extra Supermercado"
+    sorteo_txt = sorteo_nombre or "Gran Sorteo Aniversario"
 
     resolved_template = template
     if db and company_id:

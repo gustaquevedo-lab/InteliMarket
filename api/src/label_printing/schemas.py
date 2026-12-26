@@ -50,7 +50,7 @@ class LabelTemplateFields(BaseModel):
     mostrar_proveedor: bool = False
     mostrar_fecha: bool = False
     mostrar_encabezado: bool = True
-    texto_encabezado: str = "EXTRA SUPERMERCADO"
+    texto_encabezado: str = ""  # vacio = nombre de la empresa
     fuente_tamano_nombre: int = 8
     fuente_tamano_precio: int = 14
     fuente_tamano_escala: int = 8

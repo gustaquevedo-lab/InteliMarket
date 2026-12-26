@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo, useCallback } from "react"
 import {
   X, Download, FileSpreadsheet, Archive, RefreshCw, Loader2,
@@ -35,7 +36,7 @@ export default function Rg90ExportModal({
   onClose,
   initialFechaDesde,
   initialFechaHasta,
-  timbrado = "18545636",
+  timbrado = getEmpresa().timbrado,
 }: Rg90ExportModalProps) {
   const toast = useToast()
 
@@ -139,7 +140,7 @@ export default function Rg90ExportModal({
   const handleDownloadZip = async () => {
     setExportingZip(true)
     try {
-      const rucSinDv = "80150377"
+      const rucSinDv = getEmpresa().rucSinDv
       const mmaaaa = fechaDesde ? `${fechaDesde.slice(5, 7)}${fechaDesde.slice(0, 4)}` : "082026"
       const filename = `${rucSinDv}_REG_${mmaaaa}_00001.zip`
       await api.reports.downloadRg90VentasZip(
@@ -216,7 +217,7 @@ export default function Rg90ExportModal({
                   Generador de Libro de Ventas RG 90 / Marangatú
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  GRUPO SANTA TERESA E.A.S. (RUC 80150377-9) · Extra Supermercado Mayorista · Hora Oficial America/Asuncion
+                  {getEmpresa().razon} (RUC {getEmpresa().ruc}) · {getEmpresa().nombre} · Hora Oficial America/Asuncion
                 </p>
               </div>
             </div>

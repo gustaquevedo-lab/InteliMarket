@@ -1,3 +1,5 @@
+import { useEffect } from "react"
+import { loadEmpresa, useEmpresa } from "./utils/company"
 import { lazy, Suspense } from "react"
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom"
 import { ThemeProvider } from "./context/ThemeContext"
@@ -259,6 +261,9 @@ function DashboardRouter() {
 }
 
 function AppRoutes() {
+  const { user } = useAuth()
+  useEmpresa()
+  useEffect(() => { if (user) loadEmpresa() }, [user])
   const isElectron = typeof window !== "undefined" && !!(window as any).electronAPI
   return (
     <Routes>

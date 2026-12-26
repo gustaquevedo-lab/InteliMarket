@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useCallback, useMemo } from "react"
 import {
   Radio, Tag, RefreshCcw, CheckCircle2, AlertTriangle, Battery, BatteryCharging,
@@ -82,7 +83,7 @@ export default function EslPage() {
     setSyncingAll(true)
     setTimeout(() => {
       setSyncingAll(false)
-      toast.success("¡Etiquetas ESL Sincronizadas!", `Se han actualizado ${devices.length} pantallas de tinta electrónica en las góndolas de Extra Supermercado.`)
+      toast.success("¡Etiquetas ESL Sincronizadas!", `Se han actualizado ${devices.length} pantallas de tinta electrónica en las góndolas de ${getEmpresa().nombre}.`)
     }, 1200)
   }
 
@@ -132,7 +133,7 @@ export default function EslPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado Matriz
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 🏷️ 100% Pantallas E-Paper Sincronizadas
@@ -365,7 +366,7 @@ export default function EslPage() {
               Impresor de Flejes de Góndola & Etiquetas de Precio
             </h2>
             <p className="text-xs text-slate-500">
-              Generación de etiquetas adhesivas con código de barras EAN-13, descripción y precio oficial de Extra Supermercado
+              Generación de etiquetas adhesivas con código de barras EAN-13, descripción y precio oficial de {getEmpresa().nombre}
             </p>
           </div>
 

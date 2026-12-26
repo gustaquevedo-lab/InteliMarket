@@ -1,6 +1,6 @@
 """
 Generador de PDF Premium para pedidos y presupuestos armados por el
-Agente de IA Conversacional de Extra Supermercado (WhatsApp / IntelliZapp).
+Agente de IA Conversacional de la empresa (WhatsApp / IntelliZapp).
 """
 
 import io
@@ -17,6 +17,7 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
 )
 from reportlab.lib.colors import HexColor
+from api.src.common.company import rotulo, unir
 
 
 PRIMARY_COLOR = HexColor("#0F766E")    # Verde Azulado corporativo
@@ -46,10 +47,12 @@ def generate_whatsapp_order_pdf(
     exchange_rate_brl: float = 0.0,
     created_at: Optional[datetime] = None,
     notes: str = "",
+    empresa: Optional[dict] = None,
 ) -> bytes:
     """
     Genera un PDF premium con el detalle de los productos pedidos por el cliente.
     """
+    empresa = empresa or {}
     buffer = io.BytesIO()
 
     doc = SimpleDocTemplate(
@@ -138,11 +141,11 @@ def generate_whatsapp_order_pdf(
     # 1. ENCABEZADO
     header_data = [
         [
-            Paragraph("<b>EXTRA SUPERMERCADO MAYORISTA</b>", title_style),
+            Paragraph(f"<b>{(empresa.get('nombre') or '').upper()}</b>", title_style),
             Paragraph(f"<b>PEDIDO / COTIZACIÓN</b><br/><font color='#0F766E'>#{order_code}</font>", right_header_style),
         ],
         [
-            Paragraph("GRUPO SANTA TERESA E.A.S. • RUC: 80150377-9<br/>Canal Oficial de WhatsApp • Atención al Cliente", subtitle_style),
+            Paragraph(unir(empresa.get("razon_social"), rotulo("RUC: ", empresa.get("ruc")), sep=" • ") + "<br/>Canal Oficial de WhatsApp • Atención al Cliente", subtitle_style),
             Paragraph(f"Fecha: {fecha_str}<br/>Moneda Base: Guaraníes (PYG)", right_sub_style),
         ]
     ]
@@ -255,7 +258,7 @@ def generate_whatsapp_order_pdf(
     note_text = (
         "<b>Nota de Atención:</b> Este documento representa un presupuesto o pedido preliminar solicitado por WhatsApp. "
         "Los precios y disponibilidad quedan sujetos a confirmación de stock al momento del cierre en caja o confirmación del operador humano. "
-        "¡Gracias por elegir <b>Extra Supermercado</b>!"
+        f"¡Gracias por elegir <b>{empresa.get('nombre') or 'nosotros'}</b>!"
     )
     elements.append(Paragraph(note_text, ParagraphStyle("Notes", fontName="Helvetica", fontSize=7.5, textColor=GRAY_TEXT, alignment=TA_CENTER, leading=10)))
 

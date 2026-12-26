@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo } from "react"
 import {
   TrendingUp, TrendingDown, ShoppingCart, AlertTriangle, CheckCircle2,
@@ -219,7 +220,7 @@ export default function DemandForecastPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 📊 {kpis.itemsAnalizados} artículos analizados

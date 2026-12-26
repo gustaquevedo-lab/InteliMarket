@@ -20,6 +20,7 @@ def _to_asuncion_tz(dt: datetime | None) -> datetime | None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(TZ_ASUNCION)
 
+from api.src.common.company import datos_empresa, rotulo
 from api.src.caja.models import (
     CashRegister, CashSession, CashCount, CashRegisterMovement, CashHandoff,
     VaultEntry, VaultDepositApprovalRequest, CashDropRequest,
@@ -36,7 +37,7 @@ from api.src.returns.models import Return
 from api.src.common.dates import end_of_day
 from api.src.fiscal.models import NotaCreditoDebito
 
-# Canales de pago oficiales desglosados aceptados en Extra Supermercado
+# Canales de pago oficiales desglosados aceptados en caja
 PAYMENT_CHANNEL_DEFINITIONS = [
     ("EFECTIVO_PYG", "Efectivo Gs.", "efectivo", "banknote"),
     ("EFECTIVO_BRL", "Efectivo R$", "efectivo", "banknote"),
@@ -609,17 +610,22 @@ def _format_two_col(left: str, right: str, width: int = 42) -> str:
     return left + (" " * space) + right
 
 
-def generate_cierre_escpos(recon: dict) -> dict:
+def generate_cierre_escpos(recon: dict, emp: dict | None = None) -> dict:
+    emp = emp or {}
     """Genera texto formateado y comandos binarios ESC/POS para impresión térmica de arqueo conforme a la Lógica Inmutable de Arqueo."""
     W = 42
     lines = []
     
     # Header
     lines.append("=" * W)
-    lines.append("EXTRA SUPERMERCADO MAYORISTA".center(W))
-    lines.append("GRUPO SANTA TERESA E.A.S.".center(W))
-    lines.append("RUC: 80150377-9".center(W))
-    lines.append("TIMBRADO: 18545636".center(W))
+    for dato in (
+        emp.get("nombre"),
+        emp.get("razon_social") if emp.get("razon_social") != emp.get("nombre") else "",
+        rotulo("RUC: ", emp.get("ruc")),
+        rotulo("TIMBRADO: ", emp.get("timbrado")),
+    ):
+        if dato:
+            lines.append(dato[:W].center(W))
     lines.append("=" * W)
     lines.append("CIERRE DE CAJA / ARQUEO".center(W))
     lines.append("-" * W)
@@ -736,7 +742,7 @@ def generate_cierre_escpos(recon: dict) -> dict:
     escpos_bytes.extend(ESC + b"t\x00")  # Code table PC437
     
     for l in lines:
-        if "=" in l or "EXTRA SUPERMERCADO" in l or "DIFERENCIA" in l or "TOTAL" in l or "DICTAMEN" in l or "FONDOS" in l or "ARQUEO" in l or "ESPERADO" in l:
+        if "=" in l or (emp.get("nombre") and emp["nombre"][:W] in l) or "DIFERENCIA" in l or "TOTAL" in l or "DICTAMEN" in l or "FONDOS" in l or "ARQUEO" in l or "ESPERADO" in l:
             escpos_bytes.extend(ESC + b"E\x01")  # Bold on
             escpos_bytes.extend(l.encode("latin1", errors="replace") + b"\n")
             escpos_bytes.extend(ESC + b"E\x00")  # Bold off
@@ -1307,7 +1313,8 @@ async def get_session_reconciliation_data(db: AsyncSession, session_id: str | uu
     recon_data["diferencia_vouchers_gs"] = float(p_dif_vouchers)
     recon_data["diferencia_global_turno_gs"] = float(Decimal(str(diferencia_consolidada_gs)) + p_dif_vouchers)
 
-    escpos = generate_cierre_escpos(recon_data)
+    emp = await datos_empresa(db, register_obj.company_id if register_obj else None)
+    escpos = generate_cierre_escpos(recon_data, emp)
     recon_data["ticket_text"] = escpos["ticket_text"]
     recon_data["ticket_escpos_b64"] = escpos["ticket_escpos_b64"]
     return recon_data
@@ -1949,7 +1956,7 @@ async def get_session_sales_detail(db: AsyncSession, session_id: str, company_id
 
 
 async def get_session_payment_breakdown(db: AsyncSession, session_id: str) -> dict:
-    """Desglose por canal de pago individualizado según la taxonomía oficial de Extra Supermercado.
+    """Desglose por canal de pago individualizado según la taxonomía oficial de medios de pago.
     Excluye canales sin movimientos."""
     recon = await get_session_reconciliation_data(db, session_id)
     if not recon:

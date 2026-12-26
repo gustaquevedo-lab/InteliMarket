@@ -13,6 +13,7 @@ from sqlalchemy import select, and_, or_, func, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from api.src.common.company import datos_empresa
 from api.src.promotions.models import Promotion, PromotionUsage
 from api.src.promotions.schemas import (
     PromotionCreate, PromotionUpdate,
@@ -20,7 +21,8 @@ from api.src.promotions.schemas import (
     ProductDualPriceResponse, ReactivatePromoInput, RecordVendorCreditNoteInput,
     VendorClaimResponse, ApproveLossPromoInput,
     DailyPerformancePoint, ProductPerformancePoint, CustomerBuyerPoint,
-    PromotionAIInsight, PromotionAnalytics360Response
+    PromotionAIInsight, PromotionAnalytics360Response,
+    AuthorizeFlashGraceInput, AuthorizeFlashGraceResponse,
 )
 from api.src.products.models import Product
 from api.src.purchases.models import Supplier, PurchaseOrder, PurchaseOrderItem
@@ -802,7 +804,7 @@ async def generate_sell_out_claim(db: AsyncSession, company_id: str, promo_id: s
                     facturas_ref.append({
                         "id": str(po.id),
                         "numero": po.numero or f"FAC-{str(po.id)[:8]}",
-                        "timbrado": getattr(po, "timbrado", None) or "18545636",
+                        "timbrado": getattr(po, "timbrado", None) or "",
                         "fecha": po.created_at.strftime("%d/%m/%Y") if po.created_at else "S/F",
                         "total": float(po.total or 0)
                     })
@@ -818,7 +820,7 @@ async def generate_sell_out_claim(db: AsyncSession, company_id: str, promo_id: s
                 facturas_ref.append({
                     "id": str(po.id),
                     "numero": po.numero or f"FAC-{str(po.id)[:8]}",
-                    "timbrado": getattr(po, "timbrado", None) or "18545636",
+                    "timbrado": getattr(po, "timbrado", None) or "",
                     "fecha": po.created_at.strftime("%d/%m/%Y") if po.created_at else "S/F",
                     "total": float(po.total or 0)
                 })
@@ -833,7 +835,7 @@ async def generate_sell_out_claim(db: AsyncSession, company_id: str, promo_id: s
                 facturas_ref.append({
                     "id": str(po.id),
                     "numero": po.numero or f"FAC-{str(po.id)[:8]}",
-                    "timbrado": getattr(po, "timbrado", None) or "18545636",
+                    "timbrado": getattr(po, "timbrado", None) or "",
                     "fecha": po.created_at.strftime("%d/%m/%Y") if po.created_at else "S/F",
                     "total": float(po.total or 0)
                 })
@@ -1795,19 +1797,7 @@ async def generate_promotion_report_pdf(
     if not promo:
         raise HTTPException(status_code=404, detail="Promoción no encontrada")
 
-    r = await db.execute(
-        text("SELECT razon_social, nombre_fantasia, ruc, direccion, ciudad, logo_url FROM companies WHERE id = :cid"),
-        {"cid": str(company_id)}
-    )
-    row = r.first()
-    company = {
-        "razon_social": row.razon_social if row and row.razon_social else "GRUPO SANTA TERESA E.A.S.",
-        "nombre_fantasia": row.nombre_fantasia if row and row.nombre_fantasia else "EXTRA SUPERMERCADO MAYORISTA",
-        "ruc": row.ruc if row and row.ruc else "80150377-9",
-        "direccion": row.direccion if row and row.direccion else "Alejo Garcia esq. Carlos Antonio López",
-        "ciudad": row.ciudad if row and row.ciudad else "Pedro Juan Caballero",
-        "logo_url": row.logo_url if row else None,
-    }
+    company = await datos_empresa(db, company_id)
 
     sup_nombre = None
     sup_ruc = None
@@ -1922,22 +1912,7 @@ async def _build_products_pdf(
         raise HTTPException(status_code=404, detail="Promoción no encontrada")
 
     # ── Datos de empresa ─────────────────────────────────────────────────────
-    r = await db.execute(
-        sa_text(
-            "SELECT razon_social, nombre_fantasia, ruc, direccion, ciudad, logo_url "
-            "FROM companies WHERE id = :cid"
-        ),
-        {"cid": str(company_id)},
-    )
-    row = r.first()
-    company = {
-        "razon_social": row.razon_social if row and row.razon_social else "GRUPO SANTA TERESA E.A.S.",
-        "nombre_fantasia": row.nombre_fantasia if row and row.nombre_fantasia else "EXTRA SUPERMERCADO MAYORISTA",
-        "ruc": row.ruc if row and row.ruc else "80150377-9",
-        "direccion": row.direccion if row and row.direccion else "Alejo Garcia esq. Carlos Antonio López",
-        "ciudad": row.ciudad if row and row.ciudad else "Pedro Juan Caballero",
-        "logo_url": row.logo_url if row else None,
-    }
+    company = await datos_empresa(db, company_id)
 
     # ── Proveedor ────────────────────────────────────────────────────────────
     sup_nombre = None

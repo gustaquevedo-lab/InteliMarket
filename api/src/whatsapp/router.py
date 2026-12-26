@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Header, U
 from sqlalchemy import select, delete, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import con_empresa, empresa_de
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.config import settings
@@ -96,7 +97,7 @@ async def get_chatbot_config(
     default_config = {
         "bot_name": "ExtraBot",
         "auto_reply": cfg.auto_reply if cfg else True,
-        "welcome_message": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de Extra Supermercado.",
+        "welcome_message": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de {empresa}.",
         "out_of_hours_message": "¡Hola! En este momento nuestras sucursales se encuentran cerradas. Nuestro horario de atención es de Lunes a Sábados de 07:00 a 21:00 hs y Domingos de 07:30 a 13:00 hs. Dejanos tu consulta y te responderemos ni bien abramos.",
         "business_hours_start": "07:00",
         "business_hours_end": "21:00",
@@ -113,21 +114,21 @@ async def get_chatbot_config(
                 "id": "kw-delivery",
                 "name": "Envíos a Domicilio",
                 "keywords": ["delivery", "envio", "envíos", "domicilio", "flete"],
-                "response": "🚚 *Envíos a Domicilio — Extra Supermercado*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras superiores a Gs. 300.000!).\n\nPodés pasarnos tu lista de compras por este chat indicando los productos.",
+                "response": "🚚 *Envíos a Domicilio — {empresa}*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras superiores a Gs. 300.000!).\n\nPodés pasarnos tu lista de compras por este chat indicando los productos.",
                 "active": True,
             },
             {
                 "id": "kw-banco",
                 "name": "Datos Bancarios y Pagos",
                 "keywords": ["transferencia", "banco", "alias", "pix", "datos bancarios", "cuenta", "pagar"],
-                "response": "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py\n\n_Por favor envianos tu comprobante por este medio una vez realizada la transferencia._",
+                "response": "💳 *Datos para Transferencias — {empresa}*\n\n📄 *Razón Social:* {razon_social_empresa}\n🆔 *RUC:* {ruc_empresa}\n\nPedinos los datos de la cuenta bancaria por este chat y enviá tu comprobante una vez realizada la transferencia.",
                 "active": True,
             },
             {
                 "id": "kw-carniceria",
                 "name": "Carnicería y Cortes Asado",
                 "keywords": ["carniceria", "carnicería", "asado", "costilla", "vacio", "vacío", "carne"],
-                "response": "🥩 *Cortes Especiales & Carnicería — Extra Supermercado*\n\n¡Cortes frescos envasados al vacío y seleccionados para tu asado!\n🔥 Costilla de primera\n🔥 Tapa cuadril, vacío y colita\n🔥 Chorizos parrilleros artesanales\n\nEscribí el nombre del corte para consultar precio en Gs. o acercate a cualquiera de nuestras sucursales.",
+                "response": "🥩 *Cortes Especiales & Carnicería — {empresa}*\n\n¡Cortes frescos envasados al vacío y seleccionados para tu asado!\n🔥 Costilla de primera\n🔥 Tapa cuadril, vacío y colita\n🔥 Chorizos parrilleros artesanales\n\nEscribí el nombre del corte para consultar precio en Gs. o acercate a cualquiera de nuestras sucursales.",
                 "active": True,
             },
         ],
@@ -136,14 +137,14 @@ async def get_chatbot_config(
                 "id": "opt-delivery",
                 "number": "6",
                 "title": "Envíos & Delivery a Domicilio",
-                "response": "🚚 *Envíos a Domicilio — Extra Supermercado*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de sucursales.\n💵 *Costo:* Gs. 15.000 (¡Gratis a partir de Gs. 300.000!).\n\nDejanos tu lista de productos para coordinar despacho.",
+                "response": "🚚 *Envíos a Domicilio — {empresa}*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de sucursales.\n💵 *Costo:* Gs. 15.000 (¡Gratis a partir de Gs. 300.000!).\n\nDejanos tu lista de productos para coordinar despacho.",
                 "active": True,
             },
             {
                 "id": "opt-banco",
                 "number": "7",
                 "title": "Cuentas Bancarias & Pagos",
-                "response": "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py",
+                "response": "💳 *Datos para Transferencias — {empresa}*\n\n📄 *Razón Social:* {razon_social_empresa}\n🆔 *RUC:* {ruc_empresa}\n\nPedinos los datos de la cuenta bancaria por este chat y enviá tu comprobante una vez realizada la transferencia.",
                 "active": True,
             },
         ],
@@ -167,7 +168,7 @@ async def get_chatbot_config(
     if "ai_agent" not in merged:
         merged["ai_agent"] = default_config["ai_agent"]
     merged["auto_reply"] = cfg.auto_reply if cfg else True
-    return merged
+    return con_empresa(merged, await empresa_de(db, tenant_id))
 
 
 @router.get("/ai-agent/status")
@@ -281,7 +282,7 @@ async def get_bot_flow(
     t_cfg = (tenant.config or {}) if tenant else {}
     bot_cfg = t_cfg.get("chatbot", {})
     flow = bot_cfg.get("flow") or DEFAULT_BOT_FLOW
-    return {"status": "ok", "flow": flow}
+    return {"status": "ok", "flow": con_empresa(flow, await empresa_de(db, tenant_id))}
 
 
 @router.put("/flow")
@@ -318,7 +319,7 @@ async def reset_bot_flow(
     user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    """Restaura el flujo oficial recomendado para Extra Supermercado."""
+    """Restaura el flujo oficial recomendado para la empresa."""
     from api.src.tenants.models import Tenant
     from api.src.whatsapp.chatbot import DEFAULT_BOT_FLOW
     from sqlalchemy.orm.attributes import flag_modified
@@ -329,12 +330,12 @@ async def reset_bot_flow(
 
     t_cfg = dict(tenant.config or {})
     bot_cfg = dict(t_cfg.get("chatbot", {}))
-    bot_cfg["flow"] = DEFAULT_BOT_FLOW
+    bot_cfg["flow"] = con_empresa(DEFAULT_BOT_FLOW, await empresa_de(db, tenant_id))
     t_cfg["chatbot"] = bot_cfg
     tenant.config = t_cfg
     flag_modified(tenant, "config")
     await db.commit()
-    return {"status": "ok", "flow": DEFAULT_BOT_FLOW}
+    return {"status": "ok", "flow": bot_cfg["flow"]}
 
 
 @router.get("/status")
@@ -379,7 +380,7 @@ async def test_send_message(
     """Envía un mensaje de prueba a través de Evolution API y registra la conversación."""
     tenant_id = UUID(user["tenant_id"])
     phone = body.get("phone")
-    message = body.get("message") or "Mensaje de prueba desde Extra Supermercado (InteliMarket)"
+    message = body.get("message") or con_empresa("Mensaje de prueba desde {empresa} (InteliMarket)", await empresa_de(db, tenant_id))
     if not phone:
         raise HTTPException(status_code=400, detail="El campo 'phone' es obligatorio")
 
@@ -1140,7 +1141,7 @@ async def seed_templates(
     user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    """Sincroniza y re-siembra las plantillas oficiales de Extra Supermercado."""
+    """Sincroniza y re-siembra las plantillas oficiales de la empresa."""
     tenant_id = UUID(user["tenant_id"])
     await whatsapp_service.seed_default_templates(db, tenant_id, force=True)
     templates = await whatsapp_service.get_templates(db, tenant_id)
@@ -1216,7 +1217,7 @@ async def craft_template_with_ai(
     vars_str = ", ".join([f"{{{v}}}" for v in available_vars]) if available_vars else "{cliente}, {ticket}, {monto}"
 
     system_prompt = (
-        "Eres un Copywriter experto en Marketing Conversacional por WhatsApp para 'Extra Supermercado Mayorista' en Ciudad del Este, Paraguay.\n"
+        "Eres un Copywriter experto en Marketing Conversacional por WhatsApp para '{empresa}' en Paraguay.\n"
         "Tu objetivo es redactar la plantilla oficial de WhatsApp perfecta para el propósito indicado.\n\n"
         "REGLAS OBLIGATORIAS:\n"
         f"1. Variables permitidas: {vars_str}. Conserva exactamente las variables que tengan sentido usando llaves simples como {{cliente}} o {{monto}}. NUNCA inventes variables que no existan.\n"
@@ -1232,6 +1233,9 @@ async def craft_template_with_ai(
         user_prompt += f"Instrucción del usuario:\n{prompt_instruction}\n"
     else:
         user_prompt += "Por favor redacta la versión ideal, atractiva y profesional para este evento del supermercado."
+
+    emp = await empresa_de(db, UUID(user["tenant_id"]))
+    system_prompt = con_empresa(system_prompt, emp)
 
     ollama_url = (getattr(settings, "ollama_base_url", None) or "http://100.72.38.119:11434/v1").rstrip("/")
     active_model = getattr(settings, "ollama_model", "qwen2.5:7b-instruct")
@@ -1266,7 +1270,10 @@ async def craft_template_with_ai(
 
     if not crafted_text:
         # Fallback inteligente si no hay conexión temporal con Ollama
-        crafted_text = current_content or f"🛒 *¡Hola {{cliente}}! Gracias por elegir Extra Supermercado.*\n\n📄 Ticket: *#{{ticket}}*\n💰 Total: *Gs. {{monto}}*\n\n¡Te esperamos pronto!"
+        crafted_text = current_content or f"🛒 *¡Hola {{cliente}}! Gracias por elegir {{empresa}}.*\n\n📄 Ticket: *#{{ticket}}*\n💰 Total: *Gs. {{monto}}*\n\n¡Te esperamos pronto!"
+
+    if not current_content:
+        crafted_text = con_empresa(crafted_text, emp)  # solo reemplaza {empresa}
 
     return {
         "status": "ok",

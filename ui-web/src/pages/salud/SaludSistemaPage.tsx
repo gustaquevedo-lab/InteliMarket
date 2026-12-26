@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import {
@@ -223,7 +224,7 @@ export default function SaludSistemaPage() {
                   Salud del Sistema &amp; Vigía Autónomo
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Telemetría de infraestructura, procesos systemd, consumo de CPU/Disco y estado de servicios de Extra Supermercado en vivo.
+                  Telemetría de infraestructura, procesos systemd, consumo de CPU/Disco y estado de servicios de {getEmpresa().nombre} en vivo.
                 </p>
               </div>
             </div>

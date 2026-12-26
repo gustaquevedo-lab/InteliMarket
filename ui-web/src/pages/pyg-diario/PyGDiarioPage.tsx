@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo, useCallback } from "react"
 import {
   BarChart3, TrendingUp, TrendingDown, DollarSign, Percent, AlertTriangle,
@@ -131,7 +132,7 @@ export default function PyGDiarioPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 💵 {formatPYG(totalPyG.ventas)} ventas del día

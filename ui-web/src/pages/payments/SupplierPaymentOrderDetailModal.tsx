@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React from "react"
 import {
   X, Download, CheckCircle2, Clock, Building2,
@@ -262,7 +263,7 @@ export default function SupplierPaymentOrderDetailModal({
 
         {/* PIE */}
         <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex items-center justify-between">
-          <span className="text-xs text-slate-400 font-medium">Extra Supermercado · Tesorería & Pagos</span>
+          <span className="text-xs text-slate-400 font-medium">{getEmpresa().nombre} · Tesorería & Pagos</span>
           <button
             onClick={onClose}
             className="px-5 py-2 rounded-xl text-xs font-bold bg-slate-200 dark:bg-slate-800 text-slate-800 dark:text-slate-200 hover:bg-slate-300 dark:hover:bg-slate-700 transition"

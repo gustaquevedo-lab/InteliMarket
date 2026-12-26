@@ -49,7 +49,7 @@ export const inicioCategory: ManualCategory = {
         {
           title: "3. Análisis de la Curva Horaria para Dotación de Cajeras",
           detail:
-            "El gráfico de barras hora a hora muestra el flujo de clientes. En Extra Supermercado los picos habituales se dan entre las 11:30 y 13:30 hs y entre las 18:00 y 20:30 hs. Si la curva muestra saturación en esas horas, el encargado de salón debe habilitar cajas de apoyo (Caja 03 o Caja 04) para que la fila no supere los 3 carritos.",
+            "El gráfico de barras hora a hora muestra el flujo de clientes. En la empresa los picos habituales se dan entre las 11:30 y 13:30 hs y entre las 18:00 y 20:30 hs. Si la curva muestra saturación en esas horas, el encargado de salón debe habilitar cajas de apoyo (Caja 03 o Caja 04) para que la fila no supere los 3 carritos.",
           mockKey: "charts",
         },
         {
@@ -265,7 +265,7 @@ export const inicioCategory: ManualCategory = {
         {
           title: "1. Auditoría del Semáforo de Liquidez y Días de Caja",
           detail:
-            "Verifique el indicador 'Días de Caja': representa cuántos días podría operar el supermercado pagando todos sus gastos fijos si mañana no ingresara un solo guaraní. En Extra Supermercado el objetivo es mantenerse por encima de 45 días.",
+            "Verifique el indicador 'Días de Caja': representa cuántos días podría operar el supermercado pagando todos sus gastos fijos si mañana no ingresara un solo guaraní. En la empresa el objetivo es mantenerse por encima de 45 días.",
           mockKey: "torre",
         },
         {

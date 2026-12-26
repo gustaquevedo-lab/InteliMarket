@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import {
   UtensilsCrossed, Tag, Monitor,
@@ -1441,7 +1442,7 @@ export default function SalonOperacionesPwaPage() {
     setLoggingIn(true)
     try {
       await login(loginEmail, loginPassword)
-      toast.success("Sesión Iniciada", "Conectado al servidor de Extra Supermercado.")
+      toast.success("Sesión Iniciada", `Conectado al servidor de ${getEmpresa().nombre}.`)
       setShowLoginModal(false)
       loadCatalog()
       loadMermas()
@@ -1946,7 +1947,7 @@ export default function SalonOperacionesPwaPage() {
                     Auditoría de Góndola en Vivo
                   </h3>
                   <p className="text-xs text-slate-400 max-w-md mx-auto mt-1">
-                    Presioná el botón <strong className="text-emerald-400">"Cámara"</strong> para escanear con la cámara del dispositivo, o usá una pistola lectora láser conectada por USB o Bluetooth. Conectado a la base oficial de Extra Supermercado.
+                    Presioná el botón <strong className="text-emerald-400">"Cámara"</strong> para escanear con la cámara del dispositivo, o usá una pistola lectora láser conectada por USB o Bluetooth. Conectado a la base oficial de {getEmpresa().nombre}.
                   </p>
                 </div>
 
@@ -4180,7 +4181,7 @@ export default function SalonOperacionesPwaPage() {
                     Acceso Operador de Salón
                   </h3>
                   <div className="text-[10px] text-slate-400">
-                    Extra Supermercado
+                    {getEmpresa().nombre}
                   </div>
                 </div>
               </div>
@@ -4703,7 +4704,7 @@ export default function SalonOperacionesPwaPage() {
                     Nuevo Plan HACCP
                   </h3>
                   <div className="text-[10px] text-slate-400">
-                    Extra Supermercado • Inocuidad Oficial
+                    {getEmpresa().nombre} • Inocuidad Oficial
                   </div>
                 </div>
               </div>

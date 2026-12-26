@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Path
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import datos_empresa
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.integrated_finance.schemas import (
@@ -43,9 +44,7 @@ async def _require_ledger_role(db: AsyncSession, user: dict):
 
 
 async def _get_company(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 def _pdf_response(pdf_bytes: bytes, filename: str) -> StreamingResponse:
@@ -156,9 +155,7 @@ async def run_auto_posting(
 
 
 async def _get_company(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 def _pdf_response(pdf_bytes: bytes, filename: str) -> StreamingResponse:

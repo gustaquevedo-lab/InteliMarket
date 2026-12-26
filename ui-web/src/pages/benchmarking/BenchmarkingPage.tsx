@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import {
   TrendingUp, TrendingDown, DollarSign, ShieldAlert, Award, Plus,
@@ -222,7 +223,7 @@ export default function BenchmarkingPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Santa Teresa)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 📊 {canasta.length} SKUs en canasta testigo
@@ -362,7 +363,7 @@ export default function BenchmarkingPage() {
                   <tr>
                     <th className="p-4">Artículo / SKU</th>
                     <th className="p-4 text-right">Costo Repo</th>
-                    <th className="p-4 text-right font-black text-purple-600 bg-purple-50/50 dark:bg-purple-950/20">Extra Supermercado</th>
+                    <th className="p-4 text-right font-black text-purple-600 bg-purple-50/50 dark:bg-purple-950/20">{getEmpresa().nombre}</th>
                     <th className="p-4 text-right">Superseis</th>
                     <th className="p-4 text-right">Stock</th>
                     <th className="p-4 text-right">Fortis (My)</th>

@@ -557,7 +557,7 @@ export default function LiquidacionValesModal({
                   </label>
                   <input
                     type="text"
-                    placeholder="Ej: 18545636"
+                    placeholder="Ej: 12345678"
                     value={timbrado}
                     onChange={e => setTimbrado(e.target.value)}
                     className="w-full p-2 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl"

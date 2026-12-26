@@ -181,7 +181,7 @@ async def launch_campaign_via_whatsapp(db: AsyncSession, company_id: str, campai
 
     sent_count = 0
     errors = 0
-    default_msg = message or "¡Hola! En Extra Supermercado te preparamos una promoción especial exclusiva para vos. ¡Te esperamos!"
+    default_msg = message or "¡Hola! Te preparamos una promoción especial exclusiva para vos. ¡Te esperamos!"
 
     for c in target_customers:
         phone = c.get("telefono")

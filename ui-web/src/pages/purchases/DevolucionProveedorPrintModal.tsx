@@ -1,3 +1,5 @@
+import { getEmpresa } from "../../utils/company"
+import DatosEmisor from "../../components/DatosEmisor"
 import React, { useRef, useMemo } from "react"
 import { Printer, X, Truck, CheckCircle2, Clock, Ban, Building2, FileCheck, ShieldCheck, UserCheck } from "lucide-react"
 import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
@@ -169,7 +171,7 @@ export const DevolucionProveedorPrintModal: React.FC<Props> = ({ devolucion, onC
       <html lang="es">
         <head>
           <meta charset="utf-8">
-          <title>Remito de Devolución ${codigo} - Extra Supermercado</title>
+          <title>Remito de Devolución ${codigo} - ${getEmpresa().nombre}</title>
           ${headStyles}
           <style>
             @page {
@@ -279,28 +281,19 @@ export const DevolucionProveedorPrintModal: React.FC<Props> = ({ devolucion, onC
             ref={printAreaRef}
             className="w-full max-w-[800px] bg-white text-slate-900 p-8 rounded-2xl shadow-sm border border-slate-200 print:border-0 print:shadow-none print:p-0 space-y-4"
           >
-            {/* ── 1. ENCABEZADO INSTITUCIONAL OFICIAL EXTRA SUPERMERCADO ── */}
+            {/* ── 1. ENCABEZADO INSTITUCIONAL ── */}
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-indigo-600 pb-3">
               <div className="flex items-start gap-3.5">
-                <img
-                  src="/logo_extra.png"
-                  alt="Extra Supermercado Mayorista"
-                  className="h-12 w-auto object-contain flex-shrink-0"
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = "none"
-                  }}
-                />
+                {getEmpresa().logo && <img src={getEmpresa().logo} alt={getEmpresa().nombre} className="h-12 w-auto object-contain flex-shrink-0" />}
                 <div className="space-y-0.5">
                   <h1 className="text-base font-black uppercase tracking-tight text-slate-900 leading-tight m-0">
-                    Extra Supermercado Mayorista
+                    {getEmpresa().nombre}
                   </h1>
                   <p className="text-[11px] font-black text-indigo-600 leading-tight m-0 uppercase tracking-wide">
-                    GRUPO SANTA TERESA E.A.S.
+                    {getEmpresa().razon}
                   </p>
                   <div className="text-[10px] text-slate-500 leading-relaxed pt-0.5">
-                    <div><strong>RUC:</strong> 80150377-9 · <strong>Timbrado:</strong> 18545636</div>
-                    <div>Alejo García esquina Carlos Antonio López — Pedro Juan Caballero, Amambay, Paraguay</div>
-                    <div>Teléfono: +595 992 052200 · Email: contacto@superextra.com.py</div>
+                    <DatosEmisor />
                   </div>
                 </div>
               </div>
@@ -556,7 +549,7 @@ export const DevolucionProveedorPrintModal: React.FC<Props> = ({ devolucion, onC
             {/* ── 7. CASILLAS PARA LAS 4 FIRMAS PERTINENTES Y SELLOS (CONTROL INTERNO TOTAL) ── */}
             <div className="pt-6 border-t border-slate-300 page-break-avoid">
               <div className="text-[10px] font-black uppercase tracking-wider text-slate-500 text-center mb-3">
-                CONSTANCIA DE CONFORMIDAD Y CIRCUITOS DE AUTORIZACIÓN (EXTRA SUPERMERCADO MAYORISTA)
+                CONSTANCIA DE CONFORMIDAD Y CIRCUITOS DE AUTORIZACIÓN ({getEmpresa().nombre.toUpperCase()})
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center text-[10.5px]">
                 {/* 1. Depósito */}
@@ -607,7 +600,7 @@ export const DevolucionProveedorPrintModal: React.FC<Props> = ({ devolucion, onC
 
             {/* ── 8. PIE DE PÁGINA FISCAL & LEGAL ── */}
             <div className="pt-3 border-t border-slate-200 text-center text-[8.5px] text-slate-400 font-mono">
-              Extra Supermercado Mayorista · GRUPO SANTA TERESA E.A.S. · RUC 80150377-9 · Pedro Juan Caballero, Paraguay · Documento válido para amparo logístico de mercadería en tránsito
+              {[getEmpresa().nombre, getEmpresa().razon, getEmpresa().ruc && `RUC ${getEmpresa().ruc}`, getEmpresa().ciudad].filter(Boolean).join(" · ")} · Documento válido para amparo logístico de mercadería en tránsito
             </div>
           </div>
         </div>

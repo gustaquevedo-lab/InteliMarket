@@ -246,7 +246,7 @@ export const integracionesCategory: ManualCategory = {
           title: "Configuración de medios de pago",
           items: [
             { title: "Bancard — IPs por punto de emisión", sub: "001-011 → 10.0.0.21 · 001-012 → 10.0.0.22", badge: "Bancard", badgeColor: "blue" },
-            { title: "Plugpay — documento del comercio", sub: "GRUPO SANTA TERESA E.A.S. (80150377-9) · modo producción", badge: "QR", badgeColor: "purple" },
+            { title: "Plugpay — documento del comercio", sub: "MI EMPRESA S.A. (80000000-0) · modo producción", badge: "QR", badgeColor: "purple" },
             { title: "Impresora Pantum — modelo PT-D160", sub: "Ticket de rollo · 3 columnas · USB", badge: "Hardware", badgeColor: "green" },
           ],
         },

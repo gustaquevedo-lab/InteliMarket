@@ -1,6 +1,6 @@
 """Generador de PDF para Órdenes de Pago a Proveedores (AP) y Recibos Oficiales.
 Diseño institucional de alta calidad (ReportLab) con membrete corporativo:
-GRUPO SANTA TERESA E.A.S. / Extra Supermercado Mayorista / RUC 80150377-9.
+Los datos de la empresa emisora salen de la tabla companies.
 Zona horaria estricta: America/Asuncion.
 """
 
@@ -22,6 +22,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 import os
+from api.src.common.company import rotulo, unir
 
 ASUNCION_TZ = ZoneInfo("America/Asuncion")
 
@@ -58,7 +59,7 @@ class _NumberedCanvas(pdfcanvas.Canvas):
     def __init__(self, *args, footer_left="", **kwargs):
         super().__init__(*args, **kwargs)
         self._saved_states = []
-        self._footer_left = footer_left or "InteliMarket ERP — Grupo Santa Teresa E.A.S."
+        self._footer_left = footer_left or "InteliMarket ERP"
 
     def showPage(self):
         self._saved_states.append(dict(self.__dict__))
@@ -143,21 +144,27 @@ def generate_payment_order_receipt_pdf(
     story = []
 
     # ── 1. ENCABEZADO INSTITUCIONAL ──────────────────────────────────────────
-    razon_social = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    nombre_fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc_empresa = company.get("ruc") or "80150377-9"
-    timbrado = company.get("timbrado") or "18545636"
-    direccion = company.get("direccion") or "Av. República de Colombia c/ Calle 4, CDE - Paraguay"
-    telefono = company.get("telefono") or "+595 983 000000"
+    razon_social = company.get("razon_social") or ""
+    nombre_fantasia = company.get("nombre_fantasia") or razon_social
+    ruc_empresa = company.get("ruc") or ""
+    timbrado = company.get("timbrado") or ""
+    direccion = company.get("direccion") or ""
+    telefono = company.get("telefono") or ""
 
     num_orden = order.get("numero_orden") or "OP-000000"
     estado = (order.get("estado") or "REGISTRADO").upper()
 
     header_left = [
         Paragraph(f"<b>{nombre_fantasia.upper()}</b>", styles["CompanyTitle"]),
-        Paragraph(f"<b>Razón Social:</b> {razon_social}", styles["CompanyMeta"]),
-        Paragraph(f"<b>RUC:</b> {ruc_empresa} | <b>Timbrado:</b> {timbrado}", styles["CompanyMeta"]),
-        Paragraph(f"{direccion} — Tel: {telefono}", styles["CompanyMeta"]),
+        *[
+            Paragraph(linea, styles["CompanyMeta"])
+            for linea in (
+                rotulo("<b>Razón Social:</b> ", razon_social),
+                unir(rotulo("<b>RUC:</b> ", ruc_empresa), rotulo("<b>Timbrado:</b> ", timbrado), sep=" | "),
+                unir(direccion, rotulo("Tel: ", telefono), sep=" — "),
+            )
+            if linea
+        ],
     ]
 
     header_right = [
@@ -451,8 +458,8 @@ def generate_supplier_payments_report_pdf(
     story = []
 
     # Encabezado
-    nombre_fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc_empresa = company.get("ruc") or "80150377-9"
+    nombre_fantasia = company.get("nombre_fantasia") or company.get("razon_social") or ""
+    ruc_empresa = company.get("ruc") or ""
 
     f_desde = filters.get("fecha_desde") or "Inicio"
     f_hasta = filters.get("fecha_hasta") or "Hoy"
@@ -460,7 +467,7 @@ def generate_supplier_payments_report_pdf(
 
     header_table = Table([
         [
-            Paragraph(f"<b>{nombre_fantasia.upper()}</b><br/>RUC: {ruc_empresa} — REPORTE CONSOLIDADO DE PAGOS A PROVEEDORES", styles["DocTitle"]),
+            Paragraph(f"<b>{nombre_fantasia.upper()}</b><br/>{rotulo('RUC: ', ruc_empresa)} — REPORTE CONSOLIDADO DE PAGOS A PROVEEDORES", styles["DocTitle"]),
             Paragraph(f"<b>Período:</b> {f_desde} al {f_hasta}<br/><b>Filtro Proveedor:</b> {f_prov}<br/><b>Impreso:</b> {_format_date(datetime.now(ASUNCION_TZ))}", styles["DocSub"])
         ]
     ], colWidths=[120 * mm, 66 * mm])
@@ -525,7 +532,7 @@ def generate_supplier_payments_report_pdf(
     ]))
     story.append(t_rep)
 
-    doc.build(story, canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=f"Reporte Consolidado AP — Extra Supermercado", **kwargs))
+    doc.build(story, canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=unir("Reporte Consolidado AP", nombre_fantasia, sep=" — "), **kwargs))
     return buffer.getvalue()
 
 
@@ -574,10 +581,10 @@ def generate_batch_payment_report_pdf(
     story = []
 
     # 1. ENCABEZADO CORPORATIVO
-    nombre_empresa = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    nombre_fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc_empresa = company.get("ruc") or "80150377-9"
-    timbrado_empresa = company.get("timbrado") or "18545636"
+    nombre_empresa = company.get("razon_social") or ""
+    nombre_fantasia = company.get("nombre_fantasia") or nombre_empresa
+    ruc_empresa = company.get("ruc") or ""
+    timbrado_empresa = company.get("timbrado") or ""
 
     identificador = batch_data.get("identificador") or f"LOTE-{datetime.now(ASUNCION_TZ).strftime('%Y%m%d-%H%M')}"
     fecha_emision = batch_data.get("fecha_operacion") or datetime.now(ASUNCION_TZ)
@@ -587,7 +594,7 @@ def generate_batch_payment_report_pdf(
         [
             Paragraph(
                 f"<b>{nombre_fantasia.upper()}</b><br/>"
-                f"<font size='7' color='#475569'>{nombre_empresa} — RUC: {ruc_empresa} | Timbrado: {timbrado_empresa}</font><br/>"
+                f"<font size='7' color='#475569'>{unir(unir(nombre_empresa, rotulo('RUC: ', ruc_empresa), sep=' — '), rotulo('Timbrado: ', timbrado_empresa), sep=' | ')}</font><br/>"
                 f"<b>ACTA DE LIQUIDACIÓN Y PAGO POR LOTE MULTI-PROVEEDOR</b><br/>"
                 f"<font size='7.5' color='#0284c7'>DOCUMENTO OFICIAL DE USO INTERNO — TESORERÍA Y FINANZAS</font>",
                 styles["BatchTitle"]
@@ -864,7 +871,7 @@ def generate_batch_payment_report_pdf(
     story.append(KeepTogether([sig_table]))
 
     # Compilar con numeración automática
-    footer_text = f"Acta Interna de Pago por Lote {identificador} — Extra Supermercado Mayorista — Grupo Santa Teresa E.A.S."
+    footer_text = unir(f"Acta Interna de Pago por Lote {identificador}", nombre_fantasia, nombre_empresa if nombre_empresa != nombre_fantasia else "", sep=" — ")
     doc.build(story, canvasmaker=lambda *args, **kwargs: _NumberedCanvas(*args, footer_left=footer_text, **kwargs))
     return buffer.getvalue()
 

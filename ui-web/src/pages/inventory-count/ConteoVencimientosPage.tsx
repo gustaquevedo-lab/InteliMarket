@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useRef, useCallback } from "react"
 import {
   Camera, CameraOff, Loader2, Package, Check, X, Plus,
@@ -184,18 +185,6 @@ export default function ConteoVencimientosPage() {
     }
   }
 
-  const handleQuickSalonLogin = async () => {
-    setLoggingIn(true)
-    try {
-      await login("admin@superextra.com.py", "admin123")
-      toast.success("¡Bienvenido!", "Sesión de Salón iniciada.")
-    } catch (err: any) {
-      toast.error("Error", err?.message || "No se pudo iniciar sesión.")
-    } finally {
-      setLoggingIn(false)
-    }
-  }
-
   const forceAppRefresh = async () => {
     try {
       toast.info("Actualizando", "Limpiando caché y recargando última versión...")
@@ -214,18 +203,11 @@ export default function ConteoVencimientosPage() {
   const startSession = async () => {
     setStartingSession(true)
     try {
-      // Auto-iniciar sesión rápida si no hay usuario para garantizar que el conteo no falle
-      let activeUserId = user?.id
+      const activeUserId = user?.id
       if (!user) {
-        try {
-          await login("admin@superextra.com.py", "admin123")
-          const me = await api.auth.me()
-          activeUserId = me.id
-        } catch {
-          toast.warning("Acceso requerido", "Iniciá sesión para registrar conteos.")
-          setStartingSession(false)
-          return
-        }
+        toast.warning("Acceso requerido", "Iniciá sesión para registrar conteos.")
+        setStartingSession(false)
+        return
       }
 
       // Zona horaria Asunción (Rule 5)
@@ -419,7 +401,7 @@ export default function ConteoVencimientosPage() {
               <ClipboardList className="w-5 h-5" />
             </div>
             <span className="text-xs font-black tracking-widest uppercase text-cyan-400">
-              EXTRA SUPERMERCADO
+              {getEmpresa().nombre.toUpperCase()}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -531,7 +513,7 @@ export default function ConteoVencimientosPage() {
                     type="email"
                     value={loginEmail}
                     onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="ej: supervisor@superextra.com.py"
+                    placeholder="ej: supervisor@miempresa.com.py"
                     className="w-full pl-10 pr-3 py-3 rounded-2xl bg-slate-950 border border-slate-800 text-white text-sm outline-none focus:border-cyan-500 transition"
                   />
                 </div>
@@ -582,28 +564,12 @@ export default function ConteoVencimientosPage() {
               )}
             </button>
 
-            {/* Acceso Rápido 1 Toque Salón */}
-            <div className="pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={handleQuickSalonLogin}
-                disabled={loggingIn}
-                className="w-full py-3 rounded-2xl bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 border border-cyan-500/40 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition shadow-sm"
-              >
-                {loggingIn ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-                ) : (
-                  <Zap className="w-4 h-4 text-cyan-400" />
-                )}
-                <span>Acceso Rápido Salón (1 Toque)</span>
-              </button>
-            </div>
           </form>
         </div>
 
         {/* Footer info */}
         <div className="text-center text-[11px] text-slate-400 z-10 pb-2">
-          Extra Supermercado · Sistema de Control Móvil
+          {getEmpresa().nombre} · Sistema de Control Móvil
         </div>
       </div>
     )

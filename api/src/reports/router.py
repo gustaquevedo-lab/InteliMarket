@@ -18,13 +18,13 @@ from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.reports import service, export_service, pdf_reports
 
+from api.src.common.company import datos_empresa
+
 router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc, "logo_url": row.logo_url} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 def _pdf_response(pdf_bytes: bytes, filename: str) -> StreamingResponse:
@@ -359,6 +359,7 @@ async def export_rg90_ventas_xlsx(
     user=Depends(require_auth),
 ):
     data = await service.get_fiscal_rg90_ventas(db, user["company_id"], fecha_desde, fecha_hasta, punto_emision)
+    data["company"] = await _get_company_info(db, user["company_id"])
     xlsx = export_service.export_fiscal_rg90_ventas_xlsx(data)
     desde_str = str(fecha_desde or "inicio")
     hasta_str = str(fecha_hasta or "hoy")
@@ -375,6 +376,7 @@ async def export_rg90_ventas_zip(
     user=Depends(require_auth),
 ):
     data = await service.get_fiscal_rg90_ventas(db, user["company_id"], fecha_desde, fecha_hasta, punto_emision)
+    data["company"] = await _get_company_info(db, user["company_id"])
     zip_bytes, zip_filename = export_service.export_fiscal_rg90_ventas_zip(data)
     return _zip_response(zip_bytes, zip_filename)
 
@@ -467,7 +469,8 @@ async def export_sales_executive_xlsx(
 ):
     company_id = user["company_id"]
     data = await service.get_executive_sales_profitability(db, company_id, fecha_desde, fecha_hasta, branch_id)
-    xlsx_bytes = export_service.export_sales_executive_xlsx(data, fecha_desde, fecha_hasta)
+    company = await _get_company_info(db, company_id)
+    xlsx_bytes = export_service.export_sales_executive_xlsx(data, fecha_desde, fecha_hasta, company)
     return _excel_response(xlsx_bytes, f"informe_ventas_utilidad_{fecha_desde or 'inicio'}_{fecha_hasta or 'hoy'}.xlsx")
 
 

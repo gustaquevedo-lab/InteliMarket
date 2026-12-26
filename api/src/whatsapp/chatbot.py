@@ -1,6 +1,6 @@
 """
 IntelliZapp Chatbot Engine - Interactive menu system with conversation flows
-Personalizado y conectado a la base de datos real de Extra Supermercado
+Personalizado y conectado a la base de datos real de la empresa
 """
 from typing import Optional, Dict, Any, List
 from uuid import UUID
@@ -10,6 +10,7 @@ import re
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func, or_
 from sqlalchemy.orm.attributes import flag_modified
+from api.src.common.company import con_empresa, empresa_de
 from api.src.whatsapp.models import WhatsAppMessage, WhatsAppConversation
 from api.src.whatsapp.service import get_wa_template
 from api.src.products.models import Product
@@ -25,7 +26,7 @@ from api.src.cupones.models import CuponTicket
 DEFAULT_CHATBOT_CONFIG = {
     "bot_name": "ExtraBot",
     "auto_reply": True,
-    "welcome_message": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de Extra Supermercado.",
+    "welcome_message": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de {empresa}.",
     "out_of_hours_message": "¡Hola! En este momento nuestras sucursales se encuentran cerradas. Nuestro horario de atención es de Lunes a Domingos de 07:30 a 21:00 hs. Dejanos tu consulta y te responderemos ni bien abramos.",
     "business_hours_start": "07:30",
     "business_hours_end": "21:00",
@@ -42,21 +43,21 @@ DEFAULT_CHATBOT_CONFIG = {
             "id": "kw-delivery",
             "name": "Envíos a Domicilio",
             "keywords": ["delivery", "envio", "envíos", "domicilio", "flete"],
-            "response": "🚚 *Envíos a Domicilio — Extra Supermercado*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras superiores a Gs. 300.000!).\n\nPodés pasarnos tu lista de compras por este chat indicando los productos.",
+            "response": "🚚 *Envíos a Domicilio — {empresa}*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras superiores a Gs. 300.000!).\n\nPodés pasarnos tu lista de compras por este chat indicando los productos.",
             "active": True,
         },
         {
             "id": "kw-banco",
             "name": "Datos Bancarios y Pagos",
             "keywords": ["transferencia", "banco", "alias", "pix", "datos bancarios", "cuenta", "pagar"],
-            "response": "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py\n\n_Por favor envianos tu comprobante por este medio una vez realizada la transferencia._",
+            "response": "💳 *Datos para Transferencias — {empresa}*\n\n📄 *Razón Social:* {razon_social_empresa}\n🆔 *RUC:* {ruc_empresa}\n\nPedinos los datos de la cuenta bancaria por este chat y enviá tu comprobante una vez realizada la transferencia.",
             "active": True,
         },
         {
             "id": "kw-carniceria",
             "name": "Carnicería y Cortes Asado",
             "keywords": ["carniceria", "carnicería", "asado", "costilla", "vacio", "vacío", "carne"],
-            "response": "🥩 *Cortes Especiales & Carnicería — Extra Supermercado*\n\n¡Cortes frescos envasados al vacío y seleccionados para tu asado!\n🔥 Costilla de primera\n🔥 Tapa cuadril, vacío y colita\n🔥 Chorizos parrilleros artesanales\n\nEscribí el nombre del corte para consultar precio en Gs. o acercate a cualquiera de nuestras sucursales.",
+            "response": "🥩 *Cortes Especiales & Carnicería — {empresa}*\n\n¡Cortes frescos envasados al vacío y seleccionados para tu asado!\n🔥 Costilla de primera\n🔥 Tapa cuadril, vacío y colita\n🔥 Chorizos parrilleros artesanales\n\nEscribí el nombre del corte para consultar precio en Gs. o acercate a cualquiera de nuestras sucursales.",
             "active": True,
         },
     ],
@@ -65,14 +66,14 @@ DEFAULT_CHATBOT_CONFIG = {
             "id": "opt-delivery",
             "number": "6",
             "title": "Envíos & Delivery a Domicilio",
-            "response": "🚚 *Envíos a Domicilio — Extra Supermercado*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de sucursales.\n💵 *Costo:* Gs. 15.000 (¡Gratis a partir de Gs. 300.000!).\n\nDejanos tu lista de productos para coordinar despacho.",
+            "response": "🚚 *Envíos a Domicilio — {empresa}*\n\nRealizamos entregas de Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de sucursales.\n💵 *Costo:* Gs. 15.000 (¡Gratis a partir de Gs. 300.000!).\n\nDejanos tu lista de productos para coordinar despacho.",
             "active": True,
         },
         {
             "id": "opt-banco",
             "number": "7",
             "title": "Cuentas Bancarias & Pagos",
-            "response": "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py",
+            "response": "💳 *Datos para Transferencias — {empresa}*\n\n📄 *Razón Social:* {razon_social_empresa}\n🆔 *RUC:* {ruc_empresa}\n\nPedinos los datos de la cuenta bancaria por este chat y enviá tu comprobante una vez realizada la transferencia.",
             "active": True,
         },
     ],
@@ -81,15 +82,15 @@ DEFAULT_CHATBOT_CONFIG = {
 
 DEFAULT_BOT_FLOW = {
     "id": "flow-supermercado-master",
-    "name": "Flujo Oficial Extra Supermercado",
+    "name": "Flujo Oficial {empresa}",
     "active": True,
     "nodes": [
         {
             "id": "start",
             "title": "Bienvenida y Menú Principal",
             "type": "buttons",
-            "content": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de *Extra Supermercado Mayorista* 🛒✨\n\n¿En qué podemos ayudarte hoy?",
-            "footer": "Extra Supermercado • Elija una opción",
+            "content": "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de *{empresa}* 🛒✨\n\n¿En qué podemos ayudarte hoy?",
+            "footer": "{empresa} • Elija una opción",
             "buttons": [
                 {"id": "btn_puntos", "text": "⭐ Mis Puntos", "type": "reply", "next_node": "node_puntos"},
                 {"id": "btn_ofertas", "text": "🔥 Ofertas del Día", "type": "reply", "next_node": "node_ofertas"},
@@ -102,7 +103,7 @@ DEFAULT_BOT_FLOW = {
             "title": "Saldo ExtraClub",
             "type": "action",
             "action_type": "extraclub_points",
-            "content": "⭐ *Tu Saldo ExtraClub — Extra Supermercado* ⭐\n\n👤 Titular: *{cliente}*\n💳 Doc: *{documento}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._",
+            "content": "⭐ *Tu Saldo ExtraClub — {empresa}* ⭐\n\n👤 Titular: *{cliente}*\n💳 Doc: *{documento}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._",
             "footer": "1 Punto = Gs. 100",
             "buttons": [
                 {"id": "btn_premios", "text": "🎁 Premios Temporada", "type": "reply", "next_node": "node_premios"},
@@ -116,10 +117,9 @@ DEFAULT_BOT_FLOW = {
             "title": "Promociones y Ofertas",
             "type": "action",
             "action_type": "promotions_active",
-            "content": "🔥 *OFERTAS Y PROMOCIONES ACTIVAS EN EXTRA SUPERMERCADO* 🔥\n\n{promociones_texto}\n\n¡Te esperamos en nuestro salón con los mejores precios del país!",
+            "content": "🔥 *OFERTAS Y PROMOCIONES ACTIVAS EN {empresa}* 🔥\n\n{promociones_texto}\n\n¡Te esperamos en nuestro salón con los mejores precios del país!",
             "footer": "Precios vigentes hasta agotar stock",
             "buttons": [
-                {"id": "btn_catalogo_web", "text": "🌐 Ver Tienda Web", "type": "url", "url": "https://superextra.com.py"},
                 {"id": "btn_cupones", "text": "🎟️ Mis Cupones", "type": "reply", "next_node": "node_cupones"},
                 {"id": "btn_volver", "text": "⬅️ Menú Principal", "type": "reply", "next_node": "start"},
             ],
@@ -130,8 +130,8 @@ DEFAULT_BOT_FLOW = {
             "title": "Cupones de Sorteo",
             "type": "action",
             "action_type": "sorteo_cupones",
-            "content": "🎟️ *Tus Cupones de Sorteo — Extra Supermercado*\n\n👤 Cliente: *{cliente}* (Doc: {documento})\n🏆 Campaña: *{campana_sorteo}*\n\n🎯 Tenés un total de *{cupones_totales} cupones acumulados* a tu nombre.\n¡Cada compra que realizás en caja te suma más chances automáticas!",
-            "footer": "Sorteo oficial Extra Supermercado",
+            "content": "🎟️ *Tus Cupones de Sorteo — {empresa}*\n\n👤 Cliente: *{cliente}* (Doc: {documento})\n🏆 Campaña: *{campana_sorteo}*\n\n🎯 Tenés un total de *{cupones_totales} cupones acumulados* a tu nombre.\n¡Cada compra que realizás en caja te suma más chances automáticas!",
+            "footer": "Sorteo oficial {empresa}",
             "buttons": [
                 {"id": "btn_puntos", "text": "⭐ Mis Puntos", "type": "reply", "next_node": "node_puntos"},
                 {"id": "btn_ofertas", "text": "🔥 Ver Ofertas", "type": "reply", "next_node": "node_ofertas"},
@@ -145,7 +145,7 @@ DEFAULT_BOT_FLOW = {
             "type": "list",
             "content": "Por favor seleccioná el servicio o departamento que deseás consultar:",
             "button_text": "Ver Servicios 📋",
-            "footer": "Extra Supermercado Mayorista",
+            "footer": "{empresa}",
             "sections": [
                 {
                     "title": "Fidelidad & Sorteos",
@@ -190,7 +190,7 @@ DEFAULT_BOT_FLOW = {
             "id": "node_delivery",
             "title": "Delivery & Envíos",
             "type": "message",
-            "content": "🚚 *Envíos a Domicilio — Extra Supermercado*\n\n🕒 *Horario:* Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras a partir de Gs. 300.000!).\n\nPodés pasarnos tu lista de compras directamente por este medio.",
+            "content": "🚚 *Envíos a Domicilio — {empresa}*\n\n🕒 *Horario:* Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras a partir de Gs. 300.000!).\n\nPodés pasarnos tu lista de compras directamente por este medio.",
             "footer": "Envíos en el día con cadena de frío",
             "buttons": [
                 {"id": "btn_pedir", "text": "👤 Pedir a un Asesor", "type": "reply", "next_node": "node_humano"},
@@ -203,7 +203,7 @@ DEFAULT_BOT_FLOW = {
             "id": "node_banco",
             "title": "Datos Bancarios y Pagos",
             "type": "message",
-            "content": "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py\n\n_Por favor envianos tu comprobante por este medio una vez realizada la transferencia._",
+            "content": "💳 *Datos para Transferencias — {empresa}*\n\n📄 *Razón Social:* {razon_social_empresa}\n🆔 *RUC:* {ruc_empresa}\n\nPedinos los datos de la cuenta bancaria por este chat y enviá tu comprobante una vez realizada la transferencia.",
             "footer": "Cuentas oficiales verificadas",
             "buttons": [
                 {"id": "btn_enviar_comp", "text": "👤 Hablar con Asesor", "type": "reply", "next_node": "node_humano"},
@@ -215,10 +215,9 @@ DEFAULT_BOT_FLOW = {
             "id": "node_sucursales",
             "title": "Sucursales & Horarios",
             "type": "buttons",
-            "content": "📍 *Sucursales & Horarios — Extra Supermercado*\n\n🕒 *Horario de Atención:*\n• Lunes a Sábados: 07:00 a 21:00 hs\n• Domingos: 07:30 a 13:00 hs\n\n📌 *Casa Central:* Av. Carlos Antonio López y Curupayty, Pedro Juan Caballero, Paraguay.",
+            "content": "📍 *Sucursales & Horarios — {empresa}*\n\nConsultá la dirección y el horario de atención con un asesor.",
             "footer": "Estacionamiento propio y seguridad privada",
             "buttons": [
-                {"id": "btn_maps", "text": "📍 Abrir en Google Maps", "type": "url", "url": "https://maps.google.com/?q=Extra+Supermercado+Mayorista"},
                 {"id": "btn_humano", "text": "👤 Hablar con Asesor", "type": "reply", "next_node": "node_humano"},
                 {"id": "btn_volver", "text": "⬅️ Menú Principal", "type": "reply", "next_node": "start"},
             ],
@@ -318,11 +317,11 @@ class ChatbotEngine:
             merged["custom_menu_options"] = DEFAULT_CHATBOT_CONFIG["custom_menu_options"]
         if "flow" not in user_bot_cfg or not user_bot_cfg["flow"]:
             merged["flow"] = DEFAULT_BOT_FLOW
-        self._config = merged
+        self._config = con_empresa(merged, await empresa_de(self.db, self.entity_id))
         return self._config
 
     async def _render_flow_node(self, node: dict[str, Any], conversation: WhatsAppConversation) -> dict[str, Any]:
-        """Renderiza un nodo del flujo visual con datos dinámicos reales de Extra Supermercado"""
+        """Renderiza un nodo del flujo visual con datos dinámicos reales de la empresa"""
         company_id = await self.get_company_id()
         phone_digits = re.sub(r"\D", "", conversation.contact_phone)
         last_digits = phone_digits[-8:] if len(phone_digits) >= 8 else phone_digits
@@ -352,7 +351,7 @@ class ChatbotEngine:
 
         # Cupones de sorteos acumulados
         cupones_tot = 0
-        campana_sorteo = "Gran Sorteo Aniversario Extra Supermercado"
+        campana_sorteo = "Gran Sorteo Aniversario {empresa}"
         if customer:
             try:
                 tot_res = await self.db.execute(
@@ -455,8 +454,8 @@ class ChatbotEngine:
             "buttons": node.get("buttons", []),
             "sections": node.get("sections", []),
             "button_text": node.get("button_text", "Ver Opciones 📋"),
-            "title": node.get("title", "Extra Supermercado"),
-            "footer": node.get("footer", "Extra Supermercado Mayorista"),
+            "title": node.get("title", "{empresa}"),
+            "footer": node.get("footer", "{empresa}"),
             "next_state": node.get("id"),
         }
 
@@ -573,7 +572,7 @@ class ChatbotEngine:
         if user_input in ["premios", "catalogo", "catalogo de premios", "premios temporada", "premio", "canjes"]:
             return await self._show_seasonal_prizes(conversation)
 
-        # Promociones y ofertas vigentes de Extra Supermercado
+        # Promociones y ofertas vigentes de la empresa
         if user_input in ["ofertas", "oferta", "promos", "promo", "promociones", "promocion", "descuentos", "rebajas", "que ofertas hay", "que esta en promo"]:
             return await self._show_current_promotions(conversation)
 
@@ -613,7 +612,7 @@ class ChatbotEngine:
     async def _show_main_menu(self, conversation: WhatsAppConversation) -> Dict[str, Any]:
         cfg = await self.get_config()
         client_name = conversation.contact_name or "Estimado cliente"
-        welcome_tpl = cfg.get("welcome_message") or "¡Hola {cliente}! 👋\nBienvenido al canal oficial de atención de *Extra Supermercado*."
+        welcome_tpl = cfg.get("welcome_message") or "¡Hola {cliente}! 👋\nBienvenido al canal oficial de atención de *{empresa}*."
         welcome_text = welcome_tpl.replace("{cliente}", client_name)
 
         modules = cfg.get("modules_enabled") or {}
@@ -876,7 +875,7 @@ class ChatbotEngine:
             valor_canje = total_pts * 100
 
             text = (
-                f"⭐ *Tu Cuenta ExtraClub — Extra Supermercado* ⭐\n\n"
+                f"⭐ *Tu Cuenta ExtraClub — {{empresa}}* ⭐\n\n"
                 f"👤 Titular: *{customer.razon_social}*\n"
                 f"🆔 C.I. / RUC: *{customer.ci or customer.ruc or 'Registrado'}*\n"
                 f"💳 Tarjeta Socio: *{customer.extra_club_numero or 'Socio Titular'}*\n"
@@ -919,7 +918,7 @@ class ChatbotEngine:
         if not tmpl_content:
             tmpl_content = (
                 "🎉 *¡Excelente! Tu número ha sido validado para recibir promociones exclusivas.*\n\n"
-                "A partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de Extra Supermercado directo en tu WhatsApp.\n\n"
+                "A partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de {empresa} directo en tu WhatsApp.\n\n"
                 "ℹ️ _Podés responder 'BAJA' en cualquier momento si deseás pausar estas comunicaciones._"
             )
 
@@ -941,7 +940,7 @@ class ChatbotEngine:
         return {
             "text": (
                 "✅ *Baja confirmada de promociones.*\n\n"
-                "Tu número fue removido de la lista de envíos promocionales automáticos de Extra Supermercado.\n"
+                "Tu número fue removido de la lista de envíos promocionales automáticos de {empresa}.\n"
                 "Si en el futuro deseás reactivarlo, solo escribí *SI* en cualquier momento.\n\n"
                 "_Enviá 0 para ver el menú de atención al cliente._"
             ),
@@ -973,7 +972,7 @@ class ChatbotEngine:
         }
 
     async def _show_current_promotions(self, conversation: WhatsAppConversation) -> Dict[str, Any]:
-        """Muestra las mejores ofertas y promociones vigentes hoy en Extra Supermercado"""
+        """Muestra las mejores ofertas y promociones vigentes hoy en la empresa"""
         py_today = datetime.now(ZoneInfo("America/Asuncion")).date()
         company_id = await self.get_company_id()
 
@@ -994,7 +993,7 @@ class ChatbotEngine:
         if not promos:
             return {
                 "text": (
-                    "🛒 *Promociones Extra Supermercado*\n\n"
+                    "🛒 *Promociones {empresa}*\n\n"
                     "En este momento estamos renovando las promociones de la semana.\n"
                     "¡Consultanos por cualquier producto específico escribiendo su nombre (ej: *leche*, *arroz*, *carne*)!\n\n"
                     "_Enviá 0 para volver al menú principal._"
@@ -1003,7 +1002,7 @@ class ChatbotEngine:
                 "next_state": "idle",
             }
 
-        lines = ["🔥 *¡OFERTAS & PROMOCIONES VIGENTES EN EXTRA SUPERMERCADO!* 🛒✨\n"]
+        lines = ["🔥 *¡OFERTAS & PROMOCIONES VIGENTES EN {empresa}!* 🛒✨\n"]
         for i, p in enumerate(promos, 1):
             detalle = p.descripcion or p.nombre
             hasta_str = p.valido_hasta.strftime('%d/%m')
@@ -1080,7 +1079,7 @@ class ChatbotEngine:
             f"💰 Total: *Gs. {sale.total:,.0f}*\n"
             f"💳 Condición: *{sale.condicion.upper()}*\n"
             f"📦 Estado: *{sale.estado.upper()}*\n\n"
-            f"¡Gracias por elegir Extra Supermercado!\n\n"
+            f"¡Gracias por elegir {{empresa}}!\n\n"
             f"_Enviá 0 para volver al menú principal._"
         )
         return {
@@ -1133,7 +1132,7 @@ class ChatbotEngine:
             lines.append(f"• Ticket #{s.numero} ({f_str}): *Gs. {s.total:,.0f}*")
 
         text = (
-            f"📜 *Tus Últimas Compras en Extra Supermercado:*\n\n"
+            f"📜 *Tus Últimas Compras en {{empresa}}:*\n\n"
             + "\n".join(lines)
             + "\n\n_Enviá 0 para volver al menú principal._"
         )
@@ -1144,22 +1143,13 @@ class ChatbotEngine:
         }
 
     async def _show_supermarket_info(self, conversation: WhatsAppConversation) -> Dict[str, Any]:
-        """Información oficial de Extra Supermercado"""
+        """Información oficial de la empresa"""
         text = (
-            f"🏬 *Extra Supermercado Mayorista*\n"
-            f"Razón Social: *GRUPO SANTA TERESA E.A.S.*\n"
-            f"RUC: *80150377-9*\n\n"
-            f"🕒 *Horarios de Salón & Cajas:*\n"
-            f"• Lunes a Sábados: *07:00 a 21:00 hs* (horario continuo)\n"
-            f"• Domingos y Feriados: *07:30 a 13:00 hs*\n\n"
-            f"📍 *Ubicación:*\n"
-            f"Salón Central, Sector Carnicería & Depósito Mayorista.\n\n"
-            f"💳 *Medios de Pago Aceptados:*\n"
-            f"• Efectivo (Guaraníes, Reales, Dólares)\n"
-            f"• Tarjetas de Débito y Crédito (Bancard / Dinelco)\n"
-            f"• Pagos por QR y transferencias inmediatas\n"
-            f"• Descuentos exclusivos con ExtraClub 🛒\n\n"
-            f"_Enviá 0 para volver al menú principal._"
+            "🏬 *{empresa}*\n"
+            "Razón Social: *{razon_social_empresa}*\n"
+            "RUC: *{ruc_empresa}*\n\n"
+            "Consultá la dirección, el horario y los medios de pago con un asesor.\n\n"
+            "_Enviá 0 para volver al menú principal._"
         )
         return {
             "text": text,
@@ -1171,7 +1161,7 @@ class ChatbotEngine:
         if user_input in ["0", "volver"]:
             return await self._show_main_menu(conversation)
         return {
-            "text": "👤 Tu mensaje ha sido registrado. Un representante de Extra Supermercado te responderá en breve.\n\n_Enviá 0 para volver al menú._",
+            "text": "👤 Tu mensaje ha sido registrado. Un representante de {empresa} te responderá en breve.\n\n_Enviá 0 para volver al menú._",
             "buttons": [{"id": "0", "title": "⬅️ Volver"}],
             "next_state": "idle"
         }

@@ -1,3 +1,4 @@
+import { getEmpresa, useEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo, useCallback } from "react"
 import {
   Search, ShoppingCart, TrendingUp, Eye, Loader2, FileDown, Download, Filter,
@@ -91,8 +92,7 @@ export default function SalesPage() {
   const toast = useToast()
   const confirm = useConfirm()
 
-  const timbradoFacturas = "18545636"
-  const timbradoVencimiento = "31/12/2026"
+  const { timbrado: timbradoFacturas, timbradoVence: timbradoVencimiento } = useEmpresa()
 
   // Debounce para búsqueda en vivo directamente contra PostgreSQL
   useEffect(() => {
@@ -288,7 +288,7 @@ export default function SalesPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-pulse" />
-                    Timbrado Nº {timbradoFacturas} · Vence: {timbradoVencimiento}
+                    {timbradoFacturas && `Timbrado Nº ${timbradoFacturas}`}{timbradoVencimiento && ` · Vence: ${timbradoVencimiento}`}
                   </span>
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
@@ -303,7 +303,7 @@ export default function SalesPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado · GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 💵 Cotización: R$ {rates.BRL} · USD {rates.USD}

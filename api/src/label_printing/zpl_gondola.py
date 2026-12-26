@@ -91,7 +91,7 @@ def generate_zpl_gondola(items, campos: dict, cfg) -> str:
         ]
 
         if campos.get("mostrar_encabezado", True):
-            encab = _esc(campos.get("texto_encabezado") or "EXTRA SUPERMERCADO")
+            encab = _esc(campos.get("texto_encabezado") or "")
             L.append(f"^FO8,6^A0N,22,22^FD{encab}^FS")
 
         y = 32 if campos.get("mostrar_encabezado", True) else 10

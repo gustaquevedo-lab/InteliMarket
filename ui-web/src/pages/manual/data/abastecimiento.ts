@@ -7,7 +7,7 @@ export const abastecimientoCategory: ManualCategory = {
   icon: ShoppingBag,
   gradient: "from-sky-600 to-blue-700",
   description:
-    "El ciclo integral de compras y abastecimiento de Extra Supermercado: Asistente IA con reposición predictiva, demandas de clientes capturadas en caja, órdenes de compra (PO), recepción física con control de gancho y mermas, buzón de facturas electrónicas SIFEN/IMAP, matching a 3 vías y evaluación de proveedores OTIF.",
+    "El ciclo integral de compras y abastecimiento de la empresa: Asistente IA con reposición predictiva, demandas de clientes capturadas en caja, órdenes de compra (PO), recepción física con control de gancho y mermas, buzón de facturas electrónicas SIFEN/IMAP, matching a 3 vías y evaluación de proveedores OTIF.",
   subtitle: "Cadena de suministro, compras inteligentes y control Procure-to-Pay (P2P)",
   modules: [
     {
@@ -23,10 +23,10 @@ export const abastecimientoCategory: ManualCategory = {
         "Proveedores registrados con RUC, Razón Social y condición comercial (contado o crédito a 15/30/60 días).",
         "Artículos del catálogo con unidades de medida bien definidas (kilos, unidades, bultos/packs de 6, 12 o 24).",
         "Balanza de recepción en plataforma y báscula aérea de riel (gancho de carnicería) calibradas.",
-        "Buzón de correo IMAP cPanel (facturaelectronica@superextra.com.py) configurado para recepción de XML/KUDE.",
+        "Buzón de correo IMAP cPanel (facturaelectronica@miempresa.com.py) configurado para recepción de XML/KUDE.",
       ],
       workflowOverview:
-        "Este módulo controla las 12 etapas del circuito de compras en Extra Supermercado:\n" +
+        "Este módulo controla las 12 etapas del circuito de compras en la empresa:\n" +
         "1. El Asistente IA analiza la velocidad de venta diaria y genera la propuesta de reposición según días de cobertura y clima.\n" +
         "2. Se incorporan las Demandas de Clientes no encontradas en góndola registradas por las cajeras en el POS.\n" +
         "3. Se emite la Orden de Compra (PO) y se remite por WhatsApp o correo al proveedor.\n" +
@@ -77,7 +77,7 @@ export const abastecimientoCategory: ManualCategory = {
         {
           title: "Pestaña 5: Facturas de Proveedores (Procure-to-Pay) & Buzón IMAP",
           detail:
-            "Centraliza todas las facturas de compra. Se sincroniza automáticamente con el buzón de correo cPanel de la empresa (facturaelectronica@superextra.com.py) vía IMAP para descargar facturas electrónicas oficiales SIFEN en XML y PDF KUDE. También permite la carga manual registrando el Timbrado legal, RUC emisor, número de factura (ej. 001-002-0008891), condición (Contado/Crédito) y vencimiento fiscal.",
+            "Centraliza todas las facturas de compra. Se sincroniza automáticamente con el buzón de correo cPanel de la empresa (facturaelectronica@miempresa.com.py) vía IMAP para descargar facturas electrónicas oficiales SIFEN en XML y PDF KUDE. También permite la carga manual registrando el Timbrado legal, RUC emisor, número de factura (ej. 001-002-0008891), condición (Contado/Crédito) y vencimiento fiscal.",
           mockKey: "facturas",
         },
         {
@@ -190,7 +190,7 @@ export const abastecimientoCategory: ManualCategory = {
         {
           title: "Caso 1: Recepción de carne vacuna con báscula aérea y emisión de constancia de merma",
           scenario:
-            "Llega el camión del frigorífico con remisión declarada de 1.200 kg de carne en gancho. Al colgar en la báscula de riel de Extra Supermercado, el pesaje da 1.182 kg (diferencia de 18 kg por evaporación y flete).",
+            "Llega el camión del frigorífico con remisión declarada de 1.200 kg de carne en gancho. Al colgar en la báscula de riel de la empresa, el pesaje da 1.182 kg (diferencia de 18 kg por evaporación y flete).",
           stepByStep: [
             "1. En Gestión de Compras -> solapa 'Recepciones', abra la orden del frigorífico.",
             "2. En el renglón de media res, ingrese el peso real pesado: 1.182 kg.",
@@ -256,7 +256,7 @@ export const abastecimientoCategory: ManualCategory = {
       faq: [
         {
           q: "¿Cómo ingresan las facturas electrónicas de los proveedores al sistema?",
-          a: "A través del conector IMAP configurado en la solapa de Facturas. El sistema lee el correo facturaelectronica@superextra.com.py, descarga el XML legal de SIFEN y pre-carga la factura sin necesidad de tipear a mano.",
+          a: "A través del conector IMAP configurado en la solapa de Facturas. El sistema lee el correo facturaelectronica@miempresa.com.py, descarga el XML legal de SIFEN y pre-carga la factura sin necesidad de tipear a mano.",
         },
         {
           q: "¿Qué es el Scorecard OTIF en la ficha del proveedor?",

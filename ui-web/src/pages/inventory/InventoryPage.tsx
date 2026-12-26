@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import { createPortal } from "react-dom"
 import {
@@ -591,7 +592,7 @@ export default function InventoryPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-blue-300">
                 📦 {stock.length} registros de stock
@@ -2110,7 +2111,7 @@ export default function InventoryPage() {
                       : "Crear Nuevo Depósito o Subdepósito"}
                   </h3>
                   <p className="text-[11px] text-gray-500 dark:text-slate-400">
-                    Estructura logística bimonetaria y sectorizada de Extra Supermercado
+                    Estructura logística bimonetaria y sectorizada de {getEmpresa().nombre}
                   </p>
                 </div>
               </div>

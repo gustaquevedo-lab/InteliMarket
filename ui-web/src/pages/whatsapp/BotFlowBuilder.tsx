@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useRef, useMemo } from "react"
 import { Modal } from "../../components/Modal"
 import {
@@ -58,22 +59,24 @@ export interface BotFlowBuilderProps {
   loading: boolean
 }
 
-// ── Plantillas oficiales de Extra Supermercado ──
-const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow: BotFlow }> = {
+// ── Plantillas base, con los datos de la empresa ──
+function buildPresets(): Record<string, { name: string; description: string; flow: BotFlow }> {
+  const emp = getEmpresa()
+  return {
   principal: {
     name: "Flujo Maestro de Atención & Fidelidad",
     description: "Bienvenida con 3 botones interactivos, consulta de saldo ExtraClub, ofertas del día y lista de servicios.",
     flow: {
       id: "flow-supermercado-master",
-      name: "Flujo Oficial Extra Supermercado",
+      name: `Flujo Oficial ${emp.nombre}`,
       active: true,
       nodes: [
         {
           id: "start",
           title: "Bienvenida y Menú Principal",
           type: "buttons",
-          content: "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de *Extra Supermercado Mayorista* 🛒✨\n\n¿En qué podemos ayudarte hoy?",
-          footer: "Extra Supermercado • Elija una opción",
+          content: `¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de *${emp.nombre}* 🛒✨\n\n¿En qué podemos ayudarte hoy?`,
+          footer: `${emp.nombre} • Elija una opción`,
           buttons: [
             { id: "btn_puntos", text: "⭐ Mis Puntos", type: "reply", next_node: "node_puntos" },
             { id: "btn_ofertas", text: "🔥 Ofertas del Día", type: "reply", next_node: "node_ofertas" },
@@ -86,7 +89,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           title: "Saldo ExtraClub",
           type: "action",
           action_type: "extraclub_points",
-          content: "⭐ *Tu Saldo ExtraClub — Extra Supermercado* ⭐\n\n👤 Titular: *{cliente}*\n💳 Doc: *{documento}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._",
+          content: `⭐ *Tu Saldo ExtraClub — ${emp.nombre}* ⭐\n\n👤 Titular: *{cliente}*\n💳 Doc: *{documento}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._`,
           footer: "1 Punto = Gs. 100",
           buttons: [
             { id: "btn_premios", text: "🎁 Premios Temporada", type: "reply", next_node: "node_premios" },
@@ -100,10 +103,9 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           title: "Promociones y Ofertas",
           type: "action",
           action_type: "promotions_active",
-          content: "🔥 *OFERTAS Y PROMOCIONES ACTIVAS EN EXTRA SUPERMERCADO* 🔥\n\n{promociones_texto}\n\n¡Te esperamos en nuestro salón con los mejores precios del país!",
+          content: `🔥 *OFERTAS Y PROMOCIONES ACTIVAS EN ${emp.nombre.toUpperCase()}* 🔥\n\n{promociones_texto}\n\n¡Te esperamos en nuestro salón con los mejores precios del país!`,
           footer: "Precios vigentes hasta agotar stock",
           buttons: [
-            { id: "btn_catalogo_web", text: "🌐 Ver Tienda Web", type: "url", url: "https://superextra.com.py" },
             { id: "btn_cupones", text: "🎟️ Mis Cupones", type: "reply", next_node: "node_cupones" },
             { id: "btn_volver", text: "⬅️ Menú Principal", type: "reply", next_node: "start" },
           ],
@@ -114,8 +116,8 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           title: "Cupones de Sorteo",
           type: "action",
           action_type: "sorteo_cupones",
-          content: "🎟️ *Tus Cupones de Sorteo — Extra Supermercado*\n\n👤 Cliente: *{cliente}* (Doc: {documento})\n🏆 Campaña: *{campana_sorteo}*\n\n🎯 Tenés un total de *{cupones_totales} cupones acumulados* a tu nombre.\n¡Cada compra que realizás en caja te suma más chances automáticas!",
-          footer: "Sorteo oficial Extra Supermercado",
+          content: `🎟️ *Tus Cupones de Sorteo — ${emp.nombre}*\n\n👤 Cliente: *{cliente}* (Doc: {documento})\n🏆 Campaña: *{campana_sorteo}*\n\n🎯 Tenés un total de *{cupones_totales} cupones acumulados* a tu nombre.\n¡Cada compra que realizás en caja te suma más chances automáticas!`,
+          footer: `Sorteo oficial ${emp.nombre}`,
           buttons: [
             { id: "btn_puntos", text: "⭐ Mis Puntos", type: "reply", next_node: "node_puntos" },
             { id: "btn_ofertas", text: "🔥 Ver Ofertas", type: "reply", next_node: "node_ofertas" },
@@ -129,7 +131,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           type: "list",
           content: "Por favor seleccioná el servicio o departamento que deseás consultar:",
           button_text: "Ver Servicios 📋",
-          footer: "Extra Supermercado Mayorista",
+          footer: `${emp.nombre}`,
           sections: [
             {
               title: "Fidelidad & Sorteos",
@@ -174,7 +176,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           id: "node_delivery",
           title: "Delivery & Envíos",
           type: "message",
-          content: "🚚 *Envíos a Domicilio — Extra Supermercado*\n\n🕒 *Horario:* Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras a partir de Gs. 300.000!).\n\nPodés pasarnos tu lista de compras directamente por este medio.",
+          content: `🚚 *Envíos a Domicilio — ${emp.nombre}*\n\n🕒 *Horario:* Lunes a Sábados de 08:00 a 19:00 hs.\n📍 *Cobertura:* Radio de hasta 15 km de nuestras sucursales.\n💵 *Costo de envío:* Gs. 15.000 (¡Envío GRATIS en compras a partir de Gs. 300.000!).\n\nPodés pasarnos tu lista de compras directamente por este medio.`,
           footer: "Envíos en el día con cadena de frío",
           buttons: [
             { id: "btn_pedir", text: "👤 Pedir a un Asesor", type: "reply", next_node: "node_humano" },
@@ -187,7 +189,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           id: "node_banco",
           title: "Datos Bancarios y Pagos",
           type: "message",
-          content: "💳 *Datos Bancarios Oficiales — Extra Supermercado*\n\n🏦 *Banco:* Banco Continental\n📄 *Razón Social:* GRUPO SANTA TERESA E.A.S.\n🆔 *RUC:* 80150377-9\n🔢 *Cta. Cte. Gs:* 01-2345678-01\n📲 *Alias / PIX:* compras@superextra.com.py\n\n_Por favor envianos tu comprobante por este medio una vez realizada la transferencia._",
+          content: `💳 *Datos para Pagos — ${emp.nombre}*\n\n🏦 *Banco:* (completar)\n📄 *Razón Social:* ${emp.razon}\n🆔 *RUC:* ${emp.ruc}\n🔢 *Cuenta:* (completar)\n\n_Por favor envianos tu comprobante por este medio una vez realizada la transferencia._`,
           footer: "Cuentas oficiales verificadas",
           buttons: [
             { id: "btn_enviar_comp", text: "👤 Hablar con Asesor", type: "reply", next_node: "node_humano" },
@@ -199,10 +201,10 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           id: "node_sucursales",
           title: "Sucursales & Horarios",
           type: "buttons",
-          content: "📍 *Sucursales & Horarios — Extra Supermercado*\n\n🕒 *Horario de Atención:*\n• Lunes a Sábados: 07:00 a 21:00 hs\n• Domingos: 07:30 a 13:00 hs\n\n📌 *Casa Central:* Av. Carlos Antonio López y Curupayty, Pedro Juan Caballero, Paraguay.",
+          content: `📍 *Sucursales & Horarios — ${emp.nombre}*\n\n🕒 *Horario de Atención:*\n• Lunes a Sábados: 07:00 a 21:00 hs\n• Domingos: 07:30 a 13:00 hs${emp.direccion ? `\n\n📌 *Casa Central:* ${[emp.direccion, emp.ciudad].filter(Boolean).join(", ")}.` : ""}`,
           footer: "Estacionamiento propio y seguridad privada",
           buttons: [
-            { id: "btn_maps", text: "📍 Abrir en Google Maps", type: "url", url: "https://maps.google.com/?q=Extra+Supermercado+Mayorista" },
+            { id: "btn_maps", text: "📍 Abrir en Google Maps", type: "url", url: `https://maps.google.com/?q=${encodeURIComponent(emp.nombre)}` },
             { id: "btn_humano", text: "👤 Hablar con Asesor", type: "reply", next_node: "node_humano" },
             { id: "btn_volver", text: "⬅️ Menú Principal", type: "reply", next_node: "start" },
           ],
@@ -214,7 +216,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
           type: "action",
           action_type: "human_handoff",
           content: "👤 *¡Un asesor de atención al cliente se pondrá en contacto contigo a la brevedad!*\n\nHemos pausado la respuesta automática para que un operador humano pueda responderte de forma personalizada.\n\n_Si deseás volver al bot en cualquier momento, enviá *0* o *MENU*._",
-          footer: "Atención personalizada Extra",
+          footer: "Atención personalizada",
           buttons: [
             { id: "btn_volver", text: "⬅️ Reactivar Menú Bot", type: "reply", next_node: "start" },
           ],
@@ -223,6 +225,7 @@ const PRESET_TEMPLATES: Record<string, { name: string; description: string; flow
       ],
     },
   },
+  }
 }
 
 export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onResetFlow, saving, loading }: BotFlowBuilderProps) {
@@ -254,7 +257,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
     type: "buttons",
     action_type: "",
     content: "",
-    footer: "Extra Supermercado Mayorista",
+    footer: getEmpresa().nombre,
     button_text: "Ver Opciones 📋",
     buttons: [],
     sections: [],
@@ -537,7 +540,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
         type: node.type,
         action_type: node.action_type || "",
         content: node.content,
-        footer: node.footer || "Extra Supermercado Mayorista",
+        footer: node.footer || getEmpresa().nombre,
         button_text: node.button_text || "Ver Opciones 📋",
         buttons: node.buttons ? [...node.buttons] : [],
         sections: node.sections ? JSON.parse(JSON.stringify(node.sections)) : [],
@@ -552,7 +555,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
         type: "buttons",
         action_type: "",
         content: "Escribí aquí tu mensaje personalizado para el cliente.",
-        footer: "Extra Supermercado Mayorista",
+        footer: getEmpresa().nombre,
         button_text: "Ver Opciones 📋",
         buttons: [
           { id: "btn_1", text: "⭐ Opción 1", type: "reply", next_node: "start" },
@@ -617,7 +620,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
   }
 
   const handleLoadTemplate = (templateKey: string) => {
-    const tpl = PRESET_TEMPLATES[templateKey]
+    const tpl = buildPresets()[templateKey]
     if (!tpl) return
     if (!confirm(`¿Cargar la plantilla "${tpl.name}"? Reemplazará los bloques actuales en edición.`)) return
     setLocalFlow(JSON.parse(JSON.stringify(tpl.flow)))
@@ -642,7 +645,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                {localFlow?.name || "Flujo Oficial Extra Supermercado"}
+                {localFlow?.name || "Flujo Oficial"}
               </h2>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-400 border border-emerald-200/60 dark:border-emerald-800 flex items-center gap-1">
                 <ShieldCheck className="w-3 h-3" /> Botones & Listas Activos
@@ -661,7 +664,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
               <Sparkles className="w-3.5 h-3.5 text-amber-500" /> Plantillas Rápidas
             </button>
             <div className="absolute right-0 mt-1 w-64 bg-white dark:bg-slate-900 rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 p-2 hidden group-hover:block z-20">
-              {Object.entries(PRESET_TEMPLATES).map(([k, v]) => (
+              {Object.entries(buildPresets()).map(([k, v]) => (
                 <button
                   key={k}
                   onClick={() => handleLoadTemplate(k)}
@@ -915,7 +918,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
                   </div>
                   <div>
                     <h4 className="text-xs font-bold flex items-center gap-1 leading-tight">
-                      Extra Supermercado
+                      {getEmpresa().nombre}
                       <CheckCircle2 className="w-3 h-3 text-white fill-emerald-400" />
                     </h4>
                     <p className="text-[10px] text-emerald-100 dark:text-slate-400 leading-tight">en línea</p>
@@ -1204,7 +1207,7 @@ export default function BotFlowBuilder({ flow, onSave, onSaveFlow, onReset, onRe
                 type="text"
                 value={nodeForm.footer}
                 onChange={(e) => setNodeForm({ ...nodeForm, footer: e.target.value })}
-                placeholder="Ej: Extra Supermercado Mayorista"
+                placeholder="Ej: Mi Empresa"
                 className="input text-xs"
               />
             </div>

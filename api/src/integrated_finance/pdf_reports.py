@@ -25,6 +25,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from api.src.common.company import logo_origen, rotulo, unir
 
 # Fuente Lato (Google Fonts, OFL) en vez de la Helvetica base de reportlab —
 # se ve notablemente mas moderna/premium en un reporte corporativo. Se
@@ -78,25 +79,13 @@ def _fmt_gs(v) -> str:
 
 
 def _logo_flowable(company: dict, max_w=38*mm, max_h=15*mm):
-    # 1. Logo local de Extra Supermercado si existe
-    local_logo = os.path.join(os.path.dirname(os.path.dirname(__file__)), "assets", "logo_extra.png")
-    if os.path.exists(local_logo):
+    # Logo de la propia empresa (subido o en assets por RUC)
+    origen = logo_origen(company)
+    if origen:
         try:
-            img = Image(local_logo)
+            img = Image(origen)
             img._restrictSize(max_w, max_h)
             return img
-        except Exception:
-            pass
-
-    # 2. Logo remoto si viene configurado
-    logo_url = company.get("logo_url")
-    if logo_url:
-        try:
-            resp = requests.get(logo_url, timeout=2)
-            if resp.ok and resp.content:
-                img = Image(io.BytesIO(resp.content))
-                img._restrictSize(max_w, max_h)
-                return img
         except Exception:
             pass
 
@@ -226,11 +215,10 @@ def _accent_bar(report_title: str) -> Table:
 def _company_header(company: dict, styles, report_title: str, subtitle: str, generated_by: str = "") -> list:
     # Hora real de Paraguay (America/Asuncion)
     now = datetime.now(PY_TZ)
-    fantasia = company.get("nombre_fantasia") or "EXTRA SUPERMERCADO MAYORISTA"
-    razon = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    ruc = company.get("ruc") or "80150377-9"
-    direccion = company.get("direccion") or "Alejo Garcia esq. Carlos Antonio López"
-    ciudad = company.get("ciudad") or "Pedro Juan Caballero"
+    razon = company.get("razon_social") or ""
+    fantasia = company.get("nombre_fantasia") or razon
+    detalle = unir(f"<b>{razon}</b>" if razon else "", rotulo("RUC: ", company.get("ruc")))
+    ubicacion = unir(company.get("direccion"), rotulo("", company.get("ciudad")) and f"{company['ciudad']}, Paraguay")
 
     meta_lines = [
         Paragraph(f"<b>Fecha Emisión:</b> {now.strftime('%d/%m/%Y %H:%M')}", styles["MetaRight"]),
@@ -242,8 +230,8 @@ def _company_header(company: dict, styles, report_title: str, subtitle: str, gen
             _logo_flowable(company),
             [
                 Paragraph(fantasia.upper(), styles["Header"]),
-                Paragraph(f"<b>{razon}</b> · RUC: {ruc}", styles["Sub"]),
-                Paragraph(f"{direccion} · {ciudad}, Paraguay", styles["Sub"]),
+                Paragraph(detalle, styles["Sub"]),
+                Paragraph(ubicacion, styles["Sub"]),
             ],
             meta_lines,
         ]],
@@ -269,11 +257,10 @@ def _company_header(company: dict, styles, report_title: str, subtitle: str, gen
 def _company_landscape_header(company: dict, styles, report_title: str, subtitle: str, generated_by: str = "") -> list:
     """Encabezado corporativo premium para reportes horizontales (A4 Landscape, ancho útil 273mm)."""
     now = datetime.now(PY_TZ)
-    fantasia = company.get("nombre_fantasia") or "EXTRA SUPERMERCADO MAYORISTA"
-    razon = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    ruc = company.get("ruc") or "80150377-9"
-    direccion = company.get("direccion") or "Alejo Garcia esq. Carlos Antonio López"
-    ciudad = company.get("ciudad") or "Pedro Juan Caballero"
+    razon = company.get("razon_social") or ""
+    fantasia = company.get("nombre_fantasia") or razon
+    detalle = unir(f"<b>{razon}</b>" if razon else "", rotulo("RUC: ", company.get("ruc")))
+    ubicacion = unir(company.get("direccion"), rotulo("", company.get("ciudad")) and f"{company['ciudad']}, Paraguay")
 
     meta_table = Table(
         [
@@ -295,8 +282,8 @@ def _company_landscape_header(company: dict, styles, report_title: str, subtitle
             _logo_flowable(company, max_w=42*mm, max_h=16*mm),
             [
                 Paragraph(fantasia.upper(), styles["Header"]),
-                Paragraph(f"<b>{razon}</b> · RUC: {ruc}", styles["Sub"]),
-                Paragraph(f"{direccion} · {ciudad}, Paraguay", styles["Sub"]),
+                Paragraph(detalle, styles["Sub"]),
+                Paragraph(ubicacion, styles["Sub"]),
             ],
             meta_table,
         ]],

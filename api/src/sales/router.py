@@ -94,7 +94,7 @@ async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo
     # 5. Cupones de Sorteo generados
     cupones_gen = 0
     cupones_tot = 0
-    campana_sorteo = "Gran Sorteo Extra Supermercado"
+    campana_sorteo = "Gran Sorteo"
     try:
         from api.src.cupones.models import CuponTicket
         ct_res = await db.execute(

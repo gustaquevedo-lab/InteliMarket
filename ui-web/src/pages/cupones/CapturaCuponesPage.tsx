@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import React, { useState, useEffect, useRef, useCallback } from "react"
 import {
@@ -427,7 +428,7 @@ export default function CapturaCuponesPage() {
       nombre: "",
       codigo: "",
       descripcion: "",
-      patrocinador: "Extra Supermercado",
+      patrocinador: getEmpresa().nombre,
       premio_destacado: "",
       tipo_trigger: "MONTO_GLOBAL",
       criterio_evaluacion: "MONTO_ACUMULADO",
@@ -438,8 +439,8 @@ export default function CapturaCuponesPage() {
       categorias_participantes: [],
       activo: true,
       whatsapp_activo: true,
-      whatsapp_template: "¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
-      ticket_encabezado: "EXTRA SUPERMERCADO",
+      whatsapp_template: `¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *${getEmpresa().nombre}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨`,
+      ticket_encabezado: getEmpresa().nombre.toUpperCase(),
       ticket_subtitulo: "*** GRAN SORTEO ***",
       ticket_pie_urna: "¡Deposita este cupon en la urna de la sucursal!"
     })
@@ -463,7 +464,7 @@ export default function CapturaCuponesPage() {
         nombre: campanaEditando.nombre.trim(),
         codigo: campanaEditando.codigo?.trim() || undefined,
         descripcion: campanaEditando.descripcion?.trim() || undefined,
-        patrocinador: campanaEditando.patrocinador?.trim() || "Extra Supermercado",
+        patrocinador: campanaEditando.patrocinador?.trim() || getEmpresa().nombre,
         premio_destacado: campanaEditando.premio_destacado?.trim() || undefined,
         tipo_trigger: campanaEditando.tipo_trigger || "MONTO_GLOBAL",
         criterio_evaluacion: campanaEditando.criterio_evaluacion || "MONTO_ACUMULADO",
@@ -477,7 +478,7 @@ export default function CapturaCuponesPage() {
         activo: campanaEditando.activo !== false,
         whatsapp_activo: campanaEditando.whatsapp_activo !== false,
         whatsapp_template: campanaEditando.whatsapp_template?.trim() || undefined,
-        ticket_encabezado: campanaEditando.ticket_encabezado?.trim() || "EXTRA SUPERMERCADO",
+        ticket_encabezado: campanaEditando.ticket_encabezado?.trim() || getEmpresa().nombre.toUpperCase(),
         ticket_subtitulo: campanaEditando.ticket_subtitulo?.trim() || undefined,
         ticket_pie_urna: campanaEditando.ticket_pie_urna?.trim() || "¡Deposita este cupon en la urna de la sucursal!",
       }
@@ -646,7 +647,7 @@ export default function CapturaCuponesPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-                    Extra Supermercado (Central)
+                    {getEmpresa().nombre}
                   </span>
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
@@ -1401,7 +1402,7 @@ export default function CapturaCuponesPage() {
                   Base Fidelizada & Segmentación RFM
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Mostrando {clientes.length.toLocaleString("es-PY")} de {stats?.total_clientes?.toLocaleString("es-PY") || "7.000"} clientes acumulando compras en Extra Supermercado.
+                  Mostrando {clientes.length.toLocaleString("es-PY")} de {stats?.total_clientes?.toLocaleString("es-PY") || "7.000"} clientes acumulando compras en {getEmpresa().nombre}.
                 </p>
               </div>
             </div>
@@ -2107,7 +2108,7 @@ export default function CapturaCuponesPage() {
                         type="text"
                         value={campanaEditando.ticket_encabezado || ""}
                         onChange={(e) => setCampanaEditando({ ...campanaEditando, ticket_encabezado: e.target.value })}
-                        placeholder="EXTRA SUPERMERCADO"
+                        placeholder={getEmpresa().nombre.toUpperCase()}
                         className="input-field text-xs font-mono"
                       />
                     </div>
@@ -2159,10 +2160,10 @@ export default function CapturaCuponesPage() {
                   <div className="bg-[#FAFAF7] text-black px-4 py-3 font-mono text-[11px] leading-tight border-x border-slate-300 space-y-2">
                     {/* Encabezado */}
                     <div className="text-center font-black text-xs uppercase tracking-wide">
-                      {campanaEditando.ticket_encabezado?.trim() || "EXTRA SUPERMERCADO MAYORISTA"}
+                      {campanaEditando.ticket_encabezado?.trim() || getEmpresa().nombre.toUpperCase()}
                     </div>
                     <div className="text-center text-[9.5px]">
-                      Pedro Juan Caballero · Paraguay
+                      {getEmpresa().ciudad}
                     </div>
 
                     <div className="border-t border-dashed border-black pt-1 text-center font-bold text-xs">
@@ -2174,7 +2175,7 @@ export default function CapturaCuponesPage() {
                         Premio: {campanaEditando.premio_destacado}
                       </div>
                     )}
-                    {campanaEditando.patrocinador && campanaEditando.patrocinador !== "Extra Supermercado" && (
+                    {campanaEditando.patrocinador && campanaEditando.patrocinador !== getEmpresa().nombre && (
                       <div className="text-center text-[9.5px]">
                         Patrocinador: {campanaEditando.patrocinador}
                       </div>

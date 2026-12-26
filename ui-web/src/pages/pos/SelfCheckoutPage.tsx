@@ -1,3 +1,4 @@
+import { useEmpresa } from "../../utils/company"
 import { useState, useEffect, useRef, useCallback } from "react"
 import { api } from "../../api"
 import {
@@ -95,7 +96,7 @@ export default function SelfCheckoutPage() {
   // ── COMPROBANTE ───────────────────────────────────────────────────────────
   const [puntoEmision] = useState("001-005")
   const [tipoComprobante, setTipoComprobante] = useState<"factura_autoimpresa" | "ticket_caja">("factura_autoimpresa")
-  const [timbradoNumero] = useState("18545636")
+  const { timbrado: timbradoNumero, timbradoVence } = useEmpresa()
   const [numeroFactura, setNumeroFactura] = useState("")
   const [extraclubLookup, setExtraclubLookup] = useState(false)
 
@@ -761,7 +762,7 @@ export default function SelfCheckoutPage() {
 
       {/* ── FOOTER ──────────────────────────────────────────────────────── */}
       <footer style={{ padding: "10px 32px", borderTop: `1px solid ${T.border}`, display: "flex", justifyContent: "space-between", alignItems: "center", background: dark ? "rgba(15,23,42,0.4)" : "rgba(255,255,255,0.5)", backdropFilter: "blur(8px)" }}>
-        <p style={{ fontSize: 10, color: T.textSubtle }}>InteliMarket Self Checkout · Timbrado DNIT {timbradoNumero} · Vence 31/12/2026</p>
+        <p style={{ fontSize: 10, color: T.textSubtle }}>InteliMarket Self Checkout · Timbrado DNIT {timbradoNumero}{timbradoVence && ` · Vence ${timbradoVence}`}</p>
         <div style={{ display: "flex", gap: 6 }}>
           <span style={{ fontSize: 10, color: T.textSubtle }}>🇧🇷 R$ 1 = ₲ {RATES.BRL}</span>
           <span style={{ fontSize: 10, color: T.textSubtle }}>·</span>

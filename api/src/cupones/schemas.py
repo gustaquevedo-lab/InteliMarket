@@ -107,9 +107,9 @@ class RegistrarCuponResponse(BaseModel):
 
 class CuponConfigBase(BaseModel):
     monto_por_cupon: float = 50000
-    whatsapp_mensaje_template: str = "¡Hola *{nombre}*! 👋\n\n🎉 Te confirmamos que tenés *{cantidad} cupón(es)* generados para el *Gran Sorteo Aniversario* con tu Ticket *#{ticket}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨"
+    whatsapp_mensaje_template: str = "¡Hola *{nombre}*! 👋\n\n🎉 Te confirmamos que tenés *{cantidad} cupón(es)* generados para el *Gran Sorteo Aniversario* con tu Ticket *#{ticket}* en *{empresa}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨"
     whatsapp_activo: bool = True
-    ticket_encabezado: str = "EXTRA SUPERMERCADO"
+    ticket_encabezado: str = ""
     ticket_subtitulo: str = "*** GRAN SORTEO ANIVERSARIO ***"
     ticket_pie_urna: str = "¡Deposita este cupon en la urna de la sucursal!"
 
@@ -201,7 +201,7 @@ class SorteoCampanaBase(BaseModel):
     nombre: str
     codigo: Optional[str] = None
     descripcion: Optional[str] = None
-    patrocinador: Optional[str] = "Extra Supermercado"
+    patrocinador: Optional[str] = None
     premio_destacado: Optional[str] = None
     tipo_trigger: str = "MONTO_GLOBAL"  # MONTO_GLOBAL | PRODUCTOS_ESPECIFICOS | MARCA_PROVEEDOR | CATEGORIA
     criterio_evaluacion: str = "MONTO_ACUMULADO"  # MONTO_ACUMULADO | CANTIDAD_UNIDADES
@@ -215,7 +215,7 @@ class SorteoCampanaBase(BaseModel):
     activo: bool = True
     whatsapp_template: Optional[str] = None
     whatsapp_activo: bool = True
-    ticket_encabezado: Optional[str] = "EXTRA SUPERMERCADO"
+    ticket_encabezado: Optional[str] = None
     ticket_subtitulo: Optional[str] = None
     ticket_pie_urna: Optional[str] = "¡Deposita este cupon en la urna de la sucursal!"
 
@@ -317,7 +317,7 @@ class CampanaCalificadaOut(BaseModel):
     tipo_trigger: str
     cupones_ganados: int
     monto_o_cantidad_base: float
-    ticket_encabezado: Optional[str] = "EXTRA SUPERMERCADO"
+    ticket_encabezado: Optional[str] = None
     ticket_subtitulo: Optional[str] = None
     ticket_pie_urna: Optional[str] = "¡Deposita este cupon en la urna de la sucursal!"
     whatsapp_template: Optional[str] = None

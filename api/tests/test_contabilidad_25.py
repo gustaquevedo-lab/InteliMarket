@@ -85,15 +85,33 @@ async def test_get_control_reconciliation_compares_1121_1122_1124_1125():
     assert by_code["1124"]["diferencia"] == -100
 
 
+def _venta(**k):
+    base = {c: 0 for c in ("base_10", "base_5", "exenta", "iva_10", "iva_5", "total")}
+    base.update({c: None for c in ("cdc", "factura_numero", "ci", "nc_monto", "nc_iva_10", "nc_iva_5", "nc_exenta", "factura_referencia")})
+    base.update(fecha=date(2026, 11, 10), tipo_comprobante="factura", numero="1", timbrado="17090459", condicion="contado",
+                ruc="80005427-0", razon_social="X")
+    return {**base, **k}
+
+
 @pytest.mark.asyncio
 async def test_get_fiscal_rg90_ventas_exists_and_returns_totals():
     db = AsyncMock()
     r = MagicMock()
     r.mappings.return_value = [
-        {"fecha": date(2026, 11, 10), "iva_10": 10000, "iva_5": 0, "total": 110000}
+        _venta(total=110000, base_10=100000, iva_10=10000, cdc="01800054270001001030645922026122410527097444"),
+        _venta(tipo_comprobante="notacredito", numero="NC294870", factura_numero="200010010053387", total=-42000,
+               nc_monto=42000, nc_iva_10=0, nc_iva_5=2000, nc_exenta=0, factura_referencia="200010010301798"),
     ]
     db.execute.return_value = r
     out = await rep_service.get_fiscal_rg90_ventas(db, str(uuid.uuid4()), date(2026, 11, 1), date(2026, 11, 30))
-    assert out["total_registros"] == 1
-    assert out["total_iva_10"] == 10000.0
-    assert out["total_general"] == 110000.0
+    assert (out["total_registros"], out["total_iva_10"], out["total_iva_5"], out["total_general"]) == (2, 10000, -2000, 68000)
+    fac, nc = out["registros"]
+    assert (fac["numero_comprobante"], fac["tipo_comprobante"]) == ("001-001-0306459", 109)
+    assert (nc["numero_comprobante"], nc["comprobante_asociado_numero"], nc["gravada_5"], nc["exenta"]) == (
+        "001-001-0053387", "001-001-0301798", -40000, 0)
+    # el archivo no puede salir vacio
+    import io, zipfile
+    from api.src.reports.export_service import export_fiscal_rg90_ventas_zip
+    z, _ = export_fiscal_rg90_ventas_zip(out)
+    lineas = zipfile.ZipFile(io.BytesIO(z)).read(zipfile.ZipFile(io.BytesIO(z)).namelist()[0]).decode().splitlines()
+    assert len(lineas) == 2 and ",110000,0,0,110000," in lineas[0] and ",0,42000,0,42000," in lineas[1]

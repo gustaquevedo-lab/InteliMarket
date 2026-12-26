@@ -489,7 +489,7 @@ export const RendicionAuditModal: React.FC<Props> = ({
                 </span>
                 <input
                   type="text"
-                  placeholder="ej: Factura ilegible / No emitida a nombre de Grupo Santa Teresa E.A.S."
+                  placeholder="ej: Factura ilegible / No emitida a nombre de la empresa"
                   className="input-field w-full text-xs"
                   value={rejectMotivo}
                   onChange={e => setRejectMotivo(e.target.value)}

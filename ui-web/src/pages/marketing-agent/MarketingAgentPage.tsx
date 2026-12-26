@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import {
   Bot, Megaphone, Sparkles, TrendingUp, Users, ShoppingBag,
@@ -228,7 +229,7 @@ export default function MarketingAgentPage() {
       const res = await api.marketingAgent.launchCampaign({
         campaign_id: campId,
         segmento: camp?.segmento || "vip_inactivos",
-        message: `¡Hola {nombre}! En Extra Supermercado te preparamos un beneficio especial: ${camp?.titulo || "Oferta exclusiva"}. ¡Te esperamos!`,
+        message: `¡Hola {nombre}! En ${getEmpresa().nombre} te preparamos un beneficio especial: ${camp?.titulo || "Oferta exclusiva"}. ¡Te esperamos!`,
       })
       setSuggestedCampaigns(prev => prev.map(c => c.id === campId ? { ...c, estado: "lanzada" } : c))
       if (res.success) {
@@ -305,7 +306,7 @@ export default function MarketingAgentPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-pink-400">
                 ⚡ Motor: Gemini 2.5 Flash Pipeline
@@ -552,7 +553,7 @@ export default function MarketingAgentPage() {
                 descuento: "20% OFF en Queso Sardo Trebol",
                 vigencia: "Válido por 72 horas (Hasta 22/08 23:59)",
                 margen_resultante: "28.4% (Protegido)",
-                copy_preview: "👋 ¡Hola Rodrigo! Te extrañamos en Extra Supermercado 🛒. Queremos consentirte con un 20% de descuento EXCLUSIVO en tu producto favorito: Queso Sardo Trebol 1kg. Presentá tu Cédula o el código RESCATE-RODRIGO-SARDO20 en caja. ¡Válido solo por 72hs!"
+                copy_preview: "👋 ¡Hola Rodrigo! Te extrañamos en nuestra tienda 🛒. Queremos consentirte con un 20% de descuento EXCLUSIVO en tu producto favorito: Queso Sardo Trebol 1kg. Presentá tu Cédula o el código RESCATE-RODRIGO-SARDO20 en caja. ¡Válido solo por 72hs!"
               },
               {
                 nombre: "Yanina Leticia Eisenhut",

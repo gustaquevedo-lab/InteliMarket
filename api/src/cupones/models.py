@@ -88,7 +88,7 @@ class SorteoCampana(Base):
     nombre = Column(String(255), nullable=False)
     codigo = Column(String(50), nullable=True, index=True)
     descripcion = Column(Text, nullable=True)
-    patrocinador = Column(String(150), default="Extra Supermercado", server_default="Extra Supermercado", nullable=False)
+    patrocinador = Column(String(150), default="", server_default="", nullable=False)
     premio_destacado = Column(String(255), nullable=True)
 
     # Reglas de activación
@@ -109,14 +109,14 @@ class SorteoCampana(Base):
     # Mensajería WhatsApp exclusiva de la campaña
     whatsapp_template = Column(
         Text,
-        default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
-        server_default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+        default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *{{empresa}}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+        server_default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* (Premio: {{premio}}) con tu Ticket *#{{ticket}}* en *{{empresa}}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
         nullable=True
     )
     whatsapp_activo = Column(Boolean, default=True, server_default=text("true"), nullable=False)
 
     # Textos de Personalización de Ticket Térmico
-    ticket_encabezado = Column(String(255), nullable=True, default="EXTRA SUPERMERCADO", server_default="EXTRA SUPERMERCADO")
+    ticket_encabezado = Column(String(255), nullable=True, default="", server_default="")
     ticket_subtitulo = Column(String(255), nullable=True)
     ticket_pie_urna = Column(String(255), nullable=True, default="¡Deposita este cupon en la urna de la sucursal!", server_default="¡Deposita este cupon en la urna de la sucursal!")
 
@@ -132,11 +132,11 @@ class CuponConfig(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid())
     company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     monto_por_cupon = Column(Numeric(15, 2), default=50000, server_default=text("50000"), nullable=False)
-    sorteo_nombre = Column(String(255), default="Gran Sorteo Aniversario Extra Supermercado", server_default="Gran Sorteo Aniversario Extra Supermercado", nullable=False)
+    sorteo_nombre = Column(String(255), default="Gran Sorteo Aniversario", server_default="Gran Sorteo Aniversario", nullable=False)
     whatsapp_mensaje_template = Column(
         Text,
-        default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
-        server_default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+        default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *{{empresa}}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+        server_default="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *{{empresa}}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
         nullable=True
     )
     disparo_whatsapp_activo = Column(Boolean, default=True, server_default=text("true"), nullable=False)

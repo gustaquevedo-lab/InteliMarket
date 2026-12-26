@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import {
   Search, ReceiptText, Clock, AlertTriangle, DollarSign, FileText, Loader2,
@@ -1192,7 +1193,7 @@ export default function AccountsReceivablePage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-300">
                 💰 {formatPYG(summary?.total_pendiente || 0)} saldo pendiente
@@ -2213,7 +2214,7 @@ export default function AccountsReceivablePage() {
                       Centro de Reportes de Cuentas por Cobrar & Convenios
                     </h2>
                     <p className="text-xs text-slate-300 mt-1">
-                      Generación directa en PDF institucional de Extra Supermercado y planillas Excel. Aplicá filtros específicos por cada necesidad de auditoría o cobranza.
+                      Generación directa en PDF institucional de {getEmpresa().nombre} y planillas Excel. Aplicá filtros específicos por cada necesidad de auditoría o cobranza.
                     </p>
                   </div>
                 </div>

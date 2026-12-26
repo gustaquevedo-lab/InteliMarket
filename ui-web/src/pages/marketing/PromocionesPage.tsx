@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import { createPortal } from "react-dom"
 import {
@@ -49,7 +50,7 @@ const FINANCIAMIENTO_LABELS: Record<string, { label: string; desc: string }> = {
   proveedor_sell_out: { label: "Sell-Out (NC Proveedor)", desc: "Reembolso por unidades vendidas en caja." },
   co_financiado: { label: "Co-Financiado (Proveedor + Tienda)", desc: "Descuento compartido con aporte de proveedor y supermercado." },
   proveedor_sell_in: { label: "Sell-In (Bonif. Compra)", desc: "Costo ya rebajado en la factura de compra." },
-  propio_supermercado: { label: "Gasto Comercial Tienda", desc: "Asumido por Extra Supermercado." },
+  propio_supermercado: { label: "Gasto Comercial Tienda", desc: "Asumido por la empresa." },
 }
 
 const DIAS_SEMANA = [
@@ -1114,7 +1115,7 @@ export default function PromocionesPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 🏷️ {analytics.activasCount} Promos Activas
@@ -1814,7 +1815,7 @@ export default function PromocionesPage() {
                       <span className="font-mono">{viewingPromo.nc_numero_proveedor}</span>
                     </div>
                     <div className="flex items-center justify-between text-gray-500">
-                      <span>Timbrado: {viewingPromo.nc_timbrado_proveedor || "18545636"}</span>
+                      <span>{viewingPromo.nc_timbrado_proveedor && `Timbrado: ${viewingPromo.nc_timbrado_proveedor}`}</span>
                       <span className="font-mono font-bold text-blue-600">
                         {formatPYG(Number(viewingPromo.nc_monto_total || 0))}
                       </span>
@@ -3412,7 +3413,7 @@ export default function PromocionesPage() {
                       {sellOutClaimData.facturas_compra_referencia.map((f: any, idx: number) => (
                         <div key={idx} className="flex items-center justify-between pt-1 text-[11px] font-mono">
                           <span className="font-bold text-blue-600 dark:text-blue-400">{f.numero}</span>
-                          <span className="text-gray-500">{f.timbrado || "18545636"}</span>
+                          <span className="text-gray-500">{f.timbrado}</span>
                           <span className="text-gray-500">{f.fecha}</span>
                           <span className="font-bold">{formatPYG(f.total)}</span>
                         </div>
@@ -3476,7 +3477,7 @@ export default function PromocionesPage() {
                         required
                         value={ncTimbrado}
                         onChange={e => setNcTimbrado(e.target.value)}
-                        placeholder="18545636"
+                        placeholder="12345678"
                         className="w-full text-xs font-mono p-2 rounded-xl border border-slate-700 bg-slate-800 text-white"
                       />
                     </div>

@@ -7,7 +7,7 @@ export const finanzasCategory: ManualCategory = {
   icon: Landmark,
   gradient: "from-amber-600 via-orange-600 to-amber-700",
   description:
-    "El circuito integral del dinero en Extra Supermercado: apertura y cierre de caja con arqueo ciego, custodia y remesas en bóveda central, cuentas bancarias y conciliación, cheques en cartera, cuentas por cobrar, pagos a proveedores con retenciones, gastos operativos y flujo de caja proyectado.",
+    "El circuito integral del dinero en la empresa: apertura y cierre de caja con arqueo ciego, custodia y remesas en bóveda central, cuentas bancarias y conciliación, cheques en cartera, cuentas por cobrar, pagos a proveedores con retenciones, gastos operativos y flujo de caja proyectado.",
   subtitle: "Control total del efectivo, créditos, bancos, pasivos y rentabilidad operativa",
   modules: [
     {
@@ -21,7 +21,7 @@ export const finanzasCategory: ManualCategory = {
       role: "Cajeras/os de turno, Supervisores de Salón y Encargados de Tesorería",
       prerequisites: [
         "Usuario personal habilitado con rol de Cajero y contraseña activa.",
-        "Punto de emisión fiscal asignado y timbrado legal vigente (Timbrado 18545636).",
+        "Punto de emisión fiscal asignado y timbrado legal vigente (Timbrado 12345678).",
         "Fondo fijo de arranque entregado en sobre sellado por Bóveda Central (ej: ₲ 2.000.000 y R$ 200 en cambio menudo).",
         "Impresora térmica de tickets conectada con papel continuo de 80mm cargado.",
       ],
@@ -47,7 +47,7 @@ export const finanzasCategory: ManualCategory = {
             "Esta pestaña audita en vivo todo lo que entra y sale de la gaveta:\n" +
             "• Cobros del POS: Se desglosan automáticamente por medio (Efectivo ₲, Efectivo R$, Tarjetas Dinelco/Bancard, QR y Créditos).\n" +
             "• Ingresos Diversos: Registre cobros de cuotas de clientes que se acercan a pagar su cuenta corriente en mostrador.\n" +
-            "• Retiros de Seguridad a Bóveda (Sangría): Por norma de Extra Supermercado, cuando el efectivo acumulado supera ₲ 10.000.000, pulse 'Nuevo Retiro a Bóveda'. Digite el monto, imprima el comprobante por duplicado, coloque el dinero en el sobre precintado y entréguelo al tesorero supervisor.",
+            "• Retiros de Seguridad a Bóveda (Sangría): Por norma de la empresa, cuando el efectivo acumulado supera ₲ 10.000.000, pulse 'Nuevo Retiro a Bóveda'. Digite el monto, imprima el comprobante por duplicado, coloque el dinero en el sobre precintado y entréguelo al tesorero supervisor.",
           mockKey: "movimientos",
         },
         {
@@ -157,7 +157,7 @@ export const finanzasCategory: ManualCategory = {
         "Precintos numerados inviolables y talonarios de remesa bancaria.",
       ],
       workflowOverview:
-        "Bóveda Central administra el fondo maestro de efectivo de Extra Supermercado. Recibe los sobres de sangría y de cierre de las cajas registradoras, verifica que lo físico recibido coincida con lo registrado en el sistema (Calce de Cajas), custodia las divisas extranjeras (R$ y USD) y prepara las valijas de caudales para los camiones blindados hacia las cuentas corrientes bancarias.",
+        "Bóveda Central administra el fondo maestro de efectivo de la empresa. Recibe los sobres de sangría y de cierre de las cajas registradoras, verifica que lo físico recibido coincida con lo registrado en el sistema (Calce de Cajas), custodia las divisas extranjeras (R$ y USD) y prepara las valijas de caudales para los camiones blindados hacia las cuentas corrientes bancarias.",
       description:
         "La torre de seguridad física del dinero. Se compone de 4 pestañas operativas: Estado de Custodia de fondos en bóveda, Recepción de Remesas de cajas, Calce Diario de Cajas con auditoría de discrepancias por cajero, y Preparación de Remesas Bancarias.",
       tabs: [
@@ -187,13 +187,13 @@ export const finanzasCategory: ManualCategory = {
         {
           title: "Pestaña 4: Armado de Remesas Bancarias (Camión Blindado)",
           detail:
-            "Cuando se programa el depósito en el banco, ingrese a 'Remesas a Bancos'. Pulse '+ Nueva Remesa'. Seleccione la cuenta bancaria de destino (ej. Banco Continental cta. 80150377-9), faje los billetes de a 100 unidades por denominación, coloque los fajos en la tula de seguridad con su precinto y genere la Guía de Remesa por triplicado para la entrega a los custodios del camión de caudales. Los fondos pasan al estado 'En Tránsito'.",
+            "Cuando se programa el depósito en el banco, ingrese a 'Remesas a Bancos'. Pulse '+ Nueva Remesa'. Seleccione la cuenta bancaria de destino (ej. Banco Continental cta. 80000000-0), faje los billetes de a 100 unidades por denominación, coloque los fajos en la tula de seguridad con su precinto y genere la Guía de Remesa por triplicado para la entrega a los custodios del camión de caudales. Los fondos pasan al estado 'En Tránsito'.",
         },
       ],
       mocks: {
         custodia: {
           type: "kpiGrid",
-          title: "Posición Física en Bóveda Central — Extra Supermercado",
+          title: "Posición Física en Bóveda Central — Empresa",
           kpis: [
             { label: "Saldo Total en Custodia", value: "₲ 84.350.000", sub: "Efectivo físico auditado", color: "green", trend: "up" },
             { label: "Custodia en Reales", value: "R$ 6.840,00", sub: "Equiv. ₲ 9.918.000", color: "purple" },
@@ -273,7 +273,7 @@ export const finanzasCategory: ManualCategory = {
         "Configuración de cuentas recaudadoras de procesadoras de tarjetas (Bancard / Dinelco).",
       ],
       workflowOverview:
-        "Consolida todas las cuentas bancarias de Extra Supermercado. Permite importar los extractos oficiales del banco en Excel/CSV, ejecutar el pareo inteligente entre los movimientos del sistema y los movimientos del banco, registrar transferencias entre cuentas propias y conciliar liquidaciones de tarjetas de crédito y QR descontando comisiones bancarias.",
+        "Consolida todas las cuentas bancarias de la empresa. Permite importar los extractos oficiales del banco en Excel/CSV, ejecutar el pareo inteligente entre los movimientos del sistema y los movimientos del banco, registrar transferencias entre cuentas propias y conciliar liquidaciones de tarjetas de crédito y QR descontando comisiones bancarias.",
       description:
         "Control bancario integral estructurado en 4 pestañas: Posición Consolidada de liquidez en bancos, Libro de Movimientos Bancarios, Conciliación Bancaria con pareo automático inteligente y Transferencias entre Cuentas Propias.",
       tabs: [
@@ -309,9 +309,9 @@ export const finanzasCategory: ManualCategory = {
       mocks: {
         posicion: {
           type: "kpiGrid",
-          title: "Posición Bancaria Consolidada — Extra Supermercado",
+          title: "Posición Bancaria Consolidada — Empresa",
           kpis: [
-            { label: "Banco Continental Cta Cte", value: "₲ 284.500.000", sub: "Cta. 80150377-9 (Principal)", color: "green", trend: "up" },
+            { label: "Banco Continental Cta Cte", value: "₲ 284.500.000", sub: "Cta. 80000000-0 (Principal)", color: "green", trend: "up" },
             { label: "Banco Itaú Cta Cte", value: "₲ 142.800.000", sub: "Cta. 12004561-2 (Recaudación)", color: "blue" },
             { label: "Continental (Caja Ahorro R$)", value: "R$ 48.200,00", sub: "Equiv. ₲ 69.890.000", color: "purple" },
             { label: "Total Liquidez Disponible", value: "₲ 497.190.000", sub: "En 3 cuentas bancarias activas", color: "green" },
@@ -387,7 +387,7 @@ export const finanzasCategory: ManualCategory = {
         "Evaluación previa de antecedentes del librador (sin antecedentes de cheques rechazados).",
       ],
       workflowOverview:
-        "Administra la cartera de cheques físicos recibidos de clientes como medio de pago o cobranza de crédito, así como los cheques emitidos por Extra Supermercado para pagar a proveedores. Controla los vencimientos de cheques diferidos, coordina el depósito bancario y activa alertas automáticas ante cheques rechazados por falta de fondos.",
+        "Administra la cartera de cheques físicos recibidos de clientes como medio de pago o cobranza de crédito, así como los cheques emitidos por la empresa para pagar a proveedores. Controla los vencimientos de cheques diferidos, coordina el depósito bancario y activa alertas automáticas ante cheques rechazados por falta de fondos.",
       description:
         "Panel especializado de control de cheques estructurado en 4 pestañas operativas: Cartera de cheques recibidos, Cheques propios emitidos a proveedores, Cheques depositados en compensación y Cheques rechazados en mora.",
       tabs: [
@@ -497,7 +497,7 @@ export const finanzasCategory: ManualCategory = {
         "Factura fiscal emitida a crédito en POS o mostrador mayorista.",
       ],
       workflowOverview:
-        "Administra la cartera de deudores de Extra Supermercado. Clasifica las deudas de clientes por franjas de vencimiento (Aging), califica el comportamiento de pago (Scoring crediticio), emite Recibos Oficiales de Cobranza e imputa los pagos cancelando comprobantes pendientes.",
+        "Administra la cartera de deudores de la empresa. Clasifica las deudas de clientes por franjas de vencimiento (Aging), califica el comportamiento de pago (Scoring crediticio), emite Recibos Oficiales de Cobranza e imputa los pagos cancelando comprobantes pendientes.",
       description:
         "Control exhaustivo de la cartera de deudores organizado en 4 pestañas: Facturas con Saldo pendiente, Matriz de Aging de deuda, Scoring Crediticio de clientes y Emisión de Recibos Oficiales de Cobranza.",
       tabs: [
@@ -617,7 +617,7 @@ export const finanzasCategory: ManualCategory = {
         "Disponibilidad de fondos en la cuenta bancaria pagadora.",
       ],
       workflowOverview:
-        "Administra los compromisos financieros de Extra Supermercado con sus proveedores comerciales (Casa Gonzalito S.R.L., frigoríficos, distribuidores de bebidas). Organiza las facturas por fecha de vencimiento, conforma lotes de pago masivos para transferencia bancaria SIPAP o cheques, emite comprobantes de retención fiscal y mantiene la relación comercial impecable.",
+        "Administra los compromisos financieros de la empresa con sus proveedores comerciales (Casa Gonzalito S.R.L., frigoríficos, distribuidores de bebidas). Organiza las facturas por fecha de vencimiento, conforma lotes de pago masivos para transferencia bancaria SIPAP o cheques, emite comprobantes de retención fiscal y mantiene la relación comercial impecable.",
       description:
         "Control de pasivos comerciales organizado en 4 pestañas operativas: Facturas por Pagar habilitadas, Matriz de Aging de Proveedores, Generación de Lotes de Pago Masivo y Comprobantes de Retención Tributaria.",
       tabs: [
@@ -636,7 +636,7 @@ export const finanzasCategory: ManualCategory = {
         {
           title: "Pestaña 2: Aging de Proveedores (Calendario de Obligaciones)",
           detail:
-            "Presenta el cronograma de vencimientos de pasivos comerciales distribuidos por semanas. Permite a Tesorería prever cuántos guaraníes se requerirán en Banco Continental los martes y jueves (días habituales de pago a proveedores de Extra Supermercado).",
+            "Presenta el cronograma de vencimientos de pasivos comerciales distribuidos por semanas. Permite a Tesorería prever cuántos guaraníes se requerirán en Banco Continental los martes y jueves (días habituales de pago a proveedores de la empresa).",
         },
         {
           title: "Pestaña 3: Generación de Lotes de Pago Masivo",
@@ -675,7 +675,7 @@ export const finanzasCategory: ManualCategory = {
             { label: "Proveedor Seleccionado", type: "select", value: "Frigorífico Concepción S.A." },
             { label: "Facturas a Cancelar", type: "text", value: "Facturas #001-004-0001122 y #001-004-0001180 (2 docs)" },
             { label: "Monto Neto a Transferir", type: "number", value: "₲ 38.450.000" },
-            { label: "Cuenta Bancaria Pagadora", type: "select", value: "Banco Continental Cta Cte Gs 80150377-9" },
+            { label: "Cuenta Bancaria Pagadora", type: "select", value: "Banco Continental Cta Cte Gs 80000000-0" },
             { label: "Retención Aplicada (IVA 30%)", type: "text", value: "₲ 1.048.636 (Comprobante Retención #001-001-00214)" },
           ],
         },
@@ -728,7 +728,7 @@ export const finanzasCategory: ManualCategory = {
       role: "Administración, Jefes de Sector (Carnicería, Salón, Depósito), Tesorería",
       prerequisites: [
         "Fondo fijo de caja chica asignado a los responsables de sector.",
-        "Comprobantes legales válidos con RUC 80150377-9 (Grupo Santa Teresa E.A.S.).",
+        "Comprobantes legales válidos con RUC 80000000-0 (Mi Empresa S.A.).",
       ],
       workflowOverview:
         "Registra todos los egresos menores y gastos operativos diarios del supermercado (artículos de limpieza, reparaciones urgentes, fletes menores, insumos de panadería y carnicería). Administra los fondos rotativos asignados a cada área, controla los comprobantes con IVA deducible y alimenta los Centros de Costo para el Estado de Resultados.",
@@ -795,7 +795,7 @@ export const finanzasCategory: ManualCategory = {
           stepByStep: [
             "1. En Gastos -> 'Rendición de Fondos', seleccione 'Fondo Depósito'.",
             "2. Marque las facturas que componen los ₲ 1.220.000.",
-            "3. Verifique que todas tengan el RUC 80150377-9 de Extra Supermercado.",
+            "3. Verifique que todas tengan el RUC 80000000-0 de la empresa.",
             "4. Pulse 'Cerrar Rendición y Solicitar Reposición'.",
             "5. Tesorería audita los comprobantes y emite el cheque de reposición por ₲ 1.220.000.",
           ],
@@ -815,7 +815,7 @@ export const finanzasCategory: ManualCategory = {
         { key: "Ctrl + G", action: "Abrir formulario rápido de carga de gasto" },
       ],
       tips: [
-        "Exija siempre facturas a nombre de 'GRUPO SANTA TERESA E.A.S.' con RUC '80150377-9' para aprovechar el crédito fiscal del IVA.",
+        "Exija siempre facturas a nombre de 'MI EMPRESA S.A.' con RUC '80000000-0' para aprovechar el crédito fiscal del IVA.",
       ],
       faq: [
         {
@@ -875,7 +875,7 @@ export const finanzasCategory: ManualCategory = {
       mocks: {
         resultado: {
           type: "kpiGrid",
-          title: "Estado de Resultados Diario — Extra Supermercado",
+          title: "Estado de Resultados Diario — Empresa",
           kpis: [
             { label: "Ventas Netas Hoy", value: "₲ 148.350.000", sub: "+8,2% vs meta diaria", color: "green", trend: "up" },
             { label: "Costo de Venta (CMV)", value: "₲ 112.540.000", sub: "75,8% de la venta total", color: "blue" },
@@ -951,7 +951,7 @@ export const finanzasCategory: ManualCategory = {
         "Saldos bancarios y compromisos de pago a proveedores actualizados.",
       ],
       workflowOverview:
-        "Proporciona la visión macro de la salud financiera de Extra Supermercado. Integra los ingresos por ventas proyectadas y cobranzas, con los egresos obligatorios (proveedores, nómina de sueldos, energía ANDE, impuestos). Proyecta el Flujo de Caja (Cashflow) a 30 y 60 días, alertando anticipadamente si la liquidez proyectada perfora el umbral del colchón de contingencia.",
+        "Proporciona la visión macro de la salud financiera de la empresa. Integra los ingresos por ventas proyectadas y cobranzas, con los egresos obligatorios (proveedores, nómina de sueldos, energía ANDE, impuestos). Proyecta el Flujo de Caja (Cashflow) a 30 y 60 días, alertando anticipadamente si la liquidez proyectada perfora el umbral del colchón de contingencia.",
       description:
         "Panel financiero de alta dirección organizado en 4 pestañas operativas: Dashboard Ejecutivo de indicadores consolidados (EBITDA, margen operativo), Flujo de Caja (Cashflow proyectado), Control Presupuestario (Presupuesto vs Ejecutado) y Ratios Financieros de liquidez.",
       tabs: [
@@ -1059,7 +1059,7 @@ export const finanzasCategory: ManualCategory = {
       ],
       faq: [
         {
-          q: "¿Cuál es el colchón de seguridad financiero fijado para Extra Supermercado?",
+          q: "¿Cuál es el colchón de seguridad financiero fijado para la empresa?",
           a: "Un mínimo de ₲ 100.000.000 en disponible líquido para cubrir imprevistos y emergencias operativas.",
         },
       ],

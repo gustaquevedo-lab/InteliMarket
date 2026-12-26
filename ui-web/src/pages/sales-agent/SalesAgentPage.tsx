@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useRef } from "react"
 import { createPortal } from "react-dom"
 import {
@@ -299,7 +300,7 @@ export default function SalesAgentPage() {
                   Gerente de Ventas IA
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Optimización de precios, elasticidad comercial y auditoría de márgenes para Extra Supermercado
+                  Optimización de precios, elasticidad comercial y auditoría de márgenes para {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -307,7 +308,7 @@ export default function SalesAgentPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 ⚡ Motor: Gemini 2.5 Flash Pipeline

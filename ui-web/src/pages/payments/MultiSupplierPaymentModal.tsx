@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo } from "react"
 import {
   X, Check, AlertTriangle, Plus, Trash2, CreditCard,
@@ -587,7 +588,7 @@ export default function MultiSupplierPaymentModal({
                   Reporte PDF Premium para Uso Interno Generado
                 </p>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  El acta interna incluye el membrete institucional de Extra Supermercado Mayorista, la nómina de facturas amortizadas, la tarjeta del cheque/instrumento girado y los espacios para firmas de Tesorería, Auditoría y Gerencia.
+                  El acta interna incluye el membrete institucional de {getEmpresa().nombre}, la nómina de facturas amortizadas, la tarjeta del cheque/instrumento girado y los espacios para firmas de Tesorería, Auditoría y Gerencia.
                 </p>
               </div>
             </div>

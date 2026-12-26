@@ -17,6 +17,7 @@ from reportlab.lib.colors import HexColor
 from reportlab.graphics.barcode import qr
 from reportlab.graphics.shapes import Drawing
 
+from api.src.common.company import rotulo, unir
 from api.src.integrated_finance.pdf_reports import (
     _base_doc, _company_header, _logo_flowable, _build, _fmt_gs, _accent_bar,
     PRIMARY_COLOR, GRAY_LIGHT, GRAY_MEDIUM, GRAY_DARK, WHITE, RED, GREEN,
@@ -265,7 +266,7 @@ def generate_deuda_detallada_pdf(
     buffer = io.BytesIO()
     doc, styles = _base_doc(buffer, "Reporte Detallado de Deuda por Cliente", company, generated_by)
 
-    subtitulo = "Deuda Detallada de Cuentas por Cobrar — Extra Supermercado Mayorista"
+    subtitulo = unir("Deuda Detallada de Cuentas por Cobrar", company.get("nombre_fantasia") or company.get("razon_social"), sep=" — ")
     elements = _company_header(
         company, styles, "INFORME DETALLADO DE CUENTAS POR COBRAR", subtitulo, generated_by
     )
@@ -484,7 +485,7 @@ def generate_deuda_detallada_pdf(
 def generate_recibo_a6_pdf(
     company: dict,
     receipt_data: dict,
-    verification_base_url: str = "https://intelimarket.superextra.com.py",
+    verification_base_url: str = "",
 ) -> bytes:
     """Genera el Recibo de Cobranza Oficial en formato A6 HORIZONTAL (148mm x 105mm).
     Diseñado para encajar en 1 sola página exacta con logo institucional, datos fiscales,
@@ -518,10 +519,15 @@ def generate_recibo_a6_pdf(
     # 1. HEADER (Logo + Datos Fiscales + Caja N° Recibo)
     logo_flow = _logo_flowable(company, max_w=28 * mm, max_h=12 * mm)
 
+    razon = company.get("razon_social") or ""
+    fantasia = company.get("nombre_fantasia") or ""
+    meta = "<br/>".join(x for x in (
+        unir(rotulo("<b>RUC:</b> ", company.get("ruc")), fantasia if fantasia != razon else ""),
+        unir(rotulo("Timbrado: ", company.get("timbrado")), company.get("ciudad")),
+    ) if x)
     fiscal_lines = (
-        "<font size=7.5 color='#0F172A'><b>GRUPO SANTA TERESA E.A.S.</b></font><br/>"
-        "<font size=6 color='#475569'><b>RUC:</b> 80150377-9 · Extra Supermercado Mayorista<br/>"
-        "Timbrado: 18545636 · Cnel. Oviedo, Paraguay</font>"
+        f"<font size=7.5 color='#0F172A'><b>{razon or fantasia}</b></font><br/>"
+        f"<font size=6 color='#475569'>{meta}</font>"
     )
 
     recibo_num = receipt_data.get("numero_recibo", f"REC-{str(receipt_data.get('id', ''))[:8].upper()}")
@@ -752,11 +758,10 @@ def generate_extractos_empresa_pdf(
 
     now_py = datetime.now(PY_TZ).strftime("%d/%m/%Y %H:%M")
     logo = _logo_flowable(company, max_w=38 * mm, max_h=13 * mm)
-    razon_social = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    nombre_fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc_empresa = company.get("ruc") or "80150377-9"
-    direccion = company.get("direccion") or "Alejo Garcia esq. Carlos Antonio López"
-    ciudad = company.get("ciudad") or "Pedro Juan Caballero"
+    razon_social = company.get("razon_social") or ""
+    nombre_fantasia = company.get("nombre_fantasia") or razon_social
+    linea_ruc = unir(razon_social, rotulo("RUC: ", company.get("ruc")), sep=" • ")
+    linea_dir = unir(company.get("direccion"), company.get("ciudad"), sep=" — ")
 
     for idx, func in enumerate(funcionarios_data):
         if idx > 0:
@@ -765,8 +770,8 @@ def generate_extractos_empresa_pdf(
         # 1. ENCABEZADO INSTITUCIONAL
         empresa_text = (
             f"<font size=10 color='#002B49'><b>{nombre_fantasia}</b></font><br/>"
-            f"<font size=7.5 color='#475569'>{razon_social} • RUC: <b>{ruc_empresa}</b></font><br/>"
-            f"<font size=7 color='#64748B'>{direccion} — {ciudad}</font>"
+            f"<font size=7.5 color='#475569'>{linea_ruc}</font><br/>"
+            f"<font size=7 color='#64748B'>{linea_dir}</font>"
         )
         sub_text = (
             f"<font size=7 color='#64748B'>CONVENIO CORPORATIVO</font><br/>"
@@ -948,17 +953,16 @@ def generate_remision_consolidada_pdf(
     elements = []
 
     logo = _logo_flowable(company, max_w=42 * mm, max_h=14 * mm)
-    razon_social = company.get("razon_social") or "GRUPO SANTA TERESA E.A.S."
-    nombre_fantasia = company.get("nombre_fantasia") or "Extra Supermercado Mayorista"
-    ruc_empresa = company.get("ruc") or "80150377-9"
-    direccion = company.get("direccion") or "Alejo Garcia esq. Carlos Antonio López"
-    ciudad = company.get("ciudad") or "Pedro Juan Caballero"
+    razon_social = company.get("razon_social") or ""
+    nombre_fantasia = company.get("nombre_fantasia") or razon_social
+    linea_ruc = unir(razon_social, rotulo("RUC: ", company.get("ruc")), sep=" • ")
+    linea_dir = unir(company.get("direccion"), company.get("ciudad"), sep=" — ")
 
     # 1. ENCABEZADO OFICIAL
     empresa_text = (
         f"<font size=10.5 color='#002B49'><b>{nombre_fantasia}</b></font><br/>"
-        f"<font size=8 color='#475569'>{razon_social} • RUC: <b>{ruc_empresa}</b></font><br/>"
-        f"<font size=7 color='#64748B'>{direccion} — {ciudad}</font>"
+        f"<font size=8 color='#475569'>{linea_ruc}</font><br/>"
+        f"<font size=7 color='#64748B'>{linea_dir}</font>"
     )
     num_rem = remission.get("numero_remision") or "REM-S/N"
     periodo = remission.get("periodo_mes") or "—"
@@ -1128,7 +1132,7 @@ def generate_remision_consolidada_pdf(
             Table(
                 [[
                     Paragraph("<br/><br/>____________________________________________<br/>"
-                              f"<font size=7 color='#475569'><b>Por Extra Supermercado Mayorista</b><br/>Entregado por: {generated_by or 'Administración'}</font>", ParagraphStyle("AF1", parent=styles["Normal"], alignment=TA_CENTER)),
+                              f"<font size=7 color='#475569'><b>Por {nombre_fantasia}</b><br/>Entregado por: {generated_by or 'Administración'}</font>", ParagraphStyle("AF1", parent=styles["Normal"], alignment=TA_CENTER)),
                     Paragraph("<br/><br/>____________________________________________<br/>"
                               f"<font size=7 color='#475569'><b>Por {emp_nom}</b><br/>Firma Responsable RRHH / Administración</font>", ParagraphStyle("AF2", parent=styles["Normal"], alignment=TA_CENTER)),
                     Paragraph("<br/><br/>____________________________________________<br/>"

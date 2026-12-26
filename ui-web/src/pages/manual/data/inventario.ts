@@ -26,7 +26,7 @@ export const inventarioCategory: ManualCategory = {
         "Tasa de IVA legal verificada según normativa DNIT/SET (10% régimen general, 5% canasta básica familiar, o Exenta).",
       ],
       workflowOverview:
-        "Cada artículo que se comercializa en Extra Supermercado nace en este catálogo. Aquí se le asigna su proveedor habitual, su costo de compra, el margen comercial esperado y su precio de venta al público. Si el producto se vende por volumen (packs, fardos o cajas cerradas), se configuran sus escalas mayoristas. Además, la pantalla muestra el Stock Físico Real actualizado con badges de semáforo (Verde: En Stock, Amarillo: Bajo Mínimo, Rojo: Quiebre).",
+        "Cada artículo que se comercializa en la empresa nace en este catálogo. Aquí se le asigna su proveedor habitual, su costo de compra, el margen comercial esperado y su precio de venta al público. Si el producto se vende por volumen (packs, fardos o cajas cerradas), se configuran sus escalas mayoristas. Además, la pantalla muestra el Stock Físico Real actualizado con badges de semáforo (Verde: En Stock, Amarillo: Bajo Mínimo, Rojo: Quiebre).",
       description:
         "El catálogo maestro centraliza más de 11.000 artículos activos. Permite buscar al instante por nombre, código de barras o SKU, filtrar por proveedor o nivel de stock, dar de alta nuevos productos bloqueando códigos duplicados, y acceder a la ficha 360 del producto con su historial de costos y precios.",
       tabs: [
@@ -250,7 +250,7 @@ export const inventarioCategory: ManualCategory = {
       mocks: {
         stock: {
           type: "table",
-          title: "Existencia Física por Ubicación — Extra Supermercado",
+          title: "Existencia Física por Ubicación — Empresa",
           columns: [
             { label: "Producto", value: "nombre" },
             { label: "Salón Góndola", value: "salon" },

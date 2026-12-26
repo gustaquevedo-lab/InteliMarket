@@ -17,7 +17,6 @@ from api.src.plataforma.models import PlatformSetting
 
 log = logging.getLogger("intelimarket.monitor")
 
-PUBLIC_URL = "https://intelimarket.superextra.com.py"
 BELL_TENANT_ID = "00000000-0000-0000-0000-000000000001"
 DEFAULT_PHONE = "595994516360"
 MAX_WA_PER_HOUR = 8
@@ -85,7 +84,7 @@ async def _bell(db, title: str, body: str, link: str) -> None:
 async def notify(kind: str, title: str, lines: list[str], link: str) -> dict:
     icon, head = TITULOS.get(kind, ("⚠️", "Aviso"))
     body = "\n".join(lines)
-    wa_text = f"InteliMarket · Extra Supermercado\n{icon} {head}\n\n{title}\n{body}\n\n{PUBLIC_URL}{link}"
+    wa_text = f"InteliMarket\n{icon} {head}\n\n{title}\n{body}\n\n{settings.public_app_url.rstrip('/')}{link}"
     out = {"bell": False, "whatsapp": False}
     async with async_session_factory() as db:
         cfg = await load_settings(db)

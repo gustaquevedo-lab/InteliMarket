@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import {
@@ -129,7 +130,7 @@ const DEFAULT_CAMPOS = {
   mostrar_proveedor: false,
   mostrar_fecha: false,
   mostrar_encabezado: true,
-  texto_encabezado: "EXTRA SUPERMERCADO",
+  texto_encabezado: "",
   fuente_tamano_nombre: 8,
   fuente_tamano_precio: 14,
   fuente_tamano_escala: 8,
@@ -198,7 +199,7 @@ function renderLabelCellHtml(item: ResolvedItem, campos: typeof DEFAULT_CAMPOS, 
 
   return `
     <div style="box-sizing:border-box;width:${anchoPx}px;height:${altoPx}px;padding:2.5px 3px;background:#fff;color:#0f172a;display:flex;flex-direction:column;justify-content:space-between;align-items:center;overflow:hidden;font-family:'Helvetica Neue',Arial,sans-serif;">
-      ${campos.mostrar_encabezado ? `<div style="width:100%;text-align:center;letter-spacing:0.5px;border-bottom:1px solid #000;padding-bottom:0.5px;text-transform:uppercase;font-size:5.5px;font-weight:900;">${esc(campos.texto_encabezado || "EXTRA SUPERMERCADO")}</div>` : ""}
+      ${campos.mostrar_encabezado ? `<div style="width:100%;text-align:center;letter-spacing:0.5px;border-bottom:1px solid #000;padding-bottom:0.5px;text-transform:uppercase;font-size:5.5px;font-weight:900;">${esc(campos.texto_encabezado || getEmpresa().nombre)}</div>` : ""}
       ${campos.mostrar_nombre ? `<div style="width:100%;text-align:center;line-height:1.05;font-weight:800;text-transform:uppercase;padding:0 1px;margin-top:1px;font-size:${campos.fuente_tamano_nombre}px;max-height:${campos.fuente_tamano_nombre * 2.2}px;overflow:hidden;">${esc(item.nombre)}</div>` : ""}
       <div style="display:flex;align-items:center;justify-content:space-between;width:100%;padding:0 2px;color:#334155;font-size:5px;font-weight:600;">
         ${campos.mostrar_sku && item.sku ? `<span>SKU: ${esc(item.sku)}</span>` : ""}
@@ -283,7 +284,7 @@ const SAMPLE_ITEM: ResolvedItem = {
   codigo_barra: "7840058001887",
   precio_venta: 15000,
   costo_unitario: 9800,
-  proveedor_nombre: "SANTA TERESA S.A.",
+  proveedor_nombre: "PROVEEDOR S.A.",
   fecha: "2026-09-02",
   cantidad: 1,
   categoria_nombre: "Almacén",

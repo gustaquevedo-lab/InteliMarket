@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useMemo, useEffect, useCallback } from "react"
 import {
   CreditCard, QrCode, Printer, Usb, CheckCircle2, AlertTriangle,
@@ -378,7 +379,7 @@ export default function IntegrationsPage() {
                   {kpis.connected ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                      Conectado a POS Extra Supermercado
+                      Conectado a POS {getEmpresa().nombre}
                     </span>
                   ) : (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
@@ -391,7 +392,7 @@ export default function IntegrationsPage() {
                   Integración Medios de Pago
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Transacciones en vivo por tarjeta, QR y cupones de POS capturados en las 10 cajas de Extra Supermercado
+                  Transacciones en vivo por tarjeta, QR y cupones de POS capturados en las 10 cajas de {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -399,7 +400,7 @@ export default function IntegrationsPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado Matriz
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 💳 Bancard vPOS + Dinelco PlugPay
@@ -891,7 +892,7 @@ export default function IntegrationsPage() {
                   Auditoría de Transacciones PlugPay en Vivo
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400">
-                  Registro de intentos, aprobaciones y cupones generados desde las cajas de Extra Supermercado
+                  Registro de intentos, aprobaciones y cupones generados desde las cajas de {getEmpresa().nombre}
                 </p>
               </div>
 
@@ -1034,7 +1035,7 @@ export default function IntegrationsPage() {
             {/* Footer resumen */}
             <div className="flex items-center justify-between text-xs text-gray-500 dark:text-gray-400 pt-2">
               <span>Total registros: <strong className="font-mono text-gray-800 dark:text-gray-200">{filteredPlugpayTxs.length}</strong></span>
-              <span className="text-[11px]">Empresa: <strong className="font-mono text-gray-700 dark:text-gray-300">GRUPO SANTA TERESA E.A.S. (80150377-9)</strong></span>
+              <span className="text-[11px]">Empresa: <strong className="font-mono text-gray-700 dark:text-gray-300">{getEmpresa().razon} ({getEmpresa().ruc})</strong></span>
             </div>
           </div>
         </div>
@@ -1196,7 +1197,7 @@ export default function IntegrationsPage() {
                       type="text"
                       value={plugpayDocumentMerchant}
                       onChange={(e) => setPlugpayDocumentMerchant(e.target.value)}
-                      placeholder="80150377-9"
+                      placeholder="80000000-0"
                       className="w-full mt-1 px-2.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-750 text-gray-900 dark:text-white font-mono text-xs outline-none focus:border-orange-500"
                     />
                   </div>

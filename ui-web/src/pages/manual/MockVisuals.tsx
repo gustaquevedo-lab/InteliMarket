@@ -341,8 +341,8 @@ function ReciboBlock(_props: { block: MockBlock }) {
     <div className="flex justify-center">
       <div className="bg-white dark:bg-slate-900 rounded-lg shadow-lg border border-gray-100 dark:border-gray-700 p-4 w-56 font-mono text-[10px] text-gray-800 dark:text-gray-200">
         <div className="text-center border-b border-dashed border-gray-300 pb-2 mb-2">
-          <p className="font-bold text-xs">GRUPO SANTA TERESA E.A.S.</p>
-          <p>RUC 80150377-9</p>
+          <p className="font-bold text-xs">MI EMPRESA S.A.</p>
+          <p>RUC 80000000-0</p>
           <p>Avda. Principal esq. Curupayty Nº1450</p>
         </div>
         <p>Fecha: 07/09/2026 14:02</p>

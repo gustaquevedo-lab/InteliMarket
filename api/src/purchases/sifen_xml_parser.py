@@ -73,7 +73,7 @@ def parse_sifen_xml(xml_content: str | bytes) -> dict[str, Any]:
     if de_elem is None:
         raise ValueError("El archivo XML no contiene un elemento <DE> válido de SIFEN Paraguay.")
 
-    # CDC: suele estar en de_elem.attrib['Id'] (ej. '01801503779001001000123412024090112345678901') o con prefijo 'DE'
+    # CDC: suele estar en de_elem.attrib['Id'] (ej. '01XXXXXXXXD001001000000012024090112345678901') o con prefijo 'DE'
     raw_id = de_elem.attrib.get("Id", "") or de_elem.attrib.get("id", "")
     cdc = re.sub(r"^DE", "", raw_id) if raw_id else None
 

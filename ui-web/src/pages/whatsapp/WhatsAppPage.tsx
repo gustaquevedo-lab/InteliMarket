@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import { useState, useEffect, useRef, useMemo } from "react"
 import {
@@ -82,21 +83,21 @@ export const SYSTEM_TRIGGERS: Record<string, {
     badge: "bg-purple-100 text-purple-800 dark:bg-purple-950/60 dark:text-purple-300 border-purple-200 dark:border-purple-800",
     sampleVars: {
       cupones_generados: "3",
-      campana_sorteo: "Gran Sorteo Extra Supermercado",
+      campana_sorteo: "Gran Sorteo de Aniversario",
       cupones_totales: "12",
       documento: "4.892.103",
     },
   },
   "cupon.sorteo": {
     module: "Sorteos & Cupones",
-    trigger: "Al registrarse o emitirse tickets para el sorteo oficial Extra Supermercado",
+    trigger: "Al registrarse o emitirse tickets para el sorteo oficial de la empresa",
     badge: "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800",
     sampleVars: {
       cliente: "Carlos Benítez",
       ticket: "002-001-0039102",
       cantidad: "2 cupones",
-      sorteo: "Gran Sorteo Extra Supermercado",
-      empresa: "Extra Supermercado",
+      sorteo: "Gran Sorteo de Aniversario",
+      empresa: "Mi Empresa",
     },
   },
   "pago.recibido": {
@@ -227,7 +228,7 @@ export default function WhatsAppPage() {
   // ── Test Message State ──
   const [testPhone, setTestPhone] = useState<string>("")
   const [testMessage, setTestMessage] = useState<string>(
-    "¡Hola! Este es un mensaje de prueba oficial desde Extra Supermercado (InteliMarket). 🛒✨"
+    `¡Hola! Este es un mensaje de prueba oficial desde ${getEmpresa().nombre} (InteliMarket). 🛒✨`
   )
   const [sendingTest, setSendingTest] = useState<boolean>(false)
 
@@ -252,7 +253,7 @@ export default function WhatsAppPage() {
   const [chatbotConfig, setChatbotConfig] = useState<any>({
     bot_name: "ExtraBot",
     auto_reply: true,
-    welcome_message: "¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de Extra Supermercado.",
+    welcome_message: `¡Hola {cliente}! 👋 Bienvenido al canal oficial de atención de ${getEmpresa().nombre}.`,
     out_of_hours_message: "¡Hola! En este momento nuestras sucursales se encuentran cerradas. Nuestro horario de atención es de Lunes a Sábados de 07:00 a 21:00 hs y Domingos de 07:30 a 13:00 hs. Dejanos tu consulta y te responderemos ni bien abramos.",
     business_hours_start: "07:00",
     business_hours_end: "21:00",
@@ -309,7 +310,7 @@ export default function WhatsAppPage() {
   const [simMessages, setSimMessages] = useState<Array<{ sender: "user" | "bot"; text: string; time: string; buttons?: any[] }>>([
     {
       sender: "bot",
-      text: "🛒 *¡Hola!* 👋 Bienvenido al canal oficial de *Extra Supermercado*.\n\nEscribí *hola* o enviá un número:\n1️⃣ Catálogo & Precios\n2️⃣ Mis Puntos ExtraClub\n3️⃣ Rastreo de Compras\n4️⃣ Horarios & Sucursales\n5️⃣ Hablar con Agente",
+      text: `🛒 *¡Hola!* 👋 Bienvenido al canal oficial de *${getEmpresa().nombre}*.\n\nEscribí *hola* o enviá un número:\n1️⃣ Catálogo & Precios\n2️⃣ Mis Puntos ExtraClub\n3️⃣ Rastreo de Compras\n4️⃣ Horarios & Sucursales\n5️⃣ Hablar con Agente`,
       time: "Ahora",
       buttons: [
         { id: "1", title: "📦 Catálogo & Precios" },
@@ -330,7 +331,7 @@ export default function WhatsAppPage() {
     name: "",
     description: "",
     tipo: "promotion",
-    message_template: "🛒 ¡Hola {nombre}! Aprovechá las súper ofertas del fin de semana en Extra Supermercado. Sumás doble puntaje en ExtraClub en todos los cortes de carnicería. ¡Te esperamos!",
+    message_template: `🛒 ¡Hola {nombre}! Aprovechá las súper ofertas del fin de semana en ${getEmpresa().nombre}. Sumás doble puntaje en ExtraClub en todos los cortes de carnicería. ¡Te esperamos!`,
   })
   const [launchingCampId, setLaunchingCampId] = useState<string | null>(null)
 
@@ -341,7 +342,7 @@ export default function WhatsAppPage() {
   const [ruleForm, setRuleForm] = useState({
     name: "",
     trigger_event: "sale.created",
-    message_template: "🛒 *¡Gracias por tu compra en Extra Supermercado!*\n\n📄 Ticket Digital: *#{NUMERO}*\n💰 Total: *Gs. {TOTAL}*\n⭐ Sumaste *{PUNTOS} Puntos ExtraClub*.",
+    message_template: `🛒 *¡Gracias por tu compra en ${getEmpresa().nombre}!*\n\n📄 Ticket Digital: *#{NUMERO}*\n💰 Total: *Gs. {TOTAL}*\n⭐ Sumaste *{PUNTOS} Puntos ExtraClub*.`,
     delay_minutes: 0,
     active: true,
   })
@@ -462,7 +463,7 @@ export default function WhatsAppPage() {
   }
 
   const handleDisconnect = async () => {
-    if (!confirm("¿Estás seguro de desconectar la sesión de WhatsApp de Extra Supermercado?")) {
+    if (!confirm(`¿Estás seguro de desconectar la sesión de WhatsApp de ${getEmpresa().nombre}?`)) {
       return
     }
     setDisconnecting(true)
@@ -725,7 +726,7 @@ export default function WhatsAppPage() {
   }
 
   const handleResetBotFlow = async () => {
-    if (!window.confirm("¿Seguro que querés restaurar el flujo oficial de Extra Supermercado? Se perderán las modificaciones no guardadas.")) return
+    if (!window.confirm(`¿Seguro que querés restaurar el flujo oficial de ${getEmpresa().nombre}? Se perderán las modificaciones no guardadas.`)) return
     setSavingFlow(true)
     try {
       const res = await api.whatsapp.resetBotFlow()
@@ -947,7 +948,7 @@ export default function WhatsAppPage() {
       setSimMessages([
         {
           sender: "bot",
-          text: "🛒 ¡Hola! Bienvenido a Extra Supermercado. Sesión de prueba reiniciada.",
+          text: `🛒 ¡Hola! Bienvenido a ${getEmpresa().nombre}. Sesión de prueba reiniciada.`,
           time: "Ahora",
         },
       ])
@@ -1073,7 +1074,7 @@ export default function WhatsAppPage() {
     try {
       const data = await api.whatsapp.seedTemplates()
       setTemplates(data || [])
-      toast.success("Plantillas Sincronizadas", "Se cargaron y actualizaron las plantillas oficiales de Extra Supermercado")
+      toast.success("Plantillas Sincronizadas", `Se cargaron y actualizaron las plantillas oficiales de ${getEmpresa().nombre}`)
     } catch (e: any) {
       toast.error("Error al sincronizar", e?.response?.data?.detail || e?.message || "No se pudieron sincronizar las plantillas")
     } finally {
@@ -1179,9 +1180,9 @@ export default function WhatsAppPage() {
       valor_monetario: "185.000",
       cupones_generados: "3",
       cupones_totales: "12",
-      campana_sorteo: "Gran Sorteo Extra Supermercado",
-      sorteo: "Gran Sorteo Extra Supermercado",
-      empresa: "Extra Supermercado",
+      campana_sorteo: "Gran Sorteo de Aniversario",
+      sorteo: "Gran Sorteo de Aniversario",
+      empresa: "Mi Empresa",
       fecha: "20/09/2026 18:30",
       direccion: "Avda. Monday c/ Toledo",
       repartidor: "Juan Cardozo",
@@ -1302,7 +1303,7 @@ export default function WhatsAppPage() {
             {/* Micro pills de telemetría */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 📱 Instancia: extra_supermercado
@@ -1493,7 +1494,7 @@ export default function WhatsAppPage() {
                     <div>
                       <h3 className="text-base font-bold text-slate-900 dark:text-white">Línea Conectada y Operativa</h3>
                       <p className="text-xs text-slate-500 mt-1 max-w-sm">
-                        La sesión con Extra Supermercado está activa. Los mensajes automáticos, cupones, chatbot y campañas masivas despachan por este canal.
+                        La sesión con {getEmpresa().nombre} está activa. Los mensajes automáticos, cupones, chatbot y campañas masivas despachan por este canal.
                       </p>
                     </div>
                     <button onClick={handleDisconnect} disabled={disconnecting} className="mt-3 btn-danger text-xs py-2 px-4 flex items-center gap-1.5">
@@ -1982,15 +1983,15 @@ export default function WhatsAppPage() {
                     <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
                       <div className="flex justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
                         <span className="text-slate-400">Razón Social:</span>
-                        <span className="font-bold text-slate-900 dark:text-white">GRUPO SANTA TERESA E.A.S.</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{getEmpresa().razon}</span>
                       </div>
                       <div className="flex justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
                         <span className="text-slate-400">Nombre Fantasía:</span>
-                        <span className="font-bold text-slate-900 dark:text-white">Extra Supermercado</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{getEmpresa().nombre}</span>
                       </div>
                       <div className="flex justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
                         <span className="text-slate-400">RUC:</span>
-                        <span className="font-bold text-slate-900 dark:text-white">80150377-9</span>
+                        <span className="font-bold text-slate-900 dark:text-white">{getEmpresa().ruc}</span>
                       </div>
                       <div className="flex justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
                         <span className="text-slate-400">Moneda Base:</span>
@@ -2037,7 +2038,7 @@ export default function WhatsAppPage() {
                   </div>
                   <div>
                     <h2 className="text-base font-bold text-slate-900 dark:text-white">Configuración del Chatbot IA</h2>
-                    <p className="text-xs text-slate-500">Parámetros de atención automática de Extra Supermercado</p>
+                    <p className="text-xs text-slate-500">Parámetros de atención automática de {getEmpresa().nombre}</p>
                   </div>
                 </div>
 
@@ -2381,7 +2382,7 @@ export default function WhatsAppPage() {
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center gap-1">
-                      <span className="font-bold text-xs truncate">Extra Supermercado</span>
+                      <span className="font-bold text-xs truncate">{getEmpresa().nombre}</span>
                       <CheckCircle2 className="w-3 h-3 text-emerald-300 shrink-0" />
                     </div>
                     <span className="text-[10px] text-emerald-100 flex items-center gap-1">
@@ -2706,7 +2707,7 @@ export default function WhatsAppPage() {
               <FileText className="w-10 h-10 text-slate-300 mx-auto" />
               <h3 className="text-sm font-bold text-slate-700 dark:text-slate-300">No hay plantillas registradas</h3>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                Podés inicializar rápidamente las plantillas recomendadas para Extra Supermercado haciendo clic en el botón inferior.
+                Podés inicializar rápidamente las plantillas recomendadas para {getEmpresa().nombre} haciendo clic en el botón inferior.
               </p>
               <button
                 onClick={handleSeedTemplates}

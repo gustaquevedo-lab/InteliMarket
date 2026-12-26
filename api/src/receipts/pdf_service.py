@@ -15,6 +15,7 @@ from reportlab.lib.colors import HexColor
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
+from api.src.common.company import rotulo
 from api.src.sifen.qr_service import generate_qr_image
 
 
@@ -122,11 +123,15 @@ def generate_receipt_pdf(
     # Header
     header_data = [
         [
-            Paragraph(company.get("razon_social", "Empresa"), styles["CompanyHeader"]),
-            Paragraph(f"RUC: {company.get('ruc', 'N/A')}", styles["CompanySub"]),
-            Paragraph(company.get("direccion", ""), styles["CompanySub"]),
-            Paragraph(f"Tel: {company.get('telefono', '')}", styles["CompanySub"]),
-        ]
+            Paragraph(texto, styles[estilo])
+            for texto, estilo in (
+                (company.get("razon_social"), "CompanyHeader"),
+                (rotulo("RUC: ", company.get("ruc")), "CompanySub"),
+                (company.get("direccion"), "CompanySub"),
+                (rotulo("Tel: ", company.get("telefono")), "CompanySub"),
+            )
+            if texto
+        ] or [""]
     ]
     header_table = Table(header_data, colWidths=[100 * mm])
     header_table.setStyle(TableStyle([

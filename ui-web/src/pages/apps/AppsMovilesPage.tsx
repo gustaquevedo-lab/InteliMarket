@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect } from "react"
 import {
   Download, QrCode, Smartphone, ExternalLink, CheckCircle2,
@@ -135,7 +136,7 @@ export default function AppsMovilesPage() {
   // Obtener URL absoluta para descargas QR
   const baseUrl = typeof window !== "undefined"
     ? `${window.location.protocol}//${window.location.host}`
-    : "https://intelimarket.superextra.com.py"
+    : ""
 
   const openQrModal = async (app: MobileAppInfo) => {
     try {
@@ -174,7 +175,7 @@ export default function AppsMovilesPage() {
               ECOSISTEMA NATIVO ANDROID
             </div>
             <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight">
-              Aplicaciones Móviles de Extra Supermercado
+              Aplicaciones Móviles de {getEmpresa().nombre}
             </h1>
             <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
               Descargá e instalá directamente los APKs nativos optimizados para teléfonos de operadores, colectores de datos industriales y terminales de mano en tienda.
@@ -325,7 +326,7 @@ export default function AppsMovilesPage() {
               Guía de Instalación en Dispositivos Android
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pasos sencillos para instalar los APKs en teléfonos y colectores de datos de Extra Supermercado.
+              Pasos sencillos para instalar los APKs en teléfonos y colectores de datos de {getEmpresa().nombre}.
             </p>
           </div>
         </div>

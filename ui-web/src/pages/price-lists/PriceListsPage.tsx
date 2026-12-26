@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useCallback } from "react"
 import {
   LayoutDashboard, List, Package, Users, Layers, Plus, X, Loader2, RefreshCw,
@@ -341,7 +342,7 @@ function DashboardTab({
             <span>ARQUITECTURA COMERCIAL MAYORISTA & MINORISTA</span>
           </div>
           <h2 className="text-xl font-black text-slate-900 dark:text-white">
-            Estructura de Precios de Extra Supermercado
+            Estructura de Precios de {getEmpresa().nombre}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
             El sistema opera con doble esquema activo: precios base de góndola para salón minorista y escalas automáticas por cantidad (ej. pack x3, fardo x6, caja x12) sincronizadas en cajas POS, además de listas para clientes corporativos y convenios.

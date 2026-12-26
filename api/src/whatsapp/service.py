@@ -10,6 +10,7 @@ import httpx
 from sqlalchemy import select, update, func, text, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import con_empresa, empresa_de
 from api.src.whatsapp.models import (
     WhatsAppConfig, WhatsAppConversation, WhatsAppMessage, WhatsAppTemplate,
     ConversationStatus, MessageDirection, MessageStatus, TemplateTipo,
@@ -473,43 +474,43 @@ OFFICIAL_SUPERMARKET_TEMPLATES = [
     {
         "name": "Ticket Digital POS + Puntos",
         "tipo": "venta.creada",
-        "content": "🛒 *¡Gracias por tu compra en Extra Supermercado Mayorista!*\n\n📄 Ticket Digital: *#{ticket}*\n💰 Total: *Gs. {monto}*\n⭐ Puntos Sumados: *{puntos} Pts.*\n💳 ExtraClub Socio: *{socio_numero}*\n\n¡Te esperamos pronto en nuestras sucursales!",
+        "content": "🛒 *¡Gracias por tu compra en {empresa}!*\n\n📄 Ticket Digital: *#{ticket}*\n💰 Total: *Gs. {monto}*\n⭐ Puntos Sumados: *{puntos} Pts.*\n💳 ExtraClub Socio: *{socio_numero}*\n\n¡Te esperamos pronto en nuestras sucursales!",
         "active": True
     },
     {
         "name": "Agradecimiento + Cupones Sorteo + Opt-In",
         "tipo": "sorteo.optin",
-        "content": "🛒 *¡Muchas gracias por tu compra en Extra Supermercado!*\nEsperamos que hayas tenido una excelente experiencia y te esperamos nuevamente muy pronto.\n\n🎟️ *¡Con esta compra generaste {cupones_generados} cupones para el sorteo '{campana_sorteo}'!*\nAcumulás un total de *{cupones_totales} cupones* registrados a tu nombre (Doc: {documento}).\n\n📲 *¿Querés recibir ofertas personalizadas, descuentos relámpago y promociones exclusivas en tu WhatsApp?*\n👉 *Respondé SÍ a este mensaje* para activar tus beneficios exclusivos y enterarte primero que nadie.",
+        "content": "🛒 *¡Muchas gracias por tu compra en {empresa}!*\nEsperamos que hayas tenido una excelente experiencia y te esperamos nuevamente muy pronto.\n\n🎟️ *¡Con esta compra generaste {cupones_generados} cupones para el sorteo '{campana_sorteo}'!*\nAcumulás un total de *{cupones_totales} cupones* registrados a tu nombre (Doc: {documento}).\n\n📲 *¿Querés recibir ofertas personalizadas, descuentos relámpago y promociones exclusivas en tu WhatsApp?*\n👉 *Respondé SÍ a este mensaje* para activar tus beneficios exclusivos y enterarte primero que nadie.",
         "active": True
     },
     {
         "name": "Cupón Oficial de Sorteo",
         "tipo": "cupon.sorteo",
-        "content": "🎟️ *¡Tu Cupón Oficial de Sorteo — Extra Supermercado!*\n\n🎉 Registramos exitosamente tus *{cantidad}* para el *{sorteo}* con tu Ticket *#{ticket}* en *{empresa}*.\n👤 Titular: *{cliente}*\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+        "content": "🎟️ *¡Tu Cupón Oficial de Sorteo — {empresa}!*\n\n🎉 Registramos exitosamente tus *{cantidad}* para el *{sorteo}* con tu Ticket *#{ticket}* en *{empresa}*.\n👤 Titular: *{cliente}*\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
         "active": True
     },
     {
         "name": "Comprobante de Cobro / Pago Recibido",
         "tipo": "pago.recibido",
-        "content": "💵 *Pago Recibido — Extra Supermercado*\n\nHola *{cliente}*, confirmamos la recepción de tu pago:\n💰 Monto abonado: *Gs. {monto}*\n📄 Factura / Recibo: *#{numero}*\n📅 Fecha: *{fecha}*\n\n¡Muchas gracias por tu confianza!",
+        "content": "💵 *Pago Recibido — {empresa}*\n\nHola *{cliente}*, confirmamos la recepción de tu pago:\n💰 Monto abonado: *Gs. {monto}*\n📄 Factura / Recibo: *#{numero}*\n📅 Fecha: *{fecha}*\n\n¡Muchas gracias por tu confianza!",
         "active": True
     },
     {
         "name": "Confirmación Opt-In Validado",
         "tipo": "optin.confirmado",
-        "content": "🎉 *¡Excelente! Tu número ha sido validado para recibir promociones exclusivas.*\n\nA partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de Extra Supermercado directo en tu WhatsApp.\n\nℹ️ _Podés responder 'BAJA' en cualquier momento si deseás pausar estas comunicaciones._",
+        "content": "🎉 *¡Excelente! Tu número ha sido validado para recibir promociones exclusivas.*\n\nA partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de {empresa} directo en tu WhatsApp.\n\nℹ️ _Podés responder 'BAJA' en cualquier momento si deseás pausar estas comunicaciones._",
         "active": True
     },
     {
         "name": "Invitación ExtraClub (No Socio)",
         "tipo": "extraclub.invitacion",
-        "content": "👋 ¡Hola {cliente}! Notamos que aún no contás con tu tarjeta *ExtraClub*, el programa oficial de fidelidad de Extra Supermercado. ✨\n\n🎁 *Beneficios exclusivos:*\n• Acumulás puntos en cada compra que canjeás directamente por dinero en caja al pagar.\n• Participás con cupones adicionales en todos los sorteos del año.\n• Accedés a precios preferenciales en artículos seleccionados.\n\n¡La adhesión es 100% gratuita! Pedile a tu cajero en tu próxima visita o respondenos a este mensaje.",
+        "content": "👋 ¡Hola {cliente}! Notamos que aún no contás con tu tarjeta *ExtraClub*, el programa oficial de fidelidad de {empresa}. ✨\n\n🎁 *Beneficios exclusivos:*\n• Acumulás puntos en cada compra que canjeás directamente por dinero en caja al pagar.\n• Participás con cupones adicionales en todos los sorteos del año.\n• Accedés a precios preferenciales en artículos seleccionados.\n\n¡La adhesión es 100% gratuita! Pedile a tu cajero en tu próxima visita o respondenos a este mensaje.",
         "active": True
     },
     {
         "name": "Consulta Saldo de Puntos ExtraClub",
         "tipo": "extraclub.saldo",
-        "content": "⭐ *Tu Saldo ExtraClub — Extra Supermercado* ⭐\n\n👤 Titular: *{cliente}*\n💳 N° de Socio: *{socio_numero}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._ ¡Gracias por ser parte de la familia Extra!",
+        "content": "⭐ *Tu Saldo ExtraClub — {empresa}* ⭐\n\n👤 Titular: *{cliente}*\n💳 N° de Socio: *{socio_numero}*\n✨ Puntos Disponibles: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._ ¡Gracias por ser parte de la familia Extra!",
         "active": True
     },
     {
@@ -521,37 +522,37 @@ OFFICIAL_SUPERMARKET_TEMPLATES = [
     {
         "name": "Recordatorio de Cuota de Crédito",
         "tipo": "cuota.recordatorio",
-        "content": "🔔 *Recordatorio de Vencimiento — Extra Supermercado*\n\nEstimado/a *{cliente}*, te recordamos que tu cuota de crédito de *Gs. {monto}* tiene fecha de vencimiento el *{fecha}*.\nPodés abonar en caja de cualquier sucursal o solicitar datos de transferencia respondiendo a este mensaje.",
+        "content": "🔔 *Recordatorio de Vencimiento — {empresa}*\n\nEstimado/a *{cliente}*, te recordamos que tu cuota de crédito de *Gs. {monto}* tiene fecha de vencimiento el *{fecha}*.\nPodés abonar en caja de cualquier sucursal o solicitar datos de transferencia respondiendo a este mensaje.",
         "active": True
     },
     {
         "name": "Promoción Relámpago del Día",
         "tipo": "promocion.flash",
-        "content": "🔥 *¡OFERTA RELÁMPAGO EXTRA SUPERMERCADO!* 🔥\n\n¡Solo por hoy o hasta agotar stock!\n🛒 *{oferta_titulo}*\n🏷️ Precio Oferta: *Gs. {precio_oferta}* (Antes: Gs. {precio_regular})\n💥 Descuento exclusivo para socios y clientes validados.\n\n¡Te esperamos en nuestro salón! Promoción válida con cualquier medio de pago.",
+        "content": "🔥 *¡OFERTA RELÁMPAGO {empresa}!* 🔥\n\n¡Solo por hoy o hasta agotar stock!\n🛒 *{oferta_titulo}*\n🏷️ Precio Oferta: *Gs. {precio_oferta}* (Antes: Gs. {precio_regular})\n💥 Descuento exclusivo para socios y clientes validados.\n\n¡Te esperamos en nuestro salón! Promoción válida con cualquier medio de pago.",
         "active": True
     },
     {
         "name": "Delivery en Camino / Tránsito",
         "tipo": "entrega.in_transit",
-        "content": "🛵 *¡Tu pedido de Extra Supermercado está en camino!*\n\n📦 Pedido: *#{numero}*\n📍 Destino: *{direccion}*\n👤 Repartidor: *{repartidor}*\n\n¡En breves momentos llegará a tu puerta!",
+        "content": "🛵 *¡Tu pedido de {empresa} está en camino!*\n\n📦 Pedido: *#{numero}*\n📍 Destino: *{direccion}*\n👤 Repartidor: *{repartidor}*\n\n¡En breves momentos llegará a tu puerta!",
         "active": True
     },
     {
         "name": "Delivery Entregado",
         "tipo": "entrega.delivered",
-        "content": "✅ *¡Pedido Entregado con Éxito!*\n\nHola *{cliente}*, tu pedido *#{numero}* ha sido entregado.\n¡Esperamos que disfrutes tus productos y gracias por preferir Extra Supermercado! 🛒",
+        "content": "✅ *¡Pedido Entregado con Éxito!*\n\nHola *{cliente}*, tu pedido *#{numero}* ha sido entregado.\n¡Esperamos que disfrutes tus productos y gracias por preferir {empresa}! 🛒",
         "active": True
     },
     {
         "name": "Pedido Recibido / Pendiente",
         "tipo": "pedido.pendiente",
-        "content": "📄 *Pedido Registrado con Éxito — Extra Supermercado*\n\nHola *{cliente}*, recibimos tu pedido *#{numero}* por un total de *Gs. {total}*.\nPronto iniciaremos la preparación en tienda.",
+        "content": "📄 *Pedido Registrado con Éxito — {empresa}*\n\nHola *{cliente}*, recibimos tu pedido *#{numero}* por un total de *Gs. {total}*.\nPronto iniciaremos la preparación en tienda.",
         "active": True
     },
     {
         "name": "Pedido Listo para Retiro",
         "tipo": "pedido.listo",
-        "content": "📦 *¡Tu Pedido está Listo! — Extra Supermercado*\n\nHola *{cliente}*, tu pedido *#{numero}* ya está empaquetado y listo para ser retirado en nuestro mostrador de Atención al Cliente.",
+        "content": "📦 *¡Tu Pedido está Listo! — {empresa}*\n\nHola *{cliente}*, tu pedido *#{numero}* ya está empaquetado y listo para ser retirado en nuestro mostrador de Atención al Cliente.",
         "active": True
     },
 ]
@@ -559,7 +560,7 @@ OFFICIAL_SUPERMARKET_TEMPLATES = [
 
 async def seed_default_templates(db: AsyncSession, tenant_id: UUID, force: bool = False):
     from sqlalchemy import or_
-    for t in OFFICIAL_SUPERMARKET_TEMPLATES:
+    for t in con_empresa(OFFICIAL_SUPERMARKET_TEMPLATES, await empresa_de(db, tenant_id)):
         existing = await db.execute(
             select(WhatsAppTemplate).where(
                 or_(
@@ -699,16 +700,16 @@ DEFAULT_WA_TEMPLATES: dict[str, str] = {
     "entrega.in_transit": "🚚 *Tu pedido está en tránsito!*\nEl repartidor va en camino a tu dirección.",
     "entrega.delivered": "✅ *Pedido entregado!*\nTu pedido ha sido entregado con éxito.",
     "entrega.failed": "❌ *Entrega fallida*\nNo se pudo entregar tu pedido. Contactanos para más información.",
-    # Ventas & Extra Supermercado
-    "venta.creada": "🛒 *¡Gracias por tu compra en Extra Supermercado Mayorista!*\n\n📄 Ticket Digital: *#{ticket}*\n💰 Total: *Gs. {monto}*\n⭐ Sumaste *{puntos} Puntos ExtraClub*.\n\n¡Te esperamos pronto en nuestras sucursales!",
-    "sorteo.optin": "🛒 *¡Muchas gracias por tu compra en Extra Supermercado!*\nEsperamos que hayas tenido una excelente experiencia y te esperamos nuevamente muy pronto.\n\n🎟️ *¡Con esta compra generaste {cupones_generados} cupones para el sorteo '{campana_sorteo}'!*\nAcumulás un total de *{cupones_totales} cupones* registrados a tu nombre (Doc: {documento}).\n\n📲 *¿Querés recibir ofertas personalizadas, descuentos relámpago y promociones exclusivas en tu WhatsApp?*\n👉 *Respondé SÍ a este mensaje* para activar tus beneficios exclusivos y enterarte primero que nadie.",
-    "optin.confirmado": "🎉 *¡Excelente! Tu número ha sido validado para recibir promociones exclusivas.*\n\nA partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de Extra Supermercado directo en tu WhatsApp.\n\nℹ️ _Podés responder 'BAJA' en cualquier momento si deseás pausar estas comunicaciones._",
-    "extraclub.invitacion": "👋 ¡Hola {cliente}! Notamos que aún no formás parte de *ExtraClub*, el club de fidelidad de Extra Supermercado. ✨\n\n🎁 *Al ser socio ExtraClub:*\n• Acumulás puntos en cada compra que canjeás por dinero directo en caja (1 Punto = Gs. 100).\n• Participás automáticamente con cupones dobles en todos los sorteos del año.\n• Accedés a descuentos especiales exclusivos para miembros.\n\n¡Hacerte socio es 100% gratuito! Acercate al mostrador de Atención al Cliente en tu próxima visita o pedile al cajero al abonar.",
-    "extraclub.saldo": "⭐ *Tu Saldo ExtraClub — Extra Supermercado* ⭐\n\n👤 Titular: *{cliente}*\n💳 N° de Socio: *{socio_numero}*\n✨ Puntos Acumulados: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._ ¡Gracias por ser parte de la familia Extra!",
+    # Ventas & la empresa
+    "venta.creada": "🛒 *¡Gracias por tu compra en {empresa}!*\n\n📄 Ticket Digital: *#{ticket}*\n💰 Total: *Gs. {monto}*\n⭐ Sumaste *{puntos} Puntos ExtraClub*.\n\n¡Te esperamos pronto en nuestras sucursales!",
+    "sorteo.optin": "🛒 *¡Muchas gracias por tu compra en {empresa}!*\nEsperamos que hayas tenido una excelente experiencia y te esperamos nuevamente muy pronto.\n\n🎟️ *¡Con esta compra generaste {cupones_generados} cupones para el sorteo '{campana_sorteo}'!*\nAcumulás un total de *{cupones_totales} cupones* registrados a tu nombre (Doc: {documento}).\n\n📲 *¿Querés recibir ofertas personalizadas, descuentos relámpago y promociones exclusivas en tu WhatsApp?*\n👉 *Respondé SÍ a este mensaje* para activar tus beneficios exclusivos y enterarte primero que nadie.",
+    "optin.confirmado": "🎉 *¡Excelente! Tu número ha sido validado para recibir promociones exclusivas.*\n\nA partir de ahora vas a recibir ofertas personalizadas, descuentos relámpago y beneficios de {empresa} directo en tu WhatsApp.\n\nℹ️ _Podés responder 'BAJA' en cualquier momento si deseás pausar estas comunicaciones._",
+    "extraclub.invitacion": "👋 ¡Hola {cliente}! Notamos que aún no formás parte de *ExtraClub*, el club de fidelidad de {empresa}. ✨\n\n🎁 *Al ser socio ExtraClub:*\n• Acumulás puntos en cada compra que canjeás por dinero directo en caja (1 Punto = Gs. 100).\n• Participás automáticamente con cupones dobles en todos los sorteos del año.\n• Accedés a descuentos especiales exclusivos para miembros.\n\n¡Hacerte socio es 100% gratuito! Acercate al mostrador de Atención al Cliente en tu próxima visita o pedile al cajero al abonar.",
+    "extraclub.saldo": "⭐ *Tu Saldo ExtraClub — {empresa}* ⭐\n\n👤 Titular: *{cliente}*\n💳 N° de Socio: *{socio_numero}*\n✨ Puntos Acumulados: *{puntos} Pts.*\n💰 Equivalente en Compras: *Gs. {valor_monetario}*\n\n🛒 _Podés canjear tus puntos directamente en línea de caja en tu próxima compra._ ¡Gracias por ser parte de la familia Extra!",
     "extraclub.premios": "🎁 *Catálogo de Premios de la Temporada — ExtraClub* 🏆\n\n¡Canjeá tus puntos por premios fabulosos o descuento directo en tus compras!\n\n☕ *1.500 Pts:* Pava Eléctrica Inox 1.8L\n🍳 *2.500 Pts:* Set de Sartenes Antiadherentes (2 piezas)\n🥪 *3.500 Pts:* Sandwichera Grill Antiadherente\n💨 *7.000 Pts:* Freidora de Aire Digital 4.5L\n🍲 *12.000 Pts:* Horno Eléctrico de Mesa 45L\n📺 *25.000 Pts:* Smart TV 43\" Full HD\n\n💡 *Descuento en Caja:* Recordá que también podés descontar tus puntos directamente de tu factura: *1 Punto = Gs. 100*.\nConsultá en Atención al Cliente o escribinos aquí para iniciar tu canje.",
-    "cupon.sorteo": "🎟️ *¡Tu Cupón Oficial de Sorteo Extra Supermercado!*\n\nCupón N°: *{cupon_numero}*\nCliente: *{cliente}* (Doc: {documento})\nPromoción: *{campana_sorteo}*\nFecha del Sorteo: *{fecha_sorteo}*\n\nGuardá este mensaje como comprobante oficial. ¡Mucha suerte!",
-    "cuota.recordatorio": "🔔 *Recordatorio de Vencimiento — Extra Supermercado*\n\nEstimado/a *{cliente}*, te recordamos que tu cuota de crédito de *Gs. {monto}* tiene fecha de vencimiento el *{fecha}*.\nPodés abonar en caja de cualquier sucursal o solicitar datos de transferencia respondiendo a este mensaje.",
-    "promocion.flash": "🔥 *¡OFERTA RELÁMPAGO EXTRA SUPERMERCADO!* 🔥\n\n¡Solo por hoy o hasta agotar stock!\n🛒 *{oferta_titulo}*\n🏷️ Precio Oferta: *Gs. {precio_oferta}* (Antes: Gs. {precio_regular})\n💥 Descuento exclusivo para socios y clientes validados.\n\n¡Te esperamos en nuestro salón! Promoción válida con cualquier medio de pago.",
+    "cupon.sorteo": "🎟️ *¡Tu Cupón Oficial de Sorteo {empresa}!*\n\nCupón N°: *{cupon_numero}*\nCliente: *{cliente}* (Doc: {documento})\nPromoción: *{campana_sorteo}*\nFecha del Sorteo: *{fecha_sorteo}*\n\nGuardá este mensaje como comprobante oficial. ¡Mucha suerte!",
+    "cuota.recordatorio": "🔔 *Recordatorio de Vencimiento — {empresa}*\n\nEstimado/a *{cliente}*, te recordamos que tu cuota de crédito de *Gs. {monto}* tiene fecha de vencimiento el *{fecha}*.\nPodés abonar en caja de cualquier sucursal o solicitar datos de transferencia respondiendo a este mensaje.",
+    "promocion.flash": "🔥 *¡OFERTA RELÁMPAGO {empresa}!* 🔥\n\n¡Solo por hoy o hasta agotar stock!\n🛒 *{oferta_titulo}*\n🏷️ Precio Oferta: *Gs. {precio_oferta}* (Antes: Gs. {precio_regular})\n💥 Descuento exclusivo para socios y clientes validados.\n\n¡Te esperamos en nuestro salón! Promoción válida con cualquier medio de pago.",
     "venta.cancelada": "🚫 *Factura {NUMERO}* cancelada.\nSi tenés dudas contactanos.",
     "pago.recibido": "💵 *Pago recibido*\nMonto: {MONTO} PYG\nFactura: {NUMERO}",
 }
@@ -768,9 +769,8 @@ async def get_wa_template(db: AsyncSession, tenant_id: UUID, tipo: str) -> str |
         ).order_by(WhatsAppTemplate.created_at.desc()).limit(1)
     )
     template = result.scalar_one_or_none()
-    if template:
-        return template.content
-    return DEFAULT_WA_TEMPLATES.get(tipo)
+    texto = template.content if template else DEFAULT_WA_TEMPLATES.get(tipo)
+    return con_empresa(texto, await empresa_de(db, tenant_id)) if texto else texto
 
 
 DEFAULT_WA_TEMPLATE_SEED: list[dict] = [
@@ -794,7 +794,7 @@ DEFAULT_WA_TEMPLATE_SEED: list[dict] = [
 
 async def seed_wa_templates(db: AsyncSession, tenant_id: UUID):
     """Seed default WhatsApp templates for a new tenant."""
-    for tmpl in DEFAULT_WA_TEMPLATE_SEED:
+    for tmpl in con_empresa(DEFAULT_WA_TEMPLATE_SEED, await empresa_de(db, tenant_id)):
         result = await db.execute(
             select(WhatsAppTemplate).where(
                 WhatsAppTemplate.tenant_id == tenant_id,

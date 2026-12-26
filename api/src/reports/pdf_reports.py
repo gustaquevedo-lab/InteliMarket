@@ -28,10 +28,16 @@ from datetime import date
 from reportlab.lib.units import mm
 from reportlab.platypus import Paragraph, Spacer, Table, TableStyle
 
+from api.src.common.company import rotulo, unir
 from api.src.integrated_finance.pdf_reports import (
     _base_doc, _company_header, _fmt_gs, _build, _totals_table,
     RED, GRAY_LIGHT, PRIMARY_COLOR, WHITE, FONT_BOLD,
 )
+
+
+def _emisor(company: dict) -> str:
+    razon, fantasia = company.get("razon_social"), company.get("nombre_fantasia")
+    return unir(razon, rotulo("RUC ", company.get("ruc")), fantasia if fantasia != razon else "", sep=" - ") or "la empresa"
 
 
 def generate_cash_flow_pdf(company: dict, dias_calc: list[dict], dias: int, generated_by: str = "") -> bytes:
@@ -296,7 +302,7 @@ def generate_sales_executive_pdf(company: dict, data: dict, fecha_desde: date | 
 
     # Nota legal institucional
     elements.append(Paragraph(
-        "<b>Nota de Auditoría:</b> Informe generado para GRUPO SANTA TERESA E.A.S. (Extra Supermercado Mayorista - RUC 80150377-9). "
+        f"<b>Nota de Auditoría:</b> Informe generado para {_emisor(company)}. "
         "Las ventas operan 100% en Guaraníes (PYG). Los valores registrados en monedas extranjeras (Reales R$ y Dólares US$) corresponden "
         "estrictamente a divisas recibidas como medio de cobro en gaveta conforme a la política fiscal vigente.",
         styles["Small"],
@@ -420,7 +426,7 @@ def generate_inventory_valuation_pdf(company: dict, data: dict, fecha_corte: dat
 
     elements.append(Paragraph(
         "<b>Nota Fiscal:</b> Inventario valorizado a costo promedio ponderado de adquisición, conforme a la Ley 6380/19 "
-        "y reglamentaciones de la DNIT para el ejercicio fiscal de Extra Supermercado Mayorista.",
+        f"y reglamentaciones de la DNIT para el ejercicio fiscal de {_emisor(company)}.",
         styles["Small"],
     ))
 
@@ -532,7 +538,7 @@ def generate_sales_by_supplier_pdf(
         elements.append(Spacer(1, 4 * mm))
 
         elements.append(Paragraph(
-            "<b>Nota:</b> Información generada en base a las ventas efectivas registradas en el POS de Extra Supermercado. "
+            f"<b>Nota:</b> Información generada en base a las ventas efectivas registradas en el POS de {_emisor(company)}. "
             "Horario oficial de Paraguay (America/Asuncion).",
             styles["Small"],
         ))
@@ -601,7 +607,7 @@ def generate_sales_by_supplier_pdf(
     elements.append(Spacer(1, 4 * mm))
 
     elements.append(Paragraph(
-        "<b>Nota:</b> Información generada en base a las ventas efectivas registradas en el POS de Extra Supermercado "
+        f"<b>Nota:</b> Información generada en base a las ventas efectivas registradas en el POS de {_emisor(company)} "
         "y asociadas al proveedor habitual de cada producto. Horario oficial de Paraguay (America/Asuncion).",
         styles["Small"],
     ))
@@ -791,7 +797,7 @@ def generate_sales_detailed_day_pdf(
 
     elements.append(Paragraph(
         "<b>Nota:</b> PVP = Precio de venta al público en catálogo; PPP = Precio Promedio Ponderado efectivamente cobrado en caja (Venta Neta / Cantidad). "
-        "Costo valorizado con el método promedio ponderado de inventario. Extra Supermercado (Grupo Santa Teresa E.A.S. - RUC 80150377-9).",
+        f"Costo valorizado con el método promedio ponderado de inventario. {_emisor(company)}.",
         styles["Small"],
     ))
 
@@ -937,7 +943,7 @@ def generate_sales_daily_consolidation_pdf(
 
     elements.append(Paragraph(
         "<b>Nota de Auditoría:</b> Informe generado en base a los tickets emitidos en cajas registradoras autorizadas. "
-        "Grupo Santa Teresa E.A.S. - RUC 80150377-9 - Extra Supermercado Mayorista.",
+        f"{_emisor(company)}.",
         styles["Small"],
     ))
 

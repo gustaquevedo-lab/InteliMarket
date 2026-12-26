@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useCallback, useMemo } from "react"
 import {
   Users, Gift, Coins, Plus, Search, Trash2, Edit, Settings,
@@ -644,7 +645,7 @@ export default function CrmPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 👑 331 Socios VIP Platino
@@ -769,7 +770,7 @@ export default function CrmPage() {
                 Solicitudes de Tarjetas Extra Club (Web & QR Tickets)
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Clientes registrados desde <code>club.superextra.com.py/registro</code> con nombre oficial validado en el TSJE.
+                Clientes registrados desde el club de socios con nombre oficial validado en el TSJE.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1295,7 +1296,7 @@ export default function CrmPage() {
 
               <div className="flex items-center gap-2 p-3 rounded-2xl bg-amber-50/60 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-900 dark:text-amber-200">
                 <Info className="w-4 h-4 text-amber-600 shrink-0" />
-                <span><b>Aviso de Operación:</b> Extra Supermercado aún no categoriza a los clientes por niveles de acumulación diferenciada. Solo los socios registrados con ExtraClub acumulan puntos bajo la tasa general configurada en la sección inferior.</span>
+                <span><b>Aviso de Operación:</b> {getEmpresa().nombre} aún no categoriza a los clientes por niveles de acumulación diferenciada. Solo los socios registrados con ExtraClub acumulan puntos bajo la tasa general configurada en la sección inferior.</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-1 opacity-75">
@@ -2230,7 +2231,7 @@ export default function CrmPage() {
             </div>
 
             <div className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl text-[11px] space-y-1">
-              <p className="text-slate-500">Patrocinador: <b className="text-slate-900 dark:text-white">{targetRewardForStock.patrocinador_nombre || "Extra Supermercado"}</b></p>
+              <p className="text-slate-500">Patrocinador: <b className="text-slate-900 dark:text-white">{targetRewardForStock.patrocinador_nombre || getEmpresa().nombre}</b></p>
               <p className="text-slate-500">Depósito Destino: <b className="text-purple-600">{premiosWarehouse?.nombre || "Depósito Central de Premios"}</b></p>
               <p className="text-slate-500">Stock Actual en Depósito: <b className="text-emerald-600 font-mono">{targetRewardForStock.stock || 0} un.</b></p>
             </div>

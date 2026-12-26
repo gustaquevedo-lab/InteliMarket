@@ -240,8 +240,8 @@ export const sistemaCategory: ManualCategory = {
           type: "form",
           title: "Datos de la empresa",
           formFields: [
-            { label: "Razón social", type: "text", value: "GRUPO SANTA TERESA E.A.S." },
-            { label: "RUC", type: "text", value: "80150377-9" },
+            { label: "Razón social", type: "text", value: "MI EMPRESA S.A." },
+            { label: "RUC", type: "text", value: "80000000-0" },
             { label: "Ciudad", type: "text", value: "Pedro Juan Caballero" },
             { label: "Teléfono", type: "text", value: "(046) 242-500" },
           ],
@@ -251,7 +251,7 @@ export const sistemaCategory: ManualCategory = {
           title: "Datos fiscales",
           formFields: [
             { label: "Régimen (10% / 5%)", type: "select", value: "10%", options: ["10%", "5%"] },
-            { label: "Timbrado", type: "text", value: "18545636" },
+            { label: "Timbrado", type: "text", value: "12345678" },
             { label: "Rango emitido hasta", type: "text", value: "38.112 de 40.000" },
             { label: "Moneda de comprobantes", type: "select", value: "Guaraníes (Gs.)", options: ["Guaraníes (Gs.)", "Dólares (US$)"] },
           ],

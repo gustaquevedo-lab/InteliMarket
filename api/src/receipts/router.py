@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import io
 import qrcode
 
+from api.src.common.company import datos_empresa
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.sifen.client import sifen_client
@@ -37,7 +38,7 @@ async def get_sale_receipt_pdf(
         result = await db.execute(text("""
             SELECT s.id, s.customer_id, s.total, s.subtotal, s.iva_10, s.iva_5,
                    s.tipo_comprobante, s.condicion, s.numero, s.cdc, s.sifen_estado,
-                   s.created_at, c.razon_social, c.ruc, c.direccion, c.telefono,
+                   s.created_at, s.company_id,
                    cu.razon_social as customer_name, cu.ruc as customer_ruc
             FROM sales s
             LEFT JOIN companies c ON s.company_id = c.id
@@ -59,13 +60,7 @@ async def get_sale_receipt_pdf(
         """), {"sale_id": sale_id})
         items = [dict(r._mapping) for r in items_result.fetchall()]
 
-        company = {
-            "razon_social": row.razon_social or "GRUPO SANTA TERESA E.A.S.",
-            "nombre_fantasia": "Extra Supermercado Mayorista",
-            "ruc": row.ruc or "80150377-9",
-            "direccion": row.direccion or "Alejo Garcia esquina Carlos Antonio López, Pedro Juan Caballero, Amambay",
-            "telefono": row.telefono or "+595992052200",
-        }
+        company_dict = await datos_empresa(db, row.company_id)
 
         customer_dict = {
             "razon_social": row.customer_name or "CONSUMIDOR FINAL",

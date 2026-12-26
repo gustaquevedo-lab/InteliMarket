@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useMemo } from "react"
 import { createPortal } from "react-dom"
 import {
@@ -384,7 +385,7 @@ export const Promotion360Modal: React.FC<Promotion360ModalProps> = ({
                             <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">Recuperable mediante Nota de Crédito</span>
                           </div>
                           <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/40 rounded-lg">
-                            <span className="text-amber-700 dark:text-amber-400 font-semibold block">Aporte Extra Supermercado</span>
+                            <span className="text-amber-700 dark:text-amber-400 font-semibold block">Aporte {getEmpresa().nombre}</span>
                             <span className="text-lg font-bold text-slate-900 dark:text-white">{formatPYG(data.total_aporte_tienda_pyg)}</span>
                             <span className="text-[11px] text-slate-500 dark:text-slate-400 block mt-0.5">Sacrificio de margen de salón</span>
                           </div>
@@ -769,13 +770,13 @@ export const Promotion360Modal: React.FC<Promotion360ModalProps> = ({
                     <div className="border-b-2 border-slate-200 pb-3 flex items-start justify-between">
                       <div>
                         <h2 className="text-base font-black text-slate-900 uppercase tracking-tight">
-                          GRUPO SANTA TERESA E.A.S.
+                          {getEmpresa().razon}
                         </h2>
                         <h3 className="text-xs font-bold text-emerald-700 uppercase">
-                          EXTRA SUPERMERCADO MAYORISTA
+                          {getEmpresa().nombre}
                         </h3>
                         <p className="text-[11px] text-slate-600">
-                          RUC: 80150377-9 • Timbrado Oficial: 18545636 • Alejo García esq. Carlos A. López
+                          {[getEmpresa().ruc && `RUC: ${getEmpresa().ruc}`, getEmpresa().timbrado && `Timbrado Oficial: ${getEmpresa().timbrado}`, getEmpresa().direccion].filter(Boolean).join(" • ")}
                         </p>
                       </div>
                       <div className="text-right">
@@ -902,7 +903,7 @@ export const Promotion360Modal: React.FC<Promotion360ModalProps> = ({
         <div className="px-6 py-3 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-950/80 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 shrink-0">
           <span className="flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-            Extra Supermercado Mayorista • Módulo de Gestión Comercial y Trade Marketing
+            {getEmpresa().nombre} • Módulo de Gestión Comercial y Trade Marketing
           </span>
           <div className="flex items-center gap-3">
             <button

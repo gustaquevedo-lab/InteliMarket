@@ -1,3 +1,4 @@
+import re
 """Reports service — async database queries for all report types
 
 Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
@@ -1120,6 +1121,28 @@ async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = 
     }
 
 
+def _numero_fiscal(cdc, numero_legacy, numero) -> str:
+    """001-001-0306459: del CDC si hay; si no, de los 13 ultimos digitos del numero migrado; si no, el de la venta."""
+    d = re.sub(r"\D", "", str(cdc or ""))
+    if len(d) == 44:
+        return f"{d[11:14]}-{d[14:17]}-{d[17:24]}"
+    d = re.sub(r"\D", "", str(numero_legacy or ""))
+    if len(d) >= 13:
+        return f"{d[-13:-10]}-{d[-10:-7]}-{d[-7:]}"
+    return str(numero or "")
+
+
+def _identidad_fiscal(ruc, ci) -> tuple:
+    """(tipo, numero, dv) segun RG90: 11 RUC, 12 cedula, 15 sin nombre."""
+    r = str(ruc or "").strip()
+    if r and re.sub(r"\D", "", r.split("-")[0]) not in ("", "44444401"):
+        num, _, dv = r.partition("-")
+        num = re.sub(r"\D", "", num)
+        return (11, num, dv.strip()[:1]) if dv else (12, num, "")
+    c = re.sub(r"\D", "", str(ci or ""))
+    return (12, c, "") if c else (15, "44444401", "7")
+
+
 async def get_fiscal_rg90_ventas(
     db: AsyncSession,
     company_id: str,
@@ -1127,52 +1150,90 @@ async def get_fiscal_rg90_ventas(
     fecha_hasta: Optional[date] = None,
     punto_emision: Optional[str] = None,
 ) -> dict:
-    """Regla 09-21: Libro Ventas IVA formato RG90 (Marangatú)."""
+    """Regla 09-21: Libro Ventas IVA formato RG90. Las notas de credito van en negativo en pantalla y Excel."""
     params: dict = {"cid": company_id}
-    where = ["v.company_id = :cid", "v.estado <> 'anulado'"]
+    where = ["v.company_id = :cid", "v.estado NOT IN ('anulado', 'cancelado', 'borrador')"]
     if fecha_desde:
         where.append("(v.fecha AT TIME ZONE 'America/Asuncion')::date >= :desde")
         params["desde"] = fecha_desde
     if fecha_hasta:
         where.append("(v.fecha AT TIME ZONE 'America/Asuncion')::date <= :hasta")
         params["hasta"] = fecha_hasta
-    if punto_emision:
-        where.append("v.numero LIKE :pe")
-        params["pe"] = f"%-{punto_emision}-%"
     rows = list(await _exec(
         db,
         f"""
         SELECT
             (v.fecha AT TIME ZONE 'America/Asuncion')::date AS fecha,
-            v.tipo_comprobante,
-            v.numero,
+            v.tipo_comprobante, v.numero, v.factura_numero, v.cdc, v.timbrado,
             COALESCE(v.condicion, 'contado') AS condicion,
-            COALESCE(c.ruc, '44444401-7') AS ruc,
-            COALESCE(c.razon_social, 'SIN NOMBRE') AS razon_social,
-            v.cdc,
-            COALESCE(v.base_gravada_10, 0) + COALESCE(v.iva_10, 0) AS gravada_10_iva_inc,
-            COALESCE(v.base_gravada_5, 0) + COALESCE(v.iva_5, 0) AS gravada_5_iva_inc,
+            c.ruc, c.ci, COALESCE(c.razon_social, 'SIN NOMBRE') AS razon_social,
+            COALESCE(v.base_gravada_10, 0) AS base_10, COALESCE(v.base_gravada_5, 0) AS base_5,
             COALESCE(v.base_exenta, 0) AS exenta,
-            COALESCE(v.iva_10, 0) AS iva_10,
-            COALESCE(v.iva_5, 0) AS iva_5,
-            COALESCE(v.total, 0) AS total
+            COALESCE(v.iva_10, 0) AS iva_10, COALESCE(v.iva_5, 0) AS iva_5,
+            COALESCE(v.total, 0) AS total,
+            n.monto AS nc_monto, n.iva_10 AS nc_iva_10, n.iva_5 AS nc_iva_5, n.exentas AS nc_exenta,
+            n.factura_referencia
         FROM sales v
         LEFT JOIN customers c ON c.id = v.customer_id
+        LEFT JOIN credit_notes n ON v.tipo_comprobante = 'notacredito'
+            AND n.company_id = v.company_id AND n.numero = replace(v.numero, 'NC', '')
         WHERE {' AND '.join(where)}
         ORDER BY v.fecha, v.numero
-        LIMIT 25000
         """,
         params,
     ))
+    registros = []
+    for r in rows:
+        es_nc = r["tipo_comprobante"] in ("notacredito", "nota_credito", "nc")
+        numero = _numero_fiscal(r["cdc"], r["factura_numero"], r["numero"])
+        if punto_emision and punto_emision != "todos" and punto_emision not in (numero[:7], numero[4:7]):
+            continue
+        total = int(r["total"] or 0)
+        if es_nc and r["nc_monto"] is not None:
+            # la cabecera migrada de la nota no trae las bases: la gravada al 5 sale de su IVA y la del 10 cierra el total
+            iva_10, iva_5, exenta = (-int(r[k] or 0) for k in ("nc_iva_10", "nc_iva_5", "nc_exenta"))
+            if iva_10:
+                base_5 = iva_5 * 20
+                base_10 = total - iva_10 - iva_5 - exenta - base_5
+            else:
+                base_10, base_5 = 0, (total - iva_5 - exenta if iva_5 else 0)
+                exenta = total - iva_5 - base_5
+        else:
+            base_10, base_5, exenta, iva_10, iva_5 = (int(r[k] or 0) for k in ("base_10", "base_5", "exenta", "iva_10", "iva_5"))
+        tipo_id, num_id, dv = _identidad_fiscal(r["ruc"], r["ci"])
+        credito = str(r["condicion"]).lower().startswith("credito")
+        registros.append({
+            "tipo_registro": 1, "tipo_identificacion": tipo_id, "numero_identificacion": num_id, "dv": dv,
+            "nombre_comprador": r["razon_social"],
+            "tipo_comprobante": 110 if es_nc else 109,
+            "tipo_comprobante_label": "Nota de Crédito" if es_nc else "Factura",
+            "fecha_emision": r["fecha"].strftime("%d/%m/%Y") if r["fecha"] else "",
+            "timbrado": r["timbrado"] or "", "numero_comprobante": numero, "cdc": r["cdc"],
+            "gravada_10": base_10, "iva_10": iva_10, "gravada_5": base_5, "iva_5": iva_5,
+            "exenta": exenta, "total": total,
+            "condicion": 2 if credito else 1, "condicion_label": "Crédito" if credito else "Contado",
+            "moneda_extranjera": "N", "imputa_iva": "S", "imputa_ire": "S", "imputa_irp": "N",
+            "comprobante_asociado_timbrado": (r["timbrado"] or "") if es_nc else "",
+            "comprobante_asociado_numero": _numero_fiscal(None, r["factura_referencia"], "") if es_nc else "",
+        })
+
+    def suma(campo):
+        return sum(x[campo] for x in registros)
+
+    n_nc = sum(1 for x in registros if x["tipo_comprobante"] == 110)
+    totales = {"cantidad_facturas": len(registros) - n_nc, "cantidad_nc": n_nc,
+               "total_gravada_10": suma("gravada_10"), "total_iva_10": suma("iva_10"),
+               "total_gravada_5": suma("gravada_5"), "total_iva_5": suma("iva_5"),
+               "total_exenta": suma("exenta"), "total_general": suma("total")}
     return {
-        "fecha_desde": str(fecha_desde) if fecha_desde else None,
-        "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
-        "punto_emision": punto_emision,
-        "total_registros": len(rows),
-        "total_iva_10": float(sum(float(r["iva_10"] or 0) for r in rows)),
-        "total_iva_5": float(sum(float(r["iva_5"] or 0) for r in rows)),
-        "total_general": float(sum(float(r["total"] or 0) for r in rows)),
-        "items": [dict(r) for r in rows],
+        "periodo": {"fecha_desde": str(fecha_desde) if fecha_desde else None,
+                    "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
+                    "punto_emision": punto_emision or "todos"},
+        "total_registros": len(registros),
+        "total_iva_10": totales["total_iva_10"], "total_iva_5": totales["total_iva_5"],
+        "total_general": totales["total_general"],
+        "totales": totales,
+        "registros": registros,
     }
 
 

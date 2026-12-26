@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { copyToClipboard } from "../../utils/clipboard"
 import { useState, useEffect } from "react"
 import {
@@ -205,7 +206,7 @@ export default function CajaPage() {
   const [liquidarRecibidoPor, setLiquidarRecibidoPor] = useState("Lic. María Fernández (Directora)")
   const [liquidarRecibidoCi, setLiquidarRecibidoCi] = useState("3.456.789")
   const [liquidarComprobante, setLiquidarComprobante] = useState("")
-  const [liquidarObservaciones, setLiquidarObservaciones] = useState("Entrega de fondos de redondeo solidario clientes Extra Supermercado.")
+  const [liquidarObservaciones, setLiquidarObservaciones] = useState("Entrega de fondos de redondeo solidario de clientes.")
   const [liquidating, setLiquidating] = useState(false)
   const [selectedActaPdf, setSelectedActaPdf] = useState<DonationLiquidation | null>(null)
 
@@ -1243,7 +1244,7 @@ export default function CajaPage() {
   .row { display: flex; justify-content: space-between; margin: 3px 0; }
 </style></head><body>
 <div class="center">
-  <h2 style="margin:0;font-size:16px;">EXTRA SUPERMERCADO</h2>
+  <h2 style="margin:0;font-size:16px;">${getEmpresa().nombre.toUpperCase()}</h2>
   <h3 style="margin:2px 0;font-size:12px;">Comprobante de Custodia a Bóveda</h3>
   <p style="margin:2px 0;font-size:10px;">${now}</p>
 </div>
@@ -1424,7 +1425,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 💵 {formatPYG(totalEfectivoEnGaveta)} en gavetas
@@ -2227,7 +2228,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
           <div className="p-4 border-b border-gray-100 dark:border-gray-700 flex items-center justify-between">
             <div>
               <h3 className="font-bold text-sm text-gray-900 dark:text-white">Rendimiento y Precisión de Cajeros</h3>
-              <p className="text-xs text-gray-400">Auditoría de faltantes, sobrantes y exactitud en arqueos de Extra Supermercado</p>
+              <p className="text-xs text-gray-400">Auditoría de faltantes, sobrantes y exactitud en arqueos de {getEmpresa().nombre}</p>
             </div>
             <button onClick={fetchCajeroPerformance} disabled={cajeroPerformanceLoading} className="btn-ghost text-xs">
               <RefreshCw className={`w-3.5 h-3.5 ${cajeroPerformanceLoading ? "animate-spin" : ""}`} /> Actualizar
@@ -2302,7 +2303,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
               <div className="space-y-2">
                 <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-black tracking-wide">
                   <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
-                  RESPONSABILIDAD SOCIAL EMPRESARIAL · EXTRA SUPERMERCADO
+                  RESPONSABILIDAD SOCIAL EMPRESARIAL · {getEmpresa().nombre.toUpperCase()}
                 </div>
                 <h2 className="text-2xl sm:text-3xl font-black tracking-tight text-white flex items-center gap-3">
                   <Heart className="w-8 h-8 text-rose-400 fill-rose-500" />
@@ -3379,7 +3380,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                     </span>
                   </h2>
                   <p className="text-xs text-slate-300">
-                    Definición de umbrales, dictamen de gerencia y deducción formal en recibos salariales de Extra Supermercado.
+                    Definición de umbrales, dictamen de gerencia y deducción formal en recibos salariales de {getEmpresa().nombre}.
                   </p>
                 </div>
               </div>
@@ -4350,7 +4351,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                 <input
                   type="email"
                   className="input-field"
-                  placeholder="supervisor@extrasupermercado.com"
+                  placeholder="supervisor@miempresa.com"
                   value={supervisorEmail}
                   onChange={e => setSupervisorEmail(e.target.value)}
                 />
@@ -4666,7 +4667,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
               </div>
 
               <div>
-                <label className="input-label">Entregado Por (Representante Extra Supermercado)</label>
+                <label className="input-label">Entregado Por (Representante de la empresa)</label>
                 <input
                   type="text"
                   className="input-field"
@@ -4766,9 +4767,9 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
             </div>
 
             <div className="text-center space-y-1">
-              <div className="text-sm font-black text-slate-900 uppercase">GRUPO SANTA TERESA E.A.S. · RUC 80150377-9</div>
+              <div className="text-sm font-black text-slate-900 uppercase">{[getEmpresa().razon, getEmpresa().ruc && `RUC ${getEmpresa().ruc}`].filter(Boolean).join(" · ")}</div>
               <div className="text-xs text-slate-500">ACTA DE ENTREGA DE FONDOS SOLIDARIOS POR REDONDEO DE VUELTO</div>
-              <div className="text-xs font-bold text-rose-600">CAMPAÑA "ABRE TU CORAZÓN" · CENTRO AMOR Y ESPERANZA</div>
+              <div className="text-xs font-bold text-rose-600">CAMPAÑA DE REDONDEO SOLIDARIO</div>
             </div>
 
             <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs space-y-2">
@@ -4786,7 +4787,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Entregado Por:</span>
-                <span className="font-bold text-slate-800">{selectedActaPdf.entregado_por_nombre || "Extra Supermercado"}</span>
+                <span className="font-bold text-slate-800">{selectedActaPdf.entregado_por_nombre || getEmpresa().nombre}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Recibido Por (ONG):</span>
@@ -4803,7 +4804,7 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
             <div className="grid grid-cols-2 gap-8 pt-8 text-center text-xs">
               <div className="border-t border-slate-400 pt-2">
                 <p className="font-bold text-slate-800">Firma Entregado</p>
-                <p className="text-[10px] text-slate-500">Extra Supermercado</p>
+                <p className="text-[10px] text-slate-500">{getEmpresa().nombre}</p>
               </div>
               <div className="border-t border-slate-400 pt-2">
                 <p className="font-bold text-slate-800">Firma & Sello Receptor</p>

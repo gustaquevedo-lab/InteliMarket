@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useCallback, useMemo } from "react"
 import {
   Radio, Tag, RefreshCcw, CheckCircle2, AlertTriangle, Battery, BatteryCharging,
@@ -129,7 +130,7 @@ export default function EslPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado Matriz
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 🏷️ 100% Pantallas E-Paper Sincronizadas

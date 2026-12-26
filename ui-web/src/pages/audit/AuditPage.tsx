@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import React, { useState, useEffect, useCallback } from "react"
 import {
   ShieldAlert, UserCheck, AlertTriangle, Clock, Search, Eye, Filter,
@@ -81,7 +82,7 @@ export default function AuditPage() {
                   Auditoría Forense & Control de Cajas
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Trazabilidad en tiempo real de anulaciones, retiros de efectivo, aperturas de gaveta y autorizaciones PIN en Extra Supermercado
+                  Trazabilidad en tiempo real de anulaciones, retiros de efectivo, aperturas de gaveta y autorizaciones PIN en {getEmpresa().nombre}
                 </p>
               </div>
             </div>
@@ -89,7 +90,7 @@ export default function AuditPage() {
             {/* Micro pills */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado · GRUPO SANTA TERESA E.A.S. (RUC 80150377-9)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-rose-300">
                 🔒 10 Cajas Monitoreadas en Vivo

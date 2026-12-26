@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from google import genai
 from google.genai import types
 
+from api.src.common.company import datos_empresa
 from api.src.config import settings
 from api.src.db import async_session_factory
 from api.src.cupones.models import CuponCliente, CuponTicket, CuponTicketItem, CuponConfig, SorteoCampana
@@ -77,7 +78,7 @@ async def lookup_cliente(db: AsyncSession, company_id: UUID, doc: str) -> Dict[s
 
     if cust:
         # Prearmar objeto de cliente
-        nombre = cust.razon_social or cust.nombre_fantasia or "Cliente Extra"
+        nombre = cust.razon_social or cust.nombre_fantasia or "Cliente"
         telefono = cust.telefono
         direccion = cust.direccion
         ciudad = cust.ciudad or "Pedro Juan Caballero"
@@ -120,7 +121,7 @@ async def registrar_cupon(
     raw_clean_phone = normalize_phone_e164(payload.telefono)
     clean_phone = f"+{raw_clean_phone}" if raw_clean_phone and not raw_clean_phone.startswith("+") else raw_clean_phone
     cleaned_ticket = payload.nro_ticket.strip().upper()
-    cleaned_nombre = payload.nombre.strip().upper() if payload.nombre else "CLIENTE EXTRA"
+    cleaned_nombre = payload.nombre.strip().upper() if payload.nombre else "CLIENTE"
 
     # 1. Upsert del Cliente en cupones_clientes
     query_cliente = select(CuponCliente).where(
@@ -248,7 +249,7 @@ async def registrar_cupon(
                     nombre=cliente.nombre,
                     nro_ticket=cleaned_ticket,
                     cantidad_cupones=cupon_ticket.cantidad,
-                    nombre_fantasia="Extra Supermercado",
+                    nombre_fantasia=(await datos_empresa(db, company_id))["nombre"],
                     template=cfg.whatsapp_mensaje_template,
                     sorteo_nombre=cfg.sorteo_nombre,
                     db=db,
@@ -500,7 +501,7 @@ async def analizar_perfil_con_gemini(
         items_text = "\n".join(items_summary[:30]) if items_summary else "Sin detalle individual de ítems (Compras generales de salón)"
 
         prompt = f"""
-Eres el Gerente de Inteligencia de Clientes de Extra Supermercado (Pedro Juan Caballero, Paraguay).
+Eres el Gerente de Inteligencia de Clientes de {(await datos_empresa(db, company_id))['nombre']} (Paraguay).
 Analiza los datos de consumo de este cliente fidelizado para perfilar sus hábitos de compra y generar ganchos de oferta de WhatsApp personalizados.
 
 DATOS DEL CLIENTE:
@@ -564,11 +565,12 @@ async def get_or_create_config(db: AsyncSession, company_id: UUID) -> CuponConfi
     res = await db.execute(select(CuponConfig).where(CuponConfig.company_id == company_id))
     cfg = res.scalars().first()
     if not cfg:
+        emp = await datos_empresa(db, company_id)
         cfg = CuponConfig(
             company_id=company_id,
             monto_por_cupon=50000,
-            sorteo_nombre="Gran Sorteo Aniversario Extra Supermercado",
-            whatsapp_mensaje_template="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *Extra Supermercado*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
+            sorteo_nombre="Gran Sorteo Aniversario",
+            whatsapp_mensaje_template="¡Hola *{{nombre}}*! 👋\n\n🎉 Registramos exitosamente tus *{{cantidad}} cupones* para el *{{sorteo}}* con tu Ticket *#{{ticket}}* en *{{empresa}}*.\n\n🛒 ¡Muchas gracias por tu compra y mucha suerte! 🍀✨",
             disparo_whatsapp_activo=True,
             activo=True
         )
@@ -757,7 +759,7 @@ async def generar_campana_ia(
         return {
             "segmento": segmento,
             "tono": tono,
-            "mensaje_generado": "¡Hola! 👋 En Extra Supermercado tenemos ofertas imperdibles seleccionadas para ti. ¡Te esperamos hoy!",
+            "mensaje_generado": "¡Hola! 👋 Tenemos ofertas imperdibles seleccionadas para ti. ¡Te esperamos hoy!",
             "audiencia_estimada": audiencia
         }
 
@@ -771,7 +773,7 @@ async def generar_campana_ia(
     contexto_perfil = "; ".join(ejemplos_perfiles) if ejemplos_perfiles else "Clientes habituales del supermercado"
 
     prompt = f"""
-Eres el Copywriter Principal de Extra Supermercado en Pedro Juan Caballero, Paraguay.
+Eres el Copywriter Principal de {(await datos_empresa(db, company_id))['nombre']}, en Paraguay.
 Escribe un mensaje de difusión de WhatsApp irresistente para el siguiente segmento de clientes:
 
 - Segmento objetivo: {segmento}
@@ -782,7 +784,7 @@ Escribe un mensaje de difusión de WhatsApp irresistente para el siguiente segme
 REGLAS OBLIGATORIAS:
 1. El mensaje debe ser para WhatsApp (usa negritas con asteriscos, emojis adecuados pero no excesivos).
 2. Debe ser directo, de máximo 4 a 6 líneas, con un llamado a la acción claro.
-3. Menciona la sucursal de Extra Supermercado.
+3. Menciona el nombre de la empresa.
 4. Genera ÚNICAMENTE el texto final del mensaje, sin introducciones ni explicaciones adicionales.
 """
     def _sync_campana_call():
@@ -799,7 +801,7 @@ REGLAS OBLIGATORIAS:
         msg = response.text.strip()
     except Exception as e:
         logger.error(f"Error generando campaña con Gemini: {e}")
-        msg = "¡Hola! 🎉 En Extra Supermercado tenemos promociones especiales para ti en nuestro sorteo. ¡Visítanos hoy y suma más cupones! 🍀"
+        msg = "¡Hola! 🎉 Tenemos promociones especiales para ti en nuestro sorteo. ¡Visítanos hoy y suma más cupones! 🍀"
 
     return {
         "segmento": segmento,
@@ -890,12 +892,13 @@ async def create_campana(
     data: SorteoCampanaCreate
 ) -> SorteoCampana:
     """Crea una nueva campaña de sorteo."""
+    nombre_emp = (await datos_empresa(db, company_id))["nombre"]
     nueva = SorteoCampana(
         company_id=company_id,
         nombre=data.nombre.strip(),
         codigo=data.codigo.strip() if data.codigo else None,
         descripcion=data.descripcion.strip() if data.descripcion else None,
-        patrocinador=data.patrocinador.strip() if data.patrocinador else "Extra Supermercado",
+        patrocinador=data.patrocinador.strip() if data.patrocinador else nombre_emp,
         premio_destacado=data.premio_destacado.strip() if data.premio_destacado else None,
         tipo_trigger=data.tipo_trigger,
         criterio_evaluacion=data.criterio_evaluacion,
@@ -909,7 +912,7 @@ async def create_campana(
         activo=data.activo,
         whatsapp_template=data.whatsapp_template,
         whatsapp_activo=data.whatsapp_activo,
-        ticket_encabezado=data.ticket_encabezado or "EXTRA SUPERMERCADO",
+        ticket_encabezado=data.ticket_encabezado or nombre_emp.upper(),
         ticket_subtitulo=data.ticket_subtitulo,
         ticket_pie_urna=data.ticket_pie_urna or "¡Deposita este cupon en la urna de la sucursal!"
     )
@@ -965,6 +968,7 @@ async def evaluar_carrito_campanas(
     Evalúa el carrito de compras contra todas las campañas de sorteos activas.
     Retorna la lista de campañas calificadas con la cantidad exacta de cupones ganados para cada una.
     """
+    nombre_emp = (await datos_empresa(db, company_id))["nombre"]
     now = datetime.now(timezone.utc)
     q = select(SorteoCampana).where(
         SorteoCampana.company_id == company_id,
@@ -1054,12 +1058,12 @@ async def evaluar_carrito_campanas(
             campanas_calificadas.append(CampanaCalificadaOut(
                 campana_id=c.id,
                 nombre=c.nombre,
-                patrocinador=c.patrocinador or "Extra Supermercado",
+                patrocinador=c.patrocinador or nombre_emp,
                 premio_destacado=c.premio_destacado,
                 tipo_trigger=c.tipo_trigger,
                 cupones_ganados=cupones_ganados,
                 monto_o_cantidad_base=monto_o_cantidad_base,
-                ticket_encabezado=c.ticket_encabezado or "EXTRA SUPERMERCADO",
+                ticket_encabezado=c.ticket_encabezado or nombre_emp.upper(),
                 ticket_subtitulo=c.ticket_subtitulo or f"*** {c.nombre.upper()} ***",
                 ticket_pie_urna=c.ticket_pie_urna or "¡Deposita este cupon en la urna de la sucursal!",
                 whatsapp_template=c.whatsapp_template,
@@ -1304,7 +1308,7 @@ async def buscar_documento_en_cascada(db: AsyncSession, company_id: UUID, docume
     )
     res_cup = await db.execute(q_cup)
     cli_cup = res_cup.scalars().first()
-    if cli_cup and cli_cup.nombre and not cli_cup.nombre.startswith("Cliente IZ") and not cli_cup.nombre.startswith("Cliente Extra"):
+    if cli_cup and cli_cup.nombre and not cli_cup.nombre.startswith("Cliente IZ") and not cli_cup.nombre.startswith("Cliente"):
         return {
             "encontrado": True,
             "origen": "cupones_clientes",

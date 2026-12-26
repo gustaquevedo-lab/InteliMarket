@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo, useCallback } from "react"
 import {
   BarChart3, Users, ShoppingBag, TrendingDown, Target, Gift,
@@ -247,11 +248,11 @@ export default function Customer360Page() {
             setCustomMsg(res.customer.ia_analisis.gancho_mensaje)
           } else if (isPT) {
             setCustomMsg(
-              `Olá ${primerNombre}! 👋 No Extra Supermercado estamos com saudades. Você acumulou ${res.loyalty.total_points.toLocaleString("es-PY")} pontos ExtraClub. Preparamos uma oferta exclusiva em ${favProd}. Passe no caixa e informe seu documento!`
+              `Olá ${primerNombre}! 👋 No ${getEmpresa().nombre} estamos com saudades. Você acumulou ${res.loyalty.total_points.toLocaleString("es-PY")} pontos ExtraClub. Preparamos uma oferta exclusiva em ${favProd}. Passe no caixa e informe seu documento!`
             )
           } else {
             setCustomMsg(
-              `¡Hola ${primerNombre}! 👋 En Extra Supermercado te extrañamos. Tenés acumulados ${res.loyalty.total_points.toLocaleString("es-PY")} puntos ExtraClub. Te preparamos un descuento especial en tu favorito ${favProd}. ¡Pedilo en caja con tu cédula!`
+              `¡Hola ${primerNombre}! 👋 En ${getEmpresa().nombre} te extrañamos. Tenés acumulados ${res.loyalty.total_points.toLocaleString("es-PY")} puntos ExtraClub. Te preparamos un descuento especial en tu favorito ${favProd}. ¡Pedilo en caja con tu cédula!`
             )
           }
           setSentSuccess(false)
@@ -425,8 +426,8 @@ export default function Customer360Page() {
 
       // Actualizar mensaje de WhatsApp en el Hub con la oferta
       const waMsg = isPT
-        ? `Olá ${primerNombre}! 👋 No Extra Supermercado estamos com saudades. Preparamos para você um preço exclusivo de Gs. ${offerPriceInput.toLocaleString('es-PY')} no seu produto preferido ${prodName} (Preço normal: Gs. ${normal.toLocaleString('es-PY')}). É só informar seu documento no caixa! Válido por ${offerValidityDays} dias.`
-        : `¡Hola ${primerNombre}! 👋 En Extra Supermercado te extrañamos. Te preparamos un precio exclusivo de Gs. ${offerPriceInput.toLocaleString('es-PY')} en tu producto preferido ${prodName} (Precio normal: Gs. ${normal.toLocaleString('es-PY')}). ¡Pedilo en caja directamente con tu cédula! Válido por ${offerValidityDays} días.`
+        ? `Olá ${primerNombre}! 👋 No ${getEmpresa().nombre} estamos com saudades. Preparamos para você um preço exclusivo de Gs. ${offerPriceInput.toLocaleString('es-PY')} no seu produto preferido ${prodName} (Preço normal: Gs. ${normal.toLocaleString('es-PY')}). É só informar seu documento no caixa! Válido por ${offerValidityDays} dias.`
+        : `¡Hola ${primerNombre}! 👋 En ${getEmpresa().nombre} te extrañamos. Te preparamos un precio exclusivo de Gs. ${offerPriceInput.toLocaleString('es-PY')} en tu producto preferido ${prodName} (Precio normal: Gs. ${normal.toLocaleString('es-PY')}). ¡Pedilo en caja directamente con tu cédula! Válido por ${offerValidityDays} días.`
       setCustomMsg(waMsg)
       setTab("ofertas_personalizadas")
     } catch (e: any) {
@@ -571,7 +572,7 @@ export default function Customer360Page() {
             {loadingList ? (
               <div className="p-12 text-center text-gray-400 text-xs flex flex-col items-center gap-2">
                 <Loader2 className="w-6 h-6 animate-spin text-cyan-600" />
-                <span>Buscando en base de 10.495 clientes de Extra Supermercado...</span>
+                <span>Buscando en la base de clientes...</span>
               </div>
             ) : filteredCustomers.length === 0 ? (
               <div className="p-8 text-center text-gray-400 text-xs">
@@ -1188,8 +1189,8 @@ export default function Customer360Page() {
                           const pName = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
                           const favProd = profile.customer.ia_analisis?.producto_sugerido_promo || profile.frequent_basket[0]?.producto || (isPT ? "produtos preferidos" : "productos preferidos")
                           return isPT
-                            ? `Olá ${pName}! 🎉 No Extra Supermercado estamos com saudades. Preparamos uma oferta exclusiva no seu produto favorito ${favProd}. É só informar seu documento no caixa! Esperamos você.`
-                            : `¡Hola ${pName}! 🎉 En Extra Supermercado te extrañamos. Te preparamos un descuento exclusivo en tu producto favorito ${favProd}. ¡Pedilo directamente en caja con tu cédula!`
+                            ? `Olá ${pName}! 🎉 No ${getEmpresa().nombre} estamos com saudades. Preparamos uma oferta exclusiva no seu produto favorito ${favProd}. É só informar seu documento no caixa! Esperamos você.`
+                            : `¡Hola ${pName}! 🎉 En ${getEmpresa().nombre} te extrañamos. Te preparamos un descuento exclusivo en tu producto favorito ${favProd}. ¡Pedilo directamente en caja con tu cédula!`
                         }
                       },
                       {
@@ -1207,7 +1208,7 @@ export default function Customer360Page() {
                         icon: Flame,
                         gen: () => {
                           const pName = (profile.customer.razon_social || "").split(",")[0].split(" ")[0]
-                          return `¡Hola ${pName}! Te esperamos este fin de semana en Extra Supermercado con las mejores ofertas en carnes y frescos de frontera. ¡Vení a disfrutar de los precios de Extra!`
+                          return `¡Hola ${pName}! Te esperamos este fin de semana en ${getEmpresa().nombre} con las mejores ofertas en carnes y frescos de frontera. ¡Vení a disfrutar de los precios de Extra!`
                         }
                       }
                     ].map((tpl) => (

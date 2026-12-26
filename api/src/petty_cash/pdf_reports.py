@@ -1,4 +1,4 @@
-"""Reportes PDF de Fondos Fijos (Cajas Chicas) y Gastos por Sector — Extra Supermercado.
+"""Reportes PDF de Fondos Fijos (Cajas Chicas) y Gastos por Sector.
 Implementa el formato ejecutivo institucional para:
 1. Informe Consolidado de Gastos por Sector y Centro de Costos.
 2. Estado Consolidado y Monitoreo de Fondos Fijos por Sector (Liquidez, Custodias y Arqueos).
@@ -660,7 +660,7 @@ def generate_rendicion_fondo_fijo_pdf(
         ],
         [
             Paragraph(f"<font size=6.5 color='#64748B'>Entrega Comprobantes Conforme<br/><b>{fund.get('custodio_nombre') or 'Custodio Asignado'}</b><br/>Fecha: ____/____/________</font>", styles["Normal"]),
-            Paragraph("<font size=6.5 color='#64748B'>Recibe Comprobantes y Desembolsa Reposición<br/><b>Tesorería Extra Supermercado</b><br/>Fecha: ____/____/________</font>", styles["Normal"]),
+            Paragraph(f"<font size=6.5 color='#64748B'>Recibe Comprobantes y Desembolsa Reposición<br/><b>Tesorería {company.get('nombre_fantasia') or ''}</b><br/>Fecha: ____/____/________</font>", styles["Normal"]),
         ],
     ]
     t_firmas = Table(

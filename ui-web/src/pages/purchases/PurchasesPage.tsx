@@ -1,3 +1,5 @@
+import { getEmpresa } from "../../utils/company"
+import DatosEmisor from "../../components/DatosEmisor"
 import Supplier360Modal from "./Supplier360Modal"
 import FacturaDirectaModal from "./FacturaDirectaModal"
 import { ProductPriceComparisonModal } from "./ProductPriceComparisonModal"
@@ -242,9 +244,9 @@ export default function PurchasesPage() {
   const [showInboxConfigModal, setShowInboxConfigModal] = useState(false)
   const [inboxConfig, setInboxConfig] = useState<any>(null)
   const [inboxConfigForm, setInboxConfigForm] = useState({
-    imap_host: "mail.superextra.com.py",
+    imap_host: "",
     imap_port: 993,
-    imap_user: "facturaelectronica@superextra.com.py",
+    imap_user: "",
     imap_password: "",
     imap_ssl: true,
     imap_folder: "INBOX",
@@ -681,9 +683,9 @@ export default function PurchasesPage() {
         const conf: any = inboxConfigRes.value
         setInboxConfig(conf)
         setInboxConfigForm({
-          imap_host: conf.imap_host || "mail.superextra.com.py",
+          imap_host: conf.imap_host || "",
           imap_port: conf.imap_port || 993,
-          imap_user: conf.imap_user || "facturaelectronica@superextra.com.py",
+          imap_user: conf.imap_user || "",
           imap_password: "",
           imap_ssl: conf.imap_ssl ?? true,
           imap_folder: conf.imap_folder || "INBOX",
@@ -856,9 +858,10 @@ export default function PurchasesPage() {
   // Exportar detalle de una orden de compra individual a Excel (.xlsx)
   const handleExportSinglePOToExcel = (po: PurchaseOrder, items: any[]) => {
     try {
+      const emp = getEmpresa()
       const headerRows: any[][] = [
-        ["EXTRA SUPERMERCADO MAYORISTA - GRUPO SANTA TERESA E.A.S."],
-        ["RUC: 80150377-9 | Timbrado: 18545636 | Casa Matriz: Alejo Garcia esquina Carlos Antonio López - Pedro Juan Caballero, Amambay"],
+        [[emp.nombre, emp.razon].filter(Boolean).join(" - ")],
+        [[emp.ruc && `RUC: ${emp.ruc}`, emp.timbrado && `Timbrado: ${emp.timbrado}`, [emp.direccion, emp.ciudad].filter(Boolean).join(" - ")].filter(Boolean).join(" | ")],
         ["ORDEN DE COMPRA OFICIAL DE ADQUISICIÓN DE MERCADERÍAS"],
         [],
         ["N° Orden:", po.numero || "S/N", "", "Fecha Emisión:", po.fecha ? formatDate(po.fecha) : formatDate(po.created_at || "")],
@@ -4013,7 +4016,7 @@ export default function PurchasesPage() {
                   </div>
                   <div>
                     <h4 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
-                      Buzón IMAP cPanel: {inboxConfig?.imap_user || "facturaelectronica@superextra.com.py"}
+                      Buzón IMAP cPanel: {inboxConfig?.imap_user || "sin configurar"}
                       <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                         inboxConfig?.activo ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-slate-100 text-slate-600"
                       }`}>
@@ -6008,22 +6011,17 @@ export default function PurchasesPage() {
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b-2 border-indigo-600 pb-4">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <div className="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-black text-sm tracking-wider">
-                          EX
-                        </div>
                         <div>
                           <h2 className="text-base font-black uppercase tracking-tight text-gray-900 dark:text-white leading-tight">
-                            Extra Supermercado Mayorista
+                            {getEmpresa().nombre}
                           </h2>
                           <p className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                            GRUPO SANTA TERESA E.A.S.
+                            {getEmpresa().razon}
                           </p>
                         </div>
                       </div>
                       <div className="text-[11px] text-gray-500 dark:text-gray-400 space-y-0.5 pt-1">
-                        <div><strong>RUC:</strong> 80150377-9 | <strong>Timbrado:</strong> 18545636</div>
-                        <div>Alejo Garcia esquina Carlos Antonio López — Pedro Juan Caballero, Amambay, Paraguay</div>
-                        <div>Tel: +595992052200 | Email: contacto@superextra.com.py</div>
+                        <DatosEmisor sep=" | " />
                       </div>
                     </div>
 
@@ -6729,7 +6727,7 @@ export default function PurchasesPage() {
                   </label>
                   <input
                     type="text"
-                    placeholder="Ej: 18545636"
+                    placeholder="Ej: 12345678"
                     value={manualInvoiceForm.timbrado}
                     onChange={(e) => setManualInvoiceForm(prev => ({ ...prev, timbrado: e.target.value }))}
                     className="input-field w-full font-mono text-xs"
@@ -7490,7 +7488,7 @@ export default function PurchasesPage() {
                     value={inboxConfigForm.imap_host}
                     onChange={(e) => setInboxConfigForm(prev => ({ ...prev, imap_host: e.target.value }))}
                     className="input-field w-full text-xs font-mono"
-                    placeholder="mail.superextra.com.py"
+                    placeholder="mail.miempresa.com.py"
                     required
                   />
                 </div>
@@ -7518,7 +7516,7 @@ export default function PurchasesPage() {
                   value={inboxConfigForm.imap_user}
                   onChange={(e) => setInboxConfigForm(prev => ({ ...prev, imap_user: e.target.value }))}
                   className="input-field w-full text-xs font-mono"
-                  placeholder="facturaelectronica@superextra.com.py"
+                  placeholder="facturaelectronica@miempresa.com.py"
                   required
                 />
               </div>
@@ -8217,7 +8215,7 @@ export default function PurchasesPage() {
                     value={resolveNcForm.nc_recibida_timbrado}
                     onChange={(e) => setResolveNcForm(prev => ({ ...prev, nc_recibida_timbrado: e.target.value }))}
                     className="input-field w-full text-xs font-mono"
-                    placeholder="18545636"
+                    placeholder="12345678"
                     required
                   />
                 </div>

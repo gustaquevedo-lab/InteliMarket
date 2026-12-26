@@ -4,6 +4,7 @@ plantillas de campos y resolucion/impresion de etiquetas."""
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.company import datos_empresa
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
@@ -83,6 +84,13 @@ async def resolve_labels(filtro: LabelSourceFilter, db: AsyncSession = Depends(g
     return await service.resolve_label_items(db, user["company_id"], filtro)
 
 
+async def _con_encabezado(db: AsyncSession, company_id: str, campos) -> dict:
+    campos = dict(campos if isinstance(campos, dict) else campos.model_dump())
+    if not campos.get("texto_encabezado"):
+        campos["texto_encabezado"] = (await datos_empresa(db, company_id))["nombre"].upper()
+    return campos
+
+
 @router.post("/print/zebra", response_model=PrintZebraResponse)
 async def print_zebra(data: PrintZebraRequest, db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("label_printing:manage"))):
     printer_config = await service.get_printer_config(db, user["company_id"], "zebra_zpl")
@@ -96,6 +104,7 @@ async def print_zebra(data: PrintZebraRequest, db: AsyncSession = Depends(get_db
         if match:
             campos = match.campos
 
+    campos = await _con_encabezado(db, user["company_id"], campos)
     zpl = zpl_gondola.generate_zpl_gondola(data.items, campos, printer_config)
 
     if printer_config.conexion == "red_tcp" and printer_config.host and printer_config.puerto_tcp:
@@ -117,7 +126,7 @@ async def print_pantum(data: PrintPantumRequest, db: AsyncSession = Depends(get_
     if not cfg:
         raise HTTPException(status_code=400, detail="No hay una impresora Pantum configurada para esta empresa")
 
-    comandos = tspl.generate_tspl(data.items, data.campos, cfg)
+    comandos = tspl.generate_tspl(data.items, await _con_encabezado(db, user["company_id"], data.campos), cfg)
     total = sum(max(1, int(i.cantidad or 1)) for i in data.items)
     return PrintPantumResponse(tspl=comandos, etiquetas=total)
 

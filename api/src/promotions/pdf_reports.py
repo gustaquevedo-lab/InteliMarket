@@ -1,5 +1,5 @@
 """Generador de Informe Técnico Oficial de Promociones para Encargados y Trade Marketing.
-Diseñado para impresión y archivo corporativo en Extra Supermercado Mayorista (GRUPO SANTA TERESA E.A.S. - RUC 80150377-9).
+Diseñado para impresión y archivo corporativo por la empresa del usuario (tabla companies).
 """
 import io
 import os
@@ -17,6 +17,7 @@ from reportlab.platypus import (
     Paragraph, Spacer, Table, TableStyle, KeepTogether, PageBreak, HRFlowable
 )
 
+from api.src.common.company import rotulo, unir
 from api.src.integrated_finance.pdf_reports import (
     _base_doc, _base_landscape_doc,
     _company_header, _company_landscape_header,
@@ -132,7 +133,7 @@ def generate_promotion_official_report_pdf(
     tipo_str = str(promotion.get("tipo", "—")).replace("_", " ").upper()
     origen_str = str(promotion.get("origen", "iniciativa_propia")).replace("_", " ").title()
     financiamiento_str = str(promotion.get("financiamiento", "propio_supermercado")).replace("_", " ").title()
-    proveedor_str = promotion.get("supplier_nombre") or "Extra Supermercado (Tienda Propia)"
+    proveedor_str = promotion.get("supplier_nombre") or unir(company.get("nombre_fantasia"), "(Tienda Propia)", sep=" ")
     proveedor_ruc = promotion.get("supplier_ruc") or "—"
 
     estado_str = "VIGENTE / ACTIVA" if promotion.get("activo") else "PAUSADA"
@@ -280,12 +281,12 @@ def generate_promotion_official_report_pdf(
         p_tienda = promotion.get("porcentaje_aporte_tienda", 0)
         monto_nc = float(promotion.get("monto_total_nc_comprometido") or promotion.get("nc_monto_total") or 0)
         nc_num = promotion.get("nc_numero_proveedor") or "Pendiente de Emisión"
-        nc_timb = promotion.get("nc_timbrado_proveedor") or "18545636"
+        nc_timb = promotion.get("nc_timbrado_proveedor") or "—"
 
         acuerdo_texto = (
             f"La presente campaña cuenta con acuerdo comercial de Trade Marketing. "
             f"El descuento al consumidor es absorbido en un <b>{p_prov}%</b> por el proveedor <b>{proveedor_str}</b> "
-            f"y un <b>{p_tienda}%</b> por Extra Supermercado. "
+            f"y un <b>{p_tienda}%</b> por {company.get('nombre_fantasia') or company.get('razon_social') or 'la empresa'}. "
             f"Monto de Nota de Crédito comprometida: <b>{_fmt_pyg(monto_nc)}</b> (NC Nº: <b>{nc_num}</b> / Timbrado: <b>{nc_timb}</b>). "
             f"Las unidades vendidas en caja serán liquidadas contra el reporte oficial de ventas (Sell-Out)."
         )
@@ -359,7 +360,7 @@ def generate_promotion_products_pdf(
     Genera un PDF premium A4 horizontal con el listado completo de
     productos participantes en la promoción, incluyendo precios,
     costos, márgenes, ahorro y KPIs de resumen ejecutivo.
-    Diseñado para impresión y distribución interna en Extra Supermercado.
+    Diseñado para impresión y distribución interna en el salón.
     """
     buffer = io.BytesIO()
     titulo_doc = f"Lista Productos Promo - {promotion.get('nombre', 'Campaña')}"
@@ -436,7 +437,7 @@ def generate_promotion_products_pdf(
     valido_hasta = _fmt_date(promotion.get("valido_hasta"))
     tipo_str = str(promotion.get("tipo", "—")).replace("_", " ").upper()
     estado_str = str(promotion.get("estado", "—")).replace("_", " ").upper()
-    proveedor_str = promotion.get("supplier_nombre") or "Extra Supermercado (Tienda Propia)"
+    proveedor_str = promotion.get("supplier_nombre") or unir(company.get("nombre_fantasia"), "(Tienda Propia)", sep=" ")
     valor_promo = promotion.get("valor", 0) or 0
 
     # ── Encabezado corporativo ───────────────────────────────────────────────
@@ -695,8 +696,7 @@ def generate_promotion_products_pdf(
         f"⚠ Los precios expresados en Guaraníes (PYG) son valores unitarios calculados al momento de la emisión. "
         f"Los márgenes se calculan sobre el costo promedio ponderado de inventario. "
         f"Productos marcados como «BAJO COSTO» requieren revisión antes de activar la promoción en caja. "
-        f"Documento generado por Intelimarket ERP · Extra Supermercado Mayorista · "
-        f"RUC: {company.get('ruc', '80150377-9')} · "
+        f"{unir('Documento generado por Intelimarket ERP', company.get('nombre_fantasia'), rotulo('RUC: ', company.get('ruc')))} · "
         f"{datetime.now(PY_TZ).strftime('%d/%m/%Y %H:%M')} (PYT)"
     )
     elements.append(Paragraph(note_text, s_note))

@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect } from "react"
 import {
   Banknote, ShieldAlert, ShieldCheck, History, RefreshCw, Loader2,
@@ -435,7 +436,7 @@ export default function BovedaPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 🇵🇾 {formatPYG(saldoBovedaPYG)}
@@ -1324,7 +1325,7 @@ export default function BovedaPage() {
               </div>
 
               <p className="text-xs text-gray-500 leading-relaxed">
-                Según las normas de control de Extra Supermercado, la recaudación de cajas registradoras tiene como destino exclusivo el banco. Los gastos operativos se solventan mediante fondos fijos con montos autorizados y reposición documentada.
+                Según las normas de control de {getEmpresa().nombre}, la recaudación de cajas registradoras tiene como destino exclusivo el banco. Los gastos operativos se solventan mediante fondos fijos con montos autorizados y reposición documentada.
               </p>
 
               <button
@@ -1357,7 +1358,7 @@ export default function BovedaPage() {
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Complete los datos del comprobante y transportadora de caudales para transferir formalmente las remesas de bóveda a la cuenta bancaria de Extra Supermercado.
+              Complete los datos del comprobante y transportadora de caudales para transferir formalmente las remesas de bóveda a la cuenta bancaria de {getEmpresa().nombre}.
             </p>
 
             {/* Resumen del Lote de Remesas Seleccionadas */}

@@ -8,6 +8,7 @@ from typing import Optional
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side, numbers
+from api.src.common.company import rotulo, unir
 
 
 HEADER_FONT = Font(name="Inter", bold=True, size=11, color="FFFFFF")
@@ -390,7 +391,7 @@ def export_cost_comparison(data: list) -> bytes:
     return buf.getvalue()
 
 
-def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> bytes:
+def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, company_info: Optional[dict] = None) -> bytes:
     """Genera archivo Excel (.xlsx) multihistorial con las 7 líneas ejecutivas,
     medios de pago y productividad por cajera."""
     wb = Workbook()
@@ -398,7 +399,7 @@ def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, 
     # Hoja 1: 7 Líneas Ejecutivas
     ws1 = wb.active
     ws1.title = "Ventas y Rentabilidad"
-    _write_title(ws1, "Informe Ejecutivo de Ventas y Margen Comercial — Extra Supermercado", fecha_desde, fecha_hasta)
+    _write_title(ws1, unir("Informe Ejecutivo de Ventas y Margen Comercial", (company_info or {}).get("nombre"), sep=" — "), fecha_desde, fecha_hasta)
 
     h1 = ["Línea", "Concepto Económico", "Monto (Gs.)", "Descripción Operativa"]
     res = data.get("resumen", {})
@@ -424,7 +425,7 @@ def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, 
 
     # Hoja 2: Medios de Pago
     ws2 = wb.create_sheet("Medios de Pago")
-    _write_title(ws2, "Recaudación por Medios de Pago — Extra Supermercado", fecha_desde, fecha_hasta)
+    _write_title(ws2, unir("Recaudación por Medios de Pago", (company_info or {}).get("nombre"), sep=" — "), fecha_desde, fecha_hasta)
     h2 = ["Medio de Pago / Canal", "Moneda", "Operaciones", "Monto Recaudado (Gs.)", "% Participación"]
     r2 = []
     for m in data.get("medios_pago", []):
@@ -439,7 +440,7 @@ def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, 
 
     # Hoja 3: Rendimiento por Cajera
     ws3 = wb.create_sheet("Desempeño Cajeras")
-    _write_title(ws3, "Rendimiento y Productividad por Cajera — Extra Supermercado", fecha_desde, fecha_hasta)
+    _write_title(ws3, unir("Rendimiento y Productividad por Cajera", (company_info or {}).get("nombre"), sep=" — "), fecha_desde, fecha_hasta)
     h3 = ["Cajera / Operador", "Turnos de Caja", "Tickets", "Total Ventas (Gs.)", "Descuentos (Gs.)", "Ticket Medio (Gs.)", "% Total"]
     r3 = []
     for c in data.get("cajeras", []):
@@ -639,11 +640,11 @@ def export_sales_detailed_day(data: dict, fecha: date, company_info: Optional[di
     ws = wb.active
     ws.title = "Detalle Ventas Día"
 
-    razon_social = company_info.get("razon_social", "Extra Supermercado Mayorista") if company_info else "Extra Supermercado Mayorista"
-    ruc = company_info.get("ruc", "80150377-9") if company_info else "80150377-9"
+    razon_social = (company_info or {}).get("razon_social") or ""
+    ruc = (company_info or {}).get("ruc") or ""
 
     fecha_fmt = fecha.strftime("%d/%m/%Y")
-    ws.cell(row=1, column=1, value=f"{razon_social} · RUC {ruc}").font = SUBTITLE_FONT
+    ws.cell(row=1, column=1, value=unir(razon_social, rotulo("RUC ", ruc))).font = SUBTITLE_FONT
     ws.cell(row=2, column=1, value=f"PLANILLA DETALLADA DE VENTAS, COSTOS Y RENTABILIDAD — DÍA {fecha_fmt}").font = TITLE_FONT
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=17)
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=17)
@@ -751,13 +752,13 @@ def export_sales_daily_consolidation(data: dict, fecha_desde: Optional[date] = N
     ws = wb.active
     ws.title = "Consolidado Diario"
 
-    razon_social = company_info.get("razon_social", "Extra Supermercado Mayorista") if company_info else "Extra Supermercado Mayorista"
-    ruc = company_info.get("ruc", "80150377-9") if company_info else "80150377-9"
+    razon_social = (company_info or {}).get("razon_social") or ""
+    ruc = (company_info or {}).get("ruc") or ""
 
     f_desde_fmt = fecha_desde.strftime("%d/%m/%Y") if fecha_desde else "Inicio"
     f_hasta_fmt = fecha_hasta.strftime("%d/%m/%Y") if fecha_hasta else "Hoy"
 
-    ws.cell(row=1, column=1, value=f"{razon_social} · RUC {ruc}").font = SUBTITLE_FONT
+    ws.cell(row=1, column=1, value=unir(razon_social, rotulo("RUC ", ruc))).font = SUBTITLE_FONT
     ws.cell(row=2, column=1, value=f"CONSOLIDADO DIARIO DE VENTAS, COSTOS Y RENTABILIDAD ({f_desde_fmt} al {f_hasta_fmt})").font = TITLE_FONT
     ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=12)
     ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=12)
@@ -874,15 +875,15 @@ def export_fiscal_rg90_ventas_xlsx(data: dict) -> bytes:
     totales = data.get("totales", {})
     registros = data.get("registros", [])
 
-    razon_social = company.get("razon_social", "GRUPO SANTA TERESA E.A.S.")
-    ruc = company.get("ruc", "80150377-9")
-    timbrado = company.get("timbrado", "18545636")
+    razon_social = company.get("razon_social") or ""
+    ruc = company.get("ruc") or ""
+    timbrado = company.get("timbrado") or ""
     desde = periodo.get("fecha_desde") or "Inicio"
     hasta = periodo.get("fecha_hasta") or "Actual"
     boca = periodo.get("punto_emision") or "Todos"
 
-    ws.cell(row=1, column=1, value=f"EXTRA SUPERMERCADO MAYORISTA — {razon_social}").font = TITLE_FONT
-    ws.cell(row=2, column=1, value=f"RUC: {ruc}  |  TIMBRADO OFICIAL Nº: {timbrado}").font = Font(name="Inter", bold=True, size=11, color="1E3A8A")
+    ws.cell(row=1, column=1, value=unir((company.get("nombre_fantasia") or "").upper(), razon_social, sep=" — ")).font = TITLE_FONT
+    ws.cell(row=2, column=1, value=unir(rotulo("RUC: ", ruc), rotulo("TIMBRADO OFICIAL Nº: ", timbrado), sep="  |  ")).font = Font(name="Inter", bold=True, size=11, color="1E3A8A")
     ws.cell(row=3, column=1, value="LIBRO DE VENTAS — REGISTRO DE COMPROBANTES (RESOLUCIÓN GENERAL Nº 90/2021 DNIT)").font = Font(name="Inter", bold=True, size=11, color="047857")
     ws.cell(row=4, column=1, value=f"Período Evaluado: {desde} al {hasta}  |  Boca / Caja: {boca}  |  Zona Horaria Oficial: America/Asuncion (Paraguay)").font = SUBTITLE_FONT
 
@@ -988,7 +989,7 @@ def export_fiscal_rg90_ventas_zip(data: dict) -> tuple[bytes, str]:
     periodo = data.get("periodo", {})
     registros = data.get("registros", [])
 
-    ruc_raw = company.get("ruc", "80150377-9")
+    ruc_raw = company.get("ruc") or ""
     ruc_sin_dv = ruc_raw.split("-")[0].strip() if "-" in ruc_raw else ruc_raw.strip()
 
     desde = periodo.get("fecha_desde")
@@ -1019,12 +1020,13 @@ def export_fiscal_rg90_ventas_zip(data: dict) -> tuple[bytes, str]:
             reg.get("nombre_comprador", "Sin Nombre"),
             reg.get("tipo_comprobante", 109),
             reg.get("fecha_emision", ""),
-            reg.get("timbrado", "18545636"),
+            reg.get("timbrado") or company.get("timbrado") or "",
             reg.get("numero_comprobante", ""),
-            reg.get("gravada_10", 0),
-            reg.get("gravada_5", 0),
-            reg.get("exenta", 0),
-            reg.get("total", 0),
+            # RG90: montos positivos y gravados con IVA incluido
+            abs(reg.get("gravada_10", 0) + reg.get("iva_10", 0)),
+            abs(reg.get("gravada_5", 0) + reg.get("iva_5", 0)),
+            abs(reg.get("exenta", 0)),
+            abs(reg.get("total", 0)),
             reg.get("condicion", 1),
             reg.get("moneda_extranjera", "N"),
             reg.get("imputa_iva", "S"),

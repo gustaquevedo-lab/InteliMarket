@@ -47,13 +47,13 @@ def _resolve_company_id(company_id: str | None = None, user: dict | None = None)
     return DEFAULT_COMPANY_ID
 
 
+from api.src.common.company import datos_empresa
+
 router = APIRouter(prefix="/api/v1/financial", tags=["financial"], dependencies=[Depends(require_auth)])
 
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
-    r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    row = r.first()
-    return {"razon_social": row.razon_social, "ruc": row.ruc, "logo_url": row.logo_url} if row else {"razon_social": "Empresa", "ruc": "N/A"}
+    return await datos_empresa(db, company_id)
 
 
 # ── AP: Supplier Invoices ──────────────────────────────────────────────────────
@@ -220,9 +220,7 @@ async def supplier_statement_pdf(supplier_id: str, company_id: str = Query(...),
             "dias_mora": dias_mora,
         })
 
-    comp_r = await db.execute(text("SELECT razon_social, ruc, logo_url FROM companies WHERE id = :cid"), {"cid": company_id})
-    comp = comp_r.first()
-    company = {"razon_social": comp.razon_social, "ruc": comp.ruc, "logo_url": comp.logo_url} if comp else {"razon_social": "Empresa", "ruc": "N/A"}
+    company = await datos_empresa(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
 
     pdf_bytes = pdf_reports.generate_account_statement_pdf(

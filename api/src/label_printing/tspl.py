@@ -80,7 +80,7 @@ def _etiqueta(ox_dots: int, ancho_dots: int, item, campos: dict) -> list[str]:
     cmds: list[str] = []
     ancho_util = ancho_dots - 2 * MARGEN_DOTS
 
-    encabezado = _esc(campos.get("texto_encabezado") or "EXTRA SUPERMERCADO")
+    encabezado = _esc(campos.get("texto_encabezado") or "")
     if campos.get("mostrar_encabezado", True) and encabezado:
         cmds.append(f'TEXT {ox_dots + _centrar(encabezado, "1", ancho_dots)},4,"1",0,1,1,"{encabezado}"')
 

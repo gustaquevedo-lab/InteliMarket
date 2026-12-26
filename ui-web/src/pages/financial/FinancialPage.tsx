@@ -1,3 +1,4 @@
+import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import Supplier360Modal from "../purchases/Supplier360Modal"
 import { api, type SupplierInvoice, type Budget, type PaymentRun, type CashFlowProjection, type FinancialDashboard, type BankAccount } from "../../api"
@@ -599,7 +600,7 @@ export default function FinancialPage() {
             {/* Micro pills de estado */}
             <div className="flex items-center gap-2.5 pt-1 text-[11px] text-slate-300 flex-wrap">
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono">
-                🏢 Extra Supermercado (Central)
+                🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-300">
                 💰 {formatPYG(totalDeudaAP)} deuda total
@@ -1668,7 +1669,7 @@ export default function FinancialPage() {
                     <label className="label-field">Timbrado Fiscal</label>
                     <input
                       className="input-field font-mono"
-                      placeholder="18545636"
+                      placeholder="12345678"
                       value={ncForm.timbrado}
                       onChange={e => setNcForm({ ...ncForm, timbrado: e.target.value })}
                     />

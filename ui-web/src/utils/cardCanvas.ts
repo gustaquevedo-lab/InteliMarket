@@ -4,6 +4,7 @@
 //
 // Formato CR80 (el de las tarjetas de credito): 85,6 x 53,98 mm.
 
+import { getEmpresa } from "./company"
 import QRCode from "qrcode"
 
 export const TARJETA_MM = { ancho: 85.6, alto: 53.98 } as const
@@ -75,7 +76,7 @@ function cargarLogo(): Promise<HTMLImageElement | null> {
       const img = new Image()
       img.onload = () => resolve(img)
       img.onerror = () => resolve(null) // sin logo la tarjeta sale igual
-      img.src = "/logo_extra.png"
+      img.src = getEmpresa().logo
     })
   }
   return logoPromesa

@@ -20,7 +20,7 @@ export const ventasCategory: ManualCategory = {
       role: "Cajeras/os de línea de cajas, Encargados de Salón y Supervisores de Caja",
       prerequisites: [
         "Sesión de caja abierta con fondo inicial registrado en Bóveda.",
-        "Punto de emisión fiscal activo con timbrado legal vigente (Timbrado 18545636).",
+        "Punto de emisión fiscal activo con timbrado legal vigente (Timbrado 12345678).",
         "Impresora térmica de tickets conectada y con papel continuo de 80mm.",
         "Lector de código de barras USB/inalámbrico calibrado y operativo.",
       ],
@@ -109,7 +109,7 @@ export const ventasCategory: ManualCategory = {
             "5. Confirme la operación: el POS emite el ticket con el desglose exacto de ambos medios y guarda los R$ 100 en la sesión de caja.",
           ],
           keyLesson:
-            "El sistema de Extra Supermercado maneja la contabilidad bimoneda de forma transparente: las ventas quedan asentadas en guaraníes fiscales y los billetes extranjeros quedan registrados para el arqueo de cierre.",
+            "El sistema de la empresa maneja la contabilidad bimoneda de forma transparente: las ventas quedan asentadas en guaraníes fiscales y los billetes extranjeros quedan registrados para el arqueo de cierre.",
         },
         {
           title: "Caso 2: Venta de productos pesables fraccionados (Carnicería / Quesos)",
@@ -168,7 +168,7 @@ export const ventasCategory: ManualCategory = {
       role: "Supervisores de Salón, Encargados de Facturación, Auditoría y Contabilidad",
       prerequisites: [
         "Permisos de supervisor o administrador para anulación de comprobantes o notas de crédito.",
-        "Timbrado tributario activo y con rango de numeración disponible (Timbrado 18545636).",
+        "Timbrado tributario activo y con rango de numeración disponible (Timbrado 12345678).",
       ],
       workflowOverview:
         "Centraliza todas las facturas y tickets emitidos en la empresa. Permite auditar ventas por fecha y cajero, reimprimir facturas perdidas por clientes, emitir Notas de Crédito fiscales para devoluciones y controlar las conciliaciones de cierres de caja.",

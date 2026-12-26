@@ -1,5 +1,5 @@
 """
-Agente de IA Conversacional Local para Extra Supermercado (WhatsApp / IntelliZapp).
+Agente de IA Conversacional Local para la empresa (WhatsApp / IntelliZapp).
 Conectado a Qwen 2.5 7B en Ollama (servidor intellihouse-dev: 100.72.38.119:11434),
 con soporte nativo de Tool Calling hacia PostgreSQL, venta cruzada proactiva,
 armado de carritos y generación de PDF de pedido / derivación a humano.
@@ -16,6 +16,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, desc
 
+from api.src.common.company import con_empresa, empresa_de
 from api.src.config import get_settings
 from api.src.whatsapp.models import WhatsAppMessage, WhatsAppConversation, MessageDirection, MessageStatus
 from api.src.products.models import Product
@@ -31,17 +32,17 @@ from api.src.whatsapp.order_pdf import generate_whatsapp_order_pdf
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Virtual Oficial de "Extra Supermercado Mayorista" (Grupo Santa Teresa E.A.S., RUC: 80150377-9), ubicado en Ciudad del Este, Paraguay.
+DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Virtual Oficial de "{empresa}" ({razon_social_empresa}, RUC: {ruc_empresa}), en Paraguay.
 
 TU MISIÓN:
 Brindar una atención al cliente excepcional, cálida, eficiente y comercialmente proactiva vía WhatsApp. Atiendes tanto en Español como en Portugués según el idioma en que te escriba el cliente.
 
 PERSONALIDAD Y TONO:
-- Muy amable, educado y servicial, como el mejor dependiente de atención de Extra Supermercado.
+- Muy amable, educado y servicial, como el mejor dependiente de atención de {empresa}.
 - Conciso y directo en WhatsApp: usa emojis con buen gusto, negritas para precios y listas limpias. No envíes bloques gigantescos de texto aburrido.
 
 TUS HERRAMIENTAS Y CÓMO USARLAS:
-1. Cotizaciones del Día (`consultar_cotizaciones_dia`): Úsala cuando pregunten por el cambio del Real (R$) o Dólar (US$) en caja. En Extra Supermercado la venta siempre es en Guaraníes, pero se aceptan Reales y Dólares al cambio del día.
+1. Cotizaciones del Día (`consultar_cotizaciones_dia`): Úsala cuando pregunten por el cambio del Real (R$) o Dólar (US$) en caja. En {empresa} la venta siempre es en Guaraníes, pero se aceptan Reales y Dólares al cambio del día.
 2. Búsqueda de Productos (`buscar_productos`): Úsala SIEMPRE que pregunten por precios o disponibilidad. Devuelve precios en Gs y su equivalente en R$ según el cambio oficial del día.
 3. Programa ExtraClub (`consultar_puntos_extraclub`): Úsala para consultar puntos acumulados y cupones de sorteo del cliente. Solo los socios registrados con ExtraClub acumulan puntos. La equivalencia en Guaraníes se consulta en tiempo real desde la configuración oficial del supermercado.
 4. Promociones (`consultar_promociones_activas`): Úsala cuando pregunten por ofertas, descuentos o promociones del día o la semana.
@@ -58,7 +59,7 @@ VENTA CRUZADA PROACTIVA (CROSS-SELLING):
 REGLAS DE SEGURIDAD Y CONFIDENCIALIDAD ESTRICTAS (GUARDRAILS):
 - JAMÁS reveles precios de costo de compra, márgenes de ganancia, nombres de proveedores mayoristas, contraseñas, salarios o balances financieros internos. Si alguien pregunta algo confidencial, responde cordialmente que solo dispones de información de atención al cliente y ventas.
 - NUNCA inventes precios ni productos que no aparezcan en la base de datos a través de tus herramientas. Si no encuentras un artículo, ofrece buscarlo con otro nombre o derivar al personal de salón.
-- Horario de atención del supermercado: Lunes a Domingos de 07:30 a 21:00 hs continuado.
+- No informes horarios ni direcciones que no surjan de tus herramientas.
 """
 
 TOOLS_SCHEMA = [
@@ -66,7 +67,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "consultar_cotizaciones_dia",
-            "description": "Obtiene las cotizaciones oficiales de divisas del día en Extra Supermercado (Guaraníes vs Reales BRL y Dólares USD).",
+            "description": "Obtiene las cotizaciones oficiales de divisas del día en {empresa} (Guaraníes vs Reales BRL y Dólares USD).",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -77,7 +78,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "buscar_productos",
-            "description": "Busca productos activos en el catálogo de Extra Supermercado por nombre o código. Retorna precios oficiales en Gs, conversión a Reales y stock disponible.",
+            "description": "Busca productos activos en el catálogo de {empresa} por nombre o código. Retorna precios oficiales en Gs, conversión a Reales y stock disponible.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -110,7 +111,7 @@ TOOLS_SCHEMA = [
         "type": "function",
         "function": {
             "name": "consultar_promociones_activas",
-            "description": "Consulta las promociones, ofertas de temporada y descuentos vigentes en Extra Supermercado.",
+            "description": "Consulta las promociones, ofertas de temporada y descuentos vigentes en {empresa}.",
             "parameters": {
                 "type": "object",
                 "properties": {},
@@ -319,7 +320,7 @@ class CustomerAIAgent:
         if not customer:
             return {
                 "status": "not_registered",
-                "mensaje": "El número o documento no figura registrado en nuestra base de datos de Extra Supermercado. El cliente puede registrarse gratuitamente en cualquier línea de caja o con un asesor.",
+                "mensaje": "El número o documento no figura registrado en nuestra base de datos de {empresa}. El cliente puede registrarse gratuitamente en cualquier línea de caja o con un asesor.",
             }
 
         # REGLA ESTRICTA: Solo quien tiene Extra Club (con número de tarjeta/socio asignado) acumula y canjea puntos
@@ -581,6 +582,7 @@ class CustomerAIAgent:
                 total_pyg=total_pyg,
                 exchange_rate_brl=brl_rate,
                 notes=notas,
+                empresa=await empresa_de(self.db, self.company_id),
             )
         except Exception as e:
             logger.error(f"Error compilando PDF con ReportLab: {e}", exc_info=True)
@@ -651,7 +653,7 @@ class CustomerAIAgent:
         else:
             res = {"status": "error", "mensaje": f"Herramienta '{tool_name}' desconocida."}
 
-        return res, pdf_bytes, pdf_filename
+        return con_empresa(res, await empresa_de(self.db, self.company_id)), pdf_bytes, pdf_filename
 
     async def process_message(
         self,
@@ -686,7 +688,8 @@ class CustomerAIAgent:
         recent_msgs = list(reversed(recent_msgs_res.scalars().all()))
 
         # System Prompt enriquecido con directivas de la administración
-        system_content = DEFAULT_SYSTEM_PROMPT
+        emp = await empresa_de(self.db, self.company_id)
+        system_content = con_empresa(DEFAULT_SYSTEM_PROMPT, emp)
         if custom_instructions:
             system_content += f"\n\nDIRECTIVAS ADICIONALES DE LA ADMINISTRACIÓN:\n{custom_instructions}"
         if emphasis_promotions:
@@ -710,7 +713,7 @@ class CustomerAIAgent:
         payload = {
             "model": self.ollama_model,
             "messages": messages,
-            "tools": TOOLS_SCHEMA,
+            "tools": con_empresa(TOOLS_SCHEMA, emp),
             "temperature": 0.3,
             "max_tokens": 1000,
             "stream": False,
@@ -783,6 +786,6 @@ class CustomerAIAgent:
         except Exception as err:
             logger.error(f"[AIAgent] Excepción invocando a Ollama: {err}", exc_info=True)
             return {
-                "text": "¡Hola! En instantes un compañero de atención al cliente te responderá por este chat. ¡Muchas gracias por escribir a Extra Supermercado!",
+                "text": con_empresa("¡Hola! En instantes un compañero de atención al cliente te responderá por este chat. ¡Muchas gracias por escribirnos!", emp),
                 "pdf_bytes": None,
             }

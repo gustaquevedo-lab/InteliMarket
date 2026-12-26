@@ -202,7 +202,7 @@ function ModuleDetail({
             <div className="mt-5 p-4 rounded-xl bg-blue-50/70 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/40 flex items-start gap-3">
               <Info className="w-5 h-5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
               <div className="text-xs text-blue-950 dark:text-blue-200 leading-relaxed">
-                <strong className="font-bold">Ciclo operativo en Extra Supermercado: </strong>
+                <strong className="font-bold">Ciclo operativo en la empresa: </strong>
                 {module.workflowOverview}
               </div>
             </div>
@@ -359,7 +359,7 @@ function ModuleDetail({
                 <div className="flex items-center gap-2 mb-3">
                   <Sparkles className="w-5 h-5 text-amber-500" />
                   <h2 className="text-lg font-black text-gray-900 dark:text-white">Simulación Visual en Pantalla</h2>
-                  <span className="text-xs font-semibold text-gray-400">referencia visual de Extra Supermercado</span>
+                  <span className="text-xs font-semibold text-gray-400">referencia visual de la empresa</span>
                 </div>
                 <div className="space-y-6">
                   {mockEntries.map(([key, block]) => (
@@ -411,7 +411,7 @@ function ModuleDetail({
                     <div className="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 text-xs text-emerald-900 dark:text-emerald-200 flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                       <div>
-                        <strong className="font-bold">Regla de oro de Extra Supermercado: </strong>
+                        <strong className="font-bold">Regla de oro de la empresa: </strong>
                         {uc.keyLesson}
                       </div>
                     </div>
@@ -604,7 +604,7 @@ export default function ManualPage() {
           <div className="flex items-center gap-2">
             <BookOpen className="w-5 h-5 text-primary" />
             <span className="text-sm font-bold text-gray-900 dark:text-white">
-              Manual de Uso Operativo — Extra Supermercado
+              Manual de Uso Operativo — Empresa
             </span>
           </div>
 
@@ -656,7 +656,7 @@ export default function ManualPage() {
               <BookOpen className="w-6 h-6" />
             </div>
             <div>
-              <h1 className="text-2xl font-black text-white">Manual Interactivo de Extra Supermercado</h1>
+              <h1 className="text-2xl font-black text-white">Manual Interactivo</h1>
               <p className="text-sm text-white/90 mt-1 leading-relaxed max-w-3xl">
                 Guía didáctica y operativa paso a paso. Aprenda a operar cada módulo con facilidad: desde la apertura de caja, cobro multimoneda (₲ y R$), recepción de carnes y verduras, hasta la gestión de tesorería y cuentas por pagar.
               </p>

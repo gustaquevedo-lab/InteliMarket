@@ -177,20 +177,9 @@ def generate_purchase_order_pdf(company: dict, order: dict, items: list[dict], g
     if "SmallBold" not in styles:
         styles.add(ParagraphStyle("SmallBold", fontName=FONT_BOLD, fontSize=8, leading=11, textColor=GRAY_DARK))
 
-    # Si no viene razón social definida en company, usar los datos oficiales de Extra Supermercado
-    company_data = {
-        "razon_social": company.get("razon_social") or "GRUPO SANTA TERESA E.A.S.",
-        "nombre_fantasia": "EXTRA SUPERMERCADO MAYORISTA",
-        "ruc": company.get("ruc") or "80150377-9",
-        "timbrado": "18545636",
-        "direccion": company.get("direccion") or "Alejo Garcia esquina Carlos Antonio López, Pedro Juan Caballero, Amambay",
-        "telefono": company.get("telefono") or "+595992052200",
-        "logo_url": company.get("logo_url"),
-    }
-
     po_num = order.get("numero") or "S/N"
     elements = _company_header(
-        company_data, styles,
+        company, styles,
         f"ORDEN DE COMPRA N° {po_num}",
         f"ORDEN DE COMPRA N° {po_num} — Documento Comercial Oficial de Adquisición",
         generated_by,
