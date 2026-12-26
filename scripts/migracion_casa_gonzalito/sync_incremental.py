@@ -2552,9 +2552,9 @@ def sync_paresa_maestros(pg, my):
     with my.cursor() as cur:
         cur.execute("SELECT CODIGO, CODISAP, CODCTASERVICIO FROM productos WHERE CODISAP IS NOT NULL OR CODCTASERVICIO IS NOT NULL")
         prod_rows = cur.fetchall()
-        cur.execute("SELECT CODRAMO, DESCRIPCION FROM ramo")
+        cur.execute("SELECT CODRAMO, RAMO FROM ramo")
         ramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
-        cur.execute("SELECT CODSUB, DESCRIPCION FROM subramo")
+        cur.execute("SELECT CODSUBRAMO, SUBRAMO FROM subramo")
         subramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
         cur.execute("SELECT CODLOC, DESCRIPCION FROM zparesalocalidad")
         locs = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
