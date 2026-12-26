@@ -2803,7 +2803,7 @@ def sync_cta_cte_personal(pg, my):
             )
             cur.executemany(
                 "UPDATE credit_notes SET es_descuento = true WHERE company_id = %s AND numero = %s",
-                [(COMPANY_ID, f"NC{nid}") for (nid, _d) in nc_desc_ids if nid is not None],
+                [(COMPANY_ID, str(nid)) for (nid, _d) in nc_desc_ids if nid is not None],
             )
     pg.commit()
     log(f"  cta_cte_personal: {len(per_rows)} periodos, {len(mov_rows)} movimientos, {len(nc_upd)} NC descuento marcadas")
