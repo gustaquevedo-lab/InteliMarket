@@ -2471,14 +2471,14 @@ def _fmt_pyg_wa(amount: float | int) -> str:
     return "₲\u00A0" + f"{val:,}".replace(",", ".")
 
 
-async def _build_customer_offers_reply(
+async def _resolve_customer_offer_items(
     db: AsyncSession,
     tenant_id: UUID,
     clean_phone: str,
     push_name: str,
     is_pt: bool,
-) -> str:
-    """Construye el despliegue rico de ofertas 1-a-1 vigentes (Opción 2 Pura) o top ofertas activas de salón."""
+) -> tuple[str, list[dict]]:
+    """Construye el mensaje rico de ofertas 1-a-1 vigentes (o promos destacadas) y retorna también los ítems comprables."""
     from api.src.customers.models import Customer
     from api.src.companies.models import Company
     from api.src.marketing.models import CustomerOffer
@@ -2502,6 +2502,8 @@ async def _build_customer_offers_reply(
         first_name = cust.razon_social.split(",")[0].split(" ")[0].strip().title() or first_name
 
     offers_lines: list[str] = []
+    offer_items: list[dict] = []
+    seen_pids: set[str] = set()
     if cust:
         off_rows = (
             await db.execute(
@@ -2517,6 +2519,10 @@ async def _build_customer_offers_reply(
             )
         ).all()
         for off, prod in off_rows:
+            pid_str = str(prod.id)
+            if pid_str in seen_pids:
+                continue
+            seen_pids.add(pid_str)
             p_norm = float(prod.precio_venta or 0)
             v = float(off.valor or 0)
             if off.tipo == "descuento_porcentaje" and p_norm > 0:
@@ -2525,6 +2531,14 @@ async def _build_customer_offers_reply(
                 p_final = v
             else:
                 p_final = p_norm
+            offer_items.append({
+                "product_id": pid_str,
+                "sku": prod.sku or pid_str,
+                "nombre": prod.nombre,
+                "unit_price": int(round(p_final)),
+                "regular_price": int(round(p_norm)),
+                "offer_id": str(off.id),
+            })
             exp_txt = ""
             if off.valido_hasta:
                 exp_local = off.valido_hasta.astimezone(asu_tz)
@@ -2544,18 +2558,20 @@ async def _build_customer_offers_reply(
     if offers_lines:
         items_block = "\n".join(offers_lines)
         if is_pt:
-            return (
+            txt = (
                 f"🎉 *Seus preços exclusivos no Extra Supermercado, {first_name}!*\n\n"
                 f"{items_block}\n\n"
-                f"✅ *Como usar:* apresente seu documento/CPF no caixa e o desconto entra automaticamente.\n"
-                f"🕒 Todos os dias das 07:30 às 21:00."
+                f"🛒 *Peça agora pelo celular:* toque em *Comprar agora* abaixo (retirada ou delivery).\n"
+                f"🏪 *Ou na loja:* apresente seu documento/QR no caixa (07:30 às 21:00)."
             )
-        return (
-            f"🎉 *¡Tus precios exclusivos en Extra Supermercado, {first_name}!*\n\n"
-            f"{items_block}\n\n"
-            f"✅ *Cómo usarlos:* presentá tu cédula o RUC en caja y el descuento se aplica automáticamente.\n"
-            f"🕒 Todos los días de 07:30 a 21:00 hs."
-        )
+        else:
+            txt = (
+                f"🎉 *¡Tus precios exclusivos en Extra Supermercado, {first_name}!*\n\n"
+                f"{items_block}\n\n"
+                f"🛒 *Pedí desde tu celular:* tocá *Comprar ahora* abajo (retiro rápido o delivery).\n"
+                f"🏪 *O en salón:* presentá tu cédula o QR en caja (07:30 a 21:00 hs)."
+            )
+        return txt, offer_items
 
     # Si no tiene ofertas 1-a-1 individuales activas, mostrar top promociones vigentes del salón
     promo_q = select(Product).where(
@@ -2567,26 +2583,52 @@ async def _build_customer_offers_reply(
         promo_q = promo_q.where(Product.company_id == comp_id)
     promo_prods = (await db.execute(promo_q.limit(6))).scalars().all()
     if promo_prods:
-        p_lines = [
-            f"🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*"
-            for p in promo_prods
-        ]
+        p_lines = []
+        for p in promo_prods:
+            offer_items.append({
+                "product_id": str(p.id),
+                "sku": p.sku or str(p.id),
+                "nombre": p.nombre,
+                "unit_price": int(round(float(p.precio_venta or 0))),
+                "regular_price": int(round(float(p.precio_regular or p.precio_venta or 0))),
+                "offer_id": None,
+            })
+            p_lines.append(f"🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*")
         block = "\n".join(p_lines)
         if is_pt:
-            return (
+            txt = (
                 f"🛒 *Ofertas em destaque hoje no Extra Supermercado, {first_name}:*\n\n"
                 f"{block}\n\n"
-                f"💳 Cadastre-se grátis no *Extra Club* tocando no botão abaixo para ativar descontos exclusivos e acumular pontos!"
+                f"Toque em *Comprar agora* abaixo para pedir pelo WhatsApp ou *Meu QR p/ caixa* para comprar na loja!"
             )
-        return (
-            f"🛒 *Ofertas destacadas hoy en Extra Supermercado, {first_name}:*\n\n"
-            f"{block}\n\n"
-            f"💳 Unite gratis a *Extra Club* tocando el botón de abajo para activar descuentos exclusivos y sumar puntos!"
-        )
+        else:
+            txt = (
+                f"🛒 *Ofertas destacadas hoy en Extra Supermercado, {first_name}:*\n\n"
+                f"{block}\n\n"
+                f"Tocá *Comprar ahora* abajo para pedir desde tu celular o *Mi QR p/ caja* para usar en el súper!"
+            )
+        return txt, offer_items
 
     if is_pt:
-        return f"Olá *{first_name}*! No momento estamos atualizando suas ofertas personalizadas. Toque em *Consultar preço* para buscar qualquer produto em tempo real!"
-    return f"¡Hola *{first_name}*! Estamos actualizando tus ofertas personalizadas. Tocá *Consultar precio* abajo para buscar cualquier producto en tiempo real."
+        return (
+            f"Olá *{first_name}*! No momento estamos atualizando suas ofertas personalizadas. Toque em *Somar produtos* abaixo para buscar qualquer produto em tempo real!",
+            [],
+        )
+    return (
+        f"¡Hola *{first_name}*! Estamos actualizando tus ofertas personalizadas. Tocá *Sumar productos* abajo para buscar cualquier producto en tiempo real.",
+        [],
+    )
+
+
+async def _build_customer_offers_reply(
+    db: AsyncSession,
+    tenant_id: UUID,
+    clean_phone: str,
+    push_name: str,
+    is_pt: bool,
+) -> str:
+    txt, _ = await _resolve_customer_offer_items(db, tenant_id, clean_phone, push_name, is_pt)
+    return txt
 
 
 async def _handle_meta_extrabot_inbound(
@@ -2627,7 +2669,9 @@ async def _handle_meta_extrabot_inbound(
         sess["free_entry_until"] = (datetime.now(timezone.utc) + __import__("datetime").timedelta(hours=72)).isoformat()
 
     low = msg_txt.lower()
-    wants_bot = low in ("bot", "menu", "menú", "inicio", "início")
+    wants_bot = low in ("bot", "menu", "menú", "inicio", "início") or (
+        btn_id.startswith("btn_") and btn_id != "btn_human"
+    ) or btn_id in ("ver mis precios", "ver meus preços", "ver meus precos", "mi qr para caja", "meu qr para caixa")
     if wants_bot:
         sess["human_takeover"] = False
         conv.handling_mode = "bot"
@@ -3055,6 +3099,412 @@ async def _handle_meta_extrabot_inbound(
             await _handle_order_payment("plugpay_pix", cpf_override=cpf_digits[:11])
             return
 
+    # ── 1.a.2-bis CARRITO CONVERSACIONAL DE OFERTAS ("TE EXTRAÑAMOS" / BUSCADOR) ──
+    def _add_to_quick_cart(item_dict: dict, qty_add: int) -> list[dict]:
+        cart = list(sess.get("wa_quick_cart") or [])
+        pid = str(item_dict.get("product_id") or "")
+        merged = False
+        for c_it in cart:
+            if str(c_it.get("product_id") or "") == pid and pid:
+                c_it["quantity"] = int(c_it.get("quantity") or 1) + qty_add
+                merged = True
+                break
+        if not merged:
+            cart.append({
+                "product_id": pid,
+                "product_retailer_id": str(item_dict.get("sku") or pid),
+                "nombre": str(item_dict.get("nombre") or "Producto"),
+                "item_price": int(item_dict.get("unit_price") or 0),
+                "quantity": qty_add,
+            })
+        sess["wa_quick_cart"] = cart
+        return cart
+
+    async def _send_quick_cart_summary():
+        cart = list(sess.get("wa_quick_cart") or [])
+        if not cart:
+            return
+        lines = []
+        tot = 0
+        for c_it in cart:
+            q = int(c_it.get("quantity") or 1)
+            up = int(c_it.get("item_price") or 0)
+            sub = q * up
+            tot += sub
+            lines.append(f"• {q}× *{c_it.get('nombre')}* — {_fmt_pyg_wa(sub)}")
+        sess["checkout_step"] = None
+        sess["pending_qty_item"] = None
+        sess["adding_to_cart_search"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        if is_pt:
+            txt = (
+                f"🛍️ *Seu carrinho no Extra Supermercado:*\n\n"
+                + "\n".join(lines)
+                + f"\n\n💰 *Subtotal:* *{_fmt_pyg_wa(tot)}*\n"
+                f"Deseja fechar o pedido ou somar mais algum item? 👇"
+            )
+            btns = [
+                {"id": "btn_checkout_next", "title": "✅ Fechar pedido"},
+                {"id": "btn_search_add", "title": "➕ Somar produto"},
+                {"id": "btn_cart_clear", "title": "🗑️ Limpar carrinho"},
+            ]
+        else:
+            txt = (
+                f"🛍️ *Tu carrito en Extra Supermercado:*\n\n"
+                + "\n".join(lines)
+                + f"\n\n💰 *Subtotal:* *{_fmt_pyg_wa(tot)}*\n"
+                f"¿Querés confirmar el pedido o sumar otro producto? 👇"
+            )
+            btns = [
+                {"id": "btn_checkout_next", "title": "✅ Confirmar pedido"},
+                {"id": "btn_search_add", "title": "➕ Sumar producto"},
+                {"id": "btn_cart_clear", "title": "🗑️ Vaciar carrito"},
+            ]
+        await _send_and_record(txt, buttons=btns)
+
+    async def _prompt_qty_for_item(item_dict: dict):
+        sess["pending_qty_item"] = item_dict
+        sess["checkout_step"] = "awaiting_qty"
+        sess["awaiting_price_query"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        nm = item_dict.get("nombre") or "Producto"
+        up = _fmt_pyg_wa(item_dict.get("unit_price") or 0)
+        if is_pt:
+            q_txt = (
+                f"🛒 *Quantas unidades você deseja pedir?*\n\n"
+                f"🎁 *{nm}*\n"
+                f"💰 Preço: *{up}* un.\n\n"
+                f"_Toque abaixo ou digite a quantidade em número (ex.: 6):_"
+            )
+            q_btns = [
+                {"id": "btn_qty_1", "title": "1 unidade"},
+                {"id": "btn_qty_2", "title": "2 unidades"},
+                {"id": "btn_qty_3", "title": "3 unidades"},
+            ]
+        else:
+            q_txt = (
+                f"🛒 *¿Cuántas unidades querés pedir?*\n\n"
+                f"🎁 *{nm}*\n"
+                f"💰 Precio: *{up}* c/u\n\n"
+                f"_Tocá una opción abajo o escribí la cantidad en número (ej.: 6):_"
+            )
+            q_btns = [
+                {"id": "btn_qty_1", "title": "1 unidad"},
+                {"id": "btn_qty_2", "title": "2 unidades"},
+                {"id": "btn_qty_3", "title": "3 unidades"},
+            ]
+        await _send_and_record(q_txt, buttons=q_btns)
+
+    async def _finalize_quick_cart_order(fulfillment_mode: str, delivery_info: str | None = None):
+        from api.src.whatsapp.catalog_commerce import (
+            create_sales_order_from_whatsapp_cart,
+            notify_supervision_new_order,
+        )
+
+        cart = list(sess.get("wa_quick_cart") or [])
+        if not cart:
+            return
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        ord_res = await create_sales_order_from_whatsapp_cart(
+            db=db,
+            tenant_id=tenant_id,
+            company_id=comp_id,
+            clean_phone=clean_phone,
+            push_name=push_name,
+            order_items=cart,
+            fulfillment_mode=fulfillment_mode,
+            delivery_info=delivery_info,
+        )
+        sess["wa_quick_cart"] = []
+        sess["checkout_step"] = None
+        sess["pending_qty_item"] = None
+        sess["adding_to_cart_search"] = False
+        sess["pending_order_id"] = ord_res["order_id"]
+        sess["pending_order_numero"] = ord_res["numero"]
+        sess["pending_order_total"] = ord_res["total"]
+        sess["pending_order_doc"] = ord_res["customer_doc"]
+        sess["pending_order_items_summary"] = ord_res["items_summary"]
+        sess["pending_order_customer_name"] = ord_res["customer_name"]
+        sess["pending_order_created_at"] = datetime.now(timezone.utc).isoformat()
+        sess["pending_order_confirmed"] = False
+        sess["pending_order_reminded"] = False
+        sess["awaiting_pix_cpf"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+
+        fulfill_lbl = (
+            f"🛵 Delivery ({delivery_info})"
+            if fulfillment_mode == "delivery"
+            else "🏬 Retiro en Tienda"
+        )
+        try:
+            await notify_supervision_new_order(
+                order_numero=ord_res["numero"],
+                customer_name=ord_res["customer_name"],
+                customer_phone=clean_phone,
+                total_pyg=ord_res["total"],
+                items_summary=ord_res["items_summary"],
+                alert_phones_raw=meta_cfg.get("order_alert_phones"),
+                payment_label="Recién ingresado (eligiendo medio de pago)",
+                fulfillment_label=fulfill_lbl,
+            )
+        except Exception as alert_err:
+            logger.warning(f"Alerta supervisión falló: {alert_err}")
+
+        cash_title = (
+            ("💵 Pagar na entrega" if fulfillment_mode == "delivery" else "💵 Pagar na retirada")
+            if is_pt
+            else ("💵 Pagar en entrega" if fulfillment_mode == "delivery" else "💵 Pagar al retirar")
+        )
+        mode_line = (
+            (f"🛵 *Entrega:* Delivery ({delivery_info})" if fulfillment_mode == "delivery" else "🏬 *Modalidade:* Retirada na loja")
+            if is_pt
+            else (f"🛵 *Entrega:* Delivery ({delivery_info})" if fulfillment_mode == "delivery" else "🏬 *Modalidad:* Paso a retirar por tienda")
+        )
+        if is_pt:
+            ord_txt = (
+                f"🛒 *Pedido {ord_res['numero']} registrado!*\n"
+                f"{mode_line}\n\n"
+                f"{ord_res['items_summary']}\n\n"
+                f"💰 *Total:* *{_fmt_pyg_wa(ord_res['total'])}*\n\n"
+                f"Como você prefere pagar agora? 👇"
+            )
+            pay_btns = [
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                {"id": "btn_pay_cash_pickup", "title": cash_title},
+            ]
+        else:
+            ord_txt = (
+                f"🛒 *¡Pedido {ord_res['numero']} registrado!*\n"
+                f"{mode_line}\n\n"
+                f"{ord_res['items_summary']}\n\n"
+                f"💰 *Total:* *{_fmt_pyg_wa(ord_res['total'])}*\n\n"
+                f"¿Cómo preferís pagar para empezar a prepararlo? 👇"
+            )
+            pay_btns = [
+                {"id": "btn_pay_bancard_qr", "title": "🇵🇾 Bancard QR"},
+                {"id": "btn_pay_plugpay_pix", "title": "🇧🇷 Pagar PIX"},
+                {"id": "btn_pay_cash_pickup", "title": cash_title},
+            ]
+        await _send_and_record(ord_txt, buttons=pay_btns)
+
+    # Paso Delivery: recepción de ubicación GPS nativa o dirección escrita
+    if sess.get("checkout_step") == "awaiting_delivery_location" and not btn_id:
+        if low in ("cancelar", "volver", "atras", "atrás"):
+            sess["checkout_step"] = None
+            await _send_quick_cart_summary()
+            return
+        loc_obj = m.get("location") if isinstance(m.get("location"), dict) else None
+        if m.get("message_type") == "location" and loc_obj and loc_obj.get("latitude") is not None:
+            lat, lng = loc_obj.get("latitude"), loc_obj.get("longitude")
+            extra_addr = " ".join(x for x in [loc_obj.get("name"), loc_obj.get("address")] if x).strip()
+            maps_url = f"https://maps.google.com/?q={lat},{lng}"
+            loc_str = f"{maps_url}" + (f" ({extra_addr})" if extra_addr else "")
+            await _finalize_quick_cart_order("delivery", loc_str)
+            return
+        if len(msg_txt) >= 5 and not msg_txt.startswith("[") and low not in ("menu", "menú", "bot", "inicio", "início"):
+            await _finalize_quick_cart_order("delivery", msg_txt[:220])
+            return
+
+    if btn_id == "btn_fulfill_pickup":
+        if sess.get("wa_quick_cart"):
+            await _finalize_quick_cart_order("retiro_tienda", None)
+            return
+
+    if btn_id == "btn_fulfill_delivery":
+        if sess.get("wa_quick_cart"):
+            sess["checkout_step"] = "awaiting_delivery_location"
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+            loc_prompt = (
+                "📍 *Onde entregamos seu pedido?*\n\n"
+                "Toque em *Enviar localização* abaixo para mandar seu GPS exato, ou digite seu endereço com referência:"
+                if is_pt
+                else "📍 *¿Dónde te enviamos tu pedido?*\n\n"
+                "Tocá *Enviar ubicación* abajo para mandarnos tu GPS exacto, o escribí tu dirección y referencia:"
+            )
+            loc_res = await meta_cloud_client.send_location_request(
+                phone=clean_phone,
+                body_text=loc_prompt,
+                cfg_override=meta_cfg,
+            )
+            if loc_res.get("success"):
+                db.add(
+                    WhatsAppMessage(
+                        tenant_id=tenant_id,
+                        conversation_id=conv.id,
+                        direction=MessageDirection.outbound,
+                        content=loc_prompt,
+                        message_id=loc_res.get("message_id"),
+                        status=MessageStatus.sent,
+                        sender_type="bot",
+                        sender_name="ExtraBot Oficial",
+                    )
+                )
+            else:
+                await _send_and_record(loc_prompt)
+            return
+
+    if btn_id == "btn_checkout_next":
+        cart = list(sess.get("wa_quick_cart") or [])
+        if cart:
+            tot = sum(int(x.get("quantity") or 1) * int(x.get("item_price") or 0) for x in cart)
+            if is_pt:
+                f_txt = (
+                    f"🚚 *Como você prefere receber seu pedido?*\n"
+                    f"💰 Total em produtos: *{_fmt_pyg_wa(tot)}*"
+                )
+                f_btns = [
+                    {"id": "btn_fulfill_pickup", "title": "🏬 Vou retirar"},
+                    {"id": "btn_fulfill_delivery", "title": "🛵 Entrega Delivery"},
+                    {"id": "btn_search_add", "title": "➕ Somar produto"},
+                ]
+            else:
+                f_txt = (
+                    f"🚚 *¿Cómo preferís recibir tu pedido?*\n"
+                    f"💰 Total en productos: *{_fmt_pyg_wa(tot)}*"
+                )
+                f_btns = [
+                    {"id": "btn_fulfill_pickup", "title": "🏬 Paso a retirar"},
+                    {"id": "btn_fulfill_delivery", "title": "🛵 Envío Delivery"},
+                    {"id": "btn_search_add", "title": "➕ Sumar producto"},
+                ]
+            await _send_and_record(f_txt, buttons=f_btns)
+            return
+
+    if btn_id == "btn_cart_clear":
+        sess["wa_quick_cart"] = []
+        sess["checkout_step"] = None
+        sess["pending_qty_item"] = None
+        sess["adding_to_cart_search"] = False
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        await _send_and_record(
+            "🗑️ Carrinho esvaziado. Como podemos ajudar?" if is_pt else "🗑️ Carrito vaciado. ¿Cómo querés continuar?",
+            buttons=menu_buttons,
+        )
+        return
+
+    if btn_id == "btn_search_add":
+        sess["adding_to_cart_search"] = True
+        sess["checkout_step"] = None
+        sess["awaiting_price_query"] = True
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        await _send_and_record(
+            "🔎 Digite o *nome do produto* que deseja somar ao carrinho (ex.: _leite, pão, cerveja, arroz_):"
+            if is_pt
+            else "🔎 Escribí el *nombre del producto* que querés sumar a tu carrito (ej.: _leche, pan, cerveza, arroz_):"
+        )
+        return
+
+    # Respuesta de cantidad (botones 1 / 2 / 3 o número escrito)
+    if btn_id in ("btn_qty_1", "btn_qty_2", "btn_qty_3") or (
+        sess.get("checkout_step") == "awaiting_qty" and not btn_id
+    ):
+        pend_it = sess.get("pending_qty_item")
+        qty_val = None
+        if btn_id == "btn_qty_1":
+            qty_val = 1
+        elif btn_id == "btn_qty_2":
+            qty_val = 2
+        elif btn_id == "btn_qty_3":
+            qty_val = 3
+        else:
+            m_q = re.match(r"^\s*(\d{1,3})\s*(u|un|unid|unidades|k|kg)?\s*$", low)
+            if m_q:
+                qty_val = max(1, min(200, int(m_q.group(1))))
+        if pend_it and qty_val:
+            _add_to_quick_cart(pend_it, qty_val)
+            await _send_quick_cart_summary()
+            return
+
+    # Selección sobre lista múltiple de productos ofertados / buscados
+    if btn_id in ("btn_add_all_1", "btn_add_all_2") or (
+        sess.get("checkout_step") == "awaiting_multi_pick" and not btn_id
+    ):
+        shown = list(sess.get("last_shown_items") or [])
+        if shown:
+            if btn_id in ("btn_add_all_1", "btn_add_all_2"):
+                q_each = 2 if btn_id == "btn_add_all_2" else 1
+                for it in shown:
+                    _add_to_quick_cart(it, q_each)
+                await _send_quick_cart_summary()
+                return
+            m_pick = re.match(r"^\s*(\d{1,2})(?:\s*[x*]\s*(\d{1,3}))?\s*$", low)
+            if m_pick:
+                idx_1 = int(m_pick.group(1))
+                if 1 <= idx_1 <= len(shown):
+                    chosen_it = shown[idx_1 - 1]
+                    if m_pick.group(2):
+                        q_direct = max(1, min(200, int(m_pick.group(2))))
+                        _add_to_quick_cart(chosen_it, q_direct)
+                        await _send_quick_cart_summary()
+                    else:
+                        await _prompt_qty_for_item(chosen_it)
+                    return
+
+    # Botón "🛒 Comprar ahora" o frase natural ("Quiero esto", "Lo quiero", "Quiero comprar")
+    is_buy_phrase = bool(
+        re.match(
+            r"^\s*(quiero esto|quiero eso|lo quiero|comprar|quiero comprar|comprar ahora|pedir|hacer pedido|quero isso|eu quero|quero comprar|comprar agora)\s*[!.]*\s*$",
+            low,
+        )
+    )
+    if btn_id == "btn_buy_offers" or (is_buy_phrase and not btn_id):
+        shown = list(sess.get("last_shown_items") or [])
+        if not shown:
+            _, shown = await _resolve_customer_offer_items(db, tenant_id, clean_phone, push_name, is_pt)
+            sess["last_shown_items"] = shown
+        if not shown:
+            sess["adding_to_cart_search"] = True
+            sess["awaiting_price_query"] = True
+            conv.session_data = sess
+            flag_modified(conv, "session_data")
+            await _send_and_record(
+                "🔎 Digite o *nome do produto* que deseja comprar (ex.: _cappuccino, picanha, arroz_):"
+                if is_pt
+                else "🔎 Escribí el *nombre del producto* que querés comprar (ej.: _cappuccino, costilla, arroz_):"
+            )
+            return
+        if len(shown) == 1:
+            await _prompt_qty_for_item(shown[0])
+            return
+        sess["checkout_step"] = "awaiting_multi_pick"
+        conv.session_data = sess
+        flag_modified(conv, "session_data")
+        num_lines = [
+            f"*{i + 1}.* {it['nombre']} — *{_fmt_pyg_wa(it['unit_price'])}*"
+            for i, it in enumerate(shown[:8])
+        ]
+        if is_pt:
+            mp_txt = (
+                "🛒 *Quais itens você deseja colocar no carrinho?*\n\n"
+                + "\n".join(num_lines)
+                + "\n\n_Toque para incluir todos de uma vez ou digite o *número* do item (ex.: *1*):_"
+            )
+            mp_btns = [
+                {"id": "btn_add_all_1", "title": "✅ 1 de cada item"},
+                {"id": "btn_add_all_2", "title": "✅ 2 de cada item"},
+                {"id": "btn_search_add", "title": "➕ Somar produto"},
+            ]
+        else:
+            mp_txt = (
+                "🛒 *¿Qué productos querés agregar a tu carrito?*\n\n"
+                + "\n".join(num_lines)
+                + "\n\n_Tocá abajo para pedir todos juntos o escribí el *número* del producto (ej.: *1*):_"
+            )
+            mp_btns = [
+                {"id": "btn_add_all_1", "title": "✅ 1 de cada uno"},
+                {"id": "btn_add_all_2", "title": "✅ 2 de cada uno"},
+                {"id": "btn_search_add", "title": "➕ Sumar producto"},
+            ]
+        await _send_and_record(mp_txt, buttons=mp_btns)
+        return
+
     # 1.a.3 Botón / palabra clave "Ver Catálogo" -> envía Catálogo nativo WhatsApp a $0
     if btn_id == "btn_view_catalog" or low in ("catalogo", "catálogo", "ver catalogo", "ver catálogo", "tienda", "loja", "comprar"):
         sess["awaiting_price_query"] = False
@@ -3185,18 +3635,34 @@ async def _handle_meta_extrabot_inbound(
         await _send_customer_qr_for_checkout()
         return
 
-    # 2. Opción 2 Pura: Clic en "Ver mis precios" / "Ver meus preços" / btn_my_offers
+    # 2. Opción 2 Pura: Clic en "Ver mis precios" / "Ver meus preços" / btn_my_offers -> 1 SOLO MENSAJE LIMPIO CON BOTÓN DE COMPRA
     if (
         btn_id in ("btn_my_offers", "ver mis precios", "ver meus preços", "ver meus precos")
         or low in ("ver mis precios", "ver meus preços", "ver meus precos", "mis ofertas", "minhas ofertas")
     ):
+        offers_txt, offer_items = await _resolve_customer_offer_items(db, tenant_id, clean_phone, push_name, is_pt)
         sess["awaiting_price_query"] = False
+        sess["checkout_step"] = None
+        sess["pending_qty_item"] = None
+        sess["last_shown_items"] = offer_items
         conv.session_data = sess
         flag_modified(conv, "session_data")
-        offers_txt = await _build_customer_offers_reply(db, tenant_id, clean_phone, push_name, is_pt)
-        await _send_and_record(offers_txt)
-        # Inmediatamente a $0 dentro de la ventana de 24h: enviamos su QR listo para caja (Extra Club o estándar + invitación) + menú interactivo con emojis
-        await _send_customer_qr_for_checkout()
+        offer_btns = (
+            [
+                {"id": "btn_buy_offers", "title": "🛒 Comprar agora"},
+                {"id": "btn_checkout_qr", "title": "💳 Meu QR p/ caixa"},
+                {"id": "btn_search_price", "title": "🔎 Somar produtos"},
+            ]
+            if is_pt
+            else [
+                {"id": "btn_buy_offers", "title": "🛒 Comprar ahora"},
+                {"id": "btn_checkout_qr", "title": "💳 Mi QR p/ caja"},
+                {"id": "btn_search_price", "title": "🔎 Sumar productos"},
+            ]
+        )
+        if not offer_items:
+            offer_btns = menu_buttons
+        await _send_and_record(offers_txt, buttons=offer_btns)
         return
 
     # 3. Ubicación, horarios y medios de pago
@@ -3284,17 +3750,62 @@ async def _handle_meta_extrabot_inbound(
             prods = (await db.execute(pq.order_by(Product.precio_venta.asc()).limit(6))).scalars().all()
             if prods:
                 lines = []
-                for p in prods:
+                found_items = []
+                adding_mode = bool(sess.get("adding_to_cart_search") or sess.get("wa_quick_cart"))
+                for idx_p, p in enumerate(prods):
+                    found_items.append({
+                        "product_id": str(p.id),
+                        "sku": p.sku or str(p.id),
+                        "nombre": p.nombre,
+                        "unit_price": int(round(float(p.precio_venta or 0))),
+                        "regular_price": int(round(float(p.precio_regular or p.precio_venta or 0))),
+                        "offer_id": None,
+                    })
+                    prefix = f"*{idx_p + 1}.*" if (adding_mode or len(prods) > 1) else "•"
                     if p.precio_regular and float(p.precio_regular) > float(p.precio_venta):
-                        lines.append(f"🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*")
+                        lines.append(f"{prefix} 🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*")
                     else:
-                        lines.append(f"• *{p.nombre}*: *{_fmt_pyg_wa(p.precio_venta)}*")
-                res_txt = (
-                    f"🛒 *Preços encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + "\n\n_Digite outro produto ou escolha uma opção abaixo:_"
+                        lines.append(f"{prefix} *{p.nombre}*: *{_fmt_pyg_wa(p.precio_venta)}*")
+                sess["last_shown_items"] = found_items
+                if len(found_items) == 1 and adding_mode:
+                    await _prompt_qty_for_item(found_items[0])
+                    return
+                if len(found_items) > 1:
+                    sess["checkout_step"] = "awaiting_multi_pick"
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                hint = (
+                    "\n\n_Toque em *Comprar agora* ou digite o *número* do item (ex.: *1*) para colocar no carrinho:_"
                     if is_pt
-                    else f"🛒 *Precios encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + "\n\n_Escribí otro producto o elegí una opción abajo:_"
+                    else "\n\n_Tocá *Comprar ahora* o escribí el *número* del producto (ej.: *1*) para sumarlo al carrito:_"
                 )
-                await _send_and_record(res_txt, buttons=menu_buttons)
+                res_txt = (
+                    f"🛒 *Preços encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + hint
+                    if is_pt
+                    else f"🛒 *Precios encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + hint
+                )
+                search_btns = (
+                    [
+                        {"id": "btn_buy_offers", "title": "🛒 Comprar agora"},
+                        *(
+                            [{"id": "btn_checkout_next", "title": "✅ Fechar pedido"}]
+                            if sess.get("wa_quick_cart")
+                            else [{"id": "btn_checkout_qr", "title": "💳 Meu QR p/ caixa"}]
+                        ),
+                        {"id": "btn_search_price", "title": "🔎 Buscar outro"},
+                    ]
+                    if is_pt
+                    else [
+                        {"id": "btn_buy_offers", "title": "🛒 Comprar ahora"},
+                        *(
+                            [{"id": "btn_checkout_next", "title": "✅ Confirmar pedido"}]
+                            if sess.get("wa_quick_cart")
+                            else [{"id": "btn_checkout_qr", "title": "💳 Mi QR p/ caja"}]
+                        ),
+                        {"id": "btn_search_price", "title": "🔎 Buscar otro"},
+                    ]
+                )
+                await _send_and_record(res_txt, buttons=search_btns)
                 return
 
     conv.session_data = sess

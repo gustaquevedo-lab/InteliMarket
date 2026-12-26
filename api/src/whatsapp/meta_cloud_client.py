@@ -109,6 +109,7 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                 button_id = None
                 order_items = None
                 flow_data = None
+                location_data = None
                 referral = m.get("referral") if isinstance(m.get("referral"), dict) else None
                 if m_type == "text":
                     content = str((m.get("text") or {}).get("body") or "")
@@ -146,6 +147,12 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                     content = caption or labels.get(m_type, f"[{m_type}]")
                 elif m_type == "location":
                     loc = m.get("location") or {}
+                    location_data = {
+                        "latitude": loc.get("latitude"),
+                        "longitude": loc.get("longitude"),
+                        "name": str(loc.get("name") or "").strip(),
+                        "address": str(loc.get("address") or "").strip(),
+                    }
                     content = f"📍 Ubicación: {loc.get('name') or ''} ({loc.get('latitude')}, {loc.get('longitude')})".strip()
                     media_type = "location"
                 else:
@@ -159,6 +166,7 @@ def parse_meta_webhook_payload(payload: Dict[str, Any]) -> Dict[str, List[Dict[s
                     "message_type": m_type,
                     "button_id": button_id,
                     "flow_data": flow_data,
+                    "location": location_data,
                     "referral": referral,
                     "order_items": order_items,
                     "media_type": media_type,

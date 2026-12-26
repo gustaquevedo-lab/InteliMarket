@@ -134,9 +134,12 @@ async def create_sales_order_from_whatsapp_cart(
     clean_phone: str,
     push_name: str,
     order_items: List[Dict[str, Any]],
+    fulfillment_mode: str = "catalogo",
+    delivery_info: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Convierte un carrito recibido desde el Catálogo de WhatsApp en un SalesOrder real en InteliMarket."""
+    """Convierte un carrito recibido desde WhatsApp (Catálogo u Ofertas Te Extrañamos) en un SalesOrder real."""
     from api.src.customers.models import Customer
+    from api.src.marketing.models import CustomerOffer
     from api.src.products.models import Product
     from api.src.sales_orders.models import SalesOrder, SalesOrderItem
 
@@ -173,7 +176,12 @@ async def create_sales_order_from_whatsapp_cart(
             qty = Decimal("1")
 
         prod = None
-        if ret_id:
+        if raw_it.get("product_id"):
+            try:
+                prod = await db.get(Product, UUID(str(raw_it["product_id"])))
+            except Exception:
+                prod = None
+        if not prod and ret_id:
             prod = (
                 await db.execute(
                     select(Product)
@@ -187,19 +195,37 @@ async def create_sales_order_from_whatsapp_cart(
                 except Exception:
                     prod = None
 
-        unit_price = Decimal(
-            str(
-                int(
-                    round(
-                        float(
-                            prod.precio_venta
-                            if prod and prod.precio_venta
-                            else raw_it.get("item_price") or 0
-                        )
-                    )
-                )
-            )
+        base_price = float(
+            prod.precio_venta
+            if prod and prod.precio_venta
+            else raw_it.get("item_price") or 0
         )
+        effective_price = base_price
+
+        # Si el cliente tiene una CustomerOffer 1x1 vigente ("Te Extrañamos") sobre este producto, respetarla siempre
+        if cust and prod:
+            now_utc = datetime.now(timezone.utc)
+            active_off = (
+                await db.execute(
+                    select(CustomerOffer)
+                    .where(
+                        CustomerOffer.customer_id == cust.id,
+                        CustomerOffer.product_id == prod.id,
+                        CustomerOffer.usado.is_(False),
+                        or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+                    )
+                    .order_by(CustomerOffer.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if active_off:
+                v = float(active_off.valor or 0)
+                if active_off.tipo == "descuento_porcentaje" and base_price > 0:
+                    effective_price = base_price * (1.0 - v / 100.0)
+                elif v > 0:
+                    effective_price = v
+
+        unit_price = Decimal(str(int(round(effective_price))))
         line_total = (unit_price * qty).quantize(Decimal("1"))
         tasa = Decimal(str(getattr(prod, "iva_tasa", None) if prod else 10))
         if tasa == Decimal("10"):
@@ -232,6 +258,13 @@ async def create_sales_order_from_whatsapp_cart(
             await db.execute(select(Product.id).where(Product.company_id == company_id).limit(1))
         ).scalar_one_or_none()
 
+    if fulfillment_mode == "delivery":
+        modality_note = f"🛵 DELIVERY · Dirección/GPS: {delivery_info or 'Pendiente'}"
+    elif fulfillment_mode == "retiro_tienda":
+        modality_note = "🏬 RETIRO EN TIENDA (Pick-up preparado)"
+    else:
+        modality_note = "🛍️ Catálogo WhatsApp · Pendiente confirmar retiro/delivery"
+
     order = SalesOrder(
         company_id=company_id,
         customer_id=cust.id if cust else None,
@@ -250,8 +283,8 @@ async def create_sales_order_from_whatsapp_cart(
         iva_5=iva_5_total,
         total=subtotal_total,
         observaciones=(
-            f"[WhatsApp Catálogo] Cliente: {cust.razon_social if cust else (push_name or clean_phone)} · "
-            f"Tel: +{clean_phone} · Pendiente de confirmar retiro/delivery y pago."
+            f"[WhatsApp Oficial] Cliente: {cust.razon_social if cust else (push_name or clean_phone)} · "
+            f"Tel: +{clean_phone} · {modality_note}"
         ),
     )
     db.add(order)
@@ -434,6 +467,7 @@ async def notify_supervision_new_order(
     items_summary: str,
     alert_phones_raw: Optional[str],
     payment_label: str = "Pendiente de elegir medio de pago",
+    fulfillment_label: Optional[str] = None,
 ) -> int:
     """Notifica vía Evolution API (costo $0) a los números de Supervisión configurados cuando ingresa un pedido WhatsApp."""
     if not alert_phones_raw or not str(alert_phones_raw).strip():
@@ -457,11 +491,13 @@ async def notify_supervision_new_order(
         return 0
 
     now_py = datetime.now(timezone.utc).astimezone(ASU_TZ).strftime("%d/%m %H:%M")
+    fulfill_line = f"🚚 Entrega: *{fulfillment_label}*\n" if fulfillment_label else ""
     msg = (
         f"🚨 *NUEVO PEDIDO WHATSAPP — {order_numero}*\n"
         f"🕒 {now_py} hs\n"
         f"👤 Cliente: *{customer_name}*\n"
         f"📱 Teléfono: +{re.sub(r'[^0-9]', '', customer_phone)}\n"
+        f"{fulfill_line}"
         f"💳 Estado pago: *{payment_label}*\n\n"
         f"📦 *Detalle:*\n{items_summary}\n\n"
         f"💰 *Total:* {_fmt_pyg(total_pyg)}\n"
