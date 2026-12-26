@@ -56,35 +56,34 @@ def test_arqueo_consolidado_y_actas_mantienen_paridad_con_vouchers_auditados():
     pdf_consolidado = generate_arqueo_diario_pdf(company, [sesion], date(2026, 12, 24), date(2026, 12, 24), "Auditor")
     assert len(pdf_consolidado) > 1000
 
-    punteo_data = {
-        "session": sesion,
-        "recon": {
-            "total_cobrado_gs": 28_121_016.0,
-            "total_ventas_count": 194,
-            "total_no_efectivo_gs": no_ef_sis,
-            "ventas_ef_total_gs": esp_ef,
-            "total_drops_gs": 0.0,
-            "esperado_total_gs": esp_ef,
-            "tasa_brl": 1055.0,
-            "tasa_usd": 6040.0,
-            "contado_pyg": 13_089_000.0,
-            "contado_brl": 2193.0,
-            "contado_usd": 0.0,
-            "vouchers_audit": {
-                "auditado": True,
-                "total_vouchers_sistema_gs": no_ef_sis,
-                "total_vouchers_fisico_gs": no_ef_fis,
-                "diferencia_vouchers_gs": dif_vouch,
-                "estado_dictamen": "OBSERVADO",
-            },
+    recon_dict = {
+        "total_cobrado_gs": 28_121_016.0,
+        "total_ventas_count": 194,
+        "total_no_efectivo_gs": no_ef_sis,
+        "ventas_ef_total_gs": esp_ef,
+        "total_drops_gs": 0.0,
+        "esperado_total_gs": esp_ef,
+        "tasa_brl": 1055.0,
+        "tasa_usd": 6040.0,
+        "contado_pyg": 13_089_000.0,
+        "contado_brl": 2193.0,
+        "contado_usd": 0.0,
+        "vouchers_audit": {
+            "auditado": True,
+            "total_vouchers_sistema_gs": no_ef_sis,
+            "total_vouchers_fisico_gs": no_ef_fis,
+            "diferencia_vouchers_gs": dif_vouch,
+            "estado_dictamen": "OBSERVADO",
         },
+    }
+    punteo_data = {
         "handoff": {"monto_confirmado_pyg": 13_089_000.0, "monto_confirmado_brl": 2193.0, "monto_confirmado_usd": 0.0},
         "grupos_comprobantes": [
             {"clave": "BANCARD_DEBITO", "label": "Bancard Débito", "total_esperado_gs": no_ef_sis, "monto_fisico_gs": no_ef_fis, "vouchers": []}
         ],
     }
 
-    pdf_acta = generate_acta_verificacion_tesoreria_pdf(company, punteo_data, "Auditor")
+    pdf_acta = generate_acta_verificacion_tesoreria_pdf(company, sesion, recon_dict, punteo_data, "Auditor")
     assert len(pdf_acta) > 1000
 
     pdf_punteo = generate_punteo_vouchers_pdf(
