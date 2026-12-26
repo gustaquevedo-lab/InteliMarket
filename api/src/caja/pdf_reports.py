@@ -2049,17 +2049,23 @@ def generate_acta_verificacion_tesoreria_pdf(
     tot_facturado = recon.get("total_cobrado_gs", 0)
     cant_tickets = recon.get("total_ventas_count", 0)
 
-    # Pre-cálculo de auditoría de vouchers y consolidación del turno
+    # Usar auditoría canónica de vouchers desde recon (misma fuente que pantalla y Acta Consolidada)
+    va_prec = recon.get("vouchers_audit") or {}
     grupos_v = punteo_data.get("grupos_comprobantes") or []
-    tot_vouchers_fisico_prec = 0.0
-    tot_vouchers_esp_prec = 0.0
-    for g in grupos_v:
-        v_list = g.get("vouchers") or []
-        tot_g = float(sum(float(v.get("monto_gs") or 0) for v in v_list)) if v_list else float(g.get("total_esperado_gs") or g.get("monto_gs") or 0)
-        tot_fis = float(sum(float(v.get("monto_fisico") if v.get("monto_fisico") is not None else (v.get("monto_gs") or 0)) for v in v_list)) if v_list else float(g.get("monto_fisico_gs") if g.get("monto_fisico_gs") is not None else tot_g)
-        tot_vouchers_fisico_prec += tot_fis
-        tot_vouchers_esp_prec += tot_g
-    dif_tot_vouch_prec = tot_vouchers_fisico_prec - tot_vouchers_esp_prec
+    if va_prec.get("auditado"):
+        tot_vouchers_esp_prec = float(va_prec.get("total_vouchers_sistema_gs") or 0)
+        tot_vouchers_fisico_prec = float(va_prec.get("total_vouchers_fisico_gs") or 0)
+        dif_tot_vouch_prec = float(va_prec.get("diferencia_vouchers_gs") or 0)
+    else:
+        tot_vouchers_fisico_prec = 0.0
+        tot_vouchers_esp_prec = 0.0
+        for g in grupos_v:
+            v_list = g.get("vouchers") or []
+            tot_g = float(sum(float(v.get("monto_gs") or 0) for v in v_list)) if v_list else float(g.get("total_esperado_gs") or g.get("monto_gs") or 0)
+            tot_fis = float(sum(float(v.get("monto_fisico") if v.get("monto_fisico") is not None else (v.get("monto_gs") or 0)) for v in v_list)) if v_list else float(g.get("monto_fisico_gs") if g.get("monto_fisico_gs") is not None else tot_g)
+            tot_vouchers_fisico_prec += tot_fis
+            tot_vouchers_esp_prec += tot_g
+        dif_tot_vouch_prec = tot_vouchers_fisico_prec - tot_vouchers_esp_prec
 
     # Pre-cálculo de efectivo para evaluación global
     t_no_ef_prec = recon.get("total_no_efectivo_gs", 0)
