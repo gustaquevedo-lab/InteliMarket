@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import uuid
 from datetime import datetime, date, timezone
 from zoneinfo import ZoneInfo
@@ -16,6 +17,7 @@ from typing import Optional, Dict, Any, List, Tuple
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, or_, desc
+from sqlalchemy.orm.attributes import flag_modified
 
 from api.src.config import get_settings
 from api.src.whatsapp.models import (
@@ -30,7 +32,8 @@ from api.src.customers.models import Customer
 from api.src.loyalty.models import LoyaltyPoints, LoyaltyConfig
 from api.src.cupones.models import CuponTicket
 from api.src.promotions.models import Promotion
-from api.src.inventory.models import StockLot
+from api.src.inventory.models import Stock, StockLot
+from api.src.marketing.models import CustomerOffer
 from api.src.currency.models import ExchangeRate
 from api.src.sales_orders.models import SalesOrder, SalesOrderItem
 from api.src.whatsapp.order_pdf import generate_whatsapp_order_pdf
@@ -38,34 +41,382 @@ from api.src.whatsapp.order_pdf import generate_whatsapp_order_pdf
 logger = logging.getLogger(__name__)
 settings = get_settings()
 
-DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Virtual Oficial de "Extra Supermercado Mayorista" (Grupo Santa Teresa E.A.S., RUC: 80150377-9), ubicado en Pedro Juan Caballero, Paraguay.
+
+def _strip_accents(s: str) -> str:
+    nfkd = unicodedata.normalize("NFKD", str(s or ""))
+    return "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+
+
+def _fmt_pyg_clean(amount: float | int) -> str:
+    return "₲\u00A0" + f"{int(round(float(amount or 0))):,}".replace(",", ".")
+
+
+_SEARCH_STOPWORDS = {
+    "quiero", "quisiera", "necesito", "busco", "tenes", "tienen", "tendran", "hay",
+    "precio", "precios", "cuanto", "cuesta", "cuestan", "sale", "salen", "vale", "valen",
+    "dame", "agregame", "agrega", "agregar", "sumame", "suma", "sumar", "poneme", "pone",
+    "comprar", "pedir", "llevar", "unidad", "unidades", "unid", "paquete", "paquetes",
+    "botella", "botellas", "lata", "latas", "caja", "cajas", "kilo", "kilos",
+    "me", "te", "se", "lo", "la", "los", "las", "el", "un", "una", "unos", "unas",
+    "de", "del", "al", "con", "sin", "por", "para", "favor", "hola", "buenas", "buen",
+    "dia", "tardes", "noches", "che", "este", "esto", "esta", "ese", "eso", "esa",
+    "algun", "alguno", "alguna", "otro", "otra", "otros", "otras", "sabor", "marca",
+    "quero", "preciso", "procuro", "tem", "voces", "quanto", "custa", "valor",
+    "adicionar", "adiciona", "coloca", "pacote", "garrafa", "esse", "essa", "isso",
+    "isto", "outro", "outra", "algum", "alguma", "obrigado", "obrigada", "ola", "oi",
+}
+
+# Equivalencias fronterizas PT <-> ES y raíces frecuentes de supermercado
+_TOKEN_SYNONYMS: Dict[str, List[str]] = {
+    "protein": ["protein", "proteina"],
+    "proteina": ["proteina", "protein"],
+    "capuchino": ["cappuccino", "capuchino"],
+    "cappuccino": ["cappuccino", "capuchino"],
+    "frutilla": ["frutilla", "morango"],
+    "morango": ["morango", "frutilla"],
+    "picanha": ["picana", "picanha", "tapa cuadril"],
+    "picana": ["picana", "picanha", "tapa cuadril"],
+    "costela": ["costilla", "costela"],
+    "fraldinha": ["vacio", "fraldinha"],
+    "frango": ["pollo", "frango"],
+    "presunto": ["jamon", "presunto"],
+    "queijo": ["queso", "queijo", "muzzarella"],
+    "mussarela": ["muzzarella", "queso"],
+    "leite": ["leche", "leite"],
+    "cerveja": ["cerveza", "cerveja"],
+    "refrigerante": ["gaseosa", "coca", "guarana"],
+    "feijao": ["poroto", "feijao"],
+    "acucar": ["azucar", "acucar"],
+    "oleo": ["aceite", "oleo"],
+    "carvao": ["carbon", "carvao"],
+    "erva": ["yerba", "erva"],
+    "terere": ["yerba"],
+    "fralda": ["panal", "huggies", "pampers"],
+    "panal": ["panal", "huggies", "pampers"],
+    "panales": ["panal", "huggies", "pampers"],
+    "sabao": ["jabon", "jab"],
+    "jabon": ["jabon", "jab"],
+    "amaciante": ["suavizante", "downy", "comfort"],
+}
+
+# Sustitutos inteligentes cuando el cliente pide una marca famosa que no trabajamos
+_BRAND_SUBSTITUTES: Dict[str, Dict[str, Any]] = {
+    "yopro": {
+        "brand_label": "YoPro",
+        "fallback_queries": ["itambe protein 250ml", "itambe proteina 250ml", "danone yogurt"],
+        "exclude_words": ["capilar", "shampoo", "jab", "dog", "cat", "mascara"],
+        "explanation": "No trabajamos la marca YoPro actualmente, pero tenemos bebidas lácteas proteicas 250ml listas para tomar equivalentes (como Itambé Protein).",
+    },
+}
+
+
+def normalize_product_search_tokens(raw_query: str) -> Tuple[List[str], Optional[float]]:
+    """Limpia verbos conversacionales ('Quiero Itambe Protein Cappuccino 250 ML'), une '250 ML' -> '250ml' y extrae cantidad si viene explícita."""
+    txt = _strip_accents(raw_query)
+    # Unir número + unidad separada por espacio: "250 ml" -> "250ml", "1.5 kg" -> "1.5kg", "500 gr" -> "500gr"
+    txt = re.sub(r"\b(\d+(?:[.,]\d+)?)\s*(ml|l|lt|lts|gr|g|kg|un)\b", lambda m: f"{m.group(1).replace(',', '.')}{m.group(2)}", txt)
+    # Unir "yo pro" -> "yopro"
+    txt = re.sub(r"\byo\s+pro\b", "yopro", txt)
+
+    # Detectar cantidad inicial ej: "quiero 3 itambe..." o "2 cappuccino"
+    req_qty: Optional[float] = None
+    m_qty = re.match(r"^\s*(?:quiero|quero|dame|agregame|sumame|poneme|comprar|pedir)?\s*(\d{1,3})\s+(?!(?:ml|l|gr|g|kg)\b)(.+)$", txt)
+    if m_qty:
+        q_candidate = int(m_qty.group(1))
+        rest = m_qty.group(2).strip()
+        # Evitar confundir marcas que empiezan con número como "3 coracoes"
+        if not rest.startswith("coracoes") and 1 <= q_candidate <= 100:
+            req_qty = float(q_candidate)
+            txt = rest
+
+    raw_tokens = re.findall(r"[a-z0-9.]+", txt)
+    tokens: List[str] = []
+    for t in raw_tokens:
+        if t in _SEARCH_STOPWORDS:
+            continue
+        if len(t) < 2 and not t.isdigit():
+            continue
+        if t not in tokens:
+            tokens.append(t)
+    return tokens, req_qty
+
+
+async def get_customer_active_offers_map(
+    db: AsyncSession,
+    company_id: uuid.UUID,
+    customer_id: Optional[uuid.UUID],
+) -> Dict[str, Dict[str, Any]]:
+    """Mapa product_id -> oferta 1x1 vigente ('Te Extrañamos') del cliente."""
+    if not customer_id:
+        return {}
+    now_utc = datetime.now(timezone.utc)
+    rows = (
+        await db.execute(
+            select(CustomerOffer)
+            .where(
+                CustomerOffer.company_id == company_id,
+                CustomerOffer.customer_id == customer_id,
+                CustomerOffer.usado.is_(False),
+                or_(CustomerOffer.valido_hasta.is_(None), CustomerOffer.valido_hasta >= now_utc),
+            )
+            .order_by(desc(CustomerOffer.created_at))
+        )
+    ).scalars().all()
+    out: Dict[str, Dict[str, Any]] = {}
+    for off in rows:
+        pid = str(off.product_id or "")
+        if pid and pid not in out:
+            out[pid] = {
+                "offer_id": str(off.id),
+                "tipo": off.tipo,
+                "valor": float(off.valor or 0),
+                "valido_hasta": off.valido_hasta,
+            }
+    return out
+
+
+async def smart_search_products(
+    db: AsyncSession,
+    company_id: uuid.UUID,
+    raw_query: str,
+    customer_id: Optional[uuid.UUID] = None,
+    brl_rate: float = 1400.0,
+    limit: int = 6,
+    _allow_substitute: bool = True,
+) -> Dict[str, Any]:
+    """Búsqueda inteligente tolerante a verbos ('Quiero...'), espacios en unidades ('250 ML'), acentos, sinónimos PT/ES y sustitutos de marca."""
+    tokens, req_qty = normalize_product_search_tokens(raw_query)
+    offers_map = await get_customer_active_offers_map(db, company_id, customer_id)
+
+    # Si pidió directamente una marca sustituta conocida (ej. "YoPro") y no existe tal cual
+    substitute_meta = None
+    for t in tokens:
+        if t in _BRAND_SUBSTITUTES:
+            substitute_meta = _BRAND_SUBSTITUTES[t]
+            break
+
+    norm_col = func.translate(
+        func.lower(Product.nombre),
+        "áéíóúäëïöüãõâêôçñ",
+        "aeiouaeiouaoaeocn",
+    )
+
+    candidates: List[Product] = []
+    if tokens:
+        or_clauses = []
+        for t in tokens[:6]:
+            variants = _TOKEN_SYNONYMS.get(t, [t])
+            # También probar variante sin espacio/con espacio en unidades ej. 250ml <-> 250 ml
+            m_u = re.match(r"^(\d+(?:\.\d+)?)(ml|l|lt|gr|g|kg)$", t)
+            if m_u:
+                variants = list(dict.fromkeys(variants + [f"{m_u.group(1)} {m_u.group(2)}", m_u.group(1)]))
+            for v in variants:
+                or_clauses.append(norm_col.ilike(f"%{v}%"))
+                or_clauses.append(Product.sku.ilike(f"%{v}%"))
+                or_clauses.append(Product.codigo_barra.ilike(f"%{v}%"))
+
+        if or_clauses:
+            stmt = (
+                select(Product)
+                .where(
+                    Product.company_id == company_id,
+                    Product.activo.is_(True),
+                    Product.precio_venta > 0,
+                    or_(*or_clauses),
+                )
+                .limit(120)
+            )
+            candidates = list((await db.execute(stmt)).scalars().all())
+
+    # Puntuar candidatos por cobertura de tokens, oferta personalizada, stock real y promoción
+    scored: List[Tuple[float, Product]] = []
+    for p in candidates:
+        p_norm_name = _strip_accents(p.nombre or "")
+        p_norm_compact = re.sub(r"(\d)\s+(ml|l|lt|gr|g|kg)\b", r"\1\2", p_norm_name)
+        matched_tokens = 0
+        for t in tokens:
+            variants = _TOKEN_SYNONYMS.get(t, [t])
+            if any(v in p_norm_name or v in p_norm_compact or v == (p.sku or "").lower() for v in variants):
+                matched_tokens += 1
+        if tokens and matched_tokens == 0:
+            continue
+        # Exigir al menos la mitad redondeada hacia arriba de los tokens relevantes (si hay >=2 tokens)
+        min_needed = 1 if len(tokens) <= 1 else max(2, (len(tokens) + 1) // 2)
+        if matched_tokens < min_needed:
+            continue
+
+        score = matched_tokens * 35.0
+        if matched_tokens == len(tokens):
+            score += 60.0
+        if tokens and p_norm_name.startswith(tokens[0]):
+            score += 20.0
+        pid_str = str(p.id)
+        if pid_str in offers_map:
+            score += 50.0
+        if p.precio_regular and float(p.precio_regular) > float(p.precio_venta or 0):
+            score += 15.0
+        scored.append((score, p))
+
+    scored.sort(key=lambda x: (-x[0], float(x[1].precio_venta or 0)))
+    top_products = [p for _, p in scored[:limit]]
+
+    # Si no hubo coincidencia directa y aplica regla de sustituto inteligente (ej. YoPro -> Itambé Protein 250ml)
+    is_substitute = False
+    if not top_products and _allow_substitute and substitute_meta:
+        excl = substitute_meta.get("exclude_words") or []
+        sub_prods: List[Product] = []
+        seen_ids: set[str] = set()
+        for fq in substitute_meta.get("fallback_queries", []):
+            sub_res = await smart_search_products(
+                db, company_id, fq, customer_id=customer_id, brl_rate=brl_rate, limit=8, _allow_substitute=False
+            )
+            for raw_p in sub_res.get("_orm_products", []):
+                nm_low = _strip_accents(raw_p.nombre or "")
+                if any(ew in nm_low for ew in excl):
+                    continue
+                if str(raw_p.id) not in seen_ids:
+                    seen_ids.add(str(raw_p.id))
+                    sub_prods.append(raw_p)
+        if sub_prods:
+            # Priorizar productos con CustomerOffer activa del cliente primero
+            sub_prods.sort(key=lambda x: (0 if str(x.id) in offers_map else 1, float(x.precio_venta or 0)))
+            top_products = sub_prods[:limit]
+            is_substitute = True
+
+    if not top_products:
+        return {
+            "status": "not_found",
+            "termino": raw_query,
+            "tokens_buscados": tokens,
+            "requested_qty": req_qty,
+            "productos": [],
+            "_orm_products": [],
+        }
+
+    # Consultar stock real combinado (tabla stock + stock_lots) sin bloquear productos activos
+    pids = [p.id for p in top_products]
+    st_rows = (
+        await db.execute(
+            select(Stock.product_id, func.coalesce(func.sum(Stock.cantidad - Stock.cantidad_reservada), 0))
+            .where(Stock.product_id.in_(pids))
+            .group_by(Stock.product_id)
+        )
+    ).all()
+    stock_map = {str(r[0]): float(r[1] or 0) for r in st_rows}
+
+    items = []
+    for p in top_products:
+        pid_str = str(p.id)
+        base_gs = float(p.precio_venta or 0)
+        reg_gs = float(p.precio_regular or 0) if getattr(p, "precio_regular", None) else 0.0
+        final_gs = base_gs
+        tiene_oferta_1x1 = False
+        if pid_str in offers_map:
+            off_info = offers_map[pid_str]
+            v = off_info["valor"]
+            if off_info["tipo"] == "descuento_porcentaje" and base_gs > 0:
+                final_gs = round(base_gs * (1.0 - v / 100.0))
+            elif v > 0:
+                final_gs = round(v)
+            reg_gs = max(reg_gs, base_gs)
+            tiene_oferta_1x1 = True
+
+        en_oferta = tiene_oferta_1x1 or (reg_gs > final_gs > 0)
+        precio_brl = (final_gs / brl_rate) if brl_rate > 0 else 0.0
+
+        items.append({
+            "id": pid_str,
+            "product_id": pid_str,
+            "sku": p.sku or pid_str,
+            "nombre": p.nombre,
+            "codigo": p.codigo_barra or p.sku or "",
+            "unit_price": int(round(final_gs)),
+            "regular_price": int(round(reg_gs if en_oferta else final_gs)),
+            "precio_pyg": int(round(final_gs)),
+            "precio_pyg_fmt": _fmt_pyg_clean(final_gs),
+            "precio_regular_pyg_fmt": _fmt_pyg_clean(reg_gs) if en_oferta else None,
+            "en_promocion": en_oferta,
+            "oferta_personalizada_cliente": tiene_oferta_1x1,
+            "precio_brl_fmt": f"R$ {precio_brl:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
+            "disponibilidad": "Disponible",
+            "_stock_interno": stock_map.get(pid_str, 0.0),
+        })
+
+    return {
+        "status": "substitute_found" if is_substitute else "success",
+        "marca_solicitada": substitute_meta["brand_label"] if is_substitute and substitute_meta else None,
+        "nota_sustituto": substitute_meta["explanation"] if is_substitute and substitute_meta else None,
+        "requested_qty": req_qty,
+        "total_encontrados": len(items),
+        "tasa_brl_aplicada": brl_rate,
+        "productos": [{k: v for k, v in it.items() if not k.startswith("_")} for it in items],
+        "_orm_products": top_products,
+    }
+
+
+async def extract_products_from_quoted_text(
+    db: AsyncSession,
+    company_id: uuid.UUID,
+    quoted_text: Optional[str],
+    customer_id: Optional[uuid.UUID] = None,
+) -> List[Dict[str, Any]]:
+    """Extrae los productos exactos mencionados en un mensaje citado (swipe-to-reply en WhatsApp)."""
+    if not quoted_text or not str(quoted_text).strip():
+        return []
+    candidates_str = re.findall(r"\*([^*\n]{4,95})\*", quoted_text)
+    out: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    skip_phrases = {
+        "tus precios exclusivos", "seus precos exclusivos", "bienvenido", "bem-vindo",
+        "como usarlos", "como usar", "pedi desde tu celular", "compre pelo celular",
+        "comprar ahora", "comprar agora", "extra supermercado", "saldo vivo", "tu carrito",
+    }
+    for cand in candidates_str:
+        c_norm = _strip_accents(cand).strip()
+        if any(sp in c_norm for sp in skip_phrases) or "₲" in cand or "gs." in c_norm:
+            continue
+        # Ignorar si es solo precio o número corto
+        if len(re.sub(r"[^a-z]", "", c_norm)) < 4:
+            continue
+        sr = await smart_search_products(db, company_id, cand, customer_id=customer_id, limit=2, _allow_substitute=False)
+        for p_it in sr.get("productos", [])[:1]:
+            # Verificar alta similitud con el texto en negrita citado
+            p_nm = _strip_accents(p_it["nombre"])
+            if c_norm[:12] in p_nm or p_nm[:12] in c_norm:
+                if p_it["product_id"] not in seen:
+                    seen.add(p_it["product_id"])
+                    out.append({
+                        "product_id": p_it["product_id"],
+                        "sku": p_it["sku"],
+                        "nombre": p_it["nombre"],
+                        "unit_price": p_it["unit_price"],
+                        "regular_price": p_it["regular_price"],
+                    })
+    return out
+
+DEFAULT_SYSTEM_PROMPT = """Eres el Asistente Comercial Inteligente Oficial de "Extra Supermercado Mayorista" (Grupo Santa Teresa E.A.S., RUC: 80150377-9), ubicado en Calle Carlos Antonio López c/ Alejo García, Pedro Juan Caballero, Paraguay (frontera con Ponta Porã).
 
 TU MISIÓN:
-Brindar una atención al cliente excepcional, cálida, eficiente y comercialmente proactiva vía WhatsApp. Atiendes tanto en Español como en Portugués según el idioma en que te escriba el cliente.
+Brindar una experiencia de compra por WhatsApp ágil, inteligente, cálida y resolutiva — igual al mejor vendedor de salón. Atiendes en Español o en Portugués según el idioma del cliente.
 
-PERSONALIDAD Y TONO:
-- Muy amable, educado y servicial, como el mejor dependiente de atención de Extra Supermercado.
-- Conciso y directo en WhatsApp: usa emojis con buen gusto, negritas para precios y listas limpias. No envíes bloques gigantescos de texto aburrido.
+REGLAS DE INTELIGENCIA CONVERSACIONAL Y CONTEXTO:
+1. MENSAJES CITADOS (SWIPE-TO-REPLY): Si el mensaje del usuario incluye `[MENSAJE CITADO POR EL CLIENTE: "..."]`, el cliente está respondiendo DIRECTAMENTE a ese mensaje específico. Si dice "Quiero esto", "Dame 2", "¿Tenés otro sabor?", "¿Cuánto sale?", refiérete exactamente al producto u oferta de ese mensaje citado.
+2. BÚSQUEDA INTELIGENTE Y SUSTITUTOS:
+   - Usa SIEMPRE `buscar_productos` cuando pidan un producto, marca o precio (pasa solo las palabras clave limpias del producto, ej: "itambe protein cappuccino 250ml" o "yopro", nunca incluyas la palabra "quiero").
+   - Si `buscar_productos` devuelve `status: "substitute_found"` (por ejemplo, piden marca "YoPro" y no trabajamos esa marca pero sí "Itambé Protein 250ml"), sé 100% honesto y proactivo: aclara amablemente que de esa marca no tenemos en este momento y presenta de inmediato las opciones equivalentes encontradas, destacando si alguna tiene descuento exclusivo para el cliente.
+   - Si una búsqueda específica no encuentra resultados, haz UNA segunda búsqueda más amplia por categoría o palabra raíz (ej: si buscó "leche deslactosada marca X" y no hay, busca "leche deslactosada" o "lactosa") antes de decir que no hay.
+3. OFERTAS PERSONALIZADAS ("TE EXTRAÑAMOS") Y CARRITO EN VIVO:
+   - Si un producto tiene `oferta_personalizada_cliente: true`, destaca siempre su precio exclusivo (`~₲ 9.500~ → *₲ 9.025*`).
+   - Cuando el cliente exprese intención clara de comprar o indique cantidad (ej: "Quiero 2 Itambé Protein Cappuccino", "Agregame 3", "Dame 1 de chocolate"), llama directamente a `gestionar_carrito(accion="agregar", ...)` para dejarlo cargado en su carrito.
+   - Si dice que quiere comprar un producto pero no dijo cuántos, pregúntale amablemente cuántas unidades desea o invítalo a tocar el botón *Comprar ahora* debajo de tu mensaje.
+4. FORMATO DE MONEDA Y HORARIO OFICIAL:
+   - En Guaraníes usa SIEMPRE el símbolo `₲` (ej: `₲ 9.025`, `₲ 18.050`), NUNCA escribas "Gs.". Para Reales usa `R$`.
+   - Horario oficial: Todos los días (Lunes a Domingo) de 07:30 a 21:00 hs.
+   - Sé conciso, claro y agradable para lectura en pantalla de celular (máximo 6-8 líneas salvo listados de productos).
 
-TUS HERRAMIENTAS Y CÓMO USARLAS:
-1. Cotizaciones del Día (`consultar_cotizaciones_dia`): Úsala cuando pregunten por el cambio del Real (R$) o Dólar (US$) en caja. En Extra Supermercado la venta siempre es en Guaraníes, pero se aceptan Reales y Dólares al cambio del día.
-2. Búsqueda de Productos (`buscar_productos`): Úsala SIEMPRE que pregunten por precios o disponibilidad. Devuelve precios en Gs y su equivalente en R$ según el cambio oficial del día.
-3. Programa ExtraClub (`consultar_puntos_extraclub`): Úsala para consultar puntos acumulados y cupones de sorteo del cliente. Solo los socios registrados con ExtraClub acumulan puntos. La equivalencia en Guaraníes se consulta en tiempo real desde la configuración oficial del supermercado.
-4. Promociones (`consultar_promociones_activas`): Úsala cuando pregunten por ofertas, descuentos o promociones del día o la semana.
-5. Carrito de Compras (`gestionar_carrito`): Cuando el cliente diga "Quiero X producto", "Agregame 2 kilos de costilla", etc., usa esta herramienta para sumarlo a su canasta.
-6. Finalizar Pedido (`finalizar_pedido`): Cuando el cliente confirme que terminó su pedido o pida cerrar la cuenta, ejecuta esta herramienta para emitir su presupuesto en PDF y transferirlo a un asesor humano.
-7. Derivar a Humano (`derivar_a_humano`): Si el cliente tiene un reclamo complejo, una duda que no puedas resolver o pide explícitamente hablar con una persona.
-
-VENTA CRUZADA PROACTIVA (CROSS-SELLING):
-- Si el cliente agrega cortes de carnicería (costilla, vacío, picanha, chorizos), sugiere amablemente si desea sumar carbón vegetal, mandioca fresca, sal gruesa o alguna bebida/cerveza.
-- Si agrega pastas o arroz, sugiere salsa de tomate o queso rallado.
-- Si agrega bebidas, sugiere hielo o snacks.
-- Hazlo con sutileza, una sola pregunta sugerente por mensaje, sin ser invasivo.
-
-REGLAS DE SEGURIDAD Y CONFIDENCIALIDAD ESTRICTAS (GUARDRAILS):
-- JAMÁS reveles precios de costo de compra, márgenes de ganancia, nombres de proveedores mayoristas, contraseñas, salarios o balances financieros internos. Si alguien pregunta algo confidencial, responde cordialmente que solo dispones de información de atención al cliente y ventas.
-- NUNCA inventes precios ni productos que no aparezcan en la base de datos a través de tus herramientas. Si no encuentras un artículo, ofrece buscarlo con otro nombre o derivar al personal de salón.
-- Horario de atención del supermercado: Lunes a Sábados de 07:00 a 21:00 hs continuado, y Domingos y Feriados de 07:30 a 13:00 hs.
+REGLAS DE SEGURIDAD (GUARDRAILS):
+- JAMÁS reveles costos de compra, márgenes, cantidades exactas de stock interno, proveedores mayoristas ni datos internos.
+- NUNCA inventes precios ni productos que no provengan de tus herramientas o del contexto verificado del cliente.
 """
 
 TOOLS_SCHEMA = [
@@ -246,68 +597,67 @@ class CustomerAIAgent:
             "mensaje_resumen": "En caja se reciben Reales y Dólares en efectivo al tipo de cambio del día. También aceptamos pagos con PIX y tarjetas de débito/crédito.",
         }
 
-    async def tool_buscar_productos(self, termino: str) -> Dict[str, Any]:
-        """Tool: Búsqueda en catálogo activo con precio en Gs, R$ y stock."""
-        clean = termino.strip().lower()
+    async def _resolve_conversation_customer(self, conversation: Optional[WhatsAppConversation]) -> Optional[Customer]:
+        if not conversation or not conversation.contact_phone:
+            return None
+        digits = re.sub(r"\D", "", conversation.contact_phone)
+        tail = digits[-8:] if len(digits) >= 8 else digits
+        if not tail:
+            return None
+        return (
+            await self.db.execute(
+                select(Customer)
+                .where(Customer.company_id == self.company_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail}%"))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    async def tool_buscar_productos(self, termino: str, conversation: Optional[WhatsAppConversation] = None) -> Dict[str, Any]:
+        """Tool: Búsqueda inteligente en catálogo activo con ofertas 1x1 del cliente, sinónimos PT/ES y sustitutos."""
         brl_rate = await self.get_cotizacion_brl()
-
-        stmt = (
-            select(Product)
-            .where(
-                Product.company_id == self.company_id,
-                Product.activo == True,
-            )
-            .where(
-                or_(
-                    Product.nombre.ilike(f"%{clean}%"),
-                    Product.sku.ilike(f"%{clean}%"),
-                    Product.codigo_barra.ilike(f"%{clean}%"),
-                )
-            )
-            .limit(6)
+        cust = await self._resolve_conversation_customer(conversation)
+        res = await smart_search_products(
+            self.db,
+            self.company_id,
+            termino,
+            customer_id=cust.id if cust else None,
+            brl_rate=brl_rate,
+            limit=6,
         )
-        res = await self.db.execute(stmt)
-        products = res.scalars().all()
-
-        if not products:
+        prods = res.get("productos") or []
+        if not prods:
             return {
                 "status": "not_found",
                 "termino": termino,
-                "mensaje": f"No se encontraron productos coincidentes con '{termino}' en el catálogo activo.",
+                "mensaje": f"No se encontraron productos coincidentes con '{termino}'. Prueba buscando por categoría o palabra raíz.",
             }
 
-        items = []
-        for p in products:
-            # Stock en lotes
-            stock_res = await self.db.execute(
-                select(func.coalesce(func.sum(StockLot.cantidad_disponible), 0)).where(
-                    StockLot.product_id == p.id
-                )
-            )
-            stock = float(stock_res.scalar() or 0)
-            precio_gs = float(p.precio_venta or 0)
-            precio_regular = float(p.precio_regular or 0) if getattr(p, "precio_regular", None) else 0.0
-            precio_brl = (precio_gs / brl_rate) if brl_rate > 0 else 0.0
-            en_oferta = precio_regular > precio_gs > 0
-
-            items.append({
-                "id": str(p.id),
-                "nombre": p.nombre,
-                "codigo": p.codigo_barra or p.sku or "",
-                "precio_pyg": precio_gs,
-                "precio_pyg_fmt": f"Gs. {int(round(precio_gs)):,}".replace(",", "."),
-                "precio_regular_pyg_fmt": f"Gs. {int(round(precio_regular)):,}".replace(",", ".") if en_oferta else None,
-                "en_promocion": en_oferta,
-                "precio_brl_fmt": f"R$ {precio_brl:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
-                "stock_disponible": stock,
-                "disponibilidad": "Disponible en salón" if stock > 0 else "Sin stock disponible en este momento",
-            })
+        # Sincronizar last_shown_items para que el botón "🛒 Comprar ahora" de WhatsApp opere sobre estos resultados
+        if conversation is not None:
+            s_data = dict(conversation.session_data or {})
+            s_data["last_shown_items"] = [
+                {
+                    "product_id": p["product_id"],
+                    "sku": p["sku"],
+                    "nombre": p["nombre"],
+                    "unit_price": p["unit_price"],
+                    "regular_price": p["regular_price"],
+                    "offer_id": None,
+                }
+                for p in prods
+            ]
+            if len(prods) > 1:
+                s_data["checkout_step"] = "awaiting_multi_pick"
+            conversation.session_data = s_data
+            flag_modified(conversation, "session_data")
 
         return {
-            "status": "success",
-            "total_encontrados": len(items),
+            "status": res["status"],
+            "marca_solicitada": res.get("marca_solicitada"),
+            "nota_sustituto": res.get("nota_sustituto"),
+            "total_encontrados": len(prods),
             "tasa_brl_aplicada": brl_rate,
-            "productos": items,
+            "productos": prods,
         }
 
     async def tool_consultar_puntos_extraclub(self, conversation: WhatsAppConversation, documento_o_telefono: Optional[str] = None) -> Dict[str, Any]:
@@ -444,123 +794,163 @@ class CustomerAIAgent:
         producto_id_o_nombre: Optional[str] = None,
         cantidad: float = 1.0,
     ) -> Dict[str, Any]:
-        """Tool: Manejo de canasta temporal en la sesión."""
+        """Tool: Manejo unificado de canasta temporal (sincroniza cart y wa_quick_cart respetando ofertas 1x1)."""
         session_data = dict(conversation.session_data or {})
-        cart = list(session_data.get("cart", []))
         brl_rate = await self.get_cotizacion_brl()
+        cust = await self._resolve_conversation_customer(conversation)
+
+        # Unificar fuente del carrito con wa_quick_cart (Meta Cloud API) y cart (Evolution)
+        quick_cart = list(session_data.get("wa_quick_cart") or [])
+        if not quick_cart and session_data.get("cart"):
+            for old_it in session_data.get("cart") or []:
+                quick_cart.append({
+                    "product_id": str(old_it.get("product_id") or ""),
+                    "product_retailer_id": str(old_it.get("product_id") or ""),
+                    "nombre": str(old_it.get("product_name") or "Producto"),
+                    "item_price": int(round(float(old_it.get("unit_price") or 0))),
+                    "quantity": int(round(float(old_it.get("quantity") or 1))),
+                })
 
         if accion == "agregar":
             if not producto_id_o_nombre:
                 return {"status": "error", "mensaje": "Debe especificar el producto a agregar."}
 
-            # Buscar producto exacto (por ID/SKU/código) o coincidente por nombre
             term_clean = producto_id_o_nombre.strip()
+            p = None
             exact_conds = [Product.sku.ilike(term_clean), Product.codigo_barra.ilike(term_clean)]
             try:
                 exact_conds.append(Product.id == uuid.UUID(term_clean))
             except Exception:
                 pass
-            stmt_exact = select(Product).where(
-                Product.company_id == self.company_id,
-                Product.activo == True,
-                or_(*exact_conds),
-            ).limit(1)
-            p = (await self.db.execute(stmt_exact)).scalar_one_or_none()
+            p = (
+                await self.db.execute(
+                    select(Product)
+                    .where(Product.company_id == self.company_id, Product.activo.is_(True), or_(*exact_conds))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
 
+            matched_item_info = None
             if not p:
-                stmt_name = select(Product).where(
-                    Product.company_id == self.company_id,
-                    Product.activo == True,
-                    or_(
-                        Product.nombre.ilike(f"%{term_clean}%"),
-                        Product.sku.ilike(f"%{term_clean}%"),
-                    )
-                ).limit(4)
-                matches = (await self.db.execute(stmt_name)).scalars().all()
-                if len(matches) > 1:
+                sr = await smart_search_products(
+                    self.db,
+                    self.company_id,
+                    term_clean,
+                    customer_id=cust.id if cust else None,
+                    brl_rate=brl_rate,
+                    limit=4,
+                    _allow_substitute=False,
+                )
+                orm_prods = sr.get("_orm_products") or []
+                prods_info = sr.get("productos") or []
+                # Si el primer resultado coincide con alta precisión o es único, agregarlo directamente
+                if len(orm_prods) == 1 or (
+                    len(orm_prods) > 1
+                    and _strip_accents(term_clean) in _strip_accents(orm_prods[0].nombre or "")
+                ):
+                    p = orm_prods[0]
+                    matched_item_info = prods_info[0]
+                elif len(orm_prods) > 1:
+                    session_data["last_shown_items"] = [
+                        {
+                            "product_id": x["product_id"],
+                            "sku": x["sku"],
+                            "nombre": x["nombre"],
+                            "unit_price": x["unit_price"],
+                            "regular_price": x["regular_price"],
+                            "offer_id": None,
+                        }
+                        for x in prods_info
+                    ]
+                    session_data["checkout_step"] = "awaiting_multi_pick"
+                    conversation.session_data = session_data
+                    flag_modified(conversation, "session_data")
                     return {
                         "status": "ambiguous",
-                        "mensaje": f"Se encontraron varias opciones para '{term_clean}'. Pregunta al cliente cuál prefiere antes de agregar.",
+                        "mensaje": f"Se encontraron varias opciones para '{term_clean}'. Pregunta al cliente cuál prefiere.",
                         "opciones": [
-                            {
-                                "id": str(m.id),
-                                "nombre": m.nombre,
-                                "precio_pyg_fmt": f"Gs. {int(round(float(m.precio_venta or 0))):,}".replace(",", "."),
-                            }
-                            for m in matches
+                            {"id": x["product_id"], "nombre": x["nombre"], "precio_pyg_fmt": x["precio_pyg_fmt"]}
+                            for x in prods_info
                         ],
                     }
-                p = matches[0] if matches else None
 
             if not p:
                 return {
                     "status": "error",
-                    "mensaje": f"No se encontró el producto '{producto_id_o_nombre}' para agregar al carrito.",
+                    "mensaje": f"No se encontró el producto '{producto_id_o_nombre}' en el catálogo.",
                 }
 
-            # Validar stock disponible antes de prometer en el carrito
-            stock_res = await self.db.execute(
-                select(func.coalesce(func.sum(StockLot.cantidad_disponible), 0)).where(
-                    StockLot.product_id == p.id
-                )
-            )
-            stock_disp = float(stock_res.scalar() or 0)
-            if stock_disp <= 0:
-                return {
-                    "status": "out_of_stock",
-                    "mensaje": f"El producto '{p.nombre}' no tiene stock disponible en este momento para agregar al carrito.",
-                }
+            # Calcular precio efectivo respetando oferta personalizada 1x1 ("Te Extrañamos")
+            precio = int(round(float(p.precio_venta or 0)))
+            if matched_item_info:
+                precio = int(matched_item_info["unit_price"])
+            elif cust:
+                offers_map = await get_customer_active_offers_map(self.db, self.company_id, cust.id)
+                if str(p.id) in offers_map:
+                    off_info = offers_map[str(p.id)]
+                    v = off_info["valor"]
+                    if off_info["tipo"] == "descuento_porcentaje" and precio > 0:
+                        precio = int(round(precio * (1.0 - v / 100.0)))
+                    elif v > 0:
+                        precio = int(round(v))
 
-            precio = float(p.precio_venta or 0)
-            cant = max(0.1, float(cantidad or 1.0))
-            subtotal = cant * precio
-
-            # Verificar si ya estaba en el carrito para sumar cantidad
+            cant_int = max(1, int(round(float(cantidad or 1.0))))
             found = False
-            for item in cart:
-                if item.get("product_id") == str(p.id):
-                    item["quantity"] = float(item["quantity"]) + cant
-                    item["subtotal"] = float(item["quantity"]) * precio
+            for it in quick_cart:
+                if str(it.get("product_id")) == str(p.id):
+                    it["quantity"] = int(it.get("quantity") or 1) + cant_int
+                    it["item_price"] = precio
                     found = True
                     break
-
             if not found:
-                cart.append({
+                quick_cart.append({
                     "product_id": str(p.id),
-                    "product_name": p.nombre,
-                    "unit_price": precio,
-                    "quantity": cant,
-                    "subtotal": subtotal,
+                    "product_retailer_id": p.sku or str(p.id),
+                    "nombre": p.nombre,
+                    "item_price": precio,
+                    "quantity": cant_int,
                 })
-
-            session_data["cart"] = cart
-            conversation.session_data = session_data
 
         elif accion == "quitar":
             if not producto_id_o_nombre:
                 return {"status": "error", "mensaje": "Debe especificar el producto a quitar."}
-
-            clean_term = producto_id_o_nombre.strip().lower()
-            cart = [it for it in cart if clean_term not in it.get("product_name", "").lower() and it.get("product_id") != clean_term]
-            session_data["cart"] = cart
-            conversation.session_data = session_data
+            clean_term = _strip_accents(producto_id_o_nombre).strip()
+            quick_cart = [
+                it for it in quick_cart
+                if clean_term not in _strip_accents(it.get("nombre") or "")
+                and str(it.get("product_id")) != producto_id_o_nombre.strip()
+            ]
 
         elif accion == "vaciar":
-            cart = []
-            session_data["cart"] = cart
-            conversation.session_data = session_data
+            quick_cart = []
 
-        # Calcular totales actuales
-        total_pyg = sum(float(it.get("subtotal", 0)) for it in cart)
+        # Espejar tanto en wa_quick_cart como en cart legacy
+        legacy_cart = [
+            {
+                "product_id": it["product_id"],
+                "product_name": it["nombre"],
+                "unit_price": float(it["item_price"]),
+                "quantity": float(it["quantity"]),
+                "subtotal": float(it["item_price"]) * float(it["quantity"]),
+            }
+            for it in quick_cart
+        ]
+        session_data["wa_quick_cart"] = quick_cart
+        session_data["cart"] = legacy_cart
+        session_data["checkout_step"] = None
+        session_data["pending_qty_item"] = None
+        conversation.session_data = session_data
+        flag_modified(conversation, "session_data")
+
+        total_pyg = sum(int(it["item_price"]) * int(it["quantity"]) for it in quick_cart)
         total_brl = (total_pyg / brl_rate) if brl_rate > 0 else 0.0
-
         return {
             "status": "success",
             "accion": accion,
-            "items_en_carrito": cart,
-            "total_items": len(cart),
+            "items_en_carrito": legacy_cart,
+            "total_items": len(quick_cart),
             "total_pyg": total_pyg,
-            "total_pyg_fmt": f"Gs. {int(round(total_pyg)):,}".replace(",", "."),
+            "total_pyg_fmt": _fmt_pyg_clean(total_pyg),
             "total_brl_fmt": f"R$ {total_brl:,.2f}".replace(",", "X").replace(".", ",").replace("X", "."),
             "tasa_brl_aplicada": brl_rate,
         }
@@ -572,6 +962,18 @@ class CustomerAIAgent:
     ) -> Dict[str, Any]:
         """Tool: Cierra el carrito, genera SaleOrder preliminar y compila el PDF."""
         session_data = dict(conversation.session_data or {})
+        # Si el canal es Meta Cloud API oficial, no bloquear en human_takeover; activar selector interactivo Retiro/Delivery + Bancard/PIX
+        if session_data.get("channel") == "meta_cloud" and session_data.get("wa_quick_cart"):
+            session_data["ready_for_meta_fulfillment"] = True
+            conversation.session_data = session_data
+            flag_modified(conversation, "session_data")
+            tot_q = sum(int(x.get("item_price") or 0) * int(x.get("quantity") or 1) for x in session_data["wa_quick_cart"])
+            return {
+                "status": "ready_for_fulfillment",
+                "total_pyg_fmt": _fmt_pyg_clean(tot_q),
+                "mensaje": "El carrito está listo para confirmar. Dile brevemente al cliente que elija abajo si prefiere 'Paso a retirar' o 'Envío Delivery'.",
+            }
+
         cart = list(session_data.get("cart", []))
 
         if not cart:
@@ -691,7 +1093,7 @@ class CustomerAIAgent:
         if tool_name == "consultar_cotizaciones_dia":
             res = await self.tool_consultar_cotizaciones_dia()
         elif tool_name == "buscar_productos":
-            res = await self.tool_buscar_productos(args.get("termino", ""))
+            res = await self.tool_buscar_productos(args.get("termino", ""), conversation=conversation)
         elif tool_name == "consultar_puntos_extraclub":
             res = await self.tool_consultar_puntos_extraclub(conversation, args.get("documento_o_telefono"))
         elif tool_name == "consultar_promociones_activas":
@@ -721,24 +1123,29 @@ class CustomerAIAgent:
         incoming_text: str,
         custom_instructions: str = "",
         emphasis_promotions: str = "",
+        reply_to_content: Optional[str] = None,
+        commit_db: bool = True,
     ) -> Dict[str, Any]:
-        """Procesa un mensaje entrante mediante el ciclo ReAct con Qwen 2.5 en Ollama."""
+        """Procesa un mensaje entrante mediante ReAct con Gemini Flash (primario) u Ollama (fallback)."""
         # 1. Comprobar si la conversación está en pausa por atención humana
-        session_data = conversation.session_data or {}
+        session_data = dict(conversation.session_data or {})
         if session_data.get("human_takeover"):
-            # Si el cliente escribe explícitamente "bot", "reactivar" o "asistente", podemos despausar
             clean_in = incoming_text.strip().lower()
             if clean_in in ["bot", "reactivar", "asistente", "menu", "reiniciar"]:
                 session_data["human_takeover"] = False
                 session_data.pop("human_takeover_reason", None)
                 conversation.session_data = session_data
                 conversation.session_state = "ai_agent"
-                await self.db.commit()
+                flag_modified(conversation, "session_data")
+                if commit_db:
+                    await self.db.commit()
+                else:
+                    await self.db.flush()
             else:
                 logger.info(f"[AIAgent] Conversación {conversation.id} en Human Takeover. No se responde automáticamente.")
                 return {"text": None, "pdf_bytes": None}
 
-        # 2. Construir historial de mensajes recientes (últimos 8 mensajes)
+        # 2. Construir historial de mensajes recientes (últimos 8 mensajes) incluyendo citas reply_to_content
         recent_msgs_res = await self.db.execute(
             select(WhatsAppMessage)
             .where(WhatsAppMessage.conversation_id == conversation.id)
@@ -747,8 +1154,29 @@ class CustomerAIAgent:
         )
         recent_msgs = list(reversed(recent_msgs_res.scalars().all()))
 
-        # 3. System Prompt enriquecido con directivas y Few-Shot Training Examples
+        # 3. System Prompt enriquecido con perfil vivo del cliente, sus ofertas "Te Extrañamos" y su carrito actual
         system_content = DEFAULT_SYSTEM_PROMPT
+        cust = await self._resolve_conversation_customer(conversation)
+        if cust:
+            offers_map = await get_customer_active_offers_map(self.db, self.company_id, cust.id)
+            cust_ctx = f"\n\nCONTEXTO VERIFICADO DEL CLIENTE ACTUAL:\n- Nombre: {cust.razon_social}\n- Documento: {cust.ci or cust.ruc or 'No registrado'}\n- Socio Extra Club: {'Sí' if cust.extra_club_numero else 'Aún no'}"
+            if offers_map:
+                off_pids = [uuid.UUID(pid) for pid in offers_map.keys()]
+                off_prods = (await self.db.execute(select(Product).where(Product.id.in_(off_pids)))).scalars().all()
+                off_lines = []
+                for op in off_prods:
+                    oi = offers_map[str(op.id)]
+                    base_p = float(op.precio_venta or 0)
+                    fin_p = round(base_p * (1.0 - oi["valor"] / 100.0)) if oi["tipo"] == "descuento_porcentaje" else round(oi["valor"] or base_p)
+                    off_lines.append(f"  * {op.nombre} (ID: {op.id}): normal {_fmt_pyg_clean(base_p)} -> PRECIO EXCLUSIVO CLIENTE {_fmt_pyg_clean(fin_p)}")
+                if off_lines:
+                    cust_ctx += "\n- OFERTAS PERSONALIZADAS 'TE EXTRAÑAMOS' ACTIVAS PARA ESTE CLIENTE:\n" + "\n".join(off_lines)
+            q_cart = session_data.get("wa_quick_cart") or []
+            if q_cart:
+                c_lines = [f"  * {it.get('quantity')}x {it.get('nombre')} a {_fmt_pyg_clean(it.get('item_price', 0))}" for it in q_cart]
+                cust_ctx += "\n- CARRITO ACTUAL EN ESTE CHAT:\n" + "\n".join(c_lines)
+            system_content += cust_ctx
+
         if custom_instructions:
             system_content += f"\n\nDIRECTIVAS ADICIONALES DE LA ADMINISTRACIÓN:\n{custom_instructions}"
         if emphasis_promotions:
@@ -788,11 +1216,20 @@ class CustomerAIAgent:
         for m in recent_msgs:
             role = "assistant" if m.direction == MessageDirection.outbound else "user"
             if m.content:
-                messages.append({"role": role, "content": m.content})
+                m_txt = m.content
+                if role == "user" and getattr(m, "reply_to_content", None):
+                    m_txt = f'[MENSAJE CITADO POR EL CLIENTE: "{m.reply_to_content}"]\nMensaje del cliente: {m.content}'
+                messages.append({"role": role, "content": m_txt})
 
-        # Si el último mensaje del historial no es el incoming_text actual, agregarlo
-        if not messages or messages[-1].get("content") != incoming_text:
-            messages.append({"role": "user", "content": incoming_text})
+        effective_incoming = (
+            f'[MENSAJE CITADO POR EL CLIENTE: "{reply_to_content}"]\nMensaje del cliente: {incoming_text}'
+            if reply_to_content
+            else incoming_text
+        )
+        if not messages or incoming_text not in (messages[-1].get("content") or ""):
+            messages.append({"role": "user", "content": effective_incoming})
+        elif reply_to_content and "[MENSAJE CITADO" not in (messages[-1].get("content") or ""):
+            messages[-1]["content"] = effective_incoming
 
         # 4. Invocar a Gemini Flash (primario) o Ollama (fallback) con Tools
         start_time = time.perf_counter()
@@ -830,49 +1267,57 @@ class CustomerAIAgent:
                     g_contents.append(types.Content(role=g_role, parts=[types.Part(text=txt)]))
 
                 sys_inst = messages[0].get("content", "") if messages and messages[0].get("role") == "system" else ""
-                for _round in range(5):
-                    g_resp = await client.aio.models.generate_content(
-                        model="gemini-3.5-flash-lite",
-                        contents=g_contents,
-                        config=types.GenerateContentConfig(
-                            system_instruction=sys_inst,
-                            tools=tools_cfg,
-                            temperature=0.3,
-                        ),
-                    )
-                    cand = g_resp.candidates[0] if g_resp.candidates else None
-                    if not cand or not cand.content:
-                        break
-                    g_contents.append(cand.content)
-                    f_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
-                    if not f_calls:
-                        final_text = g_resp.text or ""
-                        break
-                    resp_parts: List[types.Part] = []
-                    for fc in f_calls:
-                        fn_name = fc.name
-                        fn_args = dict(fc.args) if fc.args else {}
-                        logger.info(f"[AIAgent-Gemini] Ejecutando tool '{fn_name}' con args: {fn_args}")
-                        tool_result, pdf_b, pdf_fn = await self.execute_tool_call(fn_name, fn_args, conversation)
-                        tools_called.append(fn_name)
-                        tools_trace.append({"tool": fn_name, "args": fn_args, "result": tool_result})
-                        if fn_name == "finalizar_pedido" and tool_result.get("order_code"):
-                            last_order_code = tool_result.get("order_code")
-                        if pdf_b:
-                            generated_pdf_bytes = pdf_b
-                            generated_pdf_filename = pdf_fn
-                        resp_parts.append(types.Part.from_function_response(name=fn_name, response={"result": tool_result}))
-                    g_contents.append(types.Content(role="user", parts=resp_parts))
-
-                if final_text:
-                    model_used = "gemini-3.5-flash-lite"
+                for candidate_model in ("gemini-2.5-flash", "gemini-3.5-flash-lite"):
+                    try:
+                        run_contents = list(g_contents)
+                        for _round in range(5):
+                            g_resp = await client.aio.models.generate_content(
+                                model=candidate_model,
+                                contents=run_contents,
+                                config=types.GenerateContentConfig(
+                                    system_instruction=sys_inst,
+                                    tools=tools_cfg,
+                                    temperature=0.25,
+                                ),
+                            )
+                            cand = g_resp.candidates[0] if g_resp.candidates else None
+                            if not cand or not cand.content:
+                                break
+                            run_contents.append(cand.content)
+                            f_calls = [p.function_call for p in (cand.content.parts or []) if p.function_call]
+                            if not f_calls:
+                                final_text = g_resp.text or ""
+                                break
+                            resp_parts: List[types.Part] = []
+                            for fc in f_calls:
+                                fn_name = fc.name
+                                fn_args = dict(fc.args) if fc.args else {}
+                                logger.info(f"[AIAgent-{candidate_model}] Ejecutando tool '{fn_name}' con args: {fn_args}")
+                                tool_result, pdf_b, pdf_fn = await self.execute_tool_call(fn_name, fn_args, conversation)
+                                tools_called.append(fn_name)
+                                tools_trace.append({"tool": fn_name, "args": fn_args, "result": tool_result})
+                                if fn_name == "finalizar_pedido" and tool_result.get("order_code"):
+                                    last_order_code = tool_result.get("order_code")
+                                if pdf_b:
+                                    generated_pdf_bytes = pdf_b
+                                    generated_pdf_filename = pdf_fn
+                                resp_parts.append(types.Part.from_function_response(name=fn_name, response={"result": tool_result}))
+                            run_contents.append(types.Content(role="user", parts=resp_parts))
+                        if final_text:
+                            model_used = candidate_model
+                            break
+                    except Exception as m_err:
+                        logger.warning(f"[AIAgent] Modelo {candidate_model} falló ({m_err}), probando siguiente...")
             except Exception as g_err:
-                logger.warning(f"[AIAgent] Error en Gemini ({type(g_err).__name__}: {g_err}), probando Ollama...")
+                logger.warning(f"[AIAgent] Error inicializando Gemini ({type(g_err).__name__}: {g_err}), probando Ollama...")
                 final_text = ""
 
         if final_text:
             final_text = re.sub(r"<think>.*?</think>\s*", "", final_text, flags=re.S).strip()
-            await self.db.commit()
+            if commit_db:
+                await self.db.commit()
+            else:
+                await self.db.flush()
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             guardrails_passed = True
             guardrails_notes = []
@@ -979,7 +1424,10 @@ class CustomerAIAgent:
                 # Evita filtrar bloques de razonamiento interno (<think>...</think>) de Qwen3 al cliente
                 final_text = re.sub(r"<think>.*?</think>\s*", "", final_text or "", flags=re.S).strip()
 
-                await self.db.commit()
+                if commit_db:
+                    await self.db.commit()
+                else:
+                    await self.db.flush()
                 latency_ms = int((time.perf_counter() - start_time) * 1000)
 
                 # Verificación de Guardrails (Confidencialidad y Seguridad)

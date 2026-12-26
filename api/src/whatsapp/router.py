@@ -3291,6 +3291,37 @@ async def _handle_meta_extrabot_inbound(
             ]
         await _send_and_record(ord_txt, buttons=pay_btns)
 
+    # Resolver contexto de mensaje citado (swipe-to-reply en WhatsApp) si el cliente respondió a una burbuja específica
+    reply_to_txt = str(m.get("reply_to_content") or "").strip() or None
+    if reply_to_txt and not btn_id:
+        from api.src.customers.models import Customer
+        from api.src.whatsapp.ai_agent import extract_products_from_quoted_text
+
+        comp_id_q = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        tail_q = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+        cust_q = (
+            await db.execute(
+                select(Customer)
+                .where(Customer.company_id == comp_id_q, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_q}%"))
+                .limit(1)
+            )
+        ).scalar_one_or_none() if tail_q else None
+        quoted_items = await extract_products_from_quoted_text(
+            db, comp_id_q, reply_to_txt, customer_id=cust_q.id if cust_q else None
+        )
+        if quoted_items:
+            sess["last_shown_items"] = quoted_items
+            # Si citó una burbuja con 1 producto y escribió cantidad directa ("dame 2", "quiero 3", "2 unidades", "4")
+            m_q_reply = re.match(
+                r"^\s*(?:quiero|quero|dame|agregame|sumame|poneme|llevo)?\s*(\d{1,3})\s*(?:u|un|unid|unidades|de este|de esto|disso)?\s*[!.]*\s*$",
+                low,
+            )
+            if len(quoted_items) == 1 and m_q_reply:
+                q_direct = max(1, min(200, int(m_q_reply.group(1))))
+                _add_to_quick_cart(quoted_items[0], q_direct)
+                await _send_quick_cart_summary()
+                return
+
     # Paso Delivery: recepción de ubicación GPS nativa o dirección escrita
     if sess.get("checkout_step") == "awaiting_delivery_location" and not btn_id:
         if low in ("cancelar", "volver", "atras", "atrás"):
@@ -3447,10 +3478,10 @@ async def _handle_meta_extrabot_inbound(
                         await _prompt_qty_for_item(chosen_it)
                     return
 
-    # Botón "🛒 Comprar ahora" o frase natural ("Quiero esto", "Lo quiero", "Quiero comprar")
+    # Botón "🛒 Comprar ahora" o frase natural ("Quiero esto", "Lo quiero", "Quiero comprar", "Quiero este")
     is_buy_phrase = bool(
         re.match(
-            r"^\s*(quiero esto|quiero eso|lo quiero|comprar|quiero comprar|comprar ahora|pedir|hacer pedido|quero isso|eu quero|quero comprar|comprar agora)\s*[!.]*\s*$",
+            r"^\s*(quiero esto|quiero este|quiero esta|quiero eso|lo quiero|la quiero|me interesa|comprar|quiero comprar|comprar ahora|pedir|pedir esto|hacer pedido|agregame esto|agregame este|quero isso|quero esse|quero este|eu quero|quero comprar|comprar agora)\s*[!?.]*\s*$",
             low,
         )
     )
@@ -3734,39 +3765,47 @@ async def _handle_meta_extrabot_inbound(
         await _send_and_record(welcome, buttons=menu_buttons, header="Extra Supermercado Mayorista")
         return
 
-    # 7. Consulta directa de precio en catálogo (sin exponer stock interno)
-    if len(msg_txt) >= 3 and not msg_txt.startswith("["):
+    # 7. Inteligencia Conversacional Real (CustomerAIAgent con Gemini Flash + Búsqueda Inteligente + Contexto de Citas + Botones Interactivos)
+    if not msg_txt.startswith("["):
+        from api.src.customers.models import Customer
+        from api.src.whatsapp.ai_agent import CustomerAIAgent, smart_search_products
+
+        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none() or tenant_id
+        was_explicit_search = bool(sess.get("awaiting_price_query") or sess.get("adding_to_cart_search"))
+        adding_mode = bool(sess.get("adding_to_cart_search") or sess.get("wa_quick_cart"))
         sess["awaiting_price_query"] = False
         conv.session_data = sess
         flag_modified(conv, "session_data")
-        comp_id = (await db.execute(select(Company.id).where(Company.tenant_id == tenant_id).limit(1))).scalar_one_or_none()
-        terms = [t for t in re.split(r"\s+", msg_txt) if len(t) >= 2][:4]
-        if terms:
-            pq = select(Product).where(Product.activo.is_(True), Product.precio_venta > 0)
-            if comp_id:
-                pq = pq.where(Product.company_id == comp_id)
-            for term in terms:
-                pq = pq.where(Product.nombre.ilike(f"%{term}%"))
-            prods = (await db.execute(pq.order_by(Product.precio_venta.asc()).limit(6))).scalars().all()
-            if prods:
-                lines = []
-                found_items = []
-                adding_mode = bool(sess.get("adding_to_cart_search") or sess.get("wa_quick_cart"))
-                for idx_p, p in enumerate(prods):
-                    found_items.append({
-                        "product_id": str(p.id),
-                        "sku": p.sku or str(p.id),
-                        "nombre": p.nombre,
-                        "unit_price": int(round(float(p.precio_venta or 0))),
-                        "regular_price": int(round(float(p.precio_regular or p.precio_venta or 0))),
+
+        # 7.a Si venía de tocar explícitamente "🔎 Consultar precio" o "➕ Sumar producto", resolver ultra-rápido si hay match directo (y no es sustituto que requiera explicación IA)
+        if was_explicit_search and "?" not in msg_txt and not reply_to_txt:
+            tail_s = clean_phone[-8:] if len(clean_phone) >= 8 else clean_phone
+            cust_s = (
+                await db.execute(
+                    select(Customer)
+                    .where(Customer.company_id == comp_id, Customer.activo.is_(True), Customer.telefono.ilike(f"%{tail_s}%"))
+                    .limit(1)
+                )
+            ).scalar_one_or_none() if tail_s else None
+            sr = await smart_search_products(db, comp_id, msg_txt, customer_id=cust_s.id if cust_s else None, limit=6)
+            if sr.get("status") == "success" and sr.get("productos"):
+                found_items = [
+                    {
+                        "product_id": p["product_id"],
+                        "sku": p["sku"],
+                        "nombre": p["nombre"],
+                        "unit_price": p["unit_price"],
+                        "regular_price": p["regular_price"],
                         "offer_id": None,
-                    })
-                    prefix = f"*{idx_p + 1}.*" if (adding_mode or len(prods) > 1) else "•"
-                    if p.precio_regular and float(p.precio_regular) > float(p.precio_venta):
-                        lines.append(f"{prefix} 🔥 *{p.nombre}*: ~{_fmt_pyg_wa(p.precio_regular)}~ → *{_fmt_pyg_wa(p.precio_venta)}*")
-                    else:
-                        lines.append(f"{prefix} *{p.nombre}*: *{_fmt_pyg_wa(p.precio_venta)}*")
+                    }
+                    for p in sr["productos"]
+                ]
                 sess["last_shown_items"] = found_items
+                req_qty = sr.get("requested_qty")
+                if len(found_items) == 1 and req_qty:
+                    _add_to_quick_cart(found_items[0], max(1, int(round(req_qty))))
+                    await _send_quick_cart_summary()
+                    return
                 if len(found_items) == 1 and adding_mode:
                     await _prompt_qty_for_item(found_items[0])
                     return
@@ -3774,15 +3813,23 @@ async def _handle_meta_extrabot_inbound(
                     sess["checkout_step"] = "awaiting_multi_pick"
                 conv.session_data = sess
                 flag_modified(conv, "session_data")
+                lines = []
+                for idx_p, p in enumerate(sr["productos"]):
+                    prefix = f"*{idx_p + 1}.*" if len(found_items) > 1 else "•"
+                    if p.get("en_promocion") and p.get("precio_regular_pyg_fmt"):
+                        badge = "🎁" if p.get("oferta_personalizada_cliente") else "🔥"
+                        lines.append(f"{prefix} {badge} *{p['nombre']}*: ~{p['precio_regular_pyg_fmt']}~ → *{p['precio_pyg_fmt']}*")
+                    else:
+                        lines.append(f"{prefix} *{p['nombre']}*: *{p['precio_pyg_fmt']}*")
                 hint = (
                     "\n\n_Toque em *Comprar agora* ou digite o *número* do item (ex.: *1*) para colocar no carrinho:_"
                     if is_pt
                     else "\n\n_Tocá *Comprar ahora* o escribí el *número* del producto (ej.: *1*) para sumarlo al carrito:_"
                 )
                 res_txt = (
-                    f"🛒 *Preços encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + hint
+                    f"🛒 *Encontramos estas opções:*\n\n" + "\n".join(lines) + hint
                     if is_pt
-                    else f"🛒 *Precios encontrados para \"{msg_txt}\":*\n\n" + "\n".join(lines) + hint
+                    else f"🛒 *Encontramos estas opciones:*\n\n" + "\n".join(lines) + hint
                 )
                 search_btns = (
                     [
@@ -3808,14 +3855,84 @@ async def _handle_meta_extrabot_inbound(
                 await _send_and_record(res_txt, buttons=search_btns)
                 return
 
+        # 7.b Agente Comercial IA (Gemini 2.5 Flash con Tool Calling, sustitutos como YoPro -> Itambé Protein, ofertas 1x1 y contexto de citas)
+        agent = CustomerAIAgent(db, comp_id, tenant_id)
+        ai_res = await agent.process_message(
+            conversation=conv,
+            incoming_text=msg_txt,
+            reply_to_content=reply_to_txt,
+            commit_db=False,
+        )
+        ai_txt = (ai_res.get("text") or "").strip()
+        if ai_txt:
+            sess = dict(conv.session_data or {})
+            tools_used = set(ai_res.get("tools_called") or [])
+            ai_btns = menu_buttons
+            if sess.pop("ready_for_meta_fulfillment", False) and sess.get("wa_quick_cart"):
+                conv.session_data = sess
+                flag_modified(conv, "session_data")
+                ai_btns = (
+                    [
+                        {"id": "btn_fulfill_pickup", "title": "🏬 Vou retirar"},
+                        {"id": "btn_fulfill_delivery", "title": "🛵 Entrega Delivery"},
+                        {"id": "btn_search_add", "title": "➕ Somar produto"},
+                    ]
+                    if is_pt
+                    else [
+                        {"id": "btn_fulfill_pickup", "title": "🏬 Paso a retirar"},
+                        {"id": "btn_fulfill_delivery", "title": "🛵 Envío Delivery"},
+                        {"id": "btn_search_add", "title": "➕ Sumar producto"},
+                    ]
+                )
+            elif "gestionar_carrito" in tools_used and sess.get("wa_quick_cart"):
+                ai_btns = (
+                    [
+                        {"id": "btn_checkout_next", "title": "✅ Fechar pedido"},
+                        {"id": "btn_search_add", "title": "➕ Somar produto"},
+                        {"id": "btn_cart_clear", "title": "🗑️ Limpar carrinho"},
+                    ]
+                    if is_pt
+                    else [
+                        {"id": "btn_checkout_next", "title": "✅ Confirmar pedido"},
+                        {"id": "btn_search_add", "title": "➕ Sumar producto"},
+                        {"id": "btn_cart_clear", "title": "🗑️ Vaciar carrito"},
+                    ]
+                )
+            elif ("buscar_productos" in tools_used or "consultar_promociones_activas" in tools_used) and sess.get("last_shown_items"):
+                ai_btns = (
+                    [
+                        {"id": "btn_buy_offers", "title": "🛒 Comprar agora"},
+                        *(
+                            [{"id": "btn_checkout_next", "title": "✅ Fechar pedido"}]
+                            if sess.get("wa_quick_cart")
+                            else [{"id": "btn_checkout_qr", "title": "💳 Meu QR p/ caixa"}]
+                        ),
+                        {"id": "btn_search_price", "title": "🔎 Somar produtos"},
+                    ]
+                    if is_pt
+                    else [
+                        {"id": "btn_buy_offers", "title": "🛒 Comprar ahora"},
+                        *(
+                            [{"id": "btn_checkout_next", "title": "✅ Confirmar pedido"}]
+                            if sess.get("wa_quick_cart")
+                            else [{"id": "btn_checkout_qr", "title": "💳 Mi QR p/ caja"}]
+                        ),
+                        {"id": "btn_search_price", "title": "🔎 Sumar productos"},
+                    ]
+                )
+            elif sess.get("human_takeover"):
+                ai_btns = None
+            await _send_and_record(ai_txt, buttons=ai_btns)
+            return
+
     conv.session_data = sess
     flag_modified(conv, "session_data")
-    fallback_txt = (
-        "Não encontrei esse item exato no catálogo rápido. Escolha uma opção abaixo ou fale direto com um atendente:"
+    await _send_and_record(
+        "Como podemos ajudar você hoje no *Extra Supermercado Mayorista*? Escolha uma opção abaixo:"
         if is_pt
-        else "No encontré ese producto exacto en la búsqueda rápida. Elegí una opción abajo o hablá con un asesor:"
+        else "¿Cómo te podemos ayudar hoy en *Extra Supermercado Mayorista*? Elegí una opción abajo:",
+        buttons=menu_buttons,
     )
-    await _send_and_record(fallback_txt, buttons=menu_buttons)
 
 
 @router.post("/meta/te-extranamos")
@@ -4551,7 +4668,8 @@ async def receive_meta_webhook(
         if reply_to_id:
             quoted = (await db.execute(select(WhatsAppMessage.content).where(WhatsAppMessage.message_id == reply_to_id).limit(1))).scalar_one_or_none()
             if quoted:
-                reply_to_content = quoted[:217] + "..." if len(quoted) > 220 else quoted
+                reply_to_content = quoted[:897] + "..." if len(quoted) > 900 else quoted
+                m["reply_to_content"] = reply_to_content
 
         inbound_msg = WhatsAppMessage(
             tenant_id=target_tenant.id,
@@ -4568,6 +4686,7 @@ async def receive_meta_webhook(
         )
         db.add(inbound_msg)
         conv.last_message_at = now_utc
+        await db.flush()
         processed_msgs += 1
 
         # Opt-out automático ES/PT-BR ("BAJA" / "SAIR") aislado en savepoint

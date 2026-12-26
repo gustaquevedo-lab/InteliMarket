@@ -328,7 +328,7 @@ async def _resolve_promo_whatsapp_segments(db: AsyncSession, company_id, promo) 
 
     cat_ids = list(promo.categoria_ids or [])
     if not cat_ids and prods:
-        cat_ids = list({p.category_id for p in prods if getattr(p, "category_id", None)})
+        cat_ids = list({p.categoria_id for p in prods if getattr(p, "categoria_id", None)})
 
     # Resumen compacto de precios sin saltos de línea para variable {{2}} de Meta
     price_map = promo.precios_por_producto if isinstance(promo.precios_por_producto, dict) else {}
@@ -417,7 +417,7 @@ async def _resolve_promo_whatsapp_segments(db: AsyncSession, company_id, promo) 
                 JOIN sales s ON s.id = si.sale_id
                 JOIN customers c ON c.id = s.customer_id
                 WHERE s.company_id = :cid
-                  AND p.category_id = ANY(:cids)
+                  AND p.categoria_id = ANY(:cids)
                   AND COALESCE(s.fecha, s.created_at) >= (NOW() - INTERVAL '90 days')
                   AND c.activo IS TRUE
                   AND COALESCE(c.whatsapp_valido, TRUE) IS TRUE
