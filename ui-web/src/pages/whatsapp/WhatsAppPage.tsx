@@ -1368,7 +1368,7 @@ export default function WhatsAppPage() {
               <div>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="text-[10px] font-extrabold tracking-widest text-emerald-400 uppercase bg-emerald-500/10 px-2.5 py-0.5 rounded-md border border-emerald-500/20">
-                    CRM & COMUNICACIÓN · WHATSAPP OFICIAL META & INTELLIZAPP
+                    CRM & COMUNICACIÓN · WHATSAPP OFICIAL META CLOUD
                   </span>
                   {metaStatus?.configured ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
@@ -1402,10 +1402,10 @@ export default function WhatsAppPage() {
                   )}
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
-                  WhatsApp Oficial & IntelliZapp Hub
+                  WhatsApp Oficial — Extra Supermercado
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Canal Oficial Meta Cloud API integrado con ExtraBot IA, Tarjeta Virtual Extra Club, campañas y buzón IntelliZapp
+                  Canal Oficial Meta Cloud API (+595 985 656668) · ExtraBot IA, Catálogo, Bancard QR / PIX y Extra Club
                 </p>
               </div>
             </div>
@@ -1453,20 +1453,14 @@ export default function WhatsAppPage() {
               <span>Simulador Bot</span>
             </button>
             <button
-              onClick={() => window.open("https://intelizapp.intellihouse.lat", "_blank")}
+              onClick={() => {
+                window.location.href = "/customer360?tracking=1"
+              }}
               className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-extrabold transition flex items-center gap-2 shadow-lg shadow-emerald-500/25 cursor-pointer"
-              title="Abrir buzón multi-agente IntelliZapp"
+              title="Ver registro en vivo de envíos Meta, clics en botones, carritos y canjes en caja"
             >
-              <ExternalLink className="w-4 h-4" />
-              <span>Abrir IntelliZapp Inbox</span>
-            </button>
-            <button
-              onClick={() => window.open(DEFAULT_MANAGER_URL, "_blank")}
-              className="px-3 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700/80 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
-              title="Panel técnico Evolution QR (respaldo)"
-            >
-              <ExternalLink className="w-3.5 h-3.5" />
-              <span>Evolution QR</span>
+              <Send className="w-4 h-4" />
+              <span>Tracking Clics Meta</span>
             </button>
           </div>
         </div>

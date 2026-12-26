@@ -142,7 +142,7 @@ const navGroups: NavGroup[] = [
       { icon: Users, label: "Fidelidad ExtraClub", path: "/crm", anyPermission: ["crm:update", "crm:campaigns"] },
       { icon: Ticket, label: "Cupones de Sorteo", path: "/cupones" },
       { icon: PieChart, label: "Customer 360", path: "/customer360", keywords: ["clientes", "rfm", "te extranamos", "clics", "meta", "ofertas"] },
-      { icon: MessageCircle, label: "WhatsApp Oficial & IntelliZapp", path: "/whatsapp", keywords: ["whatsapp", "meta", "intellizapp", "bot", "plantillas", "campanas"] },
+      { icon: MessageCircle, label: "WhatsApp Oficial", path: "/whatsapp", keywords: ["whatsapp", "meta", "bot", "plantillas", "campanas", "catalogo"] },
       { icon: Tag, label: "Promociones & Campañas", path: "/promociones" },
     ]
   },

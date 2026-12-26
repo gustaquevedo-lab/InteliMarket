@@ -1189,6 +1189,14 @@ export default function Customer360Page() {
     }
   }
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search)
+    if (params.get("tracking") === "1") {
+      setShowMetaTrackingModal(true)
+      loadMetaTracking(30)
+    }
+  }, [])
+
   return (
     <div className="space-y-6 animate-fade-in-up pb-16">
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
