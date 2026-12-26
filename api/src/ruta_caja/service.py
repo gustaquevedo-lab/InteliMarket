@@ -561,7 +561,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
           AND rl.estado = 'autorizada'
         ORDER BY rs.sucursal, u.nombre
     """)
-    rutas_result = await db.execute(rutas_sql, {"company_id": company_id, "fecha": str(fecha)})
+    rutas_result = await db.execute(rutas_sql, {"company_id": company_id, "fecha": fecha})
     rutas_rows = rutas_result.fetchall()
 
     rutas = []
@@ -595,7 +595,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
           AND (cs.fecha_apertura AT TIME ZONE 'America/Asuncion')::date = :fecha
           AND cs.estado = 'cerrada'
     """)
-    retail_result = await db.execute(retail_sql, {"company_id": company_id, "fecha": str(fecha)})
+    retail_result = await db.execute(retail_sql, {"company_id": company_id, "fecha": fecha})
     retail_row = retail_result.fetchone()
     retail = {
         "total_efectivo": int(retail_row[0] or 0) if retail_row else 0,
@@ -645,7 +645,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
                 OR EXISTS (SELECT 1 FROM route_liquidations rl JOIN route_liquidation_items rli ON rli.liquidation_id = rl.id WHERE rl.route_session_id = rs.id)
               )
         """),
-        {"company_id": company_id, "fecha": str(fecha)},
+        {"company_id": company_id, "fecha": fecha},
     )
     open_sessions_blocking = int(open_res.scalar() or 0)
 
@@ -681,7 +681,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
             WHERE company_id = :company_id AND fecha = :fecha
             ORDER BY created_at DESC
         """),
-        {"company_id": company_id, "fecha": str(fecha)},
+        {"company_id": company_id, "fecha": fecha},
     )
     deposits = [
         {
@@ -917,7 +917,7 @@ async def create_global_closing(
                 OR EXISTS (SELECT 1 FROM route_liquidations rl JOIN route_liquidation_items rli ON rli.liquidation_id = rl.id WHERE rl.route_session_id = rs.id)
               )
         """),
-        {"cid": company_id, "fecha": str(fecha), "suc": suc},
+        {"cid": company_id, "fecha": fecha, "suc": suc},
     )).scalar() or 0
     if int(open_cnt) > 0:
         raise HTTPException(
@@ -949,7 +949,7 @@ async def create_global_closing(
                   AND rl.global_closing_id IS NULL
                 FOR UPDATE
             """),
-            {"cid": company_id, "fecha": str(fecha), "suc": suc},
+            {"cid": company_id, "fecha": fecha, "suc": suc},
         )
     liqs = liq_res.fetchall()
     if not liqs:
