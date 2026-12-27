@@ -1415,16 +1415,12 @@ async def create_butchery_template(db: AsyncSession, company_id: str, data) -> d
     db.add(t)
     await db.flush()
 
-    total_ponderado = sum(float(c.precio_ponderado) for c in data.cuts)
     for i, cut in enumerate(data.cuts):
-        ponderado = float(cut.precio_ponderado)
-        if total_ponderado > 0 and i == len(data.cuts) - 1 and total_ponderado != 100:
-            ponderado = 100 - sum(float(c.precio_ponderado) for c in data.cuts[:i])
         tc = ButcheryTemplateCut(
             template_id=t.id,
             producto_id=cut.producto_id,
             rendimiento_porcentual=cut.rendimiento_porcentual,
-            precio_ponderado=Decimal(str(ponderado)),
+            precio_ponderado=Decimal(str(float(cut.precio_ponderado))),
             orden=cut.orden if cut.orden else i,
             es_subproducto=cut.es_subproducto,
         )
@@ -1452,16 +1448,12 @@ async def update_butchery_template(db: AsyncSession, company_id: str, template_i
 
     if data.cuts is not None:
         await db.execute(delete(ButcheryTemplateCut).where(ButcheryTemplateCut.template_id == t.id))
-        total_ponderado = sum(float(c.precio_ponderado) for c in data.cuts)
         for i, cut in enumerate(data.cuts):
-            ponderado = float(cut.precio_ponderado)
-            if total_ponderado > 0 and i == len(data.cuts) - 1 and total_ponderado != 100:
-                ponderado = 100 - sum(float(c.precio_ponderado) for c in data.cuts[:i])
             tc = ButcheryTemplateCut(
                 template_id=t.id,
                 producto_id=cut.producto_id,
                 rendimiento_porcentual=cut.rendimiento_porcentual,
-                precio_ponderado=Decimal(str(ponderado)),
+                precio_ponderado=Decimal(str(float(cut.precio_ponderado))),
                 orden=cut.orden if cut.orden else i,
                 es_subproducto=cut.es_subproducto,
             )
@@ -1601,11 +1593,22 @@ async def execute_desposte(db: AsyncSession, company_id: str, data) -> dict:
         )
         db.add(mov_raw)
 
-    total_ponderado = sum(float(c.precio_ponderado) for c in cuts)
     peso_total_obtenido = Decimal("0")
     batches = []
     corte_results = []
     ajustes = getattr(data, "ajustes_cortes", None) or {}
+
+    # Pre-cargar precios de venta y nombres de los cortes para costeo por Valor Relativo de Venta (NRV)
+    cut_prod_ids = [c.producto_id for c in cuts]
+    prod_map: dict = {}
+    if cut_prod_ids:
+        r_prods = await db.execute(select(Product).where(Product.id.in_(cut_prod_ids)))
+        for p_obj in r_prods.scalars().all():
+            prod_map[p_obj.id] = p_obj
+
+    cut_entries = []
+    total_valor_relativo = 0.0
+    total_peso_vendible = 0.0
 
     for cut in cuts:
         rend = float(cut.rendimiento_porcentual) / 100
@@ -1615,8 +1618,41 @@ async def execute_desposte(db: AsyncSession, company_id: str, data) -> dict:
         else:
             peso_obtenido = (peso_entrada * Decimal(str(rend))).quantize(Decimal("0.001"))
 
-        ponderado_ratio = float(cut.precio_ponderado) / total_ponderado if total_ponderado > 0 else 1 / len(cuts)
-        costo_asignado = costo_total * Decimal(str(ponderado_ratio))
+        p_obj = prod_map.get(cut.producto_id)
+        prod_nombre = p_obj.nombre if p_obj else await _get_product_name(db, cut.producto_id)
+        is_merma_cut = "merma" in (prod_nombre or "").lower()
+        ref_pvp = float((p_obj.precio_regular or p_obj.precio_venta or 0) if p_obj else 0)
+        factor_pond = (float(cut.precio_ponderado) / 50.0) if float(cut.precio_ponderado or 0) > 0 else 1.0
+
+        # Costeo NRV: peso_obtenido * PVP_referencia * factor_ponderado (merma = 0)
+        valor_relativo = 0.0 if (is_merma_cut or peso_obtenido <= 0 or ref_pvp <= 10) else float(peso_obtenido) * ref_pvp * factor_pond
+        total_valor_relativo += valor_relativo
+        if not is_merma_cut and peso_obtenido > 0:
+            total_peso_vendible += float(peso_obtenido)
+
+        cut_entries.append({
+            "cut": cut,
+            "p_obj": p_obj,
+            "prod_nombre": prod_nombre,
+            "peso_obtenido": peso_obtenido,
+            "valor_relativo": valor_relativo,
+            "is_merma": is_merma_cut,
+        })
+
+    for entry in cut_entries:
+        cut = entry["cut"]
+        p_obj = entry["p_obj"]
+        prod_nombre = entry["prod_nombre"]
+        peso_obtenido = entry["peso_obtenido"]
+
+        if total_valor_relativo > 0:
+            ratio = entry["valor_relativo"] / total_valor_relativo
+        elif total_peso_vendible > 0 and not entry["is_merma"]:
+            ratio = float(peso_obtenido) / total_peso_vendible
+        else:
+            ratio = 0.0
+
+        costo_asignado = costo_total * Decimal(str(ratio))
         costo_unitario = (costo_asignado / peso_obtenido).quantize(Decimal("0.01")) if peso_obtenido > 0 else Decimal("0")
 
         batch = ProductionBatch(
@@ -1631,7 +1667,6 @@ async def execute_desposte(db: AsyncSession, company_id: str, data) -> dict:
         db.add(batch)
         batches.append(batch)
         peso_total_obtenido += peso_obtenido
-        prod_nombre = await _get_product_name(db, cut.producto_id)
         corte_results.append({
             "producto_id": str(cut.producto_id),
             "producto_nombre": prod_nombre,
@@ -1649,6 +1684,7 @@ async def execute_desposte(db: AsyncSession, company_id: str, data) -> dict:
                 select(Stock).where(Stock.warehouse_id == dep_destino, Stock.product_id == cut.producto_id)
             )
             stk_corte = stk_corte_r.scalar_one_or_none()
+            old_qty = max(0.0, float(stk_corte.cantidad or 0)) if stk_corte else 0.0
             if stk_corte:
                 stk_corte.cantidad = stk_corte.cantidad + cant_int
                 stk_corte.costo_unitario = costo_unitario
@@ -1660,6 +1696,16 @@ async def execute_desposte(db: AsyncSession, company_id: str, data) -> dict:
                     costo_unitario=costo_unitario,
                 )
                 db.add(stk_corte)
+
+            if p_obj and costo_unitario > 0 and not entry["is_merma"]:
+                old_ppp = float(p_obj.costo_promedio or 0)
+                new_qty = float(peso_obtenido)
+                if old_qty + new_qty > 0 and old_ppp > 0:
+                    new_ppp = ((old_qty * old_ppp) + (new_qty * float(costo_unitario))) / (old_qty + new_qty)
+                    p_obj.costo_promedio = Decimal(str(round(new_ppp, 2)))
+                else:
+                    p_obj.costo_promedio = costo_unitario
+                p_obj.ultimo_costo = costo_unitario
 
             mov_corte = InventoryMovement(
                 company_id=company_id,
