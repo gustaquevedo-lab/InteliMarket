@@ -1,13 +1,13 @@
 // components/gps/CheckinButton.tsx
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Modal } from 'react-native';
+import { View, Text, StyleSheet, Modal, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Button } from '@/components/ui/Button';
 import { LocationBadge } from './LocationBadge';
 import { useLocation } from '@/hooks/useLocation';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
 import { useTheme } from '@/hooks/useTheme';
-import { api } from '@/lib/api';
+import { api, mensajeDe } from '@/lib/api';
 import { haptic } from '@/lib/haptics';
 
 interface CheckinButtonProps {
@@ -41,38 +41,32 @@ export function CheckinButton({ customerId, customerName, onCheckinSuccess }: Ch
       const lng = loc?.longitude ?? 0;
       const acc = loc?.accuracy ?? 999;
 
+      // El código lo pone el celular: la visita se puede seguir y cerrar aunque todavía no haya llegado al servidor.
       const payload = {
         customer_id: customerId,
         lat,
         lng,
         accuracy: acc,
         offline_at: new Date().toISOString(),
-        ...(forceReport ? { notas: 'Check-in forzado fuera de rango por vendedor' } : {}),
+        client_op_id: `vis_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
+        fuera_de_rango: forceReport,
       };
 
-      const result = await enqueueOrExecute('checkin', payload, async () => {
-        try {
-          return await api.post<{ ok: boolean; visit_id: string }>('/visits', payload);
-        } catch (err: any) {
-          if (err?.status === 422 && err?.data?.error === 'fuera_de_rango') {
-            haptic.warning();
-            setOutOfRangeData({
-              distancia_m: err.data.distancia_m,
-              umbral_m: err.data.umbral_m,
-            });
-            throw err;
-          }
-          throw err;
-        }
-      });
+      const result = await enqueueOrExecute('checkin', payload, () =>
+        api.post<{ ok: boolean; visit_id: string }>('/visits', payload)
+      );
 
       setOutOfRangeData(null);
       haptic.success();
-      const generatedVisitId = result.data?.visit_id || `offline_visit_${Date.now()}`;
-      onCheckinSuccess(generatedVisitId);
+      onCheckinSuccess(result.data?.visit_id || payload.client_op_id);
     } catch (err: any) {
-      if (err?.status !== 422) {
-        // En caso de fallo de red imprevisto, la cola ya lo guardó o reportó error
+      const detalle = err?.data?.detail;
+      if (detalle?.error === 'fuera_de_rango') {
+        haptic.warning();
+        setOutOfRangeData(detalle);
+      } else {
+        haptic.error();
+        Alert.alert('No se pudo registrar la llegada', mensajeDe(err));
       }
     } finally {
       setLoading(false);

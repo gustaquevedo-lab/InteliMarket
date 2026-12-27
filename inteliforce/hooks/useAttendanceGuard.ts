@@ -3,7 +3,7 @@ import { useCallback } from 'react';
 import { Alert } from 'react-native';
 import { useQuery } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
-import { api } from '@/lib/api';
+import { leerJornada } from '@/lib/jornada';
 import { haptic } from '@/lib/haptics';
 
 export interface AttendanceTodayData {
@@ -26,7 +26,7 @@ export function useAttendanceGuard() {
     retry: 1,
     queryFn: async () => {
       try {
-        return await api.get<AttendanceTodayData>('/attendance/today');
+        return await leerJornada<AttendanceTodayData>();
       } catch {
         return null;
       }

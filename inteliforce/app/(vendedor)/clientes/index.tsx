@@ -15,6 +15,8 @@ import { Ionicons } from '@expo/vector-icons';
 import { Card } from '@/components/ui/Card';
 import { useTheme } from '@/hooks/useTheme';
 import { api } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+import { offlineDb } from '@/lib/offline/db';
 
 interface RouteStopItem {
   customer_id: string;
@@ -27,12 +29,19 @@ interface RouteStopItem {
 export default function VendedorClientesListScreen() {
   const router = useRouter();
   const { theme, isDark } = useTheme();
+  const repId = useAuth((s) => s.user?.sales_rep_id ?? '');
   const [search, setSearch] = useState('');
 
   const { data: customers = [], isLoading } = useQuery<RouteStopItem[]>({
     queryKey: ['vendedor-all-customers'],
     queryFn: async () => {
-      return await api.get<RouteStopItem[]>('/me/routes/today');
+      try {
+        return await api.get<RouteStopItem[]>('/me/routes/today');
+      } catch (err) {
+        const guardada = await offlineDb.leer<RouteStopItem[]>('ruta', repId);
+        if (guardada) return guardada.datos;
+        throw err;
+      }
     },
   });
 
@@ -79,7 +88,7 @@ export default function VendedorClientesListScreen() {
       ) : (
         <FlashList
           data={filtered}
-          keyExtractor={(item) => item.customer_id}
+          keyExtractor={(item, i) => `${i}_${item.customer_id}`}
           renderItem={({ item }) => (
             <TouchableOpacity
               onPress={() =>

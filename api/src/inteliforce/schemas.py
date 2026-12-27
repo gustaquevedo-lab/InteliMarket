@@ -126,6 +126,8 @@ class AttendancePunchRequest(BaseModel):
     foto_url: Optional[str] = None
     notas: Optional[str] = None
     battery_level: Optional[float] = None
+    offline_at: Optional[datetime] = None
+    client_op_id: Optional[str] = None
 
 
 class AttendancePunchResponse(BaseModel):
@@ -243,6 +245,8 @@ class CheckInRequest(BaseModel):
     lng: float
     accuracy: float  # metros — se usa para validar rango ajustado
     offline_at: Optional[datetime] = None  # timestamp real si vino offline
+    client_op_id: Optional[str] = None  # código que le puso el celular; los reenvíos devuelven la misma visita
+    fuera_de_rango: bool = False  # el vendedor confirma que está en el local: se registra con la nota
 
 
 class CheckOutRequest(BaseModel):
@@ -251,6 +255,7 @@ class CheckOutRequest(BaseModel):
     notas: Optional[str] = None
     estado: str = "cerrada"  # cerrada | sin_pedido
     motivo_codigo: Optional[int] = None
+    offline_at: Optional[datetime] = None
 
 
 class VisitResponse(BaseModel):

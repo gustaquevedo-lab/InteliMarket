@@ -1,7 +1,8 @@
 from sqlalchemy import SmallInteger, Column, String, DateTime, Numeric, Text, Date, ForeignKey
+from fastapi.encoders import jsonable_encoder
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
-from sqlalchemy.orm import relationship
+from sqlalchemy.orm import relationship, validates
 from api.src.db import Base
 
 
@@ -48,6 +49,11 @@ class SalesOrder(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
     items = relationship("SalesOrderItem", back_populates="order", cascade="all, delete-orphan")
+
+    @validates("retencion_detalle")
+    def _detalle_guardable(self, _clave, valor):
+        # Trae Decimal y UUID de los cálculos: sin convertirlos, guardar un pedido retenido daba error 500.
+        return jsonable_encoder(valor)
 
 
 class SalesOrderItem(Base):

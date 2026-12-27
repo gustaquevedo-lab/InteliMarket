@@ -105,6 +105,12 @@ async def search_products(
     )
 
 
+@router.get("/paquete")
+async def get_paquete(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Datos que el celular baja una vez para tomar pedidos con o sin señal (01-27)."""
+    return await service.paquete_offline(db, await _current_rep(db, user))
+
+
 @router.get("/me/routes/today", response_model=list[RouteStopResponse])
 async def get_my_route_today(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     rep = await _current_rep(db, user)
@@ -143,7 +149,7 @@ async def get_actividades(db: AsyncSession = Depends(get_db), user=Depends(requi
     from api.src.actividades.service import vigentes
     from datetime import date
     rep = await _current_rep(db, user)
-    return await vigentes(db, rep.company_id, hoy=date.today())
+    return await vigentes(db, rep.company_id, hoy=service.hoy_paraguay())
 
 
 @router.post("/orders", status_code=status.HTTP_201_CREATED)
@@ -200,7 +206,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
     resolved_prices = await resolve_customer_product_prices(db, rep.company_id, data.customer_id, qty_by_product)
 
     # Cargar actividades vigentes y saldos
-    act_list = await vigentes(db, rep.company_id, hoy=date.today())
+    act_list = await vigentes(db, rep.company_id, hoy=service.hoy_paraguay())
     saldos = {a["id"]: a["saldo"] for a in act_list}
 
     lineas_eval = []
@@ -405,6 +411,7 @@ async def checkin(data: CheckInRequest, db: AsyncSession = Depends(get_db), user
     result = await service.checkin(
         db, user["company_id"], rep,
         str(data.customer_id), data.lat, data.lng, data.accuracy, data.offline_at,
+        client_op_id=data.client_op_id, fuera_de_rango=data.fuera_de_rango,
     )
     if not result.get("ok"):
         raise HTTPException(status_code=422, detail=result)
@@ -428,6 +435,7 @@ async def checkout(
     try:
         ok = await service.checkout(
             db, visit_id, rep, data.lat, data.lng, data.notas, data.estado, motivo_codigo=data.motivo_codigo,
+            offline_at=data.offline_at,
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -479,7 +487,7 @@ async def upload_media(
 
     r = await db.execute(
         select(InteliforceVisit).where(
-            InteliforceVisit.id == uuid_lib.UUID(visit_id),
+            InteliforceVisit.id == service.visita_uuid(rep, visit_id),
             InteliforceVisit.sales_rep_id == rep.id,
         )
     )
@@ -619,6 +627,8 @@ async def punch_attendance(
         foto_url=data.foto_url,
         notas=data.notas,
         battery_level=data.battery_level,
+        offline_at=data.offline_at,
+        client_op_id=data.client_op_id,
     )
 
 

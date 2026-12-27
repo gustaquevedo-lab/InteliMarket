@@ -75,7 +75,7 @@ def test_meta_en_guaranies_conserva_el_calculo():
 
 
 def _checkout(catalogo, rol="vendedor", **kw):
-    visit = SimpleNamespace(estado="abierta", rol=rol, company_id=uuid.uuid4(),
+    visit = SimpleNamespace(estado="abierta", notas=None, rol=rol, company_id=uuid.uuid4(),
                             motivo_no_venta=None, motivo_no_venta_codigo=None)
     r1, r2 = MagicMock(), MagicMock()
     r1.scalar_one_or_none.return_value = visit

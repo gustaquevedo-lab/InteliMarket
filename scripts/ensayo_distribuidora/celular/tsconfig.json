@@ -1,0 +1,11 @@
+{
+  "compilerOptions": {
+    "module": "esnext", "moduleResolution": "bundler", "target": "es2023", "strict": true, "baseUrl": ".",
+    "paths": {
+      "@/*": ["../../../inteliforce/*"],
+      "expo-sqlite": ["./simulados/expo-sqlite.ts"],
+      "expo-secure-store": ["./simulados/expo-secure-store.ts"],
+      "zustand": ["../../../inteliforce/node_modules/zustand"]
+    }
+  }
+}

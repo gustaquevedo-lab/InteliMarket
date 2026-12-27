@@ -96,7 +96,7 @@ export default function MerchandiserVisitaScreen() {
 
     try {
       await enqueueOrExecute('upsert_lot_expiry', payload, async () => {
-        return await api.put(`/customers/${customerId}/lot-expiry`, payload);
+        return await api.put(`/customers/${customerId}/lot-expiry?visit_id=${visitId}`, payload.items);
       });
 
       setShowAddLotModal(false);

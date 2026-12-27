@@ -3,9 +3,7 @@
  * Espejo de api/src/actividades/engine.py
  */
 
-export function gs(amount: number): number {
-  return Math.ceil(amount);
-}
+import { gs, porcentajeDe } from './money';
 
 export interface LineaInput {
   product_id: string;
@@ -97,7 +95,7 @@ export function evaluar(
         if (alcanza(l)) {
           const precio = Number(l.precio);
           const cant = Number(l.cantidad);
-          const descUnit = gs((precio * pct) / 100);
+          const descUnit = porcentajeDe(precio, pct);
           const valor = gs(descUnit * cant);
           ofertasPorLinea[idx].push({
             actividad_id: act.id,

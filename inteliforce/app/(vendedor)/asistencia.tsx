@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { useLocation } from '@/hooks/useLocation';
 import { api } from '@/lib/api';
+import { leerJornada, marcarJornada } from '@/lib/jornada';
 
 interface AttendanceTodayData {
   estado_jornada: 'sin_marcar' | 'en_jornada' | 'en_pausa' | 'jornada_cerrada';
@@ -110,7 +111,7 @@ export default function AsistenciaScreen() {
   } = useQuery<AttendanceTodayData>({
     queryKey: ['attendance-today'],
     queryFn: async () => {
-      return await api.get<AttendanceTodayData>('/attendance/today');
+      return await leerJornada<AttendanceTodayData>();
     },
     refetchInterval: 30000,
   });
@@ -132,18 +133,12 @@ export default function AsistenciaScreen() {
   const punchMutation = useMutation({
     mutationFn: async (tipo: 'entrada' | 'salida' | 'almuerzo_inicio' | 'almuerzo_fin') => {
       const loc = location || (await requestFix());
-      return await api.post<any>('/attendance/punch', {
-        tipo,
-        lat: loc?.latitude ?? null,
-        lng: loc?.longitude ?? null,
-        accuracy: loc?.accuracy ?? null,
-        battery_level: 0.95,
-      });
+      return await marcarJornada(tipo, loc);
     },
     onSuccess: (res) => {
       queryClient.invalidateQueries({ queryKey: ['attendance-today'] });
       queryClient.invalidateQueries({ queryKey: ['attendance-team'] });
-      Alert.alert('¡Marcación Registrada!', res.mensaje || 'Tu registro se guardó con éxito en SueldOK.');
+      Alert.alert('¡Marcación Registrada!', res);
     },
     onError: (err: any) => {
       Alert.alert('Error al marcar', err?.message || 'No se pudo comunicar con el servidor.');
@@ -216,7 +211,7 @@ export default function AsistenciaScreen() {
         ]}
       >
         <View style={styles.headerTop}>
-          <View>
+          <View style={{ flex: 1, paddingRight: 8 }}>
             <Text style={styles.brandTitle}>Inteliforce Asistencia</Text>
             <Text style={styles.brandSubtitle}>Control de Jornada • Casa Gonzalito S.R.L.</Text>
           </View>
@@ -442,7 +437,7 @@ export default function AsistenciaScreen() {
             {/* Ficha de Colaborador (SueldOK RRHH) */}
             <Card style={[styles.card, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
               <View style={styles.cardHeader}>
-                <View>
+                <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={[styles.cardTitle, { color: theme.textSecondary }]}>
                     GESTIÓN DEL PERSONAL
                   </Text>

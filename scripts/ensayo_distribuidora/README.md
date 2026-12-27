@@ -24,3 +24,12 @@ Las fotos hay que mirarlas: una pantalla puede abrir bien y mostrar ceros o dato
 
 Una caja real completa por la pantalla: `ENSAYO_PREPARAR=274394 ENSAYO_NOTAS=notas.json ENSAYO_PLAN=plan.json ENSAYO_DB=pantallas dia_real.py cajas ...`
 la deja facturada y repartida, sin rendir; `pantallas/flujo_caja.cjs` la carga con clics y compara con el legacy. `pantallas/flujo_cobro.cjs` prueba cobros en efectivo y cheque.
+
+## App del vendedor sin teléfono (`celular/`)
+
+Con la copia levantada (`pantallas/levantar.sh`), toma N pedidos sin señal con el código real de la app (cola, precios, actividades, IVA),
+simula cortes y cierre de la app, reconecta y compara contra la base: cantidad, total e IVA de cada pedido, visita y reenvíos.
+
+    npx tsx --tsconfig scripts/ensayo_distribuidora/celular/tsconfig.json scripts/ensayo_distribuidora/celular/sin_senal.ts 4977 20
+
+`/api/ensayo/ruta-hoy?codigo=` hace que las rutas de un vendedor valgan hoy; `/api/ensayo/campo?codigo=` muestra lo último que llegó de su celular.

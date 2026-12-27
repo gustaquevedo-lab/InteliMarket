@@ -3,20 +3,37 @@ import * as SQLite from 'expo-sqlite';
 
 export interface OfflineQueueItem {
   id: string;
+  /** Vendedor que hizo la operación: nunca se envía con la sesión de otro. */
+  rep_id: string;
   op_type:
     | 'checkin'
     | 'checkout'
     | 'create_order'
-    | 'upload_media'
     | 'create_incident'
     | 'upsert_lot_expiry'
     | 'register_device'
+    | 'punch'
     | 'tracking_log';
-  payload: string; // JSON string
+  payload: string; // JSON
+  /** Lo que se le muestra al vendedor de un pedido: cliente y total calculado en el celular. */
+  titulo: string | null;
+  total_local: number | null;
+  /** Respuesta del servidor para un pedido enviado. */
+  numero: string | null;
+  total_servidor: number | null;
+  estado_servidor: string | null;
   created_at: number;
   attempts: number;
   last_error: string | null;
   status: 'pending' | 'syncing' | 'done' | 'failed';
+}
+
+export type PedidoLocal = OfflineQueueItem;
+
+export interface RespuestaPedido {
+  numero: string;
+  total: number;
+  estado: string;
 }
 
 export interface PendingMediaItem {
@@ -29,23 +46,23 @@ export interface PendingMediaItem {
   created_at: number;
 }
 
-export interface CachedRouteItem {
-  customer_id: string;
-  razon_social: string;
-  direccion: string | null;
-  orden_visita: number;
-  gps_lat: number | null;
-  gps_lng: number | null;
-  cached_at: number;
-}
+/** Datos bajados del servidor que se usan sin señal, cada uno en una fila JSON. */
+type ClaveCache = 'paquete' | 'ruta' | 'jornada';
 
-let dbInstance: SQLite.SQLiteDatabase | null = null;
+let abriendo: Promise<SQLite.SQLiteDatabase> | null = null;
 
-export async function getDb(): Promise<SQLite.SQLiteDatabase> {
-  if (dbInstance) return dbInstance;
-  dbInstance = await SQLite.openDatabaseAsync('inteliforce_local.db');
-  await initSchema(dbInstance);
-  return dbInstance;
+// Una sola apertura aunque varias pantallas la pidan a la vez.
+export function getDb(): Promise<SQLite.SQLiteDatabase> {
+  abriendo ??= SQLite.openDatabaseAsync('inteliforce_v2.db')
+    .then(async (db) => {
+      await initSchema(db);
+      return db;
+    })
+    .catch((err) => {
+      abriendo = null;
+      throw err;
+    });
+  return abriendo;
 }
 
 async function initSchema(db: SQLite.SQLiteDatabase) {
@@ -54,8 +71,14 @@ async function initSchema(db: SQLite.SQLiteDatabase) {
 
     CREATE TABLE IF NOT EXISTS offline_queue (
       id TEXT PRIMARY KEY,
+      rep_id TEXT NOT NULL,
       op_type TEXT NOT NULL,
       payload TEXT NOT NULL,
+      titulo TEXT,
+      total_local INTEGER,
+      numero TEXT,
+      total_servidor INTEGER,
+      estado_servidor TEXT,
       created_at INTEGER NOT NULL,
       attempts INTEGER DEFAULT 0,
       last_error TEXT,
@@ -72,107 +95,132 @@ async function initSchema(db: SQLite.SQLiteDatabase) {
       created_at INTEGER NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS cached_route (
-      customer_id TEXT PRIMARY KEY,
-      razon_social TEXT,
-      direccion TEXT,
-      orden_visita INTEGER,
-      gps_lat REAL,
-      gps_lng REAL,
-      cached_at INTEGER
-    );
-
-    CREATE TABLE IF NOT EXISTS cached_catalog (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
+    CREATE TABLE IF NOT EXISTS cache (
+      clave TEXT PRIMARY KEY,
       json TEXT NOT NULL,
-      cached_at INTEGER NOT NULL
-    );
-
-    CREATE TABLE IF NOT EXISTS cached_actividades (
-      id INTEGER PRIMARY KEY CHECK (id = 1),
-      json TEXT NOT NULL,
-      cached_at INTEGER NOT NULL
+      guardado INTEGER NOT NULL
     );
   `);
 }
 
-export const offlineDb = {
-  // Queue Operations
-  enqueue: async (op_type: OfflineQueueItem['op_type'], payloadObj: any): Promise<string> => {
-    const db = await getDb();
-    const id = `op_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-    const payload = JSON.stringify(payloadObj);
-    const created_at = Date.now();
+const nuevoId = (prefijo: string) => `${prefijo}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
+export const offlineDb = {
+  enqueue: async (
+    rep_id: string,
+    op_type: OfflineQueueItem['op_type'],
+    payload: unknown,
+    pedido?: { titulo: string; total: number }
+  ): Promise<string> => {
+    const db = await getDb();
+    const id = nuevoId('op');
     await db.runAsync(
-      `INSERT INTO offline_queue (id, op_type, payload, created_at, attempts, status)
-       VALUES (?, ?, ?, ?, 0, 'pending')`,
-      [id, op_type, payload, created_at]
+      `INSERT INTO offline_queue (id, rep_id, op_type, payload, titulo, total_local, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, rep_id, op_type, JSON.stringify(payload), pedido?.titulo ?? null, pedido?.total ?? null, Date.now()]
     );
     return id;
   },
 
-  getPendingQueue: async (limit = 20): Promise<OfflineQueueItem[]> => {
+  /** Lo que quedó «enviándose» cuando se cerró la app vuelve a pendiente: el servidor reconoce los reenvíos. */
+  recuperarInterrumpidos: async () => {
     const db = await getDb();
-    const rows = await db.getAllAsync<OfflineQueueItem>(
-      `SELECT * FROM offline_queue
-       WHERE status = 'pending'
-       ORDER BY created_at ASC
-       LIMIT ?`,
-      [limit]
+    await db.runAsync(`UPDATE offline_queue SET status = 'pending' WHERE status = 'syncing'`);
+    await db.runAsync(`UPDATE pending_media SET status = 'pending' WHERE status = 'uploading'`);
+  },
+
+  // rowid: dos operaciones del mismo milisegundo salen en el orden en que se hicieron.
+  getPendingQueue: async (rep_id: string): Promise<OfflineQueueItem[]> => {
+    const db = await getDb();
+    return db.getAllAsync<OfflineQueueItem>(
+      `SELECT * FROM offline_queue WHERE status = 'pending' AND rep_id = ? ORDER BY rowid`,
+      [rep_id]
     );
-    return rows;
   },
 
-  getPendingCount: async (): Promise<number> => {
+  getEnvio: async (id: string): Promise<PedidoLocal | null> => {
     const db = await getDb();
-    const row = await db.getFirstAsync<{ count: number }>(
-      `SELECT count(*) as count FROM offline_queue WHERE status = 'pending'`
+    return db.getFirstAsync<PedidoLocal>(`SELECT * FROM offline_queue WHERE id = ?`, [id]);
+  },
+
+  contar: async (rep_id: string): Promise<{ pendientes: number; fallidos: number }> => {
+    const db = await getDb();
+    const cola = await db.getFirstAsync<{ p: number | null; f: number | null }>(
+      `SELECT SUM(status IN ('pending', 'syncing')) AS p, SUM(status = 'failed') AS f FROM offline_queue WHERE rep_id = ?`,
+      [rep_id]
     );
-    const mediaRow = await db.getFirstAsync<{ count: number }>(
-      `SELECT count(*) as count FROM pending_media WHERE status = 'pending'`
+    const fotos = await db.getFirstAsync<{ p: number }>(
+      `SELECT COUNT(*) AS p FROM pending_media WHERE status IN ('pending', 'uploading')`
     );
-    return (row?.count || 0) + (mediaRow?.count || 0);
+    return { pendientes: (cola?.p ?? 0) + (fotos?.p ?? 0), fallidos: cola?.f ?? 0 };
   },
 
-  setQueueStatus: async (
-    id: string,
-    status: OfflineQueueItem['status'],
-    last_error: string | null = null
-  ) => {
+  setQueueStatus: async (id: string, status: OfflineQueueItem['status']) => {
     const db = await getDb();
-    if (last_error) {
-      await db.runAsync(
-        `UPDATE offline_queue SET status = ?, last_error = ?, attempts = attempts + 1 WHERE id = ?`,
-        [status, last_error, id]
-      );
-    } else {
-      await db.runAsync(`UPDATE offline_queue SET status = ? WHERE id = ?`, [status, id]);
-    }
+    await db.runAsync(`UPDATE offline_queue SET status = ? WHERE id = ?`, [status, id]);
   },
 
-  deleteCompletedQueue: async () => {
+  marcarEnviado: async (id: string, r?: Partial<RespuestaPedido>) => {
     const db = await getDb();
-    await db.runAsync(`DELETE FROM offline_queue WHERE status = 'done'`);
+    await db.runAsync(
+      `UPDATE offline_queue SET status = 'done', last_error = NULL, numero = ?, total_servidor = ?, estado_servidor = ? WHERE id = ?`,
+      [r?.numero ?? null, r?.total ?? null, r?.estado ?? null, id]
+    );
   },
 
-  // Pending Media Operations
+  anotarError: async (id: string, status: 'pending' | 'failed', error: string, cuentaIntento: boolean) => {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE offline_queue SET status = ?, last_error = ?, attempts = attempts + ? WHERE id = ?`,
+      [status, error, cuentaIntento ? 1 : 0, id]
+    );
+  },
+
+  reintentarFallidos: async (rep_id: string) => {
+    const db = await getDb();
+    await db.runAsync(
+      `UPDATE offline_queue SET status = 'pending', attempts = 0 WHERE status = 'failed' AND rep_id = ?`,
+      [rep_id]
+    );
+  },
+
+  descartar: async (id: string) => {
+    const db = await getDb();
+    await db.runAsync(`DELETE FROM offline_queue WHERE id = ? AND status = 'failed'`, [id]);
+  },
+
+  /** Pedidos de la última semana y cualquier otra operación rechazada. */
+  getEnvios: async (rep_id: string): Promise<PedidoLocal[]> => {
+    const db = await getDb();
+    return db.getAllAsync<PedidoLocal>(
+      `SELECT * FROM offline_queue WHERE rep_id = ? AND (op_type = 'create_order' OR status = 'failed') ORDER BY rowid DESC`,
+      [rep_id]
+    );
+  },
+
+  limpiarEnviados: async () => {
+    const db = await getDb();
+    await db.runAsync(
+      `DELETE FROM offline_queue WHERE status = 'done' AND (op_type <> 'create_order' OR created_at < ?)`,
+      [Date.now() - 7 * 24 * 3600 * 1000]
+    );
+  },
+
+  // Fotos y videos
   enqueueMedia: async (visit_id: string, tipo: 'foto' | 'video', local_path: string): Promise<string> => {
     const db = await getDb();
-    const id = `med_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
-    const created_at = Date.now();
-
+    const id = nuevoId('med');
     await db.runAsync(
       `INSERT INTO pending_media (id, visit_id, tipo, local_path, status, attempts, created_at)
        VALUES (?, ?, ?, ?, 'pending', 0, ?)`,
-      [id, visit_id, tipo, local_path, created_at]
+      [id, visit_id, tipo, local_path, Date.now()]
     );
     return id;
   },
 
   getPendingMedia: async (limit = 10): Promise<PendingMediaItem[]> => {
     const db = await getDb();
-    return await db.getAllAsync<PendingMediaItem>(
+    return db.getAllAsync<PendingMediaItem>(
       `SELECT * FROM pending_media WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?`,
       [limit]
     );
@@ -188,53 +236,22 @@ export const offlineDb = {
     await db.runAsync(`UPDATE pending_media SET attempts = attempts + 1 WHERE id = ?`, [id]);
   },
 
-  // Cached Route
-  saveCachedRoutes: async (routes: CachedRouteItem[]) => {
+  // Datos bajados
+  guardar: async (clave: ClaveCache, rep_id: string, datos: unknown) => {
     const db = await getDb();
-    await db.runAsync(`DELETE FROM cached_route`);
-    for (const r of routes) {
-      await db.runAsync(
-        `INSERT OR REPLACE INTO cached_route (customer_id, razon_social, direccion, orden_visita, gps_lat, gps_lng, cached_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [r.customer_id, r.razon_social, r.direccion, r.orden_visita, r.gps_lat, r.gps_lng, Date.now()]
-      );
-    }
+    await db.runAsync(`INSERT OR REPLACE INTO cache (clave, json, guardado) VALUES (?, ?, ?)`, [
+      `${clave}:${rep_id}`,
+      JSON.stringify(datos),
+      Date.now(),
+    ]);
   },
 
-  getCachedRoutes: async (): Promise<CachedRouteItem[]> => {
+  leer: async <T>(clave: ClaveCache, rep_id: string): Promise<{ datos: T; guardado: number } | null> => {
     const db = await getDb();
-    return await db.getAllAsync<CachedRouteItem>(
-      `SELECT * FROM cached_route ORDER BY orden_visita ASC`
+    const row = await db.getFirstAsync<{ json: string; guardado: number }>(
+      `SELECT json, guardado FROM cache WHERE clave = ?`,
+      [`${clave}:${rep_id}`]
     );
-  },
-
-  // Catálogo completo para tomar pedidos sin señal (una sola fila JSON: ~11k productos)
-  saveCatalog: async (products: unknown[]) => {
-    const db = await getDb();
-    await db.runAsync(
-      `INSERT OR REPLACE INTO cached_catalog (id, json, cached_at) VALUES (1, ?, ?)`,
-      [JSON.stringify(products), Date.now()]
-    );
-  },
-
-  getCatalog: async <T>(): Promise<T[]> => {
-    const db = await getDb();
-    const row = await db.getFirstAsync<{ json: string }>(`SELECT json FROM cached_catalog WHERE id = 1`);
-    return row ? JSON.parse(row.json) : [];
-  },
-
-  // Actividades vigentes para evaluar descuentos offline
-  saveActividades: async (actividades: unknown[]) => {
-    const db = await getDb();
-    await db.runAsync(
-      `INSERT OR REPLACE INTO cached_actividades (id, json, cached_at) VALUES (1, ?, ?)`,
-      [JSON.stringify(actividades), Date.now()]
-    );
-  },
-
-  getActividades: async <T>(): Promise<T[]> => {
-    const db = await getDb();
-    const row = await db.getFirstAsync<{ json: string }>(`SELECT json FROM cached_actividades WHERE id = 1`);
-    return row ? JSON.parse(row.json) : [];
+    return row ? { datos: JSON.parse(row.json) as T, guardado: row.guardado } : null;
   },
 };

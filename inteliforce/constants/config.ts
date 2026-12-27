@@ -16,5 +16,6 @@ export const config = {
   sync: {
     periodicIntervalSec: 60,
     maxRetries: 5,
+    timeoutMs: 30000,
   },
 };

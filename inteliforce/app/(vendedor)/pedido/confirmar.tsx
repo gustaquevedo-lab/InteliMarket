@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo } from 'react';
 import {
   View,
   Text,
@@ -6,9 +6,8 @@ import {
   ScrollView,
   TouchableOpacity,
   Alert,
-  Modal,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
+import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CartItem } from '@/components/pedido/CartItem';
@@ -16,98 +15,25 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useVisit } from '@/hooks/useVisit';
-import { useOfflineQueue } from '@/hooks/useOfflineQueue';
+import { enviarPedido } from '@/hooks/useOfflineQueue';
+import { usePedidoActual } from '@/hooks/usePedidoActual';
 import { useTheme } from '@/hooks/useTheme';
-import { api } from '@/lib/api';
+import { mensajeDe } from '@/lib/api';
 import { offlineDb } from '@/lib/offline/db';
-import { evaluar, ActividadInput } from '@/lib/actividades';
 import { formatGS } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
 
 export default function ConfirmarPedidoScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const { customer_id } = useLocalSearchParams<{ customer_id: string }>();
   const { theme, isDark } = useTheme();
+  const { customerName, visitId, updateCartQty, removeFromCart, setActividad, clearCart, pedidoConfirmado } = useVisit();
+  const { cart, customerId, lineas, bonificadas, totales, actividades, creditoHabilitado } = usePedidoActual();
+  const simulacion = !!visitId?.startsWith('sim_');
 
-  const {
-    cart,
-    customerName,
-    visitId,
-    updateCartQty,
-    removeFromCart,
-    setActividad,
-    clearCart,
-  } = useVisit();
-
-  const { enqueueOrExecute } = useOfflineQueue();
-
-  const [actividades, setActividades] = useState<ActividadInput[]>([]);
   const [condicion, setCondicion] = useState<'contado' | 'credito'>('contado');
   const [observaciones, setObservaciones] = useState('');
   const [loading, setLoading] = useState(false);
-
-  useEffect(() => {
-    offlineDb.getActividades<ActividadInput>().then((cached) => {
-      if (cached && cached.length > 0) setActividades(cached);
-    });
-    api.get<ActividadInput[]>('/inteliforce/actividades')
-      .then((acts) => {
-        setActividades(acts);
-        offlineDb.saveActividades(acts);
-      })
-      .catch(() => {});
-  }, []);
-
-  const evaluated = useMemo(() => {
-    const lineas = cart.map((i) => ({
-      product_id: i.productId,
-      cantidad: i.cantidad,
-      precio: i.precio_unitario,
-      actividad_elegida: i.actividad_id ?? null,
-    }));
-    return evaluar(lineas, actividades);
-  }, [cart, actividades]);
-
-  const { subtotalBruto, totalAhorro, totalNeto, bonificadas } = useMemo(() => {
-    let subtotal = 0;
-    let ahorro = 0;
-    const bonis: Array<{
-      product_id: string;
-      actividad_id: string | null;
-      cantidad: number;
-      nombre: string;
-    }> = [];
-
-    cart.forEach((item) => {
-      subtotal += item.precio_unitario * item.cantidad;
-      const evalLine = evaluated.find(
-        (e) => !e.bonificada && e.product_id === item.productId
-      );
-      if (evalLine && evalLine.descuento_unitario > 0) {
-        ahorro += evalLine.descuento_unitario * item.cantidad;
-      }
-    });
-
-    evaluated
-      .filter((e) => e.bonificada)
-      .forEach((b) => {
-        const matchingCart = cart.find((c) => c.productId === b.product_id);
-        bonis.push({
-          product_id: b.product_id,
-          actividad_id: b.actividad_id,
-          cantidad: b.cantidad || 0,
-          nombre: matchingCart?.nombre || b.nombre_actividad || 'Producto bonificado',
-        });
-      });
-
-    return {
-      subtotalBruto: subtotal,
-      totalAhorro: ahorro,
-      totalNeto: Math.max(0, subtotal - ahorro),
-      bonificadas: bonis,
-    };
-  }, [cart, evaluated]);
 
   // Actividades vigentes que alcanzan a algún producto del pedido. Las elige el vendedor: son acuerdos
   // con clientes o canales puntuales y no corresponden a cualquiera.
@@ -132,99 +58,87 @@ export default function ConfirmarPedidoScreen() {
     [actividades, cart]
   );
 
-  // Modal de autorización requerida (Error 409)
-  const [authRequiredData, setAuthRequiredData] = useState<{
-    credito_limite?: number;
-    credito_usado?: number;
-    monto_pedido?: number;
-  } | null>(null);
+  const renglones = [
+    { nombre: 'Descuento por actividades', monto: -totales.descuento, color: '#10B981' },
+    { nombre: 'Gravadas 10 %', monto: totales.gravada10 },
+    { nombre: 'IVA 10 %', monto: totales.iva10, color: '#38BDF8' },
+    { nombre: 'Gravadas 5 %', monto: totales.gravada5 },
+    { nombre: 'IVA 5 %', monto: totales.iva5, color: '#38BDF8' },
+    { nombre: 'Exentas', monto: totales.exenta },
+  ].filter((r) => r.monto !== 0);
+
+  const volver = () => (router.canGoBack() ? router.back() : router.replace('/(vendedor)'));
 
   const handleSubmitOrder = async () => {
     if (cart.length === 0) {
       Alert.alert('Carrito vacío', 'No hay productos en el pedido para confirmar.');
       return;
     }
+    if (simulacion) {
+      clearCart();
+      Alert.alert('Simulación terminada', `El pedido hubiera sido de ${formatGS(totales.total)}. No se envió nada.`, [
+        { text: 'Aceptar', onPress: volver },
+      ]);
+      return;
+    }
+    if (!customerId) {
+      Alert.alert('Sin cliente', 'Volvé a la ruta y elegí el cliente del pedido.');
+      return;
+    }
 
     setLoading(true);
-
     const payload = {
-      customer_id: customer_id || '',
+      customer_id: customerId,
       condicion,
       items: [
-        ...cart.map((item) => {
-          const evalLine = evaluated.find(
-            (e) => !e.bonificada && e.product_id === item.productId
-          );
-          return {
-            product_id: item.productId,
-            cantidad: item.cantidad,
-            precio_unitario: item.precio_unitario,
-            descuento_unitario: evalLine?.descuento_unitario || 0,
-            actividad_id: evalLine?.actividad_id || null,
-            descuento_pct: item.descuento_pct || 0,
-            iva_tasa: item.iva_tasa || 10,
-          };
-        }),
+        ...lineas.map((l) => ({
+          product_id: l.productId,
+          cantidad: l.cantidad,
+          precio_unitario: l.precio_unitario,
+          descuento_unitario: l.resultado.descuento_unitario,
+          actividad_id: l.resultado.actividad_id ?? l.actividad_id ?? null,
+          iva_tasa: l.iva_tasa,
+        })),
         ...bonificadas.map((b) => ({
           product_id: b.product_id,
           cantidad: b.cantidad,
           precio_unitario: 0,
-          descuento_unitario: 0,
           actividad_id: b.actividad_id,
           bonificada: true,
-          descuento_pct: 0,
-          iva_tasa: 10,
         })),
       ],
       observaciones: observaciones.trim() || undefined,
-      credit_authorization_id: null,
-      // Mismo id en el envío directo y en el reintento de la cola: el servidor no duplica la venta.
+      // El mismo código en cada reenvío: el servidor nunca carga dos veces el mismo pedido.
       client_op_id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
     };
 
     try {
-      const result = await enqueueOrExecute('create_order', payload, async () => {
-        try {
-          return await api.post<{
-            id: string;
-            numero: string;
-            total: number;
-            estado: string;
-          }>('/orders', payload);
-        } catch (err: any) {
-          if (err?.status === 409) {
-            haptic.error();
-            setAuthRequiredData(err?.data || { requiere_autorizacion: true });
-            throw err;
-          }
-          throw err;
-        }
-      });
-
-      clearCart();
-
-      if (result.queued) {
+      const envio = await enviarPedido(payload, customerName || 'Cliente', totales.total);
+      if (envio.status === 'failed') {
+        // El vendedor está con el cliente: que lo corrija ahora, con el pedido todavía cargado.
+        await offlineDb.descartar(envio.id);
+        haptic.error();
+        Alert.alert('El pedido no entró', envio.last_error || 'El servidor lo rechazó.');
+        return;
+      }
+      pedidoConfirmado();
+      if (envio.status !== 'done') {
         haptic.medium();
         Alert.alert(
-          'Pedido Guardado Offline',
-          'El pedido fue registrado localmente y se enviará automáticamente cuando recuperes la conexión.',
-          [{ text: 'Entendido', onPress: () => router.back() }]
+          'Pedido guardado sin señal',
+          `Total ${formatGS(totales.total)}. Se envía solo cuando vuelva la conexión. Mirá cómo quedó en "Mis pedidos".`,
+          [{ text: 'Entendido', onPress: volver }]
         );
-      } else {
-        haptic.success();
-        Alert.alert(
-          '¡Pedido Confirmado!',
-          `Número de pedido: ${result.data?.numero || 'Generado'}\nTotal: ${formatGS(
-            result.data?.total ?? totalNeto
-          )}`,
-          [{ text: 'Aceptar', onPress: () => router.back() }]
-        );
+        return;
       }
-    } catch (err: any) {
-      if (err?.status !== 409) {
-        haptic.error();
-        Alert.alert('Error', err?.message || 'No se pudo procesar el pedido');
-      }
+      haptic.success();
+      const renglones = [`Pedido ${envio.numero}`, `Total ${formatGS(envio.total_servidor)}`];
+      if (envio.total_servidor !== totales.total) renglones.push(`Atención: en el celular daba ${formatGS(totales.total)}.`);
+      if (envio.estado_servidor === 'pendiente_aprobacion') renglones.push('Queda esperando aprobación.');
+      Alert.alert('Pedido enviado', renglones.join('\n'), [{ text: 'Aceptar', onPress: volver }]);
+    } catch (err) {
+      haptic.error();
+      Alert.alert('No se pudo guardar el pedido', mensajeDe(err));
     } finally {
       setLoading(false);
     }
@@ -280,6 +194,7 @@ export default function ConfirmarPedidoScreen() {
               </Text>
             </TouchableOpacity>
 
+            {creditoHabilitado && (
             <TouchableOpacity
               style={[
                 styles.condicionBtn,
@@ -308,6 +223,7 @@ export default function ConfirmarPedidoScreen() {
                 CRÉDITO
               </Text>
             </TouchableOpacity>
+            )}
           </View>
         </Card>
 
@@ -316,36 +232,23 @@ export default function ConfirmarPedidoScreen() {
           <Text style={[styles.sectionTitle, { color: theme.text }]}>Productos Seleccionados ({cart.length})</Text>
         </View>
 
-        {cart.map((item) => {
-          const evalLine = evaluated.find(
-            (e) => !e.bonificada && e.product_id === item.productId
-          );
-          return (
-            <CartItem
-              key={item.productId}
-              item={item}
-              descuentoUnitario={evalLine?.descuento_unitario || 0}
-              actividadNombre={evalLine?.nombre_actividad}
-              onIncrement={() => updateCartQty(item.productId, item.cantidad + 1)}
-              onDecrement={() => updateCartQty(item.productId, item.cantidad - 1)}
-              onRemove={() => removeFromCart(item.productId)}
-            />
-          );
-        })}
+        {lineas.map((l) => (
+          <CartItem
+            key={l.productId}
+            item={l}
+            descuentoUnitario={l.resultado.descuento_unitario}
+            actividadNombre={l.resultado.nombre_actividad}
+            onCantidad={(n) => updateCartQty(l.productId, n)}
+            onRemove={() => removeFromCart(l.productId)}
+          />
+        ))}
 
         {bonificadas.map((b, idx) => (
           <CartItem
             key={`boni_${b.product_id}_${idx}`}
-            item={{
-              productId: b.product_id,
-              nombre: b.nombre,
-              precio_unitario: 0,
-              cantidad: b.cantidad,
-              iva_tasa: 10,
-              descuento_pct: 0,
-            }}
+            item={{ nombre: b.nombre, precio_unitario: 0, cantidad: b.cantidad }}
             isBonificado={true}
-            actividadNombre="Bonificación"
+            actividadNombre={b.actividad}
           />
         ))}
 
@@ -407,43 +310,23 @@ export default function ConfirmarPedidoScreen() {
             },
           ]}
         >
-          {totalAhorro > 0 && (
-            <View style={styles.breakdownRow}>
-              <Text style={[styles.breakdownLabel, { color: '#10B981', fontWeight: '700' }]}>
-                Ahorro Actividades
-              </Text>
-              <Text style={[styles.breakdownVal, { color: '#10B981', fontWeight: '800' }]}>
-                -{formatGS(totalAhorro)}
-              </Text>
+          {renglones.map((r) => (
+            <View key={r.nombre} style={styles.breakdownRow}>
+              <Text style={[styles.breakdownLabel, { color: r.color ?? (isDark ? '#94A3B8' : '#CBD5E1') }]}>{r.nombre}</Text>
+              <Text style={[styles.breakdownVal, { color: r.color ?? '#FFFFFF' }]}>{formatGS(r.monto)}</Text>
             </View>
-          )}
-          <View style={styles.breakdownRow}>
-            <Text style={[styles.breakdownLabel, { color: isDark ? '#94A3B8' : '#CBD5E1' }]}>
-              Subtotal Gravadas (10%)
-            </Text>
-            <Text style={[styles.breakdownVal, { color: '#FFFFFF' }]}>
-              {formatGS(Math.round((totalNeto * 10) / 11))}
-            </Text>
-          </View>
-          <View style={styles.breakdownRow}>
-            <Text style={[styles.breakdownLabel, { color: isDark ? '#94A3B8' : '#CBD5E1' }]}>
-              Liquidación IVA (10%)
-            </Text>
-            <Text style={[styles.breakdownVal, { color: '#38BDF8' }]}>
-              {formatGS(Math.round(totalNeto / 11))}
-            </Text>
-          </View>
+          ))}
           <View style={[styles.totalDivider, { backgroundColor: isDark ? '#334155' : 'rgba(255,255,255,0.1)' }]} />
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>Total a Pagar</Text>
-            <Text style={[styles.totalAmount, { color: theme.primary }]}>{formatGS(totalNeto)}</Text>
+            <Text style={[styles.totalAmount, { color: theme.primary }]}>{formatGS(totales.total)}</Text>
           </View>
           <Text style={styles.ivaDisclaimer}>Importe en Guaraníes con IVA incluido</Text>
         </Card>
 
         {/* Botón Submit */}
         <Button
-          title={`Confirmar Pedido • ${formatGS(totalNeto)}`}
+          title={simulacion ? 'Terminar simulación (no se envía)' : `Confirmar Pedido • ${formatGS(totales.total)}`}
           onPress={handleSubmitOrder}
           loading={loading}
           size="lg"
@@ -452,76 +335,6 @@ export default function ConfirmarPedidoScreen() {
           icon={<Ionicons name="checkmark-circle" size={20} color={isDark ? '#002109' : '#FFFFFF'} />}
         />
       </ScrollView>
-
-      {/* Modal 409: Requiere Autorización de Crédito */}
-      <Modal visible={!!authRequiredData} transparent animationType="fade">
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalContent,
-              {
-                backgroundColor: theme.card,
-                borderColor: theme.border,
-              },
-            ]}
-          >
-            <View
-              style={[
-                styles.modalIcon,
-                { backgroundColor: isDark ? '#450A0A' : theme.dangerLight },
-              ]}
-            >
-              <Ionicons name="alert-circle" size={40} color={theme.danger} />
-            </View>
-            <Text style={[styles.modalTitle, { color: theme.text }]}>Límite de Crédito Superado</Text>
-            <Text style={[styles.modalBody, { color: theme.textSecondary }]}>
-              Este pedido excede el saldo de crédito disponible del cliente. Se requiere
-              autorización expresa de un supervisor en el sistema central antes de que pueda ser
-              despachado.
-            </Text>
-
-            {authRequiredData?.credito_limite !== undefined && (
-              <View
-                style={[
-                  styles.modalCreditDetails,
-                  {
-                    backgroundColor: isDark ? '#151C25' : '#F8FAFC',
-                    borderColor: theme.border,
-                    borderWidth: 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.modalCreditRow, { color: theme.textSecondary }]}>
-                  Límite:{' '}
-                  <Text style={{ fontWeight: '800', color: theme.text }}>
-                    {formatGS(authRequiredData.credito_limite)}
-                  </Text>
-                </Text>
-                <Text style={[styles.modalCreditRow, { color: theme.textSecondary }]}>
-                  Crédito Usado:{' '}
-                  <Text style={{ fontWeight: '800', color: theme.text }}>
-                    {formatGS(authRequiredData.credito_usado)}
-                  </Text>
-                </Text>
-                <Text style={[styles.modalCreditRow, { color: theme.textSecondary }]}>
-                  Monto Pedido:{' '}
-                  <Text style={{ fontWeight: '800', color: theme.danger }}>
-                    {formatGS(authRequiredData.monto_pedido || totalNeto)}
-                  </Text>
-                </Text>
-              </View>
-            )}
-
-            <Button
-              title="Entendido, Modificar Pedido"
-              variant="primary"
-              size="md"
-              onPress={() => setAuthRequiredData(null)}
-              style={{ width: '100%', marginTop: 8 }}
-            />
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
@@ -629,50 +442,5 @@ const styles = StyleSheet.create({
   },
   submitBtn: {
     marginTop: 18,
-  },
-  modalOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.7)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 24,
-  },
-  modalContent: {
-    borderRadius: 20,
-    padding: 24,
-    width: '100%',
-    maxWidth: 380,
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  modalIcon: {
-    width: 64,
-    height: 64,
-    borderRadius: 32,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  modalTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  modalBody: {
-    fontSize: 14,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 16,
-  },
-  modalCreditDetails: {
-    width: '100%',
-    borderRadius: 10,
-    padding: 12,
-    marginBottom: 16,
-    gap: 4,
-  },
-  modalCreditRow: {
-    fontSize: 13,
   },
 });

@@ -14,17 +14,23 @@ export class ApiError extends Error {
   }
 }
 
+/** El pedido no llegó a procesarse: sin red, espera agotada o servidor fuera de línea. */
+export function sinConexion(err: any): boolean {
+  return !!err && (err.status === 0 || err.status === 502 || err.status === 503 || err.status === 504);
+}
+
+/** Fallas en las que conviene guardar la operación y reintentar. */
 export function isNetworkError(err: any): boolean {
-  if (!err) return false;
-  const msg = (err.message || '').toLowerCase();
-  return (
-    msg.includes('network request failed') ||
-    msg.includes('failed to fetch') ||
-    msg.includes('timeout') ||
-    msg.includes('network') ||
-    err.status === 0 ||
-    err.status >= 500
-  );
+  return sinConexion(err) || err?.status >= 500;
+}
+
+/** Texto para el vendedor: el servidor manda el detalle como texto, como lista de campos o como objeto. */
+export function mensajeDe(err: any): string {
+  const d = err?.data?.detail ?? err?.message;
+  if (typeof d === 'string' && d) return d;
+  if (Array.isArray(d)) return d.map((x) => x?.msg).filter(Boolean).join('. ') || 'Datos incompletos';
+  if (d && typeof d === 'object') return d.mensaje || d.message || d.error || 'El servidor rechazó la operación';
+  return 'Error desconocido';
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -38,11 +44,16 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   const url = `${config.apiBaseUrl}${path}`;
 
+  // Con señal débil una conexión puede quedar colgada: pasado el tiempo se guarda y se reintenta.
+  const corte = new AbortController();
+  const reloj = setTimeout(() => corte.abort(), config.sync.timeoutMs);
   let res: Response;
   try {
-    res = await fetch(url, { ...options, headers });
-  } catch (err: any) {
-    throw new ApiError(err?.message || 'Network request failed', 0, err);
+    res = await fetch(url, { ...options, headers, signal: corte.signal });
+  } catch {
+    throw new ApiError('Sin conexión con el servidor', 0);
+  } finally {
+    clearTimeout(reloj);
   }
 
   if (!res.ok) {
@@ -52,7 +63,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     } catch {
       errData = { detail: res.statusText };
     }
-    const message = errData?.detail || errData?.message || res.statusText || 'Error en la petición';
+    const message = mensajeDe({ data: errData, message: errData?.message || res.statusText });
 
     if (res.status === 401) {
       if (!path.includes('/auth/')) {

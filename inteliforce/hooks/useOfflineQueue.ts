@@ -1,85 +1,95 @@
 // hooks/useOfflineQueue.ts
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useCallback } from 'react';
 import * as Network from 'expo-network';
-import { offlineDb } from '@/lib/offline/db';
+import { create } from 'zustand';
+import { offlineDb, PedidoLocal } from '@/lib/offline/db';
 import { enqueueOfflineOperation, syncOfflineQueue } from '@/lib/offline/queue';
 import { isNetworkError } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
+
+interface EstadoCola {
+  isConnected: boolean;
+  pendingCount: number;
+  failedCount: number;
+  isSyncing: boolean;
+}
+
+// Un solo estado para toda la app: el aviso de arriba y las pantallas muestran siempre lo mismo.
+const useCola = create<EstadoCola>(() => ({ isConnected: true, pendingCount: 0, failedCount: 0, isSyncing: false }));
+
+async function contar() {
+  const repId = useAuth.getState().user?.sales_rep_id;
+  const { pendientes, fallidos } = repId ? await offlineDb.contar(repId) : { pendientes: 0, fallidos: 0 };
+  useCola.setState({ pendingCount: pendientes, failedCount: fallidos });
+  return pendientes;
+}
+
+export async function refrescarCola() {
+  try {
+    const net = await Network.getNetworkStateAsync();
+    const isConnected = Boolean(net.isConnected && (net.isInternetReachable ?? true));
+    useCola.setState({ isConnected });
+    if ((await contar()) > 0 && isConnected && !useCola.getState().isSyncing) {
+      useCola.setState({ isSyncing: true });
+      await syncOfflineQueue();
+      await contar();
+    }
+  } catch {
+    // Error transitorio al leer el estado de la red: se vuelve a mirar en el próximo ciclo
+  } finally {
+    useCola.setState({ isSyncing: false });
+  }
+}
+
+/**
+ * Guarda el pedido en el celular y enseguida lo manda. Guardarlo antes evita perderlo si la app se cierra en el medio.
+ * Devuelve cómo quedó: enviado (done), a la espera de señal (pending) o rechazado por el servidor (failed).
+ */
+export async function enviarPedido(payload: unknown, titulo: string, total: number): Promise<PedidoLocal> {
+  const id = await enqueueOfflineOperation('create_order', payload, { titulo, total });
+  if (useCola.getState().isConnected) await syncOfflineQueue().catch(() => {});
+  await contar();
+  return (await offlineDb.getEnvio(id))!;
+}
+
+/** Se monta una sola vez, en el aviso que está en todas las pantallas. */
+export function useVigilarCola() {
+  useEffect(() => {
+    refrescarCola();
+    // Avisa el teléfono apenas cambia la red; la revisión periódica cubre lo que ese aviso no detecta.
+    const red = Network.addNetworkStateListener(() => refrescarCola());
+    const interval = setInterval(refrescarCola, 10000);
+    return () => {
+      red.remove();
+      clearInterval(interval);
+    };
+  }, []);
+}
 
 export function useOfflineQueue() {
-  const [isConnected, setIsConnected] = useState<boolean>(true);
-  const [pendingCount, setPendingCount] = useState<number>(0);
-  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const estado = useCola();
 
-  const refreshState = useCallback(async () => {
-    try {
-      const net = await Network.getNetworkStateAsync();
-      const connected = Boolean(net.isConnected && (net.isInternetReachable ?? true));
-      setIsConnected(connected);
-
-      const count = await offlineDb.getPendingCount();
-      setPendingCount(count);
-
-      // Si volvió la conexión y hay pendientes, disparar sincronización
-      if (connected && count > 0) {
-        setIsSyncing(true);
-        await syncOfflineQueue();
-        const updatedCount = await offlineDb.getPendingCount();
-        setPendingCount(updatedCount);
-        setIsSyncing(false);
+  /** Envía ahora si hay red; si no la hay o se cae en el intento, lo guarda para después. */
+  const enqueueOrExecute = useCallback(
+    async <T>(
+      opType: Parameters<typeof enqueueOfflineOperation>[0],
+      payload: unknown,
+      executeFn: () => Promise<T>
+    ): Promise<{ data?: T; queued: boolean }> => {
+      // Con algo pendiente se respeta el orden: el cierre de una visita no puede llegar antes que la visita.
+      if (useCola.getState().isConnected && useCola.getState().pendingCount === 0) {
+        try {
+          return { data: await executeFn(), queued: false };
+        } catch (err) {
+          if (!isNetworkError(err)) throw err;
+        }
       }
-    } catch {
-      // Ignorar errores transitorios de lectura de red
-    }
-  }, []);
+      await enqueueOfflineOperation(opType, payload);
+      await contar();
+      return { queued: true };
+    },
+    []
+  );
 
-  useEffect(() => {
-    refreshState();
-    const interval = setInterval(refreshState, 10000); // Chequeo periódico cada 10s
-    return () => clearInterval(interval);
-  }, [refreshState]);
-
-  const triggerSync = async () => {
-    if (!isConnected) return;
-    setIsSyncing(true);
-    await syncOfflineQueue();
-    const count = await offlineDb.getPendingCount();
-    setPendingCount(count);
-    setIsSyncing(false);
-  };
-
-  /**
-   * Ejecuta la operación inmediatamente si hay red, o la envía a la cola offline
-   * si está desconectado o si la llamada falla por error de red.
-   */
-  const enqueueOrExecute = async <T>(
-    opType: Parameters<typeof enqueueOfflineOperation>[0],
-    payload: any,
-    executeFn: () => Promise<T>
-  ): Promise<{ data?: T; queued: boolean; queueId?: string }> => {
-    if (!isConnected) {
-      const queueId = await enqueueOfflineOperation(opType, payload);
-      setPendingCount((prev) => prev + 1);
-      return { queued: true, queueId };
-    }
-
-    try {
-      const result = await executeFn();
-      return { data: result, queued: false };
-    } catch (err: any) {
-      if (isNetworkError(err)) {
-        const queueId = await enqueueOfflineOperation(opType, payload);
-        setPendingCount((prev) => prev + 1);
-        return { queued: true, queueId };
-      }
-      throw err;
-    }
-  };
-
-  return {
-    isConnected,
-    pendingCount,
-    isSyncing,
-    triggerSync,
-    enqueueOrExecute,
-  };
+  return { ...estado, triggerSync: refrescarCola, enqueueOrExecute };
 }

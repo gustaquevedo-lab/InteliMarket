@@ -7,48 +7,33 @@ import { Badge } from '@/components/ui/Badge';
 import { formatGS } from '@/lib/format';
 import { useTheme } from '@/hooks/useTheme';
 import { haptic } from '@/lib/haptics';
-
-export interface ProductItem {
-  id: string;
-  sku?: string;
-  nombre: string;
-  precio_venta: number;
-  stock?: number;
-  unidad_medida?: string;
-  linea_nombre?: string;
-}
+import { precioEn } from '@/lib/precios';
+import { ProductoCliente } from '@/hooks/useCatalogo';
+import { Cantidad } from './Cantidad';
 
 interface ProductCardProps {
-  product: ProductItem;
+  product: ProductoCliente;
   quantityInCart: number;
-  onAdd: () => void;
-  onRemove: () => void;
+  onCantidad: (cantidad: number) => void;
 }
 
 export function ProductCard({
   product,
   quantityInCart,
-  onAdd,
-  onRemove,
+  onCantidad,
 }: ProductCardProps) {
   const { theme, isDark } = useTheme();
   const stock = product.stock ?? 0;
   const isOutOfStock = stock <= 0;
   const isCriticalStock = stock > 0 && stock <= 5;
   const hasStock = stock > 0;
+  const precio = precioEn(product.escala, Math.max(1, quantityInCart));
+  // Próxima escala que todavía no alcanzó, para que el vendedor pueda ofrecerla.
+  const proxima = product.escala.find(([desde]) => desde > Math.max(1, quantityInCart));
 
   const handleAdd = () => {
-    if (quantityInCart === 0) {
-      haptic.medium();
-    } else {
-      haptic.light();
-    }
-    onAdd();
-  };
-
-  const handleRemove = () => {
-    haptic.light();
-    onRemove();
+    haptic.medium();
+    onCantidad(1);
   };
 
   return (
@@ -84,8 +69,13 @@ export function ProductCard({
 
         <View style={styles.priceContainer}>
           <Text style={[styles.price, { color: theme.primary }]}>
-            {formatGS(product.precio_venta)}
+            {formatGS(precio)}
           </Text>
+          {proxima && (
+            <Text style={[styles.sku, { color: theme.textSecondary }]}>
+              Desde {proxima[0]}: {formatGS(proxima[1])}
+            </Text>
+          )}
           <View
             style={[
               styles.stockBadge,
@@ -153,40 +143,10 @@ export function ProductCard({
           </TouchableOpacity>
         ) : (
           <View style={styles.stepperContainer}>
-            <TouchableOpacity
-              style={[
-                styles.stepBtn,
-                {
-                  backgroundColor: isDark ? '#151C25' : '#EFF6FF',
-                  borderColor: isDark ? '#232A34' : '#BFDBFE',
-                },
-              ]}
-              onPress={handleRemove}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="remove" size={18} color={theme.primary} />
-            </TouchableOpacity>
-
-            <View style={styles.qtyContainer}>
-              <Text style={[styles.qtyText, { color: theme.text }]}>{quantityInCart}</Text>
-            </View>
-
-            <TouchableOpacity
-              style={[
-                styles.stepBtn,
-                {
-                  backgroundColor: isDark ? '#151C25' : '#EFF6FF',
-                  borderColor: isDark ? '#232A34' : '#BFDBFE',
-                },
-              ]}
-              onPress={handleAdd}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="add" size={18} color={theme.primary} />
-            </TouchableOpacity>
+            <Cantidad nombre={product.nombre} cantidad={quantityInCart} onChange={onCantidad} />
 
             <Text style={[styles.subtotalText, { color: theme.textSecondary }]}>
-              Subtotal: <Text style={{ fontWeight: '800', color: theme.text }}>{formatGS(product.precio_venta * quantityInCart)}</Text>
+              Subtotal: <Text style={{ fontWeight: '800', color: theme.text }}>{formatGS(precio * quantityInCart)}</Text>
             </Text>
           </View>
         )}

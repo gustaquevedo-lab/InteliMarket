@@ -1974,6 +1974,41 @@ def decode_dias_semana(dias):
     return [iso for bit, iso in DIAS_BITMASK if dias & bit]
 
 
+RAMA_POR_CARGO = {
+    "Vendedor - Malta": "mix", "Vendedor - TREBOL L. RAATZ y otros": "mix", "VENDEDORES SANTA ROSA": "mix",
+    "Vendedor - PARESA": "paresa",
+}
+
+
+def sync_vendedores(pg, my):
+    """Vendedores nuevos y depósito del que venden (01-19, 01-27). La carga inicial fue única: el 5018 entró después,
+    vendía todos los días y no existía acá. Solo agrega y completa vacíos: no pisa lo cargado en InteliMarket ni crea usuarios."""
+    with my.cursor() as cur:
+        cur.execute("SELECT f.IDFUNCIONARIO, f.NOMBRE, f.APELLIDO, f.CI_NUMERO, f.DEPOSITO, c.CARGO FROM funcionarios f "
+                    "JOIN cargo_funcionarios c ON c.IDCARGO = f.IDCARGO WHERE f.ACTIVO = 1")
+        filas = [r for r in cur.fetchall() if r[5] in RAMA_POR_CARGO and txt_keep(r[0], 10)]
+    if DRY_RUN:
+        return log(f"  vendedores: {len(filas)} en el legacy")
+    nuevos = depositos = 0
+    with pg.cursor() as cur:
+        for cod, nombre, apellido, ci, dep, cargo in filas:
+            cod = txt_keep(cod, 10)
+            cur.execute(
+                "INSERT INTO sales_reps (id, company_id, funcionario_codigo, nombre, cedula, rama, rol, activo) "
+                "VALUES (%s, %s, %s, %s, %s, %s, 'vendedor', true) ON CONFLICT DO NOTHING",
+                (uuid.uuid5(NS, f"salesrep:{cod}"), COMPANY_ID, cod, f"{txt(nombre) or ''} {txt(apellido) or ''}".strip(),
+                 txt_keep(ci, 20), RAMA_POR_CARGO[cargo]))
+            nuevos += cur.rowcount
+            if dep and int(dep) > 0:
+                cur.execute(
+                    "UPDATE sales_reps SET warehouse_id = w.id FROM warehouses w WHERE w.id = %s "
+                    "AND sales_reps.company_id = %s AND funcionario_codigo = %s AND warehouse_id IS NULL",
+                    (wh_uuid(int(dep)), COMPANY_ID, cod))
+                depositos += cur.rowcount
+    pg.commit()
+    log(f"  vendedores: {len(filas)} en el legacy, {nuevos} nuevos, {depositos} depósitos completados")
+
+
 def sync_rutas(pg, my):
     with my.cursor() as cur:
         cur.execute("SELECT ID, IDFUNCIONARIO, DIAS, DESCRIPCION, ZONA, IDRUTA FROM rutas WHERE ID > 0")
@@ -1987,6 +2022,17 @@ def sync_rutas(pg, my):
         ))
     n = upsert(pg, "sales_routes", ["id", "company_id", "nombre", "codigo_legacy",
                                      "funcionario_codigo", "dias_semana", "zona", "estado"], rows)
+    # La ruta cambia de vendedor en el legacy (5014 -> 5018): la app la busca por usuario y se la mostraba al anterior.
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            cur.execute(
+                "UPDATE sales_routes sr SET user_id = v.user_id FROM (SELECT s.id, r.user_id FROM sales_routes s "
+                "LEFT JOIN sales_reps r ON r.company_id = s.company_id AND r.funcionario_codigo = s.funcionario_codigo "
+                "WHERE s.company_id = %s AND s.codigo_legacy IS NOT NULL) v "
+                "WHERE v.id = sr.id AND sr.user_id IS DISTINCT FROM v.user_id", (COMPANY_ID,))
+            if cur.rowcount:
+                log(f"  rutas que cambiaron de vendedor: {cur.rowcount}")
+        pg.commit()
     log(f"  rutas: {n} filas (resync completo, {len(legacy_rows)} en el legacy)")
     return {r[0] for r in legacy_rows}  # set de ID de ruta legacy validos
 
@@ -3973,6 +4019,7 @@ def main():
         "cuentas_docs": None,  # ar + ap, se arman abajo
         "pagos_cobros": None,  # historial de pagos/cobros, se arma abajo
         "cajas": lambda: sync_cajas(pg, my),
+        "vendedores": None,  # se arma abajo, junto con las rutas
         "rutas": None,  # rutas + zparruta, se arma abajo
         "rescamion": lambda: sync_rescamion(pg, my),
         "viajes": lambda: sync_viajes_y_cajas(pg, my),
@@ -4075,6 +4122,8 @@ def main():
         sync_cajas(pg, my)
 
     log("\n[4e] Rutas de venta/reparto")
+    if not ONLY or ONLY in ("rutas", "vendedores"):
+        sync_vendedores(pg, my)
     if not ONLY or ONLY == "rutas":
         rutas_validas = sync_rutas(pg, my)
         sync_zparruta(pg, my, rutas_validas)

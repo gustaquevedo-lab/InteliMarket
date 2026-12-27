@@ -51,8 +51,8 @@ export default function VendedorMetasScreen() {
   });
 
   const progress = data?.progress;
-  const metaTotal = progress?.meta_gs || 22000000;
-  const ventaTotal = progress?.venta_gs || 14850000;
+  const metaTotal = progress?.meta_gs || 0;
+  const ventaTotal = progress?.venta_gs || 0;
   const pctTotal = metaTotal > 0 ? Math.min(Math.round((ventaTotal / metaTotal) * 100), 100) : 0;
 
   // Cálculos de Ritmo Comercial (Pacing)
@@ -68,15 +68,6 @@ export default function VendedorMetasScreen() {
   // Proyección de cierre a fin de mes al ritmo actual
   const projectedClosingGs = Math.round((ventaTotal / Math.max(1, dayOfMonth)) * daysInMonth);
   const projectedPct = metaTotal > 0 ? Math.round((projectedClosingGs / metaTotal) * 100) : 0;
-
-  // Estimador de Comisiones Comerciales
-  const baseCommissionRate = 0.025; // 2.5% base
-  const acceleratorBonus = pctTotal >= 100 ? 0.005 : 0; // +0.5% bono acelerador al cumplir cuota
-  const effectiveRate = baseCommissionRate + acceleratorBonus;
-  const currentCommissionGs = Math.round(ventaTotal * effectiveRate);
-  const projectedCommissionGs = Math.round(
-    projectedClosingGs * (projectedPct >= 100 ? 0.03 : 0.025)
-  );
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
@@ -120,7 +111,7 @@ export default function VendedorMetasScreen() {
                 { color: pacingDiff >= 0 ? '#10B981' : '#D97706' },
               ]}
             >
-              {pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
+              {metaTotal === 0 ? 'Sin meta cargada' : pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
             </Text>
           </View>
         </View>
@@ -166,11 +157,11 @@ export default function VendedorMetasScreen() {
                   {formatGS(ventaTotal)}
                 </Text>
                 <Text style={[styles.heroTargetText, { color: theme.textMuted }]}>
-                  Meta Global: {formatGS(metaTotal)}
+                  Meta del mes: {metaTotal > 0 ? formatGS(metaTotal) : 'sin cargar'}
                 </Text>
               </View>
               <View style={styles.heroPctCircle}>
-                <Text style={[styles.heroPctNumber, { color: theme.text }]}>{pctTotal}%</Text>
+                <Text style={[styles.heroPctNumber, { color: theme.text }]}>{metaTotal > 0 ? `${pctTotal}%` : '—'}</Text>
                 <Text style={[styles.heroPctLabel, { color: theme.primary }]}>AVANCE</Text>
               </View>
             </View>
@@ -201,7 +192,7 @@ export default function VendedorMetasScreen() {
 
               <View style={styles.dualPacingRow}>
                 <Text style={[styles.dualPacingTitle, { color: theme.textSecondary }]}>
-                  Ventas Acumuladas ({pctTotal}%)
+                  Ventas acumuladas ({metaTotal > 0 ? `${pctTotal}%` : 'sin meta'})
                 </Text>
                 <View style={[styles.dualPacingTrack, { backgroundColor: isDark ? '#0F172A' : '#E2E8F0' }]}>
                   <View
@@ -254,7 +245,7 @@ export default function VendedorMetasScreen() {
                 ]}
               >
                 <Text style={[styles.pacingBoxVal, { color: '#F59E0B' }]}>
-                  {formatGS(dailyRequiredGs)}
+                  {metaTotal > 0 ? formatGS(dailyRequiredGs) : '—'}
                 </Text>
                 <Text style={[styles.pacingBoxLabel, { color: theme.textMuted }]}>
                   Meta Diaria Requerida
@@ -281,55 +272,23 @@ export default function VendedorMetasScreen() {
                 </Text>
                 <Text style={[styles.projectionAmount, { color: '#1E3A8A' }]}>
                   {formatGS(projectedClosingGs)}{' '}
-                  <Text style={{ fontSize: 15, fontWeight: '800' }}>({projectedPct}%)</Text>
+                  {metaTotal > 0 && <Text style={{ fontSize: 15, fontWeight: '800' }}>({projectedPct}%)</Text>}
                 </Text>
               </View>
-              <Badge
-                label={projectedPct >= 100 ? 'Superando Meta' : 'Ajustar Ritmo'}
-                variant={projectedPct >= 100 ? 'success' : 'warning'}
-              />
+              {metaTotal > 0 && (
+                <Badge
+                  label={projectedPct >= 100 ? 'Superando Meta' : 'Ajustar Ritmo'}
+                  variant={projectedPct >= 100 ? 'success' : 'warning'}
+                />
+              )}
             </View>
             <Text style={[styles.projectionSub, { color: '#3B82F6' }]}>
-              {projectedPct >= 100
+              {metaTotal === 0
+                ? 'Si seguís al ritmo de estos días. No hay meta cargada para comparar.'
+                : projectedPct >= 100
                 ? '¡Excelente rendimiento comercial! Manteniendo este promedio diario superás la meta de Casa Gonzalito.'
                 : 'Se requiere intensificar visitas y reposición para alcanzar el 100% de la cuota del mes.'}
             </Text>
-          </Card>
-
-          {/* Tarjeta Estimador de Comisiones Comerciales */}
-          <Card
-            style={[
-              styles.commissionCard,
-              {
-                backgroundColor: isDark ? '#064E3B' : '#ECFDF5',
-                borderColor: '#10B981',
-              },
-            ]}
-          >
-            <View style={styles.commissionHeader}>
-              <View style={[styles.commissionIconBox, { backgroundColor: isDark ? '#022C22' : '#D1FAE5' }]}>
-                <Ionicons name="wallet-outline" size={22} color="#10B981" />
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.commissionPreTitle, { color: isDark ? '#6EE7B7' : '#047857' }]}>
-                  ESTIMADOR DE COMISIONES
-                </Text>
-                <Text style={[styles.commissionAmount, { color: isDark ? '#A7F3D0' : '#065F46' }]}>
-                  {formatGS(currentCommissionGs)}
-                </Text>
-                <Text style={[styles.commissionRateText, { color: isDark ? '#6EE7B7' : '#059669' }]}>
-                  Tasa efectiva: {(effectiveRate * 100).toFixed(1)}% {pctTotal >= 100 ? '(+0.5% Acelerador)' : ''}
-                </Text>
-              </View>
-              <View style={styles.commissionProjectedBox}>
-                <Text style={[styles.commissionProjectedLabel, { color: isDark ? '#9CA3AF' : '#6B7280' }]}>
-                  Proyección Fin Mes
-                </Text>
-                <Text style={[styles.commissionProjectedAmount, { color: '#10B981' }]}>
-                  {formatGS(projectedCommissionGs)}
-                </Text>
-              </View>
-            </View>
           </Card>
 
           {/* Desglose por Línea de Producto */}
@@ -616,52 +575,6 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     lineHeight: 16,
     marginTop: 4,
-  },
-  commissionCard: {
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-    marginTop: 10,
-    marginBottom: 6,
-  },
-  commissionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  commissionIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  commissionPreTitle: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
-  },
-  commissionAmount: {
-    fontSize: 18,
-    fontWeight: '900',
-    marginTop: 1,
-  },
-  commissionRateText: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 1,
-  },
-  commissionProjectedBox: {
-    alignItems: 'flex-end',
-  },
-  commissionProjectedLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  commissionProjectedAmount: {
-    fontSize: 14,
-    fontWeight: '900',
-    marginTop: 2,
   },
   sectionTitle: {
     fontSize: 15,

@@ -1,5 +1,5 @@
 // app/(vendedor)/pedido/index.tsx
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useMemo, useDeferredValue } from 'react';
 import {
   View,
   Text,
@@ -10,17 +10,16 @@ import {
   ScrollView,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
-import { ProductCard, ProductItem } from '@/components/pedido/ProductCard';
+import { ProductCard } from '@/components/pedido/ProductCard';
 import { CartSummary } from '@/components/pedido/CartSummary';
 import { useVisit } from '@/hooks/useVisit';
+import { usePedidoActual } from '@/hooks/usePedidoActual';
+import { buscarProductos } from '@/hooks/useCatalogo';
+import { AvisoPrecios } from '@/components/pedido/AvisoPrecios';
 import { useTheme } from '@/hooks/useTheme';
 import { haptic } from '@/lib/haptics';
-import { api, isNetworkError } from '@/lib/api';
-import { offlineDb } from '@/lib/offline/db';
-import { evaluar, ActividadInput } from '@/lib/actividades';
 import { ThemeColors } from '@/constants/colors';
 
 export default function PedidoCatalogScreen() {
@@ -28,55 +27,14 @@ export default function PedidoCatalogScreen() {
   const { theme, isDark } = useTheme();
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
 
-  const { cart, customerName, addToCart, updateCartQty, getCartTotal, getCartItemCount } =
-    useVisit();
+  const { customerName, addToCart, updateCartQty, getCartItemCount } = useVisit();
+  const { cart, productos, totales, generado, clienteDesconocido, isLoading, error } = usePedidoActual();
 
   const [search, setSearch] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todos');
-  const [actividades, setActividades] = useState<ActividadInput[]>([]);
+  const buscado = useDeferredValue(search);
 
-  useEffect(() => {
-    offlineDb.getActividades<ActividadInput>().then((acts) => {
-      if (acts && acts.length > 0) setActividades(acts);
-    });
-  }, []);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 300);
-    return () => clearTimeout(timer);
-  }, [search]);
-
-  // Con señal, refresca el catálogo y las actividades guardadas; sin señal, se usa lo último guardado.
-  useEffect(() => {
-    api.get<ProductItem[]>('/products?search=&limit=20000')
-      .then((all) => offlineDb.saveCatalog(all))
-      .catch(() => {});
-    api.get<ActividadInput[]>('/inteliforce/actividades')
-      .then((acts) => {
-        setActividades(acts);
-        offlineDb.saveActividades(acts);
-      })
-      .catch(() => {});
-  }, []);
-
-  const { data: products = [], isLoading } = useQuery<ProductItem[]>({
-    queryKey: ['products-direct-search', debouncedSearch],
-    queryFn: async () => {
-      try {
-        return await api.get<ProductItem[]>(
-          `/products?search=${encodeURIComponent(debouncedSearch)}&limit=100`
-        );
-      } catch (err) {
-        if (!isNetworkError(err)) throw err;
-        const q = debouncedSearch.toLowerCase();
-        const cached = await offlineDb.getCatalog<ProductItem>();
-        return cached
-          .filter((p) => p.nombre.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q))
-          .slice(0, 100);
-      }
-    },
-  });
+  const products = useMemo(() => buscarProductos(productos, buscado), [productos, buscado]);
 
   // Extract distinct category lines
   const categories = useMemo(() => {
@@ -100,29 +58,6 @@ export default function PedidoCatalogScreen() {
     cart.forEach((i) => map.set(i.productId, i.cantidad));
     return map;
   }, [cart]);
-
-  const { totalAmount, totalAhorro } = useMemo(() => {
-    const lineas = cart.map((i) => ({
-      product_id: i.productId,
-      cantidad: i.cantidad,
-      precio: i.precio_unitario,
-      actividad_elegida: i.actividad_id ?? null,
-    }));
-    const evaluated = evaluar(lineas, actividades);
-    let subtotal = 0;
-    let ahorro = 0;
-    cart.forEach((i) => {
-      subtotal += i.precio_unitario * i.cantidad;
-      const evalLine = evaluated.find((e) => !e.bonificada && e.product_id === i.productId);
-      if (evalLine && evalLine.descuento_unitario > 0) {
-        ahorro += evalLine.descuento_unitario * i.cantidad;
-      }
-    });
-    return {
-      totalAmount: Math.max(0, subtotal - ahorro),
-      totalAhorro: ahorro,
-    };
-  }, [cart, actividades]);
 
   return (
     <View style={styles.container}>
@@ -150,6 +85,8 @@ export default function PedidoCatalogScreen() {
           </Text>
         </View>
       </View>
+
+      <AvisoPrecios generado={generado} clienteDesconocido={clienteDesconocido} error={error} />
 
       {/* Search Input Bar */}
       <View style={styles.searchBar}>
@@ -231,6 +168,8 @@ export default function PedidoCatalogScreen() {
       ) : (
         <FlashList
           data={filteredProducts}
+          extraData={cartQtyMap}
+          keyboardShouldPersistTaps="handled"
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => {
             const qty = cartQtyMap.get(item.id) || 0;
@@ -238,8 +177,7 @@ export default function PedidoCatalogScreen() {
               <ProductCard
                 product={item}
                 quantityInCart={qty}
-                onAdd={() => addToCart(item, 1)}
-                onRemove={() => updateCartQty(item.id, qty - 1)}
+                onCantidad={(n) => (qty ? updateCartQty(item.id, n) : addToCart(item, n))}
               />
             );
           }}
@@ -250,8 +188,8 @@ export default function PedidoCatalogScreen() {
       {/* Floating Bottom Cart Summary */}
       <CartSummary
         itemCount={getCartItemCount()}
-        totalAmount={totalAmount}
-        totalAhorro={totalAhorro}
+        totalAmount={totales.total}
+        totalAhorro={totales.descuento}
         onConfirmOrder={() => {
           haptic.medium();
           router.push('/(vendedor)/pedido/confirmar');

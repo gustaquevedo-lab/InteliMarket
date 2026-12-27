@@ -29,6 +29,21 @@ async def porcentajes(db, company_id, customer_id, product_ids: list) -> dict:
     return {pid: Decimal(str(pct)) for pid, pct in rows}
 
 
+async def porcentajes_de_clientes(db, company_id, customer_ids: list, product_ids: list) -> dict[str, dict[str, float]]:
+    """{cliente: {producto: porcentaje}} para el celular; mismo orden de reglas que `porcentajes`."""
+    rows = (await db.execute(text("""
+        SELECT DISTINCT ON (r.customer_id, p.id) r.customer_id::text, p.id::text, r.porcentaje::float
+        FROM customer_price_rules r
+        JOIN products p ON p.id = ANY(:pids) AND (r.product_id = p.id OR r.linea_id = p.linea_id OR r.supplier_id = p.supplier_id)
+        WHERE r.company_id = :c AND r.customer_id = ANY(:clis)
+        ORDER BY r.customer_id, p.id, (r.product_id IS NULL), (r.linea_id IS NULL)"""),
+        {"c": str(company_id), "clis": customer_ids, "pids": product_ids})).fetchall()
+    out: dict[str, dict[str, float]] = {}
+    for cli, pid, pct in rows:
+        out.setdefault(cli, {})[pid] = pct
+    return out
+
+
 async def listar(db, company_id: str, customer_id: str | None = None) -> list[dict]:
     rows = (await db.execute(text("""
         SELECT r.id::text AS id, r.customer_id::text AS customer_id, c.razon_social AS cliente, c.codigo_legacy AS cliente_codigo,

@@ -5,14 +5,14 @@ import { Ionicons } from '@expo/vector-icons';
 import { formatGS } from '@/lib/format';
 import { useTheme } from '@/hooks/useTheme';
 import { CartItem as CartItemType } from '@/hooks/useVisit';
+import { Cantidad } from './Cantidad';
 
 interface CartItemProps {
-  item: CartItemType;
+  item: Pick<CartItemType, 'nombre' | 'precio_unitario' | 'cantidad'>;
   descuentoUnitario?: number;
   actividadNombre?: string;
   isBonificado?: boolean;
-  onIncrement?: () => void;
-  onDecrement?: () => void;
+  onCantidad?: (cantidad: number) => void;
   onRemove?: () => void;
 }
 
@@ -21,8 +21,7 @@ export function CartItem({
   descuentoUnitario = 0,
   actividadNombre,
   isBonificado = false,
-  onIncrement,
-  onDecrement,
+  onCantidad,
   onRemove,
 }: CartItemProps) {
   const { theme, isDark } = useTheme();
@@ -45,7 +44,7 @@ export function CartItem({
           {item.nombre}
         </Text>
         <Text style={[styles.unitPrice, { color: theme.textSecondary }]}>
-          {isBonificado ? '₲ 0' : formatGS(item.precio_unitario)} x {item.cantidad} un.
+          {isBonificado ? '₲ 0' : formatGS(item.precio_unitario)} x {item.cantidad}
         </Text>
 
         {isBonificado && (
@@ -64,23 +63,8 @@ export function CartItem({
       </View>
 
       <View style={styles.actionsCol}>
-        {!isBonificado && onIncrement && onDecrement && (
-          <View
-            style={[
-              styles.stepper,
-              { backgroundColor: isDark ? '#151C25' : '#F1F5F9' },
-            ]}
-          >
-            <TouchableOpacity style={styles.stepBtn} onPress={onDecrement} activeOpacity={0.7}>
-              <Ionicons name="remove" size={16} color={theme.primary} />
-            </TouchableOpacity>
-
-            <Text style={[styles.qtyText, { color: theme.text }]}>{item.cantidad}</Text>
-
-            <TouchableOpacity style={styles.stepBtn} onPress={onIncrement} activeOpacity={0.7}>
-              <Ionicons name="add" size={16} color={theme.primary} />
-            </TouchableOpacity>
-          </View>
+        {!isBonificado && onCantidad && (
+          <Cantidad nombre={item.nombre} cantidad={item.cantidad} onChange={onCantidad} />
         )}
 
         {isBonificado && (
@@ -126,9 +110,8 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   actionsCol: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
+    alignItems: 'flex-end',
+    gap: 8,
   },
   stepper: {
     flexDirection: 'row',

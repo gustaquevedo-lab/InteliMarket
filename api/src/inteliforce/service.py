@@ -3,6 +3,7 @@
 from api.src.common.money import gs
 from sqlalchemy import select, text, update, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from zoneinfo import ZoneInfo
 from datetime import date, datetime, timezone, timedelta
 from decimal import Decimal
 from math import radians, sin, cos, sqrt, atan2
@@ -88,12 +89,23 @@ async def get_rep_by_token_claim(db: AsyncSession, sales_rep_id: str) -> SalesRe
     return result.scalar_one_or_none()
 
 
+def hoy_paraguay() -> date:
+    """El servidor corre en UTC: después de las 21:00 su fecha ya es la de mañana."""
+    return datetime.now(ZoneInfo("America/Asuncion")).date()
+
+
+def visita_uuid(rep: SalesRep, visit_id: str) -> uuid.UUID:
+    """Una visita abierta sin señal llega con el código que le puso el celular; siempre da el mismo id (01-26)."""
+    try:
+        return uuid.UUID(visit_id)
+    except ValueError:
+        return uuid.uuid5(uuid.NAMESPACE_URL, f"inteliforce_visit:{rep.id}:{visit_id}")
+
+
 async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> list[dict]:
-    if not rep.user_id:
-        return []
     # SalesRoute usa 0=Domingo..6=Sabado (comentario en el modelo); date.weekday()
     # de Python es 0=Lunes..6=Domingo, hay que convertir.
-    dow = (date.today().weekday() + 1) % 7
+    dow = (hoy_paraguay().weekday() + 1) % 7
     query = text("""
         SELECT rc.customer_id,
                CASE 
@@ -127,13 +139,14 @@ async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
         JOIN customers c ON c.id = rc.customer_id
         LEFT JOIN credit_accounts ca ON ca.customer_id = c.id
         WHERE sr.company_id = :company_id
-        AND sr.user_id = :user_id
+        AND (sr.user_id = CAST(:user_id AS uuid) OR (sr.user_id IS NULL AND sr.funcionario_codigo = :codigo))
         AND sr.estado = 'activo'
         AND (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(CAST(:dow AS integer)))
         AND (rc.dia_semana IS NULL OR rc.dia_semana = :dow)
         ORDER BY rc.orden_visita ASC
     """)
-    result = await db.execute(query, {"company_id": company_id, "user_id": str(rep.user_id), "dow": dow})
+    result = await db.execute(query, {"company_id": company_id, "user_id": str(rep.user_id) if rep.user_id else None,
+                                      "codigo": rep.funcionario_codigo, "dow": dow})
     return [dict(row._mapping) for row in result.fetchall()]
 
 
@@ -251,6 +264,57 @@ async def search_products(
             if r["id"] in prices:
                 r["precio_venta"] = prices[r["id"]]
     return rows
+
+
+async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
+    """Todo lo que el celular necesita para tomar pedidos sin señal con los mismos totales que el servidor (01-27):
+    productos con IVA, disponible y escala de precios por política; política y precios especiales de sus clientes."""
+    from api.src.actividades.service import vigentes
+    from api.src.distribuidora.precios_especiales import porcentajes_de_clientes
+    from api.src.distribuidora.pricing_policy import cargar_precios, escala_de_precios
+
+    clientes = (await db.execute(text("""
+        SELECT DISTINCT c.id, COALESCE(c.precio_politica, 0) AS politica, c.credito_preventa_habilitado AS credito
+        FROM sales_routes sr JOIN route_customers rc ON rc.route_id = sr.id JOIN customers c ON c.id = rc.customer_id
+        WHERE sr.company_id = :cid AND sr.estado = 'activo'
+          AND (sr.user_id = CAST(:uid AS uuid) OR (sr.user_id IS NULL AND sr.funcionario_codigo = :cod))"""),
+        {"cid": str(rep.company_id), "uid": str(rep.user_id) if rep.user_id else None, "cod": rep.funcionario_codigo})).fetchall()
+    politicas = sorted({0} | {int(c.politica) for c in clientes})
+
+    filas = (await db.execute(text("""
+        SELECT p.id, p.sku, p.nombre, p.unidad_medida, pl.nombre AS linea_nombre, COALESCE(p.iva_tasa, 10)::float AS iva_tasa,
+               GREATEST(COALESCE(st.disponible, 0), 0)::float AS stock
+        FROM products p
+        LEFT JOIN product_lines pl ON pl.id = p.linea_id
+        LEFT JOIN (SELECT product_id, SUM(cantidad - COALESCE(cantidad_reservada, 0)) AS disponible
+                   FROM stock WHERE warehouse_id = :wh GROUP BY product_id) st ON st.product_id = p.id
+        WHERE p.company_id = :cid AND p.activo = true AND (pl.rama IS NULL OR pl.rama = :rama OR pl.rama = 'ambas')
+        ORDER BY p.nombre"""),
+        {"cid": str(rep.company_id), "wh": str(rep.warehouse_id) if rep.warehouse_id else None, "rama": rep.rama})).fetchall()
+    ids = [f.id for f in filas]
+    precios, tramos, info = await cargar_precios(db, rep.company_id, ids)
+
+    productos = []
+    for f in filas:
+        costo, pv = info.get(f.id, (None, None))
+        escalas = {}
+        for pol in politicas:
+            e = escala_de_precios(pol, precios.get(f.id, {}), tramos.get(f.id, {}), costo, pv)
+            if e:
+                escalas[str(pol)] = [[desde, int(precio)] for desde, precio in e]
+        if escalas:
+            productos.append({
+                "id": str(f.id), "sku": f.sku, "nombre": f.nombre, "unidad_medida": f.unidad_medida,
+                "linea_nombre": f.linea_nombre, "iva_tasa": f.iva_tasa, "stock": f.stock, "escalas": escalas,
+            })
+    especiales = await porcentajes_de_clientes(db, rep.company_id, [c.id for c in clientes], ids) if clientes else {}
+    return {
+        "generado": datetime.now(timezone.utc).isoformat(),
+        "productos": productos,
+        "clientes": {str(c.id): {"politica": int(c.politica), "credito": bool(c.credito), "especiales": especiales.get(str(c.id), {})} for c in clientes},
+        "actividades": await vigentes(db, rep.company_id, hoy=hoy_paraguay()),
+        "motivos_no_venta": await get_motivos_no_venta(db, rep.company_id),
+    }
 
 
 async def get_targets_breakdown(db: AsyncSession, rep, periodo_inicio: date, periodo_fin: date) -> list[dict]:
@@ -602,9 +666,11 @@ async def record_attendance_punch(
     foto_url: str | None = None,
     notas: str | None = None,
     battery_level: float | None = None,
+    offline_at: datetime | None = None,
+    client_op_id: str | None = None,
 ) -> dict:
-    punch_id = str(uuid.uuid4())
-    now = datetime.now(timezone.utc)
+    punch_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"inteliforce_punch:{rep.id}:{client_op_id}") if client_op_id else uuid.uuid4())
+    now = offline_at or datetime.now(timezone.utc)
 
     estado_map = {
         "entrada": "en_jornada",
@@ -628,19 +694,23 @@ async def record_attendance_punch(
         "estado_jornada": estado_jornada,
     }
 
-    record = InteliforceSyncRecord(
-        company_id=rep.company_id,
-        record_type="attendance",
-        convex_id=f"att_{punch_id[:16]}",
-        employee_convex_id=str(rep.id),
-        recorded_at=now,
-        payload=payload,
-    )
-    db.add(record)
-    await db.commit()
+    convex_id = f"att_{punch_id[:16]}"
+    ya = (await db.execute(select(InteliforceSyncRecord.id).where(
+        InteliforceSyncRecord.company_id == rep.company_id, InteliforceSyncRecord.convex_id == convex_id,
+    ))).first() if client_op_id else None
+    if not ya:
+        db.add(InteliforceSyncRecord(
+            company_id=rep.company_id,
+            record_type="attendance",
+            convex_id=convex_id,
+            employee_convex_id=str(rep.id),
+            recorded_at=now,
+            payload=payload,
+        ))
+        await db.commit()
 
     # Formato hora local Paraguay (UTC-3)
-    hora_str = (now - timedelta(hours=3)).strftime("%H:%M")
+    hora_str = now.astimezone(ZoneInfo("America/Asuncion")).strftime("%H:%M")
     mensajes = {
         "entrada": f"¡Entrada registrada a las {hora_str} hs! Buen inicio de jornada.",
         "salida": f"Salida registrada a las {hora_str} hs. ¡Excelente labor hoy!",
@@ -659,8 +729,8 @@ async def record_attendance_punch(
 
 
 async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-    
+    today_start = datetime.now(ZoneInfo("America/Asuncion")).replace(hour=0, minute=0, second=0, microsecond=0)
+
     result = await db.execute(
         text("""
             SELECT id, recorded_at, payload
@@ -918,13 +988,21 @@ async def checkin(
     db: AsyncSession, company_id: str, rep: SalesRep,
     customer_id: str, lat: float, lng: float, accuracy: float,
     offline_at: datetime | None = None,
+    client_op_id: str | None = None,
+    fuera_de_rango: bool = False,
 ) -> dict:
+    visit_id = visita_uuid(rep, client_op_id) if client_op_id else uuid.uuid4()
+    if client_op_id and await db.get(InteliforceVisit, visit_id):
+        return {"ok": True, "visit_id": str(visit_id)}
+    nota = None
     coords = await _get_customer_coords(db, customer_id)
     if coords:
         rango = await _get_poi_range(db, customer_id)
         distancia = _haversine_m(lat, lng, coords[0], coords[1])
         umbral = rango + max(accuracy, 0)
-        if distancia > umbral:
+        if distancia > umbral and fuera_de_rango:
+            nota = f"Llegada fuera de rango: {round(distancia)} m del cliente (límite {round(umbral)} m)"
+        elif distancia > umbral:
             return {
                 "ok": False,
                 "error": "fuera_de_rango",
@@ -935,6 +1013,8 @@ async def checkin(
             }
 
     visit = InteliforceVisit(
+        id=visit_id,
+        notas=nota,
         company_id=uuid.UUID(company_id),
         sales_rep_id=rep.id,
         customer_id=uuid.UUID(customer_id),
@@ -1021,26 +1101,29 @@ async def checkout(
     lat: float | None, lng: float | None, notas: str | None, estado: str,
     sale_id: str | None = None,
     motivo_codigo: int | None = None,
+    offline_at: datetime | None = None,
 ) -> bool:
     r = await db.execute(
         select(InteliforceVisit).where(
-            InteliforceVisit.id == uuid.UUID(visit_id),
+            InteliforceVisit.id == visita_uuid(rep, visit_id),
             InteliforceVisit.sales_rep_id == rep.id,
         )
     )
     visit = r.scalar_one_or_none()
-    if not visit or visit.estado != "abierta":
+    if not visit:
         return False
+    if visit.estado != "abierta":
+        return visit.estado == estado  # reenvío del mismo cierre
     if estado == "sin_pedido" and visit.rol != "merchandiser":
         catalogo = await get_motivos_no_venta(db, visit.company_id)
         if catalogo:
             motivo = resolver_motivo(catalogo, motivo_codigo, notas)
             visit.motivo_no_venta_codigo = int(motivo["codigo"])
             visit.motivo_no_venta = motivo["concepto"]
-    visit.checkout_at = datetime.now(timezone.utc)
+    visit.checkout_at = offline_at or datetime.now(timezone.utc)
     visit.checkout_lat = lat
     visit.checkout_lng = lng
-    visit.notas = notas
+    visit.notas = "\n".join(n for n in (visit.notas, notas) if n) or None
     visit.estado = estado
     if sale_id:
         visit.sale_id = uuid.UUID(sale_id)
@@ -1072,7 +1155,7 @@ async def create_incident(
     tipo: str, descripcion: str, urgencia: str, producto_id: str | None,
 ) -> InteliforceIncident:
     r = await db.execute(
-        select(InteliforceVisit).where(InteliforceVisit.id == uuid.UUID(visit_id))
+        select(InteliforceVisit).where(InteliforceVisit.id == visita_uuid(rep, visit_id))
     )
     visit = r.scalar_one_or_none()
     if not visit:
@@ -1117,7 +1200,7 @@ async def upsert_lot_expiry(
     if existing:
         existing.fecha_vencimiento = fecha_vencimiento
         existing.cantidad_unidades = cantidad_unidades
-        existing.visit_id = uuid.UUID(visit_id)
+        existing.visit_id = visita_uuid(rep, visit_id)
         existing.sales_rep_id = rep.id
         existing.alerta_enviada = False
         existing.updated_at = datetime.now(timezone.utc)
@@ -1129,7 +1212,7 @@ async def upsert_lot_expiry(
         company_id=uuid.UUID(company_id),
         customer_id=uuid.UUID(customer_id),
         product_id=uuid.UUID(product_id),
-        visit_id=uuid.UUID(visit_id),
+        visit_id=visita_uuid(rep, visit_id),
         sales_rep_id=rep.id,
         lote=lote if lote else None,
         fecha_vencimiento=fecha_vencimiento,

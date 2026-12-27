@@ -2,14 +2,15 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useOfflineQueue } from '@/hooks/useOfflineQueue';
+import { useOfflineQueue, useVigilarCola } from '@/hooks/useOfflineQueue';
 import { useTheme } from '@/hooks/useTheme';
 
 export function OfflineBanner() {
-  const { isConnected, pendingCount, isSyncing, triggerSync } = useOfflineQueue();
+  const { isConnected, pendingCount, failedCount, isSyncing, triggerSync } = useOfflineQueue();
+  useVigilarCola();
   const { theme, isDark } = useTheme();
 
-  if (isConnected && pendingCount === 0) {
+  if (isConnected && pendingCount === 0 && failedCount === 0) {
     return null;
   }
 
@@ -48,9 +49,13 @@ export function OfflineBanner() {
             },
           ]}
         >
-          {!isConnected
-            ? 'Modo sin conexión — Las acciones se guardan localmente'
-            : `${pendingCount} acción${pendingCount > 1 ? 'es' : ''} pendiente${pendingCount > 1 ? 's' : ''} de sincronizar`}
+          {[
+            !isConnected && 'Sin señal: lo que hagas se guarda en el celular',
+            pendingCount > 0 && `${pendingCount} por enviar`,
+            failedCount > 0 && `${failedCount} con problemas (ver Mis pedidos)`,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </Text>
       </View>
 

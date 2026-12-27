@@ -28,6 +28,7 @@ import { useLocation } from '@/hooks/useLocation';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
 import { useTheme } from '@/hooks/useTheme';
 import { useVisit } from '@/hooks/useVisit';
+import { usePaquete } from '@/hooks/useCatalogo';
 import { api } from '@/lib/api';
 import { offlineDb } from '@/lib/offline/db';
 import { formatGS } from '@/lib/format';
@@ -60,7 +61,7 @@ export default function VendedorDashboard() {
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
   const router = useRouter();
   const { location, accuracy, requestFix, isLocating } = useLocation();
-  const { isConnected, pendingCount, isSyncing, triggerSync } = useOfflineQueue();
+  const { isConnected, pendingCount, failedCount, isSyncing, triggerSync } = useOfflineQueue();
   const { startVisit } = useVisit();
   const { isJornadaActiva, guardAction, refetchAttendance } = useAttendanceGuard();
 
@@ -100,33 +101,17 @@ export default function VendedorDashboard() {
           estado: (visitMap.get(s.customer_id) || 'pendiente') as any,
         }));
 
-        offlineDb.saveCachedRoutes(
-          enriched.map((s) => ({
-            customer_id: s.customer_id,
-            razon_social: s.razon_social,
-            direccion: s.direccion || null,
-            orden_visita: s.orden_visita,
-            gps_lat: s.latitud ?? null,
-            gps_lng: s.longitud ?? null,
-            cached_at: Date.now(),
-          }))
-        ).catch(() => {});
+        offlineDb.guardar('ruta', user?.sales_rep_id ?? '', enriched).catch(() => {});
 
         return enriched;
       } catch {
-        const cached = await offlineDb.getCachedRoutes();
-        return cached.map((c): RouteStop => ({
-          customer_id: c.customer_id,
-          razon_social: c.razon_social,
-          direccion: c.direccion || undefined,
-          orden_visita: c.orden_visita,
-          latitud: c.gps_lat ?? undefined,
-          longitud: c.gps_lng ?? undefined,
-          estado: 'pendiente',
-        }));
+        return (await offlineDb.leer<RouteStop[]>('ruta', user?.sales_rep_id ?? ''))?.datos ?? [];
       }
     },
   });
+
+  // Baja el paquete apenas entra, para que ya esté si más tarde se queda sin señal.
+  usePaquete();
 
   // Query Metas
   const { data: targets, refetch: refetchTargets } = useQuery<TargetsSummary>({
@@ -146,8 +131,8 @@ export default function VendedorDashboard() {
     await Promise.all([refetchRoutes(), refetchTargets(), refetchAttendance()]);
   }, [refetchRoutes, refetchTargets, refetchAttendance]);
 
-  const metaGs = targets?.progress?.meta_gs || 22000000;
-  const ventaGs = targets?.progress?.venta_gs || 14850000;
+  const metaGs = targets?.progress?.meta_gs || 0;
+  const ventaGs = targets?.progress?.venta_gs || 0;
   const pct = metaGs > 0 ? Math.min(Math.round((ventaGs / metaGs) * 100), 100) : 0;
 
   // Métricas avanzadas de Pacing diario
@@ -361,6 +346,16 @@ export default function VendedorDashboard() {
           </View>
         )}
 
+        <View style={{ marginHorizontal: 16, marginBottom: 14 }}>
+          <Button
+            title={failedCount > 0 ? `Mis pedidos (${failedCount} con problemas)` : 'Mis pedidos'}
+            size="md"
+            variant={failedCount > 0 ? 'warning' : 'secondary'}
+            icon={<Ionicons name="receipt-outline" size={18} color={failedCount > 0 ? '#FFFFFF' : theme.text} />}
+            onPress={() => router.push('/(vendedor)/pedido/enviados')}
+          />
+        </View>
+
         {/* Quota Progress Card & Vanguard Commercial Pacing */}
             <View style={styles.quotaSection}>
           <Card style={styles.quotaCard}>
@@ -391,7 +386,7 @@ export default function VendedorDashboard() {
                     { color: pacingDiff >= 0 ? '#10B981' : '#D97706' },
                   ]}
                 >
-                  {pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
+                  {metaGs === 0 ? 'Sin meta cargada' : pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
                 </Text>
               </View>
             </View>
@@ -400,7 +395,7 @@ export default function VendedorDashboard() {
             <View style={styles.progressRow}>
               <View style={styles.ringContainer}>
                 <View style={styles.ringCenter}>
-                  <Text style={styles.ringPct}>{pct}%</Text>
+                  <Text style={styles.ringPct}>{metaGs > 0 ? `${pct}%` : '—'}</Text>
                   <Text style={styles.ringLabel}>AVANCE</Text>
                 </View>
               </View>
@@ -410,7 +405,7 @@ export default function VendedorDashboard() {
                 <Text style={styles.ledgerAmount}>{formatGS(ventaGs)}</Text>
                 <View style={styles.targetSubRow}>
                   <Text style={styles.targetLabel}>Meta del mes:</Text>
-                  <Text style={styles.targetAmount}>{formatGS(metaGs)}</Text>
+                  <Text style={styles.targetAmount}>{metaGs > 0 ? formatGS(metaGs) : 'sin cargar'}</Text>
                 </View>
               </View>
             </View>
@@ -424,9 +419,7 @@ export default function VendedorDashboard() {
                 <Text style={styles.pacingDayText}>
                   Día {dayOfMonth} de {daysInMonth} ({remainingDays} días restantes)
                 </Text>
-                <Text style={styles.pacingRunrateText}>
-                  Objetivo: {formatGS(dailyRequiredGs)}/día
-                </Text>
+                {metaGs > 0 && <Text style={styles.pacingRunrateText}>Objetivo: {formatGS(dailyRequiredGs)}/día</Text>}
               </View>
             </View>
 
@@ -578,7 +571,7 @@ export default function VendedorDashboard() {
             ) : (
               filteredRoutes.map((item, index) => (
                 <VisitCard
-                  key={item.customer_id}
+                  key={`${index}_${item.customer_id}`}
                   stop={item}
                   index={index}
                   userLocation={location}

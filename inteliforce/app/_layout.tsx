@@ -13,7 +13,10 @@ import { useTheme } from '@/hooks/useTheme';
 
 const queryClient = new QueryClient({
   defaultOptions: {
+    // 'always': sin señal también corren; cada pantalla decide si usa lo guardado o encola.
+    mutations: { networkMode: 'always' },
     queries: {
+      networkMode: 'always',
       retry: 2,
       staleTime: 1000 * 60 * 2, // 2 minutos
     },
@@ -48,13 +51,9 @@ export default function RootLayout() {
         router.replace('/(auth)/login');
       }
     } else {
-      if (inAuthGroup) {
-        if (user.rol === 'merchandiser') {
-          router.replace('/(merchandiser)');
-        } else {
-          router.replace('/(vendedor)');
-        }
-      }
+      // Las dos pantallas de inicio son "/": sin mirar el rol, al reabrir la app el vendedor caía en la del merchandiser.
+      const grupo = user.rol === 'merchandiser' ? '(merchandiser)' : '(vendedor)';
+      if (segments[0] !== grupo) router.replace(`/${grupo}`);
     }
   }, [user, isHydrated, appReady, segments, router]);
 

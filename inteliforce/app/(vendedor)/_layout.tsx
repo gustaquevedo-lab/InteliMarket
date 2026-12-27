@@ -10,6 +10,8 @@ export default function VendedorLayout() {
 
   return (
     <Tabs
+      // Sin esto, "volver" lleva siempre a la primera solapa (Asistencia) en vez de a la pantalla anterior.
+      backBehavior="history"
       initialRouteName="asistencia"
       screenOptions={{
         headerShown: false,
@@ -94,6 +96,12 @@ export default function VendedorLayout() {
       />
       <Tabs.Screen
         name="pedido/confirmar"
+        options={{
+          href: null,
+        }}
+      />
+      <Tabs.Screen
+        name="pedido/enviados"
         options={{
           href: null,
         }}

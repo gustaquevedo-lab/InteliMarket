@@ -153,6 +153,10 @@ def auditar(celular: list[dict], servidor: list[dict], saldos: dict[str, Decimal
         srv_desc = Decimal(str(s.get("descuento_unitario") or 0)) if s else Decimal(0)
         srv_act = s.get("actividad_id") if s else None
 
+        # El vendedor eligió una actividad que no llegó a dar descuento: no hay plata en juego, no va a aprobación.
+        if desc_u == 0 and srv_desc == 0:
+            continue
+
         if desc_u > Decimal(0) and not act_id:
             diferencias.append({
                 "product_id": pid,

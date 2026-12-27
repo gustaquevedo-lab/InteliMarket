@@ -19,6 +19,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { useVisit } from '@/hooks/useVisit';
+import { useCatalogo } from '@/hooks/useCatalogo';
 import { useAttendanceGuard } from '@/hooks/useAttendanceGuard';
 import { haptic } from '@/lib/haptics';
 import { api } from '@/lib/api';
@@ -153,6 +154,7 @@ export default function Customer360Screen() {
   }, [customer, isDark]);
 
   const { startVisit, hydrateCartFromSuggestions } = useVisit();
+  const { productos } = useCatalogo(customerId);
   const { guardAction } = useAttendanceGuard();
 
   const handleHydrateMarcoOrder = () => {
@@ -164,26 +166,10 @@ export default function Customer360Screen() {
         customer?.nombre_fantasia || customer?.razon_social || clientName
       );
 
-      const itemsToHydrate =
-        customer?.sugerencias && customer.sugerencias.length > 0
-          ? customer.sugerencias.map((s) => ({
-              id: s.product_id,
-              sku: s.sku,
-              nombre: s.nombre,
-              precio_unitario: s.precio_venta,
-              cantidad: 1,
-            }))
-          : (customer?.top_productos || []).slice(0, 3).map((p) => ({
-              id: p.product_id,
-              sku: p.sku,
-              nombre: p.nombre,
-              precio_unitario: p.precio_habitual,
-              cantidad: 1,
-            }));
-
-      if (itemsToHydrate.length > 0) {
-        hydrateCartFromSuggestions(itemsToHydrate);
-      }
+      const sugeridos = customer?.sugerencias?.length ? customer.sugerencias : (customer?.top_productos || []).slice(0, 3);
+      const ids = new Set(sugeridos.map((s) => s.product_id));
+      const items = productos.filter((p) => ids.has(p.id) && p.stock > 0);
+      if (items.length > 0) hydrateCartFromSuggestions(items);
 
       router.push({
         pathname: '/(vendedor)/pedido',

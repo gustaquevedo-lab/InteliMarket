@@ -1,15 +1,18 @@
 // hooks/useVisit.ts
 import { create } from 'zustand';
+import { Escala, precioEn } from '@/lib/precios';
+import { ProductoCliente } from '@/hooks/useCatalogo';
 
 export interface CartItem {
   productId: string;
   sku?: string;
   nombre: string;
+  /** Precio del cliente para la cantidad actual: cambia solo al cruzar una escala. */
   precio_unitario: number;
+  escala: Escala;
   cantidad: number;
   stock?: number;
   iva_tasa: number;
-  descuento_pct: number;
   /** Actividad elegida por el vendedor para esta línea. */
   actividad_id?: string | null;
 }
@@ -20,38 +23,37 @@ interface ActiveVisitState {
   customerName: string | null;
   startTime: number | null;
   cart: CartItem[];
+  /** Pedidos confirmados en esta visita, enviados o guardados. */
+  pedidos: number;
 
   // Actions
   startVisit: (visitId: string, customerId: string, customerName: string) => void;
   endVisit: () => void;
 
   // Cart actions
-  addToCart: (product: {
-    id: string;
-    sku?: string;
-    nombre: string;
-    precio_venta: number;
-    stock?: number;
-  }, cantidad?: number) => void;
+  addToCart: (product: ProductoCliente, cantidad?: number) => void;
   updateCartQty: (productId: string, cantidad: number) => void;
   removeFromCart: (productId: string) => void;
   setActividad: (productIds: string[], actividadId: string | null) => void;
   clearCart: () => void;
-  hydrateCartFromSuggestions: (
-    items: Array<{
-      id: string;
-      sku?: string;
-      nombre: string;
-      precio_unitario: number;
-      cantidad: number;
-      stock?: number;
-    }>
-  ) => void;
+  pedidoConfirmado: () => void;
+  hydrateCartFromSuggestions: (products: ProductoCliente[]) => void;
 
   // Computed total
   getCartTotal: () => number;
   getCartItemCount: () => number;
 }
+
+const lineaDe = (p: ProductoCliente, cantidad: number): CartItem => ({
+  productId: p.id,
+  sku: p.sku,
+  nombre: p.nombre,
+  precio_unitario: precioEn(p.escala, cantidad),
+  escala: p.escala,
+  cantidad,
+  stock: p.stock,
+  iva_tasa: p.iva_tasa,
+});
 
 export const useVisit = create<ActiveVisitState>((set, get) => ({
   visitId: null,
@@ -59,6 +61,7 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
   customerName: null,
   startTime: null,
   cart: [],
+  pedidos: 0,
 
   startVisit: (visitId, customerId, customerName) => {
     set({
@@ -67,6 +70,7 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
       customerName,
       startTime: Date.now(),
       cart: [],
+      pedidos: 0,
     });
   },
 
@@ -77,34 +81,15 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
       customerName: null,
       startTime: null,
       cart: [],
+      pedidos: 0,
     });
   },
 
   addToCart: (product, cantidad = 1) => {
-    const { cart } = get();
-    const existingIndex = cart.findIndex((i) => i.productId === product.id);
-
-    if (existingIndex >= 0) {
-      const updated = [...cart];
-      updated[existingIndex].cantidad += cantidad;
-      set({ cart: updated });
-    } else {
-      set({
-        cart: [
-          ...cart,
-          {
-            productId: product.id,
-            sku: product.sku,
-            nombre: product.nombre,
-            precio_unitario: product.precio_venta,
-            cantidad,
-            stock: product.stock,
-            iva_tasa: 10,
-            descuento_pct: 0,
-          },
-        ],
-      });
-    }
+    const { cart, updateCartQty } = get();
+    const actual = cart.find((i) => i.productId === product.id);
+    if (actual) updateCartQty(product.id, actual.cantidad + cantidad);
+    else set({ cart: [...cart, lineaDe(product, cantidad)] });
   },
 
   updateCartQty: (productId, cantidad) => {
@@ -114,7 +99,9 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
       return;
     }
     set({
-      cart: cart.map((i) => (i.productId === productId ? { ...i, cantidad } : i)),
+      cart: cart.map((i) =>
+        i.productId === productId ? { ...i, cantidad, precio_unitario: precioEn(i.escala, cantidad) } : i
+      ),
     });
   },
 
@@ -132,18 +119,12 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
     set({ cart: [] });
   },
 
-  hydrateCartFromSuggestions: (items) => {
-    const newCart: CartItem[] = items.map((item) => ({
-      productId: item.id,
-      sku: item.sku,
-      nombre: item.nombre,
-      precio_unitario: item.precio_unitario,
-      cantidad: item.cantidad,
-      stock: item.stock,
-      iva_tasa: 10,
-      descuento_pct: 0,
-    }));
-    set({ cart: newCart });
+  pedidoConfirmado: () => {
+    set({ cart: [], pedidos: get().pedidos + 1 });
+  },
+
+  hydrateCartFromSuggestions: (products) => {
+    set({ cart: products.map((p) => lineaDe(p, 1)) });
   },
 
   getCartTotal: () => {

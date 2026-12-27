@@ -1,5 +1,5 @@
 // app/(vendedor)/visita/[id].tsx
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useDeferredValue } from 'react';
 import {
   View,
   Text,
@@ -15,12 +15,15 @@ import { useQuery } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { CheckinButton } from '@/components/gps/CheckinButton';
-import { ProductCard, ProductItem } from '@/components/pedido/ProductCard';
+import { ProductCard } from '@/components/pedido/ProductCard';
 import { CartSummary } from '@/components/pedido/CartSummary';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useVisit } from '@/hooks/useVisit';
+import { usePedidoActual } from '@/hooks/usePedidoActual';
+import { buscarProductos, usePaquete } from '@/hooks/useCatalogo';
+import { AvisoPrecios } from '@/components/pedido/AvisoPrecios';
 import { useLocation } from '@/hooks/useLocation';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
 import { useTheme } from '@/hooks/useTheme';
@@ -41,11 +44,11 @@ export default function VendedorVisitaScreen() {
     customerName,
     startTime,
     cart,
+    pedidos,
     startVisit,
     endVisit,
     addToCart,
     updateCartQty,
-    getCartTotal,
     getCartItemCount,
   } = useVisit();
 
@@ -57,16 +60,10 @@ export default function VendedorVisitaScreen() {
   // Tabs dentro de la visita abierta
   const [activeTab, setActiveTab] = useState<'pedido' | '360' | 'visita'>('pedido');
 
-  // Buscador de productos con debounce
+  const { productos, totales, generado, clienteDesconocido, isLoading: loadingProducts, error } = usePedidoActual();
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedSearch, setDebouncedSearch] = useState('');
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setDebouncedSearch(searchQuery.trim());
-    }, 350);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  const buscado = useDeferredValue(searchQuery);
+  const products = useMemo(() => buscarProductos(productos, buscado, 40), [productos, buscado]);
 
   // Cronómetro de visita activa
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -84,17 +81,6 @@ export default function VendedorVisitaScreen() {
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   }, [elapsedSeconds]);
 
-  // Query Productos del catálogo
-  const { data: products = [], isLoading: loadingProducts } = useQuery<ProductItem[]>({
-    queryKey: ['products-search', debouncedSearch],
-    queryFn: async () => {
-      return await api.get<ProductItem[]>(
-        `/products?search=${encodeURIComponent(debouncedSearch)}&limit=40`
-      );
-    },
-    enabled: isVisitOpen && activeTab === 'pedido',
-  });
-
   // Query Cliente 360
   const { data: customer360, isLoading: loading360 } = useQuery<any>({
     queryKey: ['customer-360', customerId],
@@ -108,18 +94,19 @@ export default function VendedorVisitaScreen() {
   const [checkoutNotes, setCheckoutNotes] = useState('');
   const [closingVisit, setClosingVisit] = useState(false);
   const [motivo, setMotivo] = useState<number | null>(null);
-  const { data: motivos = [] } = useQuery({
-    queryKey: ['motivos-no-venta'],
-    queryFn: () => api.get<{ codigo: number; concepto: string }[]>('/motivos-no-venta'),
-    staleTime: Infinity,
-  });
+  const motivos = usePaquete().data?.motivos_no_venta ?? [];
 
   const handleCheckout = async (conPedido: boolean) => {
-    if (conPedido && cart.length === 0) {
-      Alert.alert(
-        'Sin productos',
-        'No puedes cerrar "Con Pedido" si el carrito está vacío. Agrega productos o cierra "Sin Pedido".'
-      );
+    if (cart.length > 0) {
+      Alert.alert('Pedido sin confirmar', 'Hay productos cargados que todavía no se enviaron. Confirmá el pedido o vacialo antes de cerrar la visita.');
+      return;
+    }
+    if (conPedido && pedidos === 0) {
+      Alert.alert('Sin pedido', 'En esta visita no se confirmó ningún pedido. Cargalo y confirmalo, o cerrá "Sin Pedido".');
+      return;
+    }
+    if (!conPedido && pedidos > 0) {
+      Alert.alert('Ya hay un pedido', 'En esta visita se confirmó un pedido: cerrala "Con Pedido".');
       return;
     }
 
@@ -138,16 +125,12 @@ export default function VendedorVisitaScreen() {
         notas: checkoutNotes.trim() || (conPedido ? 'Visita con pedido completada' : 'Cliente sin pedido'),
         estado: conPedido ? 'cerrada' : 'sin_pedido',
         motivo_codigo: conPedido ? null : motivo,
+        offline_at: new Date().toISOString(),
       };
 
       await enqueueOrExecute('checkout', payload, async () => {
-        return await api.patch(`/visits/${visitId}/checkout`, {
-          lat: payload.lat,
-          lng: payload.lng,
-          notas: payload.notas,
-          estado: payload.estado,
-          motivo_codigo: payload.motivo_codigo,
-        });
+        const { visit_id, ...datos } = payload;
+        return await api.patch(`/visits/${visit_id}/checkout`, datos);
       });
 
       endVisit();
@@ -322,6 +305,7 @@ export default function VendedorVisitaScreen() {
           {/* TAB 1: PEDIDO */}
           {activeTab === 'pedido' && (
             <View style={styles.tabContent}>
+              <AvisoPrecios generado={generado} clienteDesconocido={clienteDesconocido} error={error} />
               <View
                 style={[
                   styles.searchBarContainer,
@@ -355,6 +339,8 @@ export default function VendedorVisitaScreen() {
               ) : (
                 <FlashList
                   data={products}
+                  extraData={cartQtyMap}
+                  keyboardShouldPersistTaps="handled"
                   keyExtractor={(item) => item.id}
                   renderItem={({ item }) => {
                     const qty = cartQtyMap.get(item.id) || 0;
@@ -362,8 +348,7 @@ export default function VendedorVisitaScreen() {
                       <ProductCard
                         product={item}
                         quantityInCart={qty}
-                        onAdd={() => addToCart(item, 1)}
-                        onRemove={() => updateCartQty(item.id, qty - 1)}
+                        onCantidad={(n) => (qty ? updateCartQty(item.id, n) : addToCart(item, n))}
                       />
                     );
                   }}
@@ -374,12 +359,10 @@ export default function VendedorVisitaScreen() {
               {/* Barra Flotante Carrito */}
               <CartSummary
                 itemCount={getCartItemCount()}
-                totalAmount={getCartTotal()}
+                totalAmount={totales.total}
+                totalAhorro={totales.descuento}
                 onConfirmOrder={() =>
-                  router.push({
-                    pathname: '/(vendedor)/pedido/confirmar',
-                    params: { customer_id: customerId },
-                  })
+                  router.push('/(vendedor)/pedido/confirmar')
                 }
               />
             </View>
