@@ -26,7 +26,7 @@ function CutHeroImage({
 
   return (
     <div
-      className={`relative flex-1 min-h-[120px] w-full rounded-2xl overflow-hidden border shadow-inner flex items-center justify-center ${
+      className={`relative flex-1 min-h-0 w-full rounded-2xl overflow-hidden border shadow-inner flex items-center justify-center ${
         isPromo
           ? isLight
             ? "border-red-300 bg-white"
@@ -76,21 +76,6 @@ function CutHeroImage({
             </span>
           )}
         </div>
-
-        {isPromo && (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {corte.porcentaje_descuento && Number(corte.porcentaje_descuento) > 0 ? (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm uppercase shadow-lg border border-amber-200">
-                <TrendingDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                -{Math.round(Number(corte.porcentaje_descuento))}%
-              </span>
-            ) : null}
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-500 text-white font-black text-xs sm:text-sm tracking-wider uppercase shadow-xl shadow-red-600/50 border border-amber-300/70">
-              <Flame className="w-4 h-4 text-yellow-300 animate-bounce" />
-              {corte.badge_promo || "OFERTA IMPERDIBLE"}
-            </span>
-          </div>
-        )}
       </div>
     </div>
   )
