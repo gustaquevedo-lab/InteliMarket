@@ -120,6 +120,9 @@ async def test_authorize_faltante_otro_supervisor_si_puede():
     ses = _sesion()
     ses.closed_by = str(uuid.uuid4())
     db.get.side_effect = [liq, ses]
+    r = MagicMock()
+    r.first.return_value = r.mappings.return_value.first.return_value = None  # ningún mes liquidado; el cajero no está en el padrón
+    db.execute.return_value = r
     out = await authorize_liquidation(db, str(uuid.uuid4()), supervisor_id=str(uuid.uuid4()))
     assert out.estado == "autorizada"
 

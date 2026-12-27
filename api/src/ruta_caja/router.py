@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.db import get_db
+from api.src.employee_accounts import service as employee_accounts
 from api.src.ruta_caja import service
 from api.src.ruta_caja.models import RouteSession
 from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa, tiene_permiso
@@ -153,6 +154,13 @@ async def facturas_por_pagar(db: AsyncSession = Depends(get_db), user: dict = De
     if not await _ve_todas(db, user):
         raise HTTPException(status_code=403, detail="No tenés permiso para ver las cuentas a pagar")
     return await service.facturas_por_pagar(db, user["company_id"])
+
+
+@router.get("/funcionarios")
+async def funcionarios(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    if not await _ve_todas(db, user):
+        raise HTTPException(status_code=403, detail="No tenés permiso para cargar anticipos")
+    return await employee_accounts.list_employees(db, user["company_id"])
 
 
 @router.get("/route-sessions/{session_id}/planilla")

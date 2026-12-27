@@ -78,6 +78,8 @@ class RouteLiquidationItem(Base):
     vencimiento = Column(Date, nullable=True)
     check_id = Column(UUID(as_uuid=True), nullable=True)  # cheque o pagaré que se cobra en esta línea
     supplier_invoice_id = Column(UUID(as_uuid=True), nullable=True)  # factura de proveedor que se paga en esta línea
+    employee_codigo = Column(String(20), nullable=True)  # funcionario que recibe el anticipo; vencimiento = desde cuándo se le descuenta
+    cuotas = Column(Integer, nullable=True)
 
 
 class RouteSessionAuthorization(Base):

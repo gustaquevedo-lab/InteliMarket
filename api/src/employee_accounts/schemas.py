@@ -38,6 +38,12 @@ class MovementCreate(BaseModel):
     tercero_nombre: Optional[str] = None
 
 
+class EmployeeCreate(BaseModel):
+    codigo: str = Field(..., pattern=r"^\s*\w{1,20}\s*$")
+    nombre: str = Field(..., min_length=3, max_length=150)
+    cedula: Optional[str] = Field(None, max_length=30)
+
+
 class BatchMovementCreate(BaseModel):
     items: list[MovementCreate] = Field(..., min_length=1, max_length=500)
 

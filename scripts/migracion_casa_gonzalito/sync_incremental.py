@@ -2964,9 +2964,10 @@ def sync_relacionglobal(pg, my):
     log(f"  relacionglobal: {len(rg)} roles contables, {len(p_upd)} cuentas de proveedor")
 
 
-def sync_cta_cte_personal(pg, my):
+def sync_cta_cte_personal(pg, my, completo=True):
     """Reglas 10-01, 10-11, 10-18: migra periodosueldo, cta_cte_funcionarios (IDPERIODO>=262 o CIERE=0)
-    y marca credit_notes.es_descuento desde notacredito.DESCUENTO."""
+    y marca credit_notes.es_descuento desde notacredito.DESCUENTO. Tambien el padron de funcionarios (10-02).
+    En la corrida horaria (completo=False) solo mira el tramo final de cada tabla por PK."""
     concepto_map = {
         1: "anticipo",
         2: "faltante",
@@ -2980,9 +2981,14 @@ def sync_cta_cte_personal(pg, my):
     with my.cursor() as cur:
         cur.execute("SELECT ID, NOMBRE, FECHAINI, FECHAFIN, CIERE FROM periodosueldo WHERE FECHAINI >= '2026-01-01' ORDER BY ID")
         per_rows = cur.fetchall()
-        cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO, CI_NUMERO FROM funcionarios")
+        cur.execute("SELECT MAX(IDCTACTEFUNCIONARIOS) FROM cta_cte_funcionarios")
+        desde_cc = 0 if completo else (cur.fetchone()[0] or 0) - 12000  # mas de un año de movimientos
+        cur.execute("SELECT MAX(IDNOTACREDITO) FROM notacredito")
+        desde_nc = 0 if completo else (cur.fetchone()[0] or 0) - 3000
+        cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO, CI_NUMERO, ACTIVO FROM funcionarios")
         funcs = {}
-        for fid, nom, ape, ci in cur.fetchall():
+        padron = {}
+        for fid, nom, ape, ci, activo in cur.fetchall():
             if fid is None or not str(fid).strip():
                 continue
             f_str = str(fid).strip()
@@ -2990,25 +2996,36 @@ def sync_cta_cte_personal(pg, my):
                 f_str = str(int(f_str))
             full_nom = f"{txt_keep(nom, 70) or ''} {txt_keep(ape, 70) or ''}".strip()
             funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30))
+            padron[f_str] = (str(fid).strip(), bool(activo))
         cur.execute(
             """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
                       NUMERO, MONTO, OBSERVACION, DEBITOCREDITO, FECHA, FECHAVENCIMIENTO,
                       CIERE, IDPERIODO
                FROM cta_cte_funcionarios
-               WHERE IDPERIODO >= 262 OR CIERE = 0
-               ORDER BY IDCTACTEFUNCIONARIOS"""
+               WHERE IDCTACTEFUNCIONARIOS >= %s AND (IDPERIODO >= 262 OR CIERE = 0)
+               ORDER BY IDCTACTEFUNCIONARIOS""", (desde_cc,)
         )
         cc_rows = cur.fetchall()
         cur.execute(
             """SELECT IDNOTACREDITO, DESCUENTO
                FROM notacredito
-               WHERE FECHA >= '2026-10-01' AND DESCUENTO = 1"""
+               WHERE IDNOTACREDITO >= %s AND FECHA >= '2026-10-01' AND DESCUENTO = 1""", (desde_nc,)
         )
         nc_desc_ids = cur.fetchall()
 
     if DRY_RUN:
         log(f"  cta_cte_personal (DRY_RUN): periodos={len(per_rows)} movs={len(cc_rows)} nc_desc={len(nc_desc_ids)}")
         return
+
+    # 0. Padron: user_id es el mismo que usan las cajas, para cargarle el faltante a la persona correcta
+    resolve = make_func_resolver(pg, my)
+    with pg.cursor() as cur:
+        cur.executemany(
+            """INSERT INTO employees (company_id, codigo, nombre, cedula, user_id, activo) VALUES (%s, %s, %s, %s, %s, %s)
+               ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, cedula = EXCLUDED.cedula,
+                   user_id = EXCLUDED.user_id, activo = EXCLUDED.activo""",
+            [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], resolve(crudo), act) for k, (crudo, act) in padron.items() if k])
+    pg.commit()
 
     # 1. Periodos
     per_ym_map = {}
@@ -3043,7 +3060,8 @@ def sync_cta_cte_personal(pg, my):
         ecod = ecod or None
         enom, ci = funcs.get(ecod, (None, None)) if ecod else (None, None)
         tipo = concepto_map.get(int(idconc or 0), "anticipo")
-        signo = "debito" if int(dc or 0) == 0 else "credito"
+        # el legacy guarda importes negativos ("Saldo a Cobrar" en contra): cambian de lado, no de tamaño
+        signo = "debito" if (int(dc or 0) == 0) == ((monto or 0) >= 0) else "credito"
         fe = safe_dt(fecha)
         fv = safe_dt(fvenc)
         fe_d = fe.date() if fe else (fv.date() if fv else date.today())
@@ -4157,8 +4175,8 @@ def main():
         sync_saldo_credito(pg, my)
     if not ONLY or ONLY in ("limite_credito", "saldo_credito", "cheques_deuda"):
         sync_cheques_deuda(pg, my)
-    if ONLY == "cta_cte_personal":
-        sync_cta_cte_personal(pg, my)
+    if not ONLY or ONLY == "cta_cte_personal":
+        sync_cta_cte_personal(pg, my, completo=bool(ONLY))
 
     log("\n[5] Post-proceso")
     recalcular_iva(pg, sale_ids, notas_ids, set())

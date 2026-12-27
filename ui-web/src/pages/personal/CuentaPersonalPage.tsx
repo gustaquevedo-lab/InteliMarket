@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { personalApi, hoyPy, type SaldoPersona, type Movimiento } from "../../api/distribuidoraB"
+import type { Funcionario } from "../../api"
+import { imprimirComprobantePersonal } from "../../utils/comprobantePersonal"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG } from "../../utils/format"
@@ -37,6 +39,8 @@ export default function CuentaPersonalPage() {
   const [movs, setMovs] = useState<Movimiento[]>([])
   const [busy, setBusy] = useState(false)
   const [alta, setAlta] = useState({ employee_codigo: "", employee_nombre: "", tipo: "anticipo", monto: "", cuotas: "1", fecha_vencimiento: hoyPy(), concepto: "", tercero_nombre: "" })
+  const [gente, setGente] = useState<Funcionario[]>([])
+  const [nuevo, setNuevo] = useState({ codigo: "", nombre: "", cedula: "" })
   const [envio, setEnvio] = useState<any>(null)
   const [cierre, setCierre] = useState<Record<string, string>>({})
   const [negativos, setNegativos] = useState<{ employee_codigo: string; monto: string }[]>([])
@@ -47,6 +51,7 @@ export default function CuentaPersonalPage() {
   const cargar = useCallback(() => {
     personalApi.saldos().then((r) => { setSaldos(r.items); setSaldoTotal(r.saldo_total_gs) }).catch(fallo)
     if (tab === "resumen") personalApi.resumen(periodo, soloPendientes).then(setResumen).catch(fallo)
+    if (tab === "alta") personalApi.funcionarios().then(setGente).catch(fallo)
     if (tab === "sueldok") personalApi.movimientos(periodo).then(setMovs).catch(fallo)
     if (tab === "extracto" && persona) {
       personalApi.extracto({
@@ -79,6 +84,17 @@ export default function CuentaPersonalPage() {
       const r = await personalApi.alta({ ...alta, monto, cuotas, employee_codigo: alta.employee_codigo.trim(), tercero_nombre: alta.tercero_nombre || undefined })
       toast.success("Movimiento cargado", r.movimientos.map((m: any) => `${m.periodo_ym}: ${formatPYG(m.monto)}`).join(" · "))
       setAlta({ ...alta, monto: "", cuotas: "1", concepto: "" })
+      cargar()
+    } catch (e) { fallo(e) } finally { setBusy(false) }
+  }
+
+  const crearFuncionario = async () => {
+    setBusy(true)
+    try {
+      const f = await personalApi.nuevoFuncionario({ codigo: nuevo.codigo.trim(), nombre: nuevo.nombre.trim(), cedula: nuevo.cedula.trim() || undefined })
+      toast.success("Funcionario agregado", `${f.codigo} ${f.nombre}`)
+      setNuevo({ codigo: "", nombre: "", cedula: "" })
+      setAlta({ ...alta, employee_codigo: f.codigo, employee_nombre: f.nombre })
       cargar()
     } catch (e) { fallo(e) } finally { setBusy(false) }
   }
@@ -174,7 +190,10 @@ export default function CuentaPersonalPage() {
               <Tabla cabecera={["Período", "Vence", "Tipo", "Concepto", "Débito", "Crédito", ""]} filas={extracto.movimientos.map((m: Movimiento) => [
                 m.periodo_ym, m.fecha_vencimiento, m.tipo, m.concepto,
                 m.signo === "debito" ? formatPYG(m.monto) : "", m.signo === "credito" ? formatPYG(m.monto) : "",
-                m.cerrado ? <span className="text-gray-400">cerrado</span> : <button className="text-red-600 font-bold" onClick={() => anular(m)}>Anular</button>,
+                <span className="flex gap-3 whitespace-nowrap">
+                  <button className="text-primary font-bold" onClick={() => { if (!imprimirComprobantePersonal({ codigo: m.employee_codigo, nombre: m.employee_nombre, tipo: TIPOS.find(([v]) => v === m.tipo)?.[1] || m.tipo, concepto: m.concepto, monto: m.monto, fecha: m.fecha, descuentaDesde: m.fecha_vencimiento })) toast.error("El navegador bloqueó la ventana del comprobante") }}>Comprobante</button>
+                  {m.cerrado ? <span className="text-gray-400">cerrado</span> : <button className="text-red-600 font-bold" onClick={() => anular(m)}>Anular</button>}
+                </span>,
               ])} />
             </>
           )}
@@ -185,10 +204,10 @@ export default function CuentaPersonalPage() {
         <div className="card p-4 grid grid-cols-1 md:grid-cols-2 gap-3 max-w-2xl">
           {campo("Código de funcionario", <>
             <input className="input-field" list="personas" value={alta.employee_codigo} onChange={(e) => {
-              const p = saldos.find((s) => s.employee_codigo === e.target.value)
-              setAlta({ ...alta, employee_codigo: e.target.value, employee_nombre: p?.employee_nombre || alta.employee_nombre })
+              const p = gente.find((s) => s.codigo === e.target.value)
+              setAlta({ ...alta, employee_codigo: e.target.value, employee_nombre: p?.nombre || "" })
             }} />
-            <datalist id="personas">{saldos.map((s) => <option key={s.employee_codigo || s.cedula} value={s.employee_codigo}>{s.employee_nombre}</option>)}</datalist>
+            <datalist id="personas">{gente.map((s) => <option key={s.codigo} value={s.codigo}>{s.nombre}</option>)}</datalist>
           </>)}
           {campo("Nombre", <input className="input-field" value={alta.employee_nombre} onChange={(e) => setAlta({ ...alta, employee_nombre: e.target.value })} />)}
           {campo("Tipo", <select className="input-field" value={alta.tipo} onChange={(e) => setAlta({ ...alta, tipo: e.target.value })}>{TIPOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>)}
@@ -198,6 +217,15 @@ export default function CuentaPersonalPage() {
           {campo("Primer vencimiento", <input type="date" className="input-field" value={alta.fecha_vencimiento} onChange={(e) => setAlta({ ...alta, fecha_vencimiento: e.target.value })} />)}
           {campo("Concepto", <input className="input-field" value={alta.concepto} onChange={(e) => setAlta({ ...alta, concepto: e.target.value })} />)}
           <button className="btn-primary md:col-span-2" disabled={busy} onClick={guardar}>Cargar movimiento</button>
+          <details className="md:col-span-2 border-t border-gray-100 dark:border-gray-800 pt-3">
+            <summary className="cursor-pointer text-sm font-bold">El funcionario es nuevo y no está en la lista</summary>
+            <div className="mt-3 grid gap-3 md:grid-cols-4">
+              <input className="input-field" placeholder="Código" maxLength={20} value={nuevo.codigo} onChange={(e) => setNuevo({ ...nuevo, codigo: e.target.value })} />
+              <input className="input-field" placeholder="Nombre y apellido" maxLength={150} value={nuevo.nombre} onChange={(e) => setNuevo({ ...nuevo, nombre: e.target.value })} />
+              <input className="input-field" placeholder="Cédula" maxLength={30} value={nuevo.cedula} onChange={(e) => setNuevo({ ...nuevo, cedula: e.target.value })} />
+              <button className="btn-outline" disabled={busy || !nuevo.codigo.trim() || nuevo.nombre.trim().length < 3} onClick={crearFuncionario}>Agregar funcionario</button>
+            </div>
+          </details>
         </div>
       )}
 

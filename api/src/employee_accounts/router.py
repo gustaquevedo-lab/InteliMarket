@@ -13,6 +13,7 @@ from api.src.employee_accounts import service
 from api.src.employee_accounts.schemas import (
     BatchMovementCreate,
     CancelMovementRequest,
+    EmployeeCreate,
     MovementCreate,
 )
 
@@ -28,6 +29,21 @@ router = APIRouter(
 
 def _company_id_from_user(user: dict, override: Optional[str] = None) -> str:
     return override or user.get("company_id") or "00000000-0000-0000-0000-000000000010"
+
+
+@router.get("/employees")
+async def list_employees(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await service.list_employees(db, _company_id_from_user(user))
+
+
+@router.post("/employees", status_code=201)
+async def create_employee(body: EmployeeCreate, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    try:
+        res = await service.create_employee(db, _company_id_from_user(user), body.codigo, body.nombre, body.cedula)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
+    return res
 
 
 @router.get("/movements")

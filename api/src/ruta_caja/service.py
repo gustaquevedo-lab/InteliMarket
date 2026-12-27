@@ -13,10 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs
 from api.src.ruta_caja.rendicion import calcular_rendicion
+from api.src.employee_accounts import service as employee_accounts
+from api.src.employee_accounts.schemas import MovementCreate
 from api.src.integrated_finance import libro
 from api.src.ruta_caja.models import (
     BankDeposit,
-    EmployeeAccountMovement,
     RouteLiquidation,
     RouteLiquidationItem,
     RouteSession,
@@ -251,6 +252,30 @@ async def _validar_pagos(db: AsyncSession, company_id, items: list) -> dict:
             if not cuentas[fid]:
                 raise HTTPException(status_code=400, detail=f"El proveedor de la factura {inv.numero_factura} no tiene cuenta contable: asignala en Proveedores")
     return cuentas
+
+
+async def _validar_anticipos(db: AsyncSession, session: RouteSession, items: list) -> None:
+    """Todo anticipo de la caja es de un funcionario del padrón y dice desde cuándo se le descuenta (10-02)."""
+    for item in items:
+        d = item if isinstance(item, dict) else item.model_dump()
+        if d["tipo"] != "anticipo":
+            if d.get("employee_codigo"):
+                raise HTTPException(status_code=400, detail=f"La línea de tipo '{d['tipo']}' no es un anticipo a personal")
+            continue
+        if not d.get("employee_codigo"):
+            raise HTTPException(status_code=400, detail="Elegí a qué funcionario se le dio el anticipo")
+        persona = await employee_accounts.get_employee(db, session.company_id, d["employee_codigo"])
+        if not persona:
+            raise HTTPException(status_code=404, detail=f"No hay un funcionario activo con el código {d['employee_codigo']}")
+        if Decimal(str(d["monto"])) <= 0:
+            raise HTTPException(status_code=400, detail=f"El anticipo de {persona['nombre']} tiene que ser mayor a cero")
+        vence = d.get("vencimiento") or session.fecha
+        try:
+            employee_accounts.validate_vencimiento_not_too_old(vence, today=session.fecha)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if await employee_accounts.fecha_en_periodo_abierto(db, session.company_id, vence) != vence:
+            raise HTTPException(status_code=400, detail=f"El mes {vence:%m/%Y} ya está liquidado: elegí otra fecha para descontar el anticipo de {persona['nombre']}")
 
 
 def compute_auth_snapshot(
@@ -527,6 +552,7 @@ async def close_session(
 
     await _validar_documentos(db, session.company_id, items)
     cuentas_proveedor = await _validar_pagos(db, session.company_id, items)
+    await _validar_anticipos(db, session, items)
 
     # Reglas 04-09 / 02-16: autorización previa y hash exacto de montos sensibles.
     _snap, snap_hash, requiere_auth = compute_auth_snapshot(
@@ -593,6 +619,8 @@ async def close_session(
             account_name=d.get("account_name"),
             check_id=d.get("check_id"),
             supplier_invoice_id=d.get("supplier_invoice_id"),
+            employee_codigo=d.get("employee_codigo"),
+            cuotas=d.get("cuotas"),
         ))
     await db.flush()
 
@@ -654,25 +682,21 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
     liq.fecha_autorizacion = datetime.now(tz=timezone.utc)
     # Regla 04-12: faltante o sobrante va a la cuenta corriente del empleado.
     if diff != 0 and session is not None:
-        mov = EmployeeAccountMovement(
-            company_id=session.company_id,
-            employee_user_id=session.cobrador_id,
-            tipo="faltante" if diff < 0 else "sobrante",
-            signo="debito" if diff < 0 else "credito",
-            monto=abs(diff),
-            route_session_id=session.id,
-            liquidation_id=liq.id,
-            concepto=f"{'Faltante' if diff < 0 else 'Sobrante'} cierre de caja {session.fecha}",
-            created_by=supervisor_id,
-        )
-        db.add(mov)
-        await db.flush()
-        liq.employee_account_entry_id = mov.id
+        persona = await employee_accounts.get_employee_by_user(db, session.company_id, session.cobrador_id) or {}
+        r = await employee_accounts.create_movement(db, str(session.company_id), MovementCreate(
+            employee_user_id=str(session.cobrador_id), employee_codigo=persona.get("codigo"),
+            employee_nombre=persona.get("nombre"), cedula=persona.get("cedula"),
+            tipo="faltante" if diff < 0 else "sobrante", monto=int(gs(abs(diff))), fecha=session.fecha,
+            fecha_vencimiento=await employee_accounts.fecha_en_periodo_abierto(db, session.company_id, session.fecha),
+            route_session_id=str(session.id), concepto=f"{'Faltante' if diff < 0 else 'Sobrante'} cierre de caja {session.fecha}",
+        ), created_by=str(supervisor_id), skip_venc_check=True, liquidation_id=str(liq.id))
+        liq.employee_account_entry_id = UUID(r["movimientos"][0]["id"])
     await db.flush()
     if session is not None:
         await _cheques_a_cartera(db, session, liq, supervisor_id)
         await _documentos_cobrados(db, session, liq, supervisor_id)
         await _facturas_pagadas(db, session, liq)
+        await _anticipos_al_personal(db, session, liq, supervisor_id)
     if session is not None and await libro.libro_activo(db, session.company_id):
         await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
@@ -737,6 +761,27 @@ async def _facturas_pagadas(db: AsyncSession, session: RouteSession, liq: RouteL
     await db.flush()
 
 
+async def _anticipos_al_personal(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:
+    """El anticipo pagado en la caja queda en la cuenta del funcionario, con sus cuotas, al autorizar la rendición (10-02)."""
+    if session.legacy_caja_id is not None:
+        return
+    items = (await db.execute(select(RouteLiquidationItem).where(
+        RouteLiquidationItem.liquidation_id == liq.id, RouteLiquidationItem.employee_codigo.isnot(None)))).scalars().all()
+    for it in items:
+        persona = await employee_accounts.get_employee(db, session.company_id, it.employee_codigo)
+        if not persona:
+            raise HTTPException(status_code=409, detail=f"No hay un funcionario activo con el código {it.employee_codigo}")
+        try:
+            await employee_accounts.create_movement(db, str(session.company_id), MovementCreate(
+                employee_codigo=persona["codigo"], employee_nombre=persona["nombre"], cedula=persona["cedula"],
+                tipo="anticipo", monto=int(gs(it.monto)), cuotas=it.cuotas or 1, fecha=session.fecha,
+                fecha_vencimiento=it.vencimiento or session.fecha, route_session_id=str(session.id),
+                concepto=it.concepto if len(it.concepto or "") > 1 else "Anticipo de caja", referencia=it.numero,
+            ), created_by=str(supervisor_id), skip_venc_check=True, liquidation_id=str(liq.id))
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=f"Anticipo de {persona['nombre']}: {e}")
+
+
 async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
     """Todo lo que respalda la rendicion: facturas de la carga, cobros, devoluciones, lineas cargadas y autorizacion previa."""
     p = {"sid": str(session.id)}
@@ -768,8 +813,10 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
     items = await filas("""
         SELECT i.tipo, i.numero, i.concepto, i.banco, i.monto::bigint AS monto, i.customer_id::text AS customer_id, c.razon_social AS cliente,
                i.vencimiento::text AS vencimiento, i.account_code, i.account_name, i.check_id::text AS check_id,
-               i.supplier_invoice_id::text AS supplier_invoice_id
+               i.supplier_invoice_id::text AS supplier_invoice_id, i.employee_codigo, i.cuotas, e.nombre AS funcionario
         FROM route_liquidation_items i JOIN route_liquidations l ON l.id = i.liquidation_id
+        JOIN route_sessions rs ON rs.id = l.route_session_id
+        LEFT JOIN employees e ON e.company_id = rs.company_id AND e.codigo = i.employee_codigo
         LEFT JOIN customers c ON c.id = i.customer_id WHERE l.route_session_id = :sid""")
     aut = await filas("""
         SELECT a.id::text AS id, a.estado, a.snapshot_montos AS montos, a.observaciones, u.nombre AS autorizado_por

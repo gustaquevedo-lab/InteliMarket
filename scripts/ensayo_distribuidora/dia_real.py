@@ -2,7 +2,7 @@
   python ../dia_real.py cargas dia.json salida.json     pedidos, precios, reserva, carga, orden de carga y factura (fac_resumen del dia)
   python ../dia_real.py cajas  dia.json salida.json     viajes, firmadas, cobros, rendicion y cierre global (el grupo elegido)
 Cada parte usa su propia base (ENSAYO_DB) para correr a la vez. Los pedidos se rehacen desde las facturas: el legacy borra el pedido al facturar."""
-import asyncio, collections, datetime, json, math, os, socket, sys, traceback, uuid
+import asyncio, collections, datetime, json, math, os, re, socket, sys, traceback, uuid
 PARTE, ENTRADA, SALIDA = sys.argv[1:4]; BASE = os.getenv("ENSAYO_DB", "intelimarket")
 os.environ.update(DATABASE_URL=f"postgresql+asyncpg://intelimarket@127.0.0.1:5455/{BASE}", JWT_SECRET_KEY="ensayo-" + "x" * 40, APP_SECRET_KEY="ensayo-" + "y" * 40,
                   APP_ENV="development", APP_DEBUG="false", REDIS_URL="redis://127.0.0.1:1/0", GEMINI_API_KEY="", SUELDOK_API_KEY="")
@@ -204,6 +204,16 @@ async def cargas(h, D):
 
 CONCEPTO = {"cobros facturas": "cobro", "cobros cheques a plazo": "cobro_cheque_plazo", "cobros cheques devueltos": "cobro_cheque_devuelto", "cobros pagares": "cobro_pagare", "otros ingresos": "otro_ingreso",
             "factura firmada": "credito", "devoluciones": "devolucion", "otros egresos": "gasto", "pagares": "pagare_entregado", "cheques devueltos": "cheque_devuelto", "pagosproveedores": "pago_proveedor", "anticipos/personales": "anticipo"}
+def anticipos_de(D, i):
+    """Los anticipos reales de la caja, uno por entrega: las cuotas del legacy (Cuota #k de n) se juntan en una linea."""
+    r = []
+    for x in sorted((x for x in D["funcionarios"] if x["ID_CAJA"] == i and x["IDCONCEPTOS"] == 1), key=lambda x: x["IDCTACTEFUNCIONARIOS"]):
+        m = re.search(r"^(.*?)-Cuota #(\d+) de (\d+)", x["OBSERVACION"] or "")
+        if m and int(m[2]) > 1: r[-1]["monto"] += ent(x["MONTO"]); continue
+        r.append(dict(tipo="anticipo", numero=str(i), concepto=(m[1] if m else x["OBSERVACION"]) or "ANTICIPO", monto=ent(x["MONTO"]), employee_codigo=str(x["IDFUNCIONARIOS"]).strip().lstrip("0"), cuotas=int(m[3]) if m else 1, vencimiento=str(x["FECHAVENCIMIENTO"])[:10]))
+    return r
+
+
 async def nota_de_credito(h, n, its, sid, s, iva):
     """Una nota de credito real, por el mismo camino que la oficina: se crea, se aprueba y queda en la caja que la rinde."""
     lin, usado = [], collections.Counter()
@@ -331,8 +341,9 @@ async def cajas(h, D):
         its, tot, snap = [], collections.Counter(), collections.Counter()
         for m in movs.get(i, []):
             k = m["CONCEPTO"].strip().lower(); tot[(m["CONTROL"], k)] += ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])); cuentas["legacy"][(m["CONTROL"], m["CONCEPTO"].strip())] += int(round(m["MONTO"]))
-            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso", "pago_proveedor"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"])))
+            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso", "pago_proveedor", "anticipo"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"])))
         its += [dict(tipo="pago_proveedor", numero=str(x["COMPROBANTE"] or i)[:50], concepto=x["CONCEPTO"], monto=int(round(x["MONTO"])), supplier_invoice_id=u5(f"ap:{x['IDCTAPAGAR']}")) for x in pagos.get(i, [])]
+        its += anticipos_de(D, i)
         its += [dict(tipo="otro_ingreso" if x["DH"] else "gasto", numero=str(x["NUMERDOC"] or i), concepto=x["CONCEPTO"], monto=ent(x["MONTO"]), account_code=str(x["IDCODICUENT"])) for x in D["asientos"] if x["ID_CAJAS"] == i]
         its += [dict(tipo="cheque", numero=str(x["NOCHEQUE"]), monto=ent(x["VALOR"]), vencimiento=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i]
         for x in its: snap[x["tipo"]] += x["monto"]
@@ -363,6 +374,10 @@ async def cajas(h, D):
     for k, v in antes.items(): igual("saldo de la cuenta despues del cobro", hoy_s[k], v, f"cuenta {k[:8]}")
     lf = sorted((-1 if x["DEBITOCREDITO"] == 0 else 1) * ent(x["MONTO"]) for x in D["funcionarios"] if (x["OBSERVACION"] or "").strip().lower() in ("faltante", "sobrante"))
     igual("faltantes y sobrantes al empleado (sin los de 1 a 5 Gs. del redondeo por peso)", sorted(int(r[0]) for r in await q("SELECT CASE WHEN tipo='faltante' THEN -monto ELSE monto END FROM employee_account_movements WHERE tipo IN ('faltante','sobrante') AND liquidation_id=ANY(CAST(:l AS uuid[])) AND monto>5", l=liqs)), [x for x in lf if abs(x) > 5], "grupo")
+    por = lambda filas: sorted(collections.Counter(filas).items())
+    igual("anticipos por funcionario, mes y cuota (10-02)", por((r[0], str(r[1]), int(r[2])) for r in await q("SELECT employee_codigo,fecha_vencimiento,monto FROM employee_account_movements WHERE tipo='anticipo' AND liquidation_id=ANY(CAST(:l AS uuid[]))", l=liqs)),
+          por((str(x["IDFUNCIONARIOS"]).strip().lstrip("0"), str(x["FECHAVENCIMIENTO"])[:10], ent(x["MONTO"])) for x in D["funcionarios"] if x["IDCONCEPTOS"] == 1), "grupo")
+    cierto("todo faltante o sobrante tiene funcionario y mes", not await q("SELECT 1 FROM employee_account_movements WHERE liquidation_id=ANY(CAST(:l AS uuid[])) AND (employee_codigo IS NULL OR periodo_ym IS NULL)", l=liqs), "grupo")
     print("diferencia por cuenta, todas las cajas (Gs.):", {k: v for k, v in CTA.items() if v})
     como("adm"); ba = (await q("SELECT id FROM bank_accounts WHERE company_id=:c AND activo LIMIT 1", c=CID))[0][0]
     for n, x in enumerate(d for d in D["depositos"] if d["TOTALCHEQUES"] + d["TOTALEFECTIVO"] > 0):

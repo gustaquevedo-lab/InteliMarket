@@ -5,6 +5,7 @@ import { hoyPy } from "../../api/distribuidoraB"
 import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
+import { imprimirComprobantePersonal } from "../../utils/comprobantePersonal"
 import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, NotaOtraFacturaModal, PagoProveedorModal, ServicioModal } from "./rendicion/Modales"
 import { COMPONENTES, MOVIMIENTOS, TIPOS_LINEA, montosAutorizables, suma } from "./rendicion/tipos"
 
@@ -204,7 +205,8 @@ export default function RendicionesPage() {
               <Seccion titulo="Gastos, depósitos y otros movimientos" vacio={movs.length ? undefined : "Sin otros movimientos."}
                 accion={editable && <div className="flex gap-2"><button type="button" className={BOTON} onClick={() => setAbierto({ m: "pago" })}><Plus className="h-4 w-4" /> Pago a proveedor</button><button type="button" className={BOTON} onClick={() => setAbierto({ m: "mov" })}><Plus className="h-4 w-4" /> Movimiento</button></div>}>
                 <table className="w-full text-sm"><tbody>{movs.map((l, i) => (
-                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.concepto || TIPOS_LINEA[l.tipo] || l.tipo}<div className="text-xs text-slate-500">{TIPOS_LINEA[l.tipo] || l.tipo}{l.numero && l.numero !== "S/N" ? ` · N° ${l.numero}` : ""}{l.account_code ? ` · ${l.account_code} ${l.account_name || ""}` : ""}</div></td><td className="whitespace-nowrap px-2 py-2 text-right font-mono">{(MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.signo ?? -1) * l.monto > 0 ? "+" : "−"} {formatPYG(Math.abs(l.monto))}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.funcionario ? `${l.funcionario}: ` : ""}{l.concepto || TIPOS_LINEA[l.tipo] || l.tipo}<div className="text-xs text-slate-500">{TIPOS_LINEA[l.tipo] || l.tipo}{l.numero && l.numero !== "S/N" ? ` · N° ${l.numero}` : ""}{l.account_code ? ` · ${l.account_code} ${l.account_name || ""}` : ""}{l.employee_codigo ? ` · se descuenta ${(l.cuotas || 1) > 1 ? `en ${l.cuotas} cuotas ` : ""}desde el ${formatDate(l.vencimiento)}` : ""}</div>
+                    {l.employee_codigo && <button type="button" className="text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => { if (!imprimirComprobantePersonal({ codigo: l.employee_codigo, nombre: l.funcionario, tipo: "Anticipo a personal", concepto: l.concepto, monto: l.monto, fecha: caja.fecha, descuentaDesde: l.vencimiento, cuotas: l.cuotas })) toast.error("El navegador bloqueó la ventana del comprobante") }}>Comprobante para firmar</button>}</td><td className="whitespace-nowrap px-2 py-2 text-right font-mono">{(MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.signo ?? -1) * l.monto > 0 ? "+" : "−"} {formatPYG(Math.abs(l.monto))}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
               </Seccion>
             </div>
 

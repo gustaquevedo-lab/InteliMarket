@@ -4,12 +4,11 @@ from datetime import date
 from decimal import Decimal
 import uuid
 import pytest
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import HTTPException
 
 from api.src.ruta_caja.rendicion import calcular_rendicion
 from api.src.ruta_caja.models import (
-    EmployeeAccountMovement,
     RouteLiquidation,
     RouteSession,
     RouteSessionAuthorization,
@@ -151,20 +150,20 @@ async def test_authorize_liquidation_records_employee_account_movement():
     liq = RouteLiquidation(id=uuid.uuid4(), route_session_id=ses.id,
                            efectivo_declarado=Decimal(450000), cheques_declarado=Decimal(0),
                            efectivo_esperado=Decimal(500000), estado="pendiente")
-    added = []
     db = _mock_db()
-    db.add = MagicMock(side_effect=added.append)
     db.get.side_effect = [liq, ses]
     db.execute.return_value = MagicMock()  # sin cheques en la rendicion
     db.execute.return_value.scalars.return_value.all.return_value = []
-
-    await authorize_liquidation(db, str(liq.id), str(sup_id))
-    movs = [x for x in added if isinstance(x, EmployeeAccountMovement)]
+    persona = {"codigo": "4013", "nombre": "Ana Prueba", "cedula": "1"}
+    with patch("api.src.employee_accounts.service.get_employee_by_user", AsyncMock(return_value=persona)), \
+            patch("api.src.employee_accounts.service.fecha_en_periodo_abierto", AsyncMock(return_value=ses.fecha)), \
+            patch("api.src.employee_accounts.service._ensure_open_period", AsyncMock(return_value=str(uuid.uuid4()))):
+        await authorize_liquidation(db, str(liq.id), str(sup_id))
+    movs = [c.args[1] for c in db.execute.call_args_list if len(c.args) > 1 and "fvenc" in c.args[1]]
     assert len(movs) == 1
-    assert movs[0].tipo == "faltante"
-    assert movs[0].signo == "debito"
-    assert movs[0].monto == Decimal(50000)
-    assert movs[0].employee_user_id == cob_id
+    m = movs[0]
+    assert (m["tipo"], m["signo"], m["monto"], m["euid"], m["ecod"], m["ym"]) == ("faltante", "debito", 50000, str(cob_id), "4013", "2026-12")
+    assert str(liq.employee_account_entry_id) == m["id"]
 
 
 # ── 04-14: list_route_sessions incluye liquidation y cobrador_nombre ─────────

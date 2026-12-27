@@ -1,5 +1,5 @@
 // Personal, SueldOK, metas, comisiones y visitas de Distribuidora.
-import { client, COMPANY_ID } from "./index"
+import { client, COMPANY_ID, type Funcionario } from "./index"
 
 const C = `/v1/companies/${COMPANY_ID}`
 const EA = "/v1/employee-accounts"
@@ -17,6 +17,8 @@ export const personalApi = {
     client.get<any>(`${EA}/period-summary`, { periodo_ym, solo_pendientes }),
   extracto: (p: { employee_codigo?: string; cedula?: string; periodo_ym?: string; solo_pendientes?: boolean }) =>
     client.get<any>(`${EA}/statement`, p),
+  funcionarios: () => client.get<Funcionario[]>(`${EA}/employees`),
+  nuevoFuncionario: (data: { codigo: string; nombre: string; cedula?: string }) => client.post<Funcionario>(`${EA}/employees`, data),
   movimientos: (periodo_ym: string) => client.get<Movimiento[]>(`${EA}/movements`, { periodo_ym, limit: 2000 }),
   alta: (data: Record<string, unknown>) => client.post<any>(`${EA}/movements`, data),
   anular: (id: string, motivo: string) => client.post<any>(`${EA}/movements/${id}/cancel`, { motivo }),

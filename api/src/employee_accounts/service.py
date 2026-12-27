@@ -111,12 +111,61 @@ async def _ensure_open_period(db: AsyncSession, company_id: str, periodo_ym: str
     return str(row2.id) if row2 else str(pid)
 
 
+async def fecha_en_periodo_abierto(db: AsyncSession, company_id: str, d: date) -> date:
+    """La misma fecha o, si su mes ya se liquidó, el primer día del próximo mes abierto."""
+    while (await db.execute(
+        text("SELECT 1 FROM payroll_periods WHERE company_id = :cid AND periodo_ym = :ym AND estado = 'cerrado'"),
+        {"cid": str(company_id), "ym": date_to_ym(d)},
+    )).first():
+        d = add_months(d.replace(day=1), 1)
+    return d
+
+
+async def list_employees(db: AsyncSession, company_id: str) -> list[dict]:
+    """Padrón de funcionarios; primero los que tuvieron movimientos en los últimos 90 días."""
+    rows = (await db.execute(text("""
+        SELECT e.codigo, e.nombre, e.cedula,
+               EXISTS (SELECT 1 FROM employee_account_movements m WHERE m.company_id = e.company_id
+                         AND m.employee_codigo = e.codigo AND m.fecha >= CURRENT_DATE - 90) AS reciente
+        FROM employees e WHERE e.company_id = :cid AND e.activo
+        ORDER BY reciente DESC, e.nombre"""), {"cid": str(company_id)})).mappings().all()
+    return [dict(r) for r in rows]
+
+
+async def get_employee(db: AsyncSession, company_id: str, codigo: str) -> Optional[dict]:
+    r = (await db.execute(
+        text("SELECT codigo, nombre, cedula FROM employees WHERE company_id = :cid AND codigo = :cod AND activo"),
+        {"cid": str(company_id), "cod": codigo})).mappings().first()
+    return dict(r) if r else None
+
+
+async def get_employee_by_user(db: AsyncSession, company_id: str, user_id: str) -> Optional[dict]:
+    """Funcionario de un usuario: por el padrón o por su ficha de vendedor o cobrador."""
+    r = (await db.execute(text("""
+        SELECT codigo, nombre, cedula FROM employees
+        WHERE company_id = :cid AND (user_id = :uid OR codigo IN (
+            SELECT funcionario_codigo FROM sales_reps WHERE company_id = :cid AND user_id = :uid))
+        ORDER BY activo DESC, (user_id = :uid) DESC NULLS LAST, codigo DESC LIMIT 1"""), {"cid": str(company_id), "uid": str(user_id)})).mappings().first()
+    return dict(r) if r else None
+
+
+async def create_employee(db: AsyncSession, company_id: str, codigo: str, nombre: str, cedula: Optional[str]) -> dict:
+    r = (await db.execute(text("""
+        INSERT INTO employees (company_id, codigo, nombre, cedula) VALUES (:cid, :cod, :nom, :ci)
+        ON CONFLICT (company_id, codigo) DO NOTHING RETURNING codigo, nombre, cedula"""),
+        {"cid": str(company_id), "cod": codigo.strip(), "nom": nombre.strip(), "ci": (cedula or "").strip() or None})).mappings().first()
+    if not r:
+        raise ValueError(f"Ya hay un funcionario con el código {codigo.strip()}")
+    return dict(r)
+
+
 async def create_movement(
     db: AsyncSession,
     company_id: str,
     data: MovementCreate,
     created_by: Optional[str] = None,
     skip_venc_check: bool = False,
+    liquidation_id: Optional[str] = None,
 ) -> dict:
     """Crea movimiento (o plan de cuotas) en employee_account_movements y devuelve comprobante."""
     if data.tipo not in TIPOS_VALIDOS:
@@ -152,12 +201,12 @@ async def create_movement(
             text("""
                 INSERT INTO employee_account_movements
                     (id, company_id, employee_user_id, employee_codigo, employee_nombre, cedula,
-                     tipo, signo, monto, route_session_id, concepto, referencia, tercero_nombre,
+                     tipo, signo, monto, route_session_id, liquidation_id, concepto, referencia, tercero_nombre,
                      periodo_id, periodo_ym, fecha, fecha_vencimiento, cuota_numero, cuota_total, plan_id,
                      cerrado, anulado, sueldok_synced, sueldok_sync_status, created_by)
                 VALUES
                     (:id, :cid, :euid, :ecod, :enom, :ci,
-                     :tipo, :signo, :monto, :rsid, :conc, :ref, :terc,
+                     :tipo, :signo, :monto, :rsid, :liq, :conc, :ref, :terc,
                      :pid, :ym, :fecha, :fvenc, :cn, :ct, :plan,
                      false, false, false, 'pendiente', :cby)
             """),
@@ -172,6 +221,7 @@ async def create_movement(
                 "signo": signo,
                 "monto": monto_cuota,
                 "rsid": data.route_session_id,
+                "liq": liquidation_id,
                 "conc": concepto_cuota,
                 "ref": data.referencia,
                 "terc": data.tercero_nombre,
@@ -450,7 +500,7 @@ async def get_period_summary(
               AND periodo_ym = :ym
               AND {_VIGENTE}
               {cerr_filter}
-            GROUP BY COALESCE(employee_codigo, '')
+            GROUP BY COALESCE(employee_codigo, ''), CASE WHEN employee_codigo IS NULL THEN COALESCE(cedula, employee_user_id::text) END
             ORDER BY total_debitos_gs DESC
         """),
         {"cid": company_id, "ym": periodo_ym},
@@ -537,7 +587,7 @@ async def get_balances(db: AsyncSession, company_id: str) -> dict:
                 MAX(periodo_ym) AS hasta_ym
             FROM employee_account_movements
             WHERE company_id = :cid AND cerrado = false AND {_VIGENTE}
-            GROUP BY COALESCE(employee_codigo, ''), CASE WHEN employee_codigo IS NULL THEN cedula END
+            GROUP BY COALESCE(employee_codigo, ''), CASE WHEN employee_codigo IS NULL THEN COALESCE(cedula, employee_user_id::text) END
             ORDER BY saldo_gs DESC
         """),
         {"cid": company_id},
