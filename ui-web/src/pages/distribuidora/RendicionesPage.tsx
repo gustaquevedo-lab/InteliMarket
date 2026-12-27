@@ -5,11 +5,11 @@ import { hoyPy } from "../../api/distribuidoraB"
 import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
-import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, NotaOtraFacturaModal, ServicioModal } from "./rendicion/Modales"
+import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, NotaOtraFacturaModal, PagoProveedorModal, ServicioModal } from "./rendicion/Modales"
 import { COMPONENTES, MOVIMIENTOS, TIPOS_LINEA, montosAutorizables, suma } from "./rendicion/tipos"
 
 type Factura = PlanillaCaja["facturas"][number]
-type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" | "nota" } | { m: "firma" | "devolucion"; f: Factura } | null
+type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" | "nota" | "pago" } | { m: "firma" | "devolucion"; f: Factura } | null
 
 const ESTADO: Record<string, string> = { abierta: "bg-blue-100 text-blue-800", cerrada: "bg-amber-100 text-amber-800" }
 const BOTON = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 print:hidden"
@@ -127,7 +127,7 @@ export default function RendicionesPage() {
     await api.distribuidora.rutaCaja.closeSession(sid, {
       efectivo_declarado: efectivo, cheques_declarado: chequesTotal, pagares_declarado: 0, nc_aplicadas: 0, descuentos_autorizados: 0,
       diferencia_aprobada_motivo: pasada ? motivo.trim() || undefined : undefined,
-      items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined, check_id: l.check_id || undefined })),
+      items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined, check_id: l.check_id || undefined, supplier_invoice_id: l.supplier_invoice_id || undefined })),
     })
     localStorage.removeItem(clave(sid))
     await Promise.all([verCaja(sid), verCajas(sid)])
@@ -202,9 +202,9 @@ export default function RendicionesPage() {
               </Seccion>
 
               <Seccion titulo="Gastos, depósitos y otros movimientos" vacio={movs.length ? undefined : "Sin otros movimientos."}
-                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "mov" })}><Plus className="h-4 w-4" /> Movimiento</button>}>
+                accion={editable && <div className="flex gap-2"><button type="button" className={BOTON} onClick={() => setAbierto({ m: "pago" })}><Plus className="h-4 w-4" /> Pago a proveedor</button><button type="button" className={BOTON} onClick={() => setAbierto({ m: "mov" })}><Plus className="h-4 w-4" /> Movimiento</button></div>}>
                 <table className="w-full text-sm"><tbody>{movs.map((l, i) => (
-                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.concepto || TIPOS_LINEA[l.tipo] || l.tipo}<div className="text-xs text-slate-500">{TIPOS_LINEA[l.tipo] || l.tipo}{l.numero && l.numero !== "S/N" ? ` · N° ${l.numero}` : ""}{l.account_code ? ` · ${l.account_code} ${l.account_name || ""}` : ""}</div></td><td className="whitespace-nowrap px-2 py-2 text-right font-mono">{(MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.signo ?? -1) > 0 ? "+" : "−"} {formatPYG(l.monto)}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.concepto || TIPOS_LINEA[l.tipo] || l.tipo}<div className="text-xs text-slate-500">{TIPOS_LINEA[l.tipo] || l.tipo}{l.numero && l.numero !== "S/N" ? ` · N° ${l.numero}` : ""}{l.account_code ? ` · ${l.account_code} ${l.account_name || ""}` : ""}</div></td><td className="whitespace-nowrap px-2 py-2 text-right font-mono">{(MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.signo ?? -1) * l.monto > 0 ? "+" : "−"} {formatPYG(Math.abs(l.monto))}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
               </Seccion>
             </div>
 
@@ -245,6 +245,7 @@ export default function RendicionesPage() {
       {caja && plan && abierto?.m === "nota" && <NotaOtraFacturaModal session={caja} propias={plan.facturas.map((f) => f.sale_id)} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "servicio" && <ServicioModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && (abierto?.m === "cheque" || abierto?.m === "mov") && <LineaModal cheque={abierto.m === "cheque"} session={caja} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, l], efectivo)} />}
+      {caja && abierto?.m === "pago" && <PagoProveedorModal cargadas={lineas} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, ...l], efectivo)} />}
       {abierto?.m === "abrir" && <AbrirCajaModal fecha={fecha} onClose={() => setAbierto(null)} onOpened={(id) => verCajas(id)} />}
     </div>
   )

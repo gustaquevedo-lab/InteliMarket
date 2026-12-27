@@ -198,6 +198,61 @@ async def _validar_documentos(db: AsyncSession, company_id, items: list) -> None
             raise HTTPException(status_code=400, detail=f"El cobro del {ch.tipo} {ch.numero} pasa su saldo de Gs {int(saldo):,}".replace(",", "."))
 
 
+async def facturas_por_pagar(db: AsyncSession, company_id) -> list[dict]:
+    """Facturas y notas de proveedor con saldo, para elegir cuáles se pagan en la caja."""
+    rows = (await db.execute(text("""
+        SELECT i.id::text AS id, i.supplier_id::text AS supplier_id, s.razon_social AS proveedor, s.ruc, s.cuenta_contable AS cuenta,
+               i.numero_factura AS numero, i.fecha_emision::text AS fecha, i.fecha_vencimiento::text AS vencimiento,
+               i.saldo_pendiente::bigint AS saldo, COALESCE(i.bloqueada_para_pago, false) AS bloqueada
+        FROM supplier_invoices i JOIN suppliers s ON s.id = i.supplier_id
+        WHERE i.company_id = :c AND i.estado NOT IN ('pagada', 'cancelada') AND i.saldo_pendiente <> 0 AND COALESCE(i.moneda, 'PYG') = 'PYG'
+        ORDER BY s.razon_social, i.fecha_vencimiento, i.numero_factura"""), {"c": str(company_id)})).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+def _error_pago(inv, company_id, monto: Decimal) -> tuple[int, str] | None:
+    """El pago va en el mismo sentido que el saldo: la nota de crédito del proveedor (saldo negativo) resta de lo que se paga."""
+    if not inv or str(inv.company_id) != str(company_id):
+        return 404, "Factura de proveedor no encontrada"
+    saldo = Decimal(inv.saldo_pendiente or 0)
+    if inv.estado in ("pagada", "cancelada") or not saldo:
+        return 409, f"La factura {inv.numero_factura} ya no está por pagar: quitá la línea y elegila de nuevo"
+    if inv.bloqueada_para_pago:
+        return 409, f"La factura {inv.numero_factura} está bloqueada para pago"
+    if (inv.moneda or "PYG") != "PYG":
+        return 400, f"La factura {inv.numero_factura} no está en guaraníes"
+    if monto * saldo <= 0 or abs(monto) > abs(saldo):
+        return 400, f"El pago de la factura {inv.numero_factura} pasa su saldo de Gs {int(saldo):,}".replace(",", ".")
+    return None
+
+
+async def _validar_pagos(db: AsyncSession, company_id, items: list) -> dict:
+    """Todo pago a proveedor de la caja es de una factura cargada. Devuelve la cuenta contable del proveedor de cada una."""
+    from api.src.financial.models import SupplierInvoice
+    pagado: dict = {}
+    cuentas: dict = {}
+    for item in items:
+        d = item if isinstance(item, dict) else item.model_dump()
+        fid = d.get("supplier_invoice_id")
+        if d["tipo"] != "pago_proveedor":
+            if fid:
+                raise HTTPException(status_code=400, detail=f"La línea de tipo '{d['tipo']}' no paga una factura de proveedor")
+            continue
+        if not fid:
+            raise HTTPException(status_code=400, detail="Elegí la factura del proveedor que se paga. Si todavía no está, cargala primero en Compras")
+        fid = str(fid)
+        pagado[fid] = pagado.get(fid, Decimal(0)) + Decimal(str(d["monto"]))
+        inv = await db.get(SupplierInvoice, UUID(fid))
+        error = _error_pago(inv, company_id, pagado[fid])
+        if error:
+            raise HTTPException(status_code=error[0], detail=error[1])
+        if fid not in cuentas:
+            cuentas[fid] = (await db.execute(text("SELECT cuenta_contable FROM suppliers WHERE id = :i"), {"i": str(inv.supplier_id)})).scalar()
+            if not cuentas[fid]:
+                raise HTTPException(status_code=400, detail=f"El proveedor de la factura {inv.numero_factura} no tiene cuenta contable: asignala en Proveedores")
+    return cuentas
+
+
 def compute_auth_snapshot(
     items: list,
     efectivo_declarado: Decimal,
@@ -471,6 +526,7 @@ async def close_session(
             )
 
     await _validar_documentos(db, session.company_id, items)
+    cuentas_proveedor = await _validar_pagos(db, session.company_id, items)
 
     # Reglas 04-09 / 02-16: autorización previa y hash exacto de montos sensibles.
     _snap, snap_hash, requiere_auth = compute_auth_snapshot(
@@ -533,9 +589,10 @@ async def close_session(
             monto=d["monto"],
             customer_id=d.get("customer_id"),
             vencimiento=d.get("vencimiento"),
-            account_code=d.get("account_code"),
+            account_code=cuentas_proveedor.get(str(d.get("supplier_invoice_id"))) or d.get("account_code"),
             account_name=d.get("account_name"),
             check_id=d.get("check_id"),
+            supplier_invoice_id=d.get("supplier_invoice_id"),
         ))
     await db.flush()
 
@@ -615,6 +672,7 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
     if session is not None:
         await _cheques_a_cartera(db, session, liq, supervisor_id)
         await _documentos_cobrados(db, session, liq, supervisor_id)
+        await _facturas_pagadas(db, session, liq)
     if session is not None and await libro.libro_activo(db, session.company_id):
         await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
@@ -656,6 +714,29 @@ async def _documentos_cobrados(db: AsyncSession, session: RouteSession, liq: Rou
             raise HTTPException(status_code=409, detail=f"Documento {it.numero}: {r['error']}")
 
 
+async def _facturas_pagadas(db: AsyncSession, session: RouteSession, liq: RouteLiquidation) -> None:
+    """La factura de proveedor pagada en la caja baja su saldo al autorizar la rendición (07-10, 09-10).
+    Medio de pago 'caja': su asiento es el del cierre de la caja, no uno propio."""
+    if session.legacy_caja_id is not None:
+        return
+    from api.src.financial.models import SupplierInvoice, SupplierInvoicePayment
+    items = (await db.execute(select(RouteLiquidationItem).where(
+        RouteLiquidationItem.liquidation_id == liq.id, RouteLiquidationItem.supplier_invoice_id.isnot(None)))).scalars().all()
+    for it in items:
+        inv = (await db.execute(select(SupplierInvoice).where(SupplierInvoice.id == it.supplier_invoice_id).with_for_update())).scalar_one_or_none()
+        error = _error_pago(inv, session.company_id, Decimal(it.monto))
+        if error:
+            raise HTTPException(status_code=409, detail=error[1])
+        pago = SupplierInvoicePayment(invoice_id=inv.id, payment_method="caja", monto=it.monto, moneda="PYG", fecha_pago=session.fecha,
+                                      referencia=f"Rendición de caja {session.fecha:%d/%m/%Y}", estado="conciliado")
+        db.add(pago)
+        await db.flush()
+        await db.execute(text("UPDATE supplier_invoice_payments SET route_session_id = :s WHERE id = :p"), {"s": str(session.id), "p": str(pago.id)})
+        inv.saldo_pendiente = Decimal(inv.saldo_pendiente) - Decimal(it.monto)
+        inv.estado = "parcial" if inv.saldo_pendiente else "pagada"
+    await db.flush()
+
+
 async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
     """Todo lo que respalda la rendicion: facturas de la carga, cobros, devoluciones, lineas cargadas y autorizacion previa."""
     p = {"sid": str(session.id)}
@@ -686,7 +767,8 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
         WHERE r.route_session_id = :sid AND r.estado NOT IN ('rechazado', 'anulado') ORDER BY r.created_at""")
     items = await filas("""
         SELECT i.tipo, i.numero, i.concepto, i.banco, i.monto::bigint AS monto, i.customer_id::text AS customer_id, c.razon_social AS cliente,
-               i.vencimiento::text AS vencimiento, i.account_code, i.account_name, i.check_id::text AS check_id
+               i.vencimiento::text AS vencimiento, i.account_code, i.account_name, i.check_id::text AS check_id,
+               i.supplier_invoice_id::text AS supplier_invoice_id
         FROM route_liquidation_items i JOIN route_liquidations l ON l.id = i.liquidation_id
         LEFT JOIN customers c ON c.id = i.customer_id WHERE l.route_session_id = :sid""")
     aut = await filas("""

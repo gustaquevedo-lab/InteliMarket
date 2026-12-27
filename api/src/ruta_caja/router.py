@@ -148,6 +148,13 @@ async def documentos_por_cobrar(
     return await service.documentos_por_cobrar(db, user["company_id"], tipo, search.strip())
 
 
+@router.get("/facturas-por-pagar")
+async def facturas_por_pagar(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    if not await _ve_todas(db, user):
+        raise HTTPException(status_code=403, detail="No tenés permiso para ver las cuentas a pagar")
+    return await service.facturas_por_pagar(db, user["company_id"])
+
+
 @router.get("/route-sessions/{session_id}/planilla")
 async def planilla(session_id: str, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     session = await db.get(RouteSession, session_id)

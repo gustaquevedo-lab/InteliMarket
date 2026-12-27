@@ -19,6 +19,7 @@ class LiquidationItemCreate(BaseModel):
     account_code: Optional[str] = None
     account_name: Optional[str] = None
     check_id: Optional[UUID] = None
+    supplier_invoice_id: Optional[UUID] = None
 
 
 class RouteSessionCreate(BaseModel):
@@ -43,6 +44,7 @@ class LiquidationItemResponse(BaseModel):
     account_code: Optional[str] = None
     account_name: Optional[str] = None
     check_id: Optional[UUID] = None
+    supplier_invoice_id: Optional[UUID] = None
 
     class Config:
         from_attributes = True

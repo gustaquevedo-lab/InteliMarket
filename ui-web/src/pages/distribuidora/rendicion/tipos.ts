@@ -2,12 +2,12 @@ import type { LineaCaja } from "../../../api"
 import { gs } from "../../../utils/money"
 
 /** Lo que se carga a mano en la rendición. `signo` es cómo mueve lo que hay que entregar; `monto` es la clave que pide autorización previa. */
-export const MOVIMIENTOS: { tipo: string; label: string; signo: 1 | -1; cuenta?: "plan" | "banco"; documento?: true; aut?: string; pide: string }[] = [
+export const MOVIMIENTOS: { tipo: string; label: string; signo: 1 | -1; cuenta?: "plan" | "banco"; documento?: true; factura?: true; aut?: string; pide: string }[] = [
   { tipo: "gasto", label: "Gasto / otro egreso", signo: -1, cuenta: "plan", aut: "gastos", pide: "En qué se gastó" },
   { tipo: "otro_ingreso", label: "Otro ingreso", signo: 1, cuenta: "plan", aut: "otros_ingresos", pide: "De qué es el ingreso" },
   { tipo: "deposito", label: "Depósito o transferencia de cliente", signo: -1, cuenta: "banco", pide: "Quién depositó" },
   { tipo: "anticipo", label: "Anticipo a personal", signo: -1, aut: "anticipos", pide: "A quién y por qué" },
-  { tipo: "pago_proveedor", label: "Pago a proveedor", signo: -1, cuenta: "plan", aut: "pagos_proveedores", pide: "Proveedor y factura" },
+  { tipo: "pago_proveedor", label: "Pago a proveedor", signo: -1, factura: true, aut: "pagos_proveedores", pide: "Proveedor y factura" },
   { tipo: "pagare_entregado", label: "Pagaré recibido del cliente", signo: -1, aut: "pagares", pide: "Cliente" },
   { tipo: "cheque_devuelto", label: "Cheque devuelto", signo: -1, pide: "Cliente y banco" },
   { tipo: "cobro_cheque_plazo", label: "Cobro de cheque a plazo", signo: 1, documento: true, pide: "Cliente y banco" },
@@ -41,7 +41,7 @@ export const suma = (l: LineaCaja[], tipo?: string) => l.filter((x) => !tipo || 
 
 /** Mismos montos y nombres que compara el servidor al cerrar: si cambian después de autorizar, hay que pedirla de nuevo. */
 export const montosAutorizables = (l: LineaCaja[], efectivo: number): Record<string, number> => ({
-  ...Object.fromEntries(MOVIMIENTOS.filter((m) => m.aut).map((m) => [m.aut!, suma(l, m.tipo)])),
+  ...Object.fromEntries(MOVIMIENTOS.filter((m) => m.aut).map((m) => [m.aut!, Math.abs(suma(l, m.tipo))])),
   descuentos: 0,
   efectivo_negativo: efectivo < 0 ? -efectivo : 0,
 })

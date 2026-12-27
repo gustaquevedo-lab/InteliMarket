@@ -1222,7 +1222,8 @@ export interface RouteCobranzaClient { customer_id: string; customer_name: strin
 export interface LiquidationItem { id: string; concepto?: string; account_code?: string; tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }
 export interface RouteLiquidation { id: string; route_session_id: string; efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; efectivo_esperado: number; total_cobrado_ar: number; diferencia: number; estado: 'pendiente' | 'autorizada' | 'observada' | 'rechazada'; supervisor_id?: string; observaciones?: string; fecha_autorizacion?: string; created_at: string; items?: LiquidationItem[] }
 export interface PrecioEspecial { id: string; customer_id: string; cliente: string; cliente_codigo?: string; porcentaje: number; alcance: "producto" | "linea" | "proveedor"; nombre: string; sku?: string }
-export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null; check_id?: string | null }
+export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null; check_id?: string | null; supplier_invoice_id?: string | null }
+export interface FacturaPorPagar { id: string; supplier_id: string; proveedor: string; ruc?: string | null; cuenta?: string | null; numero: string; fecha: string; vencimiento: string; saldo: number; bloqueada: boolean }
 export interface DocumentoPorCobrar { id: string; numero: string; banco?: string | null; customer_id: string; cliente: string; vencimiento: string; saldo: number }
 export interface PlanillaCaja {
   facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
@@ -4086,6 +4087,7 @@ export const api = {
         client.get<RouteSession>(`/v1/distribuidora/route-sessions/${id}`),
       closeSession: (id: string, data: { efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; diferencia_aprobada_motivo?: string; items: Array<{ tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string; account_code?: string; account_name?: string; concepto?: string; check_id?: string }> }) =>
         client.post<RouteLiquidation>(`/v1/distribuidora/route-sessions/${id}/close`, data),
+      facturasPorPagar: () => client.get<FacturaPorPagar[]>('/v1/distribuidora/facturas-por-pagar'),
       documentosPorCobrar: (tipo: string, search: string) => client.get<DocumentoPorCobrar[]>('/v1/distribuidora/documentos-por-cobrar', { tipo, search }),
       planilla: (id: string) => client.get<PlanillaCaja>(`/v1/distribuidora/route-sessions/${id}/planilla`),
       cuentas: (search: string, bancos: boolean) => client.get<{ codigo: string; nombre: string; sector?: string }[]>('/v1/distribuidora/cuentas', { search, bancos }),

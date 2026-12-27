@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Loader2 } from "lucide-react"
-import { api, type DocumentoPorCobrar, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../../api"
+import { api, type DocumentoPorCobrar, type FacturaPorPagar, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../../api"
 import CustomerSearchInput, { type CustomerOption } from "../../../components/CustomerSearchInput"
 import { Modal } from "../../../components/Modal"
 import { useToast } from "../../../context/ToastContext"
@@ -330,7 +330,7 @@ export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolea
         onClose()
       }} />}>
       <div className="space-y-4">
-        {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null); setDoc(null) }}>{MOVIMIENTOS.map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
+        {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null); setDoc(null) }}>{MOVIMIENTOS.filter((x) => !x.factura).map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
         {cheque && <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />}
         {m?.documento && !cheque && <div><label className={LABEL}>Documento que se cobra</label><DocumentoInput key={tipo} tipo={tipo} value={doc} onChange={(d) => {
           setDoc(d); if (d) setL({ ...l, numero: d.numero.slice(0, 50), monto: d.saldo, concepto: [d.cliente, d.banco].filter(Boolean).join(" · ").slice(0, 255) })
@@ -346,6 +346,69 @@ export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolea
           </>}
         </div>
         {pasado && <p className="text-sm text-red-600">El cobro pasa el saldo del documento.</p>}
+      </div>
+    </Modal>
+  )
+}
+
+/** Pago a proveedores: se eligen las facturas y cada una es una línea de la caja. Las notas de crédito del proveedor restan. */
+export function PagoProveedorModal({ cargadas, onClose, onAdd }: { cargadas: LineaCaja[]; onClose: () => void; onAdd: (l: LineaCaja[]) => void }) {
+  const [todas, setTodas] = useState<FacturaPorPagar[] | null>(null)
+  const [error, setError] = useState("")
+  const [prov, setProv] = useState("")
+  const [filtro, setFiltro] = useState("")
+  const [paga, setPaga] = useState<Record<string, number>>({})
+  useEffect(() => {
+    const ya = new Set(cargadas.map((l) => l.supplier_invoice_id).filter(Boolean))
+    api.distribuidora.rutaCaja.facturasPorPagar().then((r) => setTodas(r.filter((f) => !ya.has(f.id)))).catch((e) => setError(e?.message || "No se pudieron leer las cuentas a pagar"))
+  }, [])
+  const proveedores = [...new Map((todas || []).map((f) => [f.supplier_id, f])).values()]
+  const q = filtro.trim().toLowerCase()
+  const hallados = q ? proveedores.filter((p) => p.proveedor.toLowerCase().includes(q) || p.ruc?.includes(q) || todas!.some((f) => f.supplier_id === p.supplier_id && f.numero.includes(q))) : proveedores
+  const docs = (todas || []).filter((f) => f.supplier_id === prov)
+  const signo = (f: FacturaPorPagar) => (f.saldo < 0 ? -1 : 1)
+  const elegidas = docs.filter((f) => f.id in paga)
+  const total = elegidas.reduce((a, f) => a + signo(f) * paga[f.id], 0)
+  const pasado = elegidas.some((f) => paga[f.id] > Math.abs(f.saldo))
+  const vacio = elegidas.some((f) => paga[f.id] <= 0)
+  const p = proveedores.find((x) => x.supplier_id === prov)
+  return (
+    <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title="Pago a proveedor" subtitle={p ? p.proveedor : "Elegí a quién se le paga"}
+      footer={<div className="flex items-center justify-between gap-3"><span data-dato="total-pago" className="text-sm font-bold">Total {formatPYG(total)}</span>
+        <Pie texto="Agregar" disabled={!elegidas.length || pasado || vacio || !p?.cuenta} onClick={() => {
+          onAdd(elegidas.map((f) => ({ tipo: "pago_proveedor", monto: signo(f) * paga[f.id], numero: f.numero.slice(0, 50), concepto: f.proveedor.slice(0, 255), account_code: f.cuenta, supplier_invoice_id: f.id })))
+          onClose()
+        }} /></div>}>
+      <div className="min-h-[22rem] space-y-3">
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        {!todas && !error && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
+        {todas && !prov && <>
+          <input name="proveedor" autoFocus placeholder="Nombre, RUC o número de factura" className={CAMPO} value={filtro} onChange={(e) => setFiltro(e.target.value)} />
+          <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
+            {hallados.map((x) => { const l = todas.filter((f) => f.supplier_id === x.supplier_id); return (
+              <button key={x.supplier_id} type="button" data-proveedor={x.supplier_id} className="flex w-full justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800" onClick={() => { setProv(x.supplier_id); setPaga({}) }}>
+                <span>{x.proveedor}<span className="block text-xs text-slate-500">{l.length} {l.length === 1 ? "documento" : "documentos"}</span></span><span className="whitespace-nowrap font-mono">{formatPYG(l.reduce((a, f) => a + f.saldo, 0))}</span>
+              </button>) })}
+            {!hallados.length && <p className="p-3 text-sm text-slate-500">No hay facturas por pagar con ese dato. Si la factura todavía no está, cargala primero en Compras.</p>}
+          </div></>}
+        {p && <>
+          <button type="button" className="text-sm font-semibold text-blue-600 hover:underline" onClick={() => { setProv(""); setPaga({}) }}>Elegir otro proveedor</button>
+          {!p.cuenta && <p className="text-sm text-red-600">Este proveedor no tiene cuenta contable. Asignala en Proveedores para poder pagarle.</p>}
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 text-xs text-slate-500"><tr><th className="w-8 p-2" /><th className="p-2 text-left">Factura</th><th className="p-2 text-left">Vence</th><th className="p-2 text-right">Saldo</th><th className="w-40 p-2 text-right">Paga</th></tr></thead>
+              <tbody>{docs.map((f) => (
+                <tr key={f.id} data-pagar={f.numero} className="border-t border-slate-100 dark:border-slate-800">
+                  <td className="p-2"><input type="checkbox" aria-label={`Pagar ${f.numero}`} disabled={f.bloqueada} checked={f.id in paga} onChange={() => setPaga(({ [f.id]: tenia, ...resto }) => (tenia === undefined ? { ...resto, [f.id]: Math.abs(f.saldo) } : resto))} /></td>
+                  <td className="p-2">{f.numero}{f.saldo < 0 && <span className="block text-xs text-violet-700">Nota de crédito: resta</span>}{f.bloqueada && <span className="block text-xs text-red-600">Bloqueada para pago</span>}</td>
+                  <td className="whitespace-nowrap p-2 text-xs">{formatDate(f.vencimiento)}</td>
+                  <td className="whitespace-nowrap p-2 text-right font-mono">{formatPYG(f.saldo)}</td>
+                  <td className="p-2">{f.id in paga && <Monto name={`paga-${f.numero}`} value={paga[f.id]} onChange={(n) => setPaga({ ...paga, [f.id]: n })} />}</td>
+                </tr>))}</tbody>
+            </table>
+          </div>
+          {pasado && <p className="text-sm text-red-600">Un pago pasa el saldo de su factura.</p>}
+        </>}
       </div>
     </Modal>
   )

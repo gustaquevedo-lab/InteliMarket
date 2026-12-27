@@ -137,7 +137,6 @@ class SupplierInvoicePaymentCreate(BaseModel):
     comprobante_url: Optional[str] = None
     bank_account_id: Optional[UUID] = None
     petty_cash_fund_id: Optional[UUID] = None
-    route_session_id: Optional[UUID] = None
 
 
 class SupplierInvoicePaymentResponse(BaseModel):

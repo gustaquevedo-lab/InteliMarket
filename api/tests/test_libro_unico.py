@@ -180,6 +180,26 @@ def test_cierre_de_caja_cancela_el_transito_con_devolucion_credito_y_faltante():
     correr(p)
 
 
+def test_pago_a_proveedor_en_la_caja_va_dentro_del_cierre():
+    """Como la caja 274363 del legacy: facturas y notas del proveedor pagadas con la caja chica, sin pasar por el efectivo."""
+    async def p(db):
+        sesion, liq, pago, fac, prov = (nuevo() for _ in range(5))
+        await _insert(db, "route_sessions", id=sesion, company_id=EMPRESA, fecha="2026-12-10")
+        await _insert(db, "route_liquidations", id=liq, route_session_id=sesion, cheques_declarado=0, efectivo_declarado=0, efectivo_esperado=0, estado="autorizada")
+        await _insert(db, "suppliers", id=prov, cuenta_contable="2116")
+        await _insert(db, "supplier_invoices", id=fac, company_id=EMPRESA, numero_factura="1", supplier_id=prov)
+        await _insert(db, "supplier_invoice_payments", id=pago, invoice_id=fac, payment_method="caja", monto=100000, moneda="PYG", fecha_pago="2026-12-10", route_session_id=sesion)
+        for tipo, monto, cuenta in (("pago_proveedor", 100000, "2116"), ("pago_proveedor", -30000, "2116"), ("otro_ingreso", 70000, "1122")):
+            await _insert(db, "route_liquidation_items", liquidation_id=liq, tipo=tipo, monto=monto, account_code=cuenta)
+        assert await libro.asentar_pago_proveedor(db, pago) is False
+        assert await libro.asentar_cierre_caja(db, liq) is True, await libro.listar_pendientes(db, EMPRESA)
+        rows = (await db.execute(text("""SELECT a.codigo_legacy, e.tipo, e.monto FROM general_ledger_entries e
+            JOIN general_ledger_accounts a ON a.id = e.account_id ORDER BY e.doc_linea"""))).fetchall()
+        assert {tuple(r) for r in rows} == {("2116", "debe", 100000), ("2116", "haber", 30000), ("1122", "haber", 70000)}
+
+    correr(p)
+
+
 def test_nota_de_factura_de_otra_caja_se_rinde_en_la_suya_y_con_la_fecha_del_cierre():
     """71 de las 126 notas del cierre 6583 eran de facturas viejas: la nota pasa por el transito de la caja que la rinde."""
     async def p(db):

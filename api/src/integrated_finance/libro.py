@@ -355,10 +355,10 @@ async def asentar_cobro(db, payment_id):
 
 async def asentar_pago_proveedor(db, payment_id):
     p = await _fila(db, """SELECT i.company_id, i.numero_factura, p.fecha_pago, p.payment_method, p.monto, p.moneda,
-                                  p.bank_account_id, s.cuenta_contable
+                                  p.bank_account_id, p.route_session_id, s.cuenta_contable
                            FROM supplier_invoice_payments p JOIN supplier_invoices i ON i.id = p.invoice_id
                            LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE p.id = :i""", i=payment_id)
-    if not p or es_migrado(payment_id):
+    if not p or es_migrado(payment_id) or p.route_session_id:  # el de la caja va dentro del asiento de cierre
         return False
 
     async def construir():
@@ -474,8 +474,8 @@ async def firmadas_de_contado(db, session_id) -> Decimal:
 
 
 async def asentar_cierre_caja(db, liquidation_id):
-    """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros y pagos
-    registrados en el sistema ya tienen su asiento; aca solo entra lo cargado unicamente en la liquidacion.
+    """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros
+    registrados en el sistema ya tienen su asiento; aca entra lo cargado en la liquidacion, con los pagos a proveedor.
     Va con la fecha en que se cerro la caja, como el legacy (FECCIERE), no con la de la salida."""
     liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, COALESCE(s.closed_at, s.fecha) AS fecha, s.legacy_caja_id, l.cheques_declarado,
                                     l.efectivo_declarado, l.efectivo_esperado
@@ -494,9 +494,6 @@ async def asentar_cierre_caja(db, liquidation_id):
                                  WHERE route_session_id = :s AND COALESCE(anulado, false) = false""", s=sid)
     for c in cobros:
         await asentar_cobro(db, c.id)
-    pagos = await _filas(db, "SELECT id, monto FROM supplier_invoice_payments WHERE route_session_id = :s", s=sid)
-    for p in pagos:
-        await asentar_pago_proveedor(db, p.id)
 
     async def construir():
         transito = await _codigo(db, cid, "mercaderias_en_transito_ventas")
@@ -536,15 +533,11 @@ async def asentar_cierre_caja(db, liquidation_id):
 
         # cuentas que elige quien carga la linea
         for it in items:
-            if it.tipo not in ("deposito", "gasto", "otro_ingreso", "pago_proveedor") or (it.tipo == "pago_proveedor" and pagos):
+            if it.tipo not in ("deposito", "gasto", "otro_ingreso", "pago_proveedor"):
                 continue
             if not it.account_code:
                 raise CuentaFaltante(f"Línea de '{it.tipo}' sin cuenta contable")
             (haber if it.tipo == "otro_ingreso" else debe).append((str(it.account_code), gs(it.monto)))
-        if pagos:
-            extra = suma.get("pago_proveedor", 0) - sum(gs(p.monto) for p in pagos)
-            if extra > 0:
-                raise CuentaFaltante("La liquidación tiene pagos a proveedor que no están registrados como pago")
         debe += [(("anticipos_personales", "sobrante-faltante"), suma.get("anticipo", 0)),
                  ("pagares", suma.get("pagare_entregado", 0)),
                  ("cheques_devueltos", suma.get("cheque_devuelto", 0))]

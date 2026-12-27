@@ -255,6 +255,11 @@ async def cajas(h, D):
         k = u5(f"ar:{c['IDCTAACOBRAR']}"); r = await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k)
         if r: antes.setdefault(k, int(r[0][0]))
         await q("UPDATE accounts_receivable SET saldo_pendiente=saldo_pendiente+CAST(:m AS int),estado='pendiente' WHERE id=:k", m=ent(c["MONTO"]), k=k)
+    # lo mismo con las facturas de proveedor que pagaron estas cajas (09-10)
+    pagos, prov = grupo(D["pagos"], lambda x: x["IDCAJA"]), {}
+    for x in D["pagos"]:
+        k = u5(f"ap:{x['IDCTAPAGAR']}"); r = await q("SELECT saldo_pendiente FROM supplier_invoices WHERE id=:k", k=k)
+        if cierto("factura de proveedor del pago", r, f"pago {x['IDPAGOS']}"): prov.setdefault(k, int(r[0][0])); await q("UPDATE supplier_invoices SET saldo_pendiente=saldo_pendiente+CAST(:m AS int),estado='pendiente' WHERE id=:k", m=int(round(x["MONTO"])), k=k)
     tot_v, pactado, nf, notas = {}, {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
     for x in D["notas_firmadas"]: notas[x["IDFACVENTA"]] += ent(x["MONTO"])
     notas_de, inota = por("notas", "ID_CAJA"), grupo(D["items_notas"], lambda x: x["IDNOTACREDITO"])
@@ -326,7 +331,8 @@ async def cajas(h, D):
         its, tot, snap = [], collections.Counter(), collections.Counter()
         for m in movs.get(i, []):
             k = m["CONCEPTO"].strip().lower(); tot[(m["CONTROL"], k)] += ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])); cuentas["legacy"][(m["CONTROL"], m["CONCEPTO"].strip())] += int(round(m["MONTO"]))
-            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"]), **({"account_code": "21153"} if CONCEPTO[k] == "pago_proveedor" else {})))
+            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso", "pago_proveedor"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"])))
+        its += [dict(tipo="pago_proveedor", numero=str(x["COMPROBANTE"] or i)[:50], concepto=x["CONCEPTO"], monto=int(round(x["MONTO"])), supplier_invoice_id=u5(f"ap:{x['IDCTAPAGAR']}")) for x in pagos.get(i, [])]
         its += [dict(tipo="otro_ingreso" if x["DH"] else "gasto", numero=str(x["NUMERDOC"] or i), concepto=x["CONCEPTO"], monto=ent(x["MONTO"]), account_code=str(x["IDCODICUENT"])) for x in D["asientos"] if x["ID_CAJAS"] == i]
         its += [dict(tipo="cheque", numero=str(x["NOCHEQUE"]), monto=ent(x["VALOR"]), vencimiento=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i]
         for x in its: snap[x["tipo"]] += x["monto"]
@@ -334,7 +340,7 @@ async def cajas(h, D):
         if i == primera:   # 04-15 / 05-22: con una caja abierta con movimientos no se cierra
             como("adm"); r = await h.post("/api/v1/distribuidora/treasury/global-close", json=dict(company_id=CID, fecha=c["FECHA"][:10], sucursal="1", route_liquidation_ids=liqs))
             cierto("con caja abierta con movimientos no cierra", r.status_code == 400 and "abierta" in r.text, f"{r.status_code} {r.text[:200]}")
-        como("sup"); A = dict(anticipos=snap["anticipo"], pagares=snap["pagare_entregado"], gastos=snap["gasto"], otros_ingresos=snap["otro_ingreso"], pagos_proveedores=snap["pago_proveedor"], efectivo_negativo=-min(ef, 0))
+        como("sup"); A = dict(anticipos=snap["anticipo"], pagares=snap["pagare_entregado"], gastos=snap["gasto"], otros_ingresos=snap["otro_ingreso"], pagos_proveedores=abs(snap["pago_proveedor"]), efectivo_negativo=-min(ef, 0))
         if any(A.values()):
             r = await h.post(f"/api/v1/distribuidora/route-sessions/{sid}/request-auth", json=A); ok = r.status_code == 200; como("ger")
             if ok: r = await h.post(f"/api/v1/distribuidora/route-session-authorizations/{r.json()['id']}/approve"); ok = r.status_code == 200
@@ -353,6 +359,7 @@ async def cajas(h, D):
                 # el legacy asienta el costo con decimales y en el renglon guarda el entero: hasta medio Gs. por unidad
                 ent(sum(abs(z["CANTIDAD"]) for f in facs.get(i, []) for z in items[f["IDFACVENTAS"]]) / 2 + sum(z["CANTIDAD"] for x in notas_de.get(i, []) for z in inota[x["IDNOTACREDITO"]])))
     hoy_s = {k: int((await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k))[0][0]) for k in antes}
+    for k, v in prov.items(): igual("saldo de la factura de proveedor despues del pago", int((await q("SELECT saldo_pendiente FROM supplier_invoices WHERE id=:k", k=k))[0][0]), v, f"factura {k[:8]}")
     for k, v in antes.items(): igual("saldo de la cuenta despues del cobro", hoy_s[k], v, f"cuenta {k[:8]}")
     lf = sorted((-1 if x["DEBITOCREDITO"] == 0 else 1) * ent(x["MONTO"]) for x in D["funcionarios"] if (x["OBSERVACION"] or "").strip().lower() in ("faltante", "sobrante"))
     igual("faltantes y sobrantes al empleado (sin los de 1 a 5 Gs. del redondeo por peso)", sorted(int(r[0]) for r in await q("SELECT CASE WHEN tipo='faltante' THEN -monto ELSE monto END FROM employee_account_movements WHERE tipo IN ('faltante','sobrante') AND liquidation_id=ANY(CAST(:l AS uuid[])) AND monto>5", l=liqs)), [x for x in lf if abs(x) > 5], "grupo")
