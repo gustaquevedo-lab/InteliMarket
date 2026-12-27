@@ -2134,7 +2134,7 @@ export default function CrmPage() {
                   }}
                   className="input text-xs w-full bg-white dark:bg-slate-900"
                 >
-                  <option value="">-- Artículo exclusivo de premios / Sin producto en góndola --</option>
+                  <option value="">-- Artículo exclusivo de premios / Sin producto --</option>
                   {productList.map(p => (
                     <option key={p.id} value={p.id}>
                       {p.nombre} ({p.sku || p.codigo_barra || "Sin código"}) - Gs. {Number(p.precio_venta || 0).toLocaleString("es-PY")}

@@ -218,7 +218,7 @@ export default function VariantsPage() {
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
               {productosConVariantes}
             </p>
-            <p className="text-[11px] text-slate-400">Artículos matrices en góndola</p>
+            <p className="text-[11px] text-slate-400">Artículos matrices</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">

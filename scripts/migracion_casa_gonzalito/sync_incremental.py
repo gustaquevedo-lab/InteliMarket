@@ -1423,7 +1423,8 @@ def sync_items_compras(pg, my):
     last_id, _ = get_watermark(pg, "item_compras")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDITEMCOMPRAS, IDFACCOMPRAS, IDPRODUCTO, CANTIDAD, PPRECIOCOSTO, SUBTOTAL, "
+            # PPRECIOCOSTO es por bulto (hay PCANTIDAD bultos) y CANTIDAD son unidades: se guarda el precio por unidad
+            "SELECT IDITEMCOMPRAS, IDFACCOMPRAS, IDPRODUCTO, CANTIDAD, PPRECIOCOSTO * COALESCE(PCANTIDAD / NULLIF(CANTIDAD, 0), 1), SUBTOTAL, "
             "GRAV10, GRAV5, EXENTAS FROM item_compras WHERE IDITEMCOMPRAS > %s "
             "ORDER BY IDITEMCOMPRAS", (last_id,))
         legacy_rows = cur.fetchall()
@@ -1726,14 +1727,14 @@ def sync_ctas_a_pagar_docs(pg, my, sup_code_map, full=FULL_RELOAD):
             if open_uuids:
                 cur.execute(
                     "UPDATE supplier_invoices SET saldo_pendiente = 0, estado = 'pagada' "
-                    "WHERE company_id = %s AND saldo_pendiente <> 0 "
+                    "WHERE company_id = %s AND saldo_pendiente <> 0 AND substring(id::text, 15, 1) = '5' "
                     "AND NOT (id = ANY(%s))",
                     (COMPANY_ID, list(open_uuids)),
                 )
             else:
                 cur.execute(
                     "UPDATE supplier_invoices SET saldo_pendiente = 0, estado = 'pagada' "
-                    "WHERE company_id = %s AND saldo_pendiente <> 0",
+                    "WHERE company_id = %s AND saldo_pendiente <> 0 AND substring(id::text, 15, 1) = '5'",
                     (COMPANY_ID,),
                 )
             reconciled = cur.rowcount

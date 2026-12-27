@@ -47,6 +47,7 @@ class Product(Base):
     stock_maximo = Column(Integer)
     costo_promedio = Column(Numeric(15, 2), default=0, server_default=text("0"), comment="Costo promedio ponderado (en moneda local)")
     ultimo_costo = Column(Numeric(15, 2), default=0, server_default=text("0"), comment="Último costo de compra/importación (en moneda local)")
+    cuenta_servicio = Column(String(30), comment="Servicios: cuenta contable del gasto (CODCTASERVICIO del legacy)")
     costo_landed = Column(Numeric(15, 2), default=0, server_default=text("0"), comment="Costo landed total por unidad (importados)")
     precio_venta = Column(Numeric(15, 2), default=0, server_default=text("0"), comment="Precio de venta al público")
     precio_regular = Column(Numeric(15, 2), nullable=True, comment="Precio regular/base antes de aplicar promoción")

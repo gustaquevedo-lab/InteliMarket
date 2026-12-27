@@ -367,7 +367,7 @@ export default function PyGDiarioPage() {
                   </div>
                 </div>
                 <p className="text-[10px] text-gray-400">
-                  {isNegative ? `Fuga de margen atribuible a mermas y descuentos en góndola (${formatPYG(d.merma)} en merma).` : "Margen alineado con la lista de precios oficial."}
+                  {isNegative ? `Fuga de margen atribuible a mermas y descuentos (${formatPYG(d.merma)} en merma).` : "Margen alineado con la lista de precios oficial."}
                 </p>
               </div>
             )

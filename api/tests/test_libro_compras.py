@@ -43,9 +43,9 @@ def test_libro_y_resumen_de_ventas_filtran_empresa():
 
 
 def test_compra_sin_desglose_no_muestra_montos_inventados():
-    r = {"fecha": date(2010, 1, 5), "nro_comprobante": "C1", "ruc_emisor": "80000000-1", "ruc_receptor": None,
+    r = {"fecha": date(2010, 1, 5), "nro_comprobante": "C1", "timbrado": "16310814", "ruc_emisor": "80000000-1", "ruc_receptor": None,
          "razon_social": "X", "condicion_iva": "Contribuyente", "monto_5": None, "monto_10": None,
          "monto_exento": None, "iva_5": None, "iva_10": None, "total": 5000}
     f = _fila_libro_compras(r)
-    assert f["sin_desglose"] is True
+    assert f["sin_desglose"] is True and f["timbrado"] == "16310814"
     assert f["monto_10"] is None and f["iva_10"] is None and f["total"] == 5000

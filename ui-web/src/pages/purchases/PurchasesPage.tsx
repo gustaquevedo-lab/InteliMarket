@@ -2743,7 +2743,7 @@ export default function PurchasesPage() {
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
               {suppliers.length}
             </p>
-            <p className="text-[11px] text-slate-400">100% Sincronizados de Nemuha</p>
+            <p className="text-[11px] text-slate-400">Proveedores activos</p>
           </div>
         </div>
       </div>
@@ -2762,7 +2762,7 @@ export default function PurchasesPage() {
                 Alerta de Stock Crítico: {totalQuiebresInminentes} producto(s) en quiebre inminente (&lt;3 días de cobertura)
               </h4>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-                La rotación proyectada en góndola superará el stock físico antes de la próxima entrega.
+                La rotación proyectada superará el stock físico antes de la próxima entrega.
               </p>
             </div>
           </div>
@@ -3377,7 +3377,7 @@ export default function PurchasesPage() {
                           </th>
                           {renderSortHeader("producto", "Producto & SKU", "left", undefined, "min-w-[200px]")}
                           {renderSortHeader("proveedor", "Último Proveedor", "left", "Último proveedor registrado para este producto", "min-w-[150px] max-w-[210px]")}
-                          {renderSortHeader("stock", "Stock Físico", "right", "Stock actual físico registrado en góndola/depósito")}
+                          {renderSortHeader("stock", "Stock Físico", "right", "Stock actual físico registrado en depósito/depósito")}
                           {renderSortHeader("m4", labels4m[0], "right", `Ventas mensuales registradas en ${labels4m[0]}`, "font-mono")}
                           {renderSortHeader("m3", labels4m[1], "right", `Ventas mensuales registradas en ${labels4m[1]}`, "font-mono")}
                           {renderSortHeader("m2", labels4m[2], "right", `Ventas mensuales registradas en ${labels4m[2]}`, "font-mono")}
@@ -3646,7 +3646,7 @@ export default function PurchasesPage() {
       )}
 
       {/* ──────────────────────────────────────────────────────────────────────────
-          TAB 2: ÓRDENES DE COMPRA (OC) - CONECTADAS A 4.447 OC DE NEMUHA
+          TAB 2: ÓRDENES DE COMPRA (OC) - COMPRAS
       ────────────────────────────────────────────────────────────────────────── */}
       {tab === "ordenes" && (
         <div className="space-y-5">

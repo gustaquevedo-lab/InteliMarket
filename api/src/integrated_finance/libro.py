@@ -378,7 +378,7 @@ async def asentar_pago_proveedor(db, payment_id):
 # ── Compra (09-07, 07-06) ───────────────────────────────────────────────────
 
 async def asentar_compra(db, invoice_id):
-    i = await _fila(db, """SELECT i.company_id, i.numero_factura, i.fecha_emision, i.total, i.iva_10, i.iva_5, i.moneda,
+    i = await _fila(db, """SELECT i.company_id, i.numero_factura, COALESCE(i.fecha_recepcion, i.fecha_emision) AS fecha, i.total, i.iva_10, i.iva_5, i.moneda,
                                   i.receipt_id, i.estado, i.asiento_lineas, s.cuenta_contable
                            FROM supplier_invoices i LEFT JOIN suppliers s ON s.id = i.supplier_id WHERE i.id = :i""", i=invoice_id)
     if not i or es_migrado(invoice_id) or i.estado == "cancelada":
@@ -391,7 +391,7 @@ async def asentar_compra(db, invoice_id):
             raise CuentaFaltante("El proveedor no tiene cuenta contable")
         if i.asiento_lineas:  # factura directa: la cuenta de cada linea la eligio quien la cargo
             directas = json.loads(i.asiento_lineas) if isinstance(i.asiento_lineas, str) else i.asiento_lineas
-            return await asentar(db, i.company_id, "compra", invoice_id, i.fecha_emision, f"Compra {i.numero_factura}", [
+            return await asentar(db, i.company_id, "compra", invoice_id, i.fecha, f"Compra {i.numero_factura}", [
                 *[(x["cuenta"], "debe", Decimal(str(x["monto"]))) for x in directas],
                 ("iva", "debe", gs(i.iva_10) + gs(i.iva_5)),
                 (i.cuenta_contable, "haber", gs(i.total)),
@@ -426,7 +426,7 @@ async def asentar_compra(db, invoice_id):
                 servicios[list(servicios)[-1]] += resto
             else:
                 exentas += resto
-        return await asentar(db, i.company_id, "compra", invoice_id, i.fecha_emision, f"Compra {i.numero_factura}", [
+        return await asentar(db, i.company_id, "compra", invoice_id, i.fecha, f"Compra {i.numero_factura}", [
             ("mercaderias_gravadas", "debe", gravadas),
             ("mercaderias_exentas", "debe", exentas),
             *[(cta, "debe", m) for cta, m in servicios.items()],

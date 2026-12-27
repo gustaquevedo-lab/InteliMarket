@@ -892,6 +892,7 @@ def _fila_libro_compras(r) -> dict:
     return {
         "fecha": str(r["fecha"]) if r["fecha"] else None,
         "nro_comprobante": r["nro_comprobante"],
+        "timbrado": r["timbrado"],
         "ruc_emisor": r["ruc_emisor"],
         "ruc_receptor": r["ruc_receptor"],
         "razon_social": r["razon_social"],

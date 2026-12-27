@@ -174,3 +174,32 @@ async def test_cancel_receipt_annuls_supplier_invoice():
         res = await p_service.cancel_receipt(db, str(receipt.id))
     assert res.estado == "cancelado"
     assert any("UPDATE supplier_invoices" in s and "anulada" in s for s in executed)
+
+
+@pytest.mark.asyncio
+async def test_factura_directa_por_bulto_con_descuento_guarda_compra_y_asiento():
+    # Fortin 10-001-0020458 (23-dic-2026): 50 cajas de 24 a 45.000, importe impreso con descuento. El total es el del proveedor.
+    prod = SimpleNamespace(id=uuid.uuid4(), nombre="X", tipo="producto", costo_promedio=1000, ultimo_costo=0, cuenta_servicio=None)
+    gasto = SimpleNamespace(id=uuid.uuid4(), nombre="Flete", tipo="servicio", cuenta_servicio="42112")
+    db = AsyncMock(); db.add = MagicMock()
+    db.get = AsyncMock(side_effect=lambda m, i: {prod.id: prod, gasto.id: gasto}.get(i, SimpleNamespace(plazo_pago_dias=None)))
+    st = SimpleNamespace(cantidad=0, updated_at=None)
+    timb = _first_res(SimpleNamespace(id=1, fecha_fin=date(2025, 12, 1), activo=False))
+    cuerpo = dict(supplier_id=str(uuid.uuid4()), warehouse_id=str(uuid.uuid4()), numero_factura="1", timbrado="9", fecha_documento="2026-12-23", fecha_registro="2026-12-24",
+                  total_gravada_10=2103500, items=[dict(product_id=str(prod.id), cantidad=50, unidades_empaque=24, precio_unitario=45000, total=2092500, iva_tasa=10),
+                                                   dict(product_id=str(gasto.id), cantidad=1, precio_unitario=11002, iva_tasa=10)])
+    db.execute.side_effect = [timb]
+    with pytest.raises(ValueError, match="vencido"):
+        await p_service.create_direct_purchase_invoice(db, str(uuid.uuid4()), dict(cuerpo))
+    db.execute.side_effect = [timb, _first_res(None), _scalar_res(st), _scalar_res(0), MagicMock(), MagicMock()]
+    asentar = AsyncMock()
+    with patch.object(p_service.libro, "libro_activo", AsyncMock(return_value=True)), patch.object(p_service.libro, "asentar_compra", asentar), \
+         patch.object(p_service, "generate_po_number", AsyncMock(return_value="FC-1")):
+        r = await p_service.create_direct_purchase_invoice(db, str(uuid.uuid4()), dict(cuerpo, confirmar_timbrado=True))
+    assert r["total"] == 2103500 and st.cantidad == 1200
+    assert (prod.ultimo_costo, prod.costo_promedio) == (1705, 1586)  # 45000/24/1,1 y 2092500/1200/1,1
+    po = next(c.args[0] for c in db.add.call_args_list if isinstance(c.args[0], p_service.PurchaseOrder))
+    assert (po.iva_10, po.base_gravada_10, po.ajuste_redondeo) == (191227, 1912273, -2)
+    import json
+    lineas = {x["cuenta"]: x["monto"] for x in json.loads(db.execute.call_args_list[-1].args[1]["l"])}
+    assert lineas["42112"] == 10002 and sum(lineas.values()) == 1912273

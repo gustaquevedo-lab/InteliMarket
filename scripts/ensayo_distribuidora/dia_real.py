@@ -379,12 +379,65 @@ async def conteos(h, D):
         cerca("asiento del conteo", a.get((cuenta, "debe"), 0), round(monto), mov, f"{g} {a}"); igual("contra mercaderias", a.get(("1212", "haber"), 0), a.get((cuenta, "debe"), 0), g)
 
 
+async def compras(h, D):
+    """Facturas de proveedor reales (07-01/03/07/15/16): carga directa y comparacion de total, IVA, deuda, stock, costo, asiento y libro."""
+    como("adm"); por = {k: v for k, v in grupo(D["items"], lambda x: x["ID"]).items()}
+    deu = {d["U"]: d for d in D["deudas"]}; cos = grupo(D["costos"], lambda x: x["U"]); asi = grupo(D["asientos"], lambda x: x["NUMERDOC"])
+    veces = collections.Counter(str(f["NUMFAC"]) for f in D["facturas"]); tim = {(str(t["IDPROVEEDOR"]), str(t["TIMBRADO"])): t for t in D["timbrados"]}
+    libro_im = []; libro_lg = []; tot = collections.Counter()
+    await q("DELETE FROM purchase_order_items WHERE purchase_order_id IN (SELECT id FROM purchase_orders WHERE fecha_documento>='2026-10-01')"); await q("DELETE FROM purchase_orders WHERE fecha_documento>='2026-10-01'")
+    for f in D["facturas"]:
+        its = por[f["ID"]]; sup = u5(f"prov:{f['PROV']}"); w = u5(f"wh:{f['IDDEPOSITO']}"); num = str(f["NUMFAC"]); et = f"{f['ID']} {num}"
+        total = round(f["DEXENT"] + f["DGRAB"] + f["IVA"]); aparte = f["TIPOOPER"] == 5; h_ = {c["IDPROD"]: c for c in cos.get(f["U"], [])}
+        mov = collections.Counter()
+        for i in its:
+            if not i["SERVICIO"]: mov[cod(i["IDPRODUCTO"])] += i["CANTIDAD"]
+        for p, n in mov.items():
+            c = h_.get(p); ex = int(round(float(c["EXISTTOT"]))) if c else 10 ** 5
+            await q("UPDATE stock SET cantidad=0 WHERE product_id=:p", p=u5(f"prod:{p}")); await fijar_stock(w, u5(f"prod:{p}"), ex)
+            await q("UPDATE products SET costo_promedio=:c, activo=true WHERE id=:p", c=float(c["PREPANT"]) if c else 1000, p=u5(f"prod:{p}"))
+        cuerpo = dict(supplier_id=sup, warehouse_id=w, numero_factura=num if veces[num] == 1 else f"{num}-{f['ID']}", timbrado=str(f["TIMBRADO"]), fecha_documento=f["FECHADOC"], fecha_registro=f["FECHA"],
+                      tipo_comprobante="nota_credito" if total < 0 else "factura", descuento_aparte=aparte, total_exenta=f["DEXENT"], total_gravada_5=f["GRAB5IC"], total_gravada_10=f["GRAB10IC"],
+                      items=[dict(product_id=u5(f"prod:{cod(i['IDPRODUCTO'])}"), cantidad=i["PCANTIDAD"], unidades_empaque=round(i["CANTIDAD"] / i["PCANTIDAD"], 3) if i["PCANTIDAD"] else 1, precio_unitario=i["PPRECIOCOSTO"], total=i["SUBTOTAL"], iva_tasa=i["IMPUESTO"]) for i in its])
+        r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo)
+        t = tim.get((str(f["IDCODPROV"]), str(f["TIMBRADO"]))); vencido = not t or t["FIN"] < f["FECHADOC"]
+        if not t: C["timbrado que el legacy ya no tiene"]["n"] += 1; continue
+        if r.status_code == 400 and "vencido o inactivo" in r.text:
+            C["timbrado vencido o de baja: pide confirmar"]["n"] += 1; cuerpo["confirmar_timbrado"] = True; r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo)
+        else: cierto("vencido a la fecha nunca entra sin confirmar", not vencido, et)
+        if r.status_code == 400 and "más que la existencia" in r.text:
+            C["nota de credito sin existencia: pide confirmar"]["n"] += 1; cuerpo["confirmar_sin_existencia"] = True; r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo)
+        if not cierto("factura registrada", r.status_code == 201, f"{et}: {r.status_code} {r.text[:250]}"): continue
+        d = r.json(); igual("total de la factura", d["total"], total, et)
+        if veces[num] == 1: r2 = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo); cierto("repetida no entra", r2.status_code == 409, f"{et}: {r2.status_code}")
+        x = (await q("SELECT iva_10+iva_5, saldo_pendiente, fecha_vencimiento, purchase_order_id FROM supplier_invoices WHERE id=:i", i=d["id"]))[0]
+        cerca("IVA de la factura", int(x[0]), int(f["IVA"]), 1, et); dl = deu.get(f["U"])
+        if dl: igual("deuda con el proveedor", (int(x[1]), str(x[2])), (int(dl["MONTO"]), dl["FECHAVEN"]), et)
+        igual("lineas guardadas", (await q("SELECT count(*) FROM purchase_order_items WHERE purchase_order_id=:i", i=x[3]))[0][0], len(its), et)
+        for p, n in mov.items():
+            c = h_.get(p); ex = int(round(float(c["EXISTTOT"]))) if c else 10 ** 5; pid = u5(f"prod:{p}")
+            igual("existencia despues de la compra", (await hay(w, pid))[0], ex + int(round(n)), f"{et} {p}")
+            y = (await q("SELECT costo_promedio, ultimo_costo FROM products WHERE id=:p", p=pid))[0]; una = [i for i in its if cod(i["IDPRODUCTO"]) == p]
+            if c and len(una) == 1 and n > 0 and n % 1 == 0:   # por kilo: InteliMarket no guarda decimales de existencia
+                cerca("costo promedio", float(y[0]), float(c["PPNUEVO"]), 1.5, f"{et} {p}"); cerca("ultimo costo", float(y[1]), float(una[0]["PRECIOCOSTO"]), 1, f"{et} {p}")
+        if veces[num] == 1:
+            lg = collections.Counter(); im = collections.Counter()
+            for a in asi.get(num, []): lg[str(a["IDCODICUENT"])] += a["MONTO"] * (1 if a["DH"] == 0 else -1)
+            fe = set()
+            for k, tp, m, fa in await q("SELECT a.codigo_legacy,e.tipo,e.monto,e.fecha FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i", i=d["id"]): im[k] += int(m) * (1 if tp == "debe" else -1); fe.add(str(fa))
+            if not lg: C["asiento: sin asiento en el legacy"]["n"] += 1; continue
+            mal = {k: (im[k], round(lg[k])) for k in set(im) | set(lg) if abs(im[k] - lg[k]) > (abs(lg[k]) / 5000 if aparte else 5)}   # con bonificacion el legacy redondea el bruto por bulto
+            cierto("asiento por cuenta", not mal, f"{et} {f['TIPOOPER']}: (InteliMarket, legacy) {mal}"); igual("mes del asiento", {x[:7] for x in fe}, {a["FECHA"][:7] for a in asi[num]}, et)   # el legacy asienta al cerrar, a veces dias despues
+            for k in im: tot[k] += im[k] - lg[k]
+    print("diferencia acumulada por cuenta (Gs.):", {k: round(v) for k, v in tot.items() if abs(v) >= 1})
+
+
 async def main():
     await base(); D = json.load(open(ENTRADA)); P = app.openapi()["paths"]; v = [p for p in P if "/trips" in p or "/viajes" in p]
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

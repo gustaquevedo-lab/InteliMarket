@@ -66,19 +66,19 @@ def calculate_taxes(precio: Decimal, cantidad: Decimal, descuento_pct: Decimal, 
     }
 
 
-async def generate_po_number(db: AsyncSession) -> str:
+async def generate_po_number(db: AsyncSession, prefijo: str = "OC") -> str:
     date_part = datetime.now().strftime("%Y%m%d")
     # Solo números propios "OC-...": el sync del legacy inserta compras con numero "C108858".
     # LIKE y no un rango: con la collation de la base la puntuación no cuenta al comparar texto.
     # shortcut: último+1 sin bloqueo (la UNIQUE evita duplicar), recorre ~100k filas.
     result = await db.execute(
         select(PurchaseOrder)
-        .where(PurchaseOrder.numero.like("OC-%"))
+        .where(PurchaseOrder.numero.like(f"{prefijo}-%"))
         .order_by(PurchaseOrder.numero.desc()).limit(1)
     )
     last = result.scalar_one_or_none()
     seq = int(last.numero.split("-")[-1]) + 1 if last else 1
-    return f"OC-{date_part}-{seq:06d}"
+    return f"{prefijo}-{date_part}-{seq:06d}"
 
 
 async def generate_receipt_number(db: AsyncSession) -> str:
@@ -3587,6 +3587,12 @@ async def create_direct_purchase_invoice(
     if not supplier_id or not numero_factura or not timbrado or not f_doc_raw:
         raise ValueError("supplier_id, numero_factura, timbrado y fecha_documento son obligatorios")
     fecha_doc = date.fromisoformat(str(f_doc_raw))
+    fecha_reg = date.fromisoformat(str(body["fecha_registro"])) if body.get("fecha_registro") else date.today()
+    vence = date.fromisoformat(str(body["fecha_vencimiento"])) if body.get("fecha_vencimiento") else None
+    if vence and vence < fecha_doc:
+        raise ValueError("El vencimiento no puede ser anterior a la fecha del documento")
+    # Descuento que el proveedor factura aparte (PARESA): no baja el costo, va a su cuenta de descuentos obtenidos
+    desc_aparte = bool(body.get("descuento_aparte"))
 
     # 1. Timbrado obligatorio y vigente (07-03)
     t_row = (await db.execute(
@@ -3599,7 +3605,10 @@ async def create_direct_purchase_invoice(
     )).first()
     if not t_row:
         raise ValueError(f"El timbrado {timbrado} no está registrado para este proveedor")
-    if not t_row.activo or (t_row.fecha_fin and t_row.fecha_fin < fecha_doc):
+    # Vale el que regia a la fecha del documento, aunque hoy ya haya vencido; dado de baja a mano, no
+    # El legacy los acepta (PARESA factura con uno que figura vencido desde 2025): entra solo si se confirma
+    vencido = (t_row.fecha_fin and t_row.fecha_fin < fecha_doc) or (not t_row.activo and t_row.fecha_fin >= date.today())
+    if vencido and not body.get("confirmar_timbrado"):
         raise ValueError(f"El timbrado {timbrado} está vencido o inactivo (vence {t_row.fecha_fin})")
 
     # 2. Duplicado (07-04): permite factura + nota_credito/anulación con mismo número
@@ -3618,58 +3627,82 @@ async def create_direct_purchase_invoice(
     # 3. Normalizar ítems (07-06 servicios con cuenta contable, 07-20 cajas->unidades)
     if not items:
         raise ValueError("Debe ingresar al menos una línea en la compra")
-    header_total = (
-        Decimal(str(body.get("total_exenta") or 0))
-        + Decimal(str(body.get("total_gravada_5") or 0))
-        + Decimal(str(body.get("total_gravada_10") or 0))
-    )
+    cab = {t: gs(body.get(k) or 0) for t, k in ((0, "total_exenta"), (5, "total_gravada_5"), (10, "total_gravada_10"))}
+    header_total = sum(cab.values())
+    if tipo_comprobante == "nota_credito" and header_total > 0:
+        cab = {t: -m for t, m in cab.items()}
+        header_total = -header_total
     norm_items = []
-    asiento_lineas: list[dict] = []
-    detail_total = Decimal("0")
-    iva_10 = Decimal("0")
-    iva_5 = Decimal("0")
+    det = {0: Decimal(0), 5: Decimal(0), 10: Decimal(0)}
+    cuentas: dict[tuple, Decimal] = {}  # (cuenta, tasa) -> importe con IVA
     for it in items:
-        qty = Decimal(str(it.get("cantidad") or 0))
-        precio = Decimal(str(it.get("precio_unitario") or 0))
-        desc_pct = Decimal(str(it.get("descuento_pct") or 0))
-        iva_tasa = Decimal(str(it.get("iva_tasa") if it.get("iva_tasa") is not None else 10))
-        account_code = (it.get("account_code") or "").strip() or None
+        # Como viene en la factura: tantos bultos de tantas unidades, precio y descuento por bulto
+        upe = Decimal(str(it.get("unidades_empaque") or 1))
+        qty = Decimal(str(it.get("cantidad") or 0)) * upe
+        precio = Decimal(str(it.get("precio_unitario") or 0)) / upe
+        if it.get("total") is not None and qty:  # el importe impreso en la linea manda sobre precio x cantidad
+            desc = precio - abs(Decimal(str(it["total"])) / qty)
+        elif it.get("descuento_monto"):
+            desc = Decimal(str(it["descuento_monto"])) / upe
+        else:
+            desc = precio * Decimal(str(it.get("descuento_pct") or 0)) / 100
+        tasa = int(Decimal(str(it.get("iva_tasa") if it.get("iva_tasa") is not None else 10)))
+        if tasa not in det:
+            raise ValueError(f"Tasa de IVA inválida: {tasa}")
         pid = it.get("product_id")
         prod = await db.get(Product, uuid.UUID(str(pid))) if pid else None
         is_service = (tipo_comprobante == "gasto") or (prod is None) or (getattr(prod, "tipo", "") == "servicio")
-        if is_service and not account_code:
-            raise ValueError("Las líneas de gasto o servicio requieren cuenta contable (account_code)")
-        if it.get("en_cajas") and prod and getattr(prod, "unidades_por_caja", None):
-            qty = qty * Decimal(str(prod.unidades_por_caja))
+        cuenta = (it.get("account_code") or getattr(prod, "cuenta_servicio", None) or "").strip() or None
+        if is_service and not cuenta:
+            raise ValueError("Las líneas de gasto o servicio requieren cuenta contable (account_code)"
+                             + (f": {prod.nombre}" if prod else ""))
+        if qty == 0:
+            raise ValueError("Hay una línea sin cantidad")
+        if not is_service and not warehouse_id:
+            raise ValueError("Falta el depósito al que entra la mercadería")
         if tipo_comprobante == "nota_credito" and qty > 0:
             qty = -qty
-        neto_unit = precio * (Decimal("1") - desc_pct / Decimal("100"))
-        sub = gs(abs(qty * neto_unit)) * (-1 if qty < 0 else 1)
-        detail_total += sub
-        if iva_tasa == Decimal("10"):
-            iva_10 += iva_incluido(abs(sub), 10) * (-1 if sub < 0 else 1)
-        elif iva_tasa == Decimal("5"):
-            iva_5 += iva_incluido(abs(sub), 5) * (-1 if sub < 0 else 1)
-        base = sub - iva_incluido(abs(sub), iva_tasa) * (-1 if sub < 0 else 1)
-        cuenta = account_code if is_service else ("mercaderias_exentas" if iva_tasa == 0 else "mercaderias_gravadas")
-        asiento_lineas.append({"cuenta": cuenta, "monto": int(base)})
+        signo = -1 if qty < 0 else 1
+        importe = lambda unit: gs(round(abs(qty) * unit, 4)) * signo  # el round quita la basura de dividir por bulto
+        sub = importe(precio - desc)
+        det[tasa] += sub
+        if not is_service:
+            cuenta = "mercaderias_exentas" if tasa == 0 else "mercaderias_gravadas"
+        cuentas[(cuenta, tasa)] = cuentas.get((cuenta, tasa), 0) + sub
+        if desc_aparte and desc:
+            aparte = importe(precio) - sub
+            cuentas[(cuenta, tasa)] += aparte
+            cuentas[("compras_descuento_gonzalito", tasa)] = cuentas.get(("compras_descuento_gonzalito", tasa), 0) - aparte
+        costo = precio if desc_aparte else sub / qty
         norm_items.append({
             "product": prod,
             "product_id": prod.id if prod else None,
             "qty": qty,
             "precio_bruto": precio,
-            "neto_unit": neto_unit,
-            "iva_tasa": iva_tasa,
+            "neto_unit": costo,
+            "descuento_pct": round(desc * 100 / precio, 2) if precio else Decimal(0),
+            "iva_tasa": Decimal(tasa),
             "subtotal": sub,
             "is_service": is_service,
-            "account_code": account_code,
         })
+    detail_total = sum(det.values())
 
-    # 4. Cuadre cabecera vs detalle <= 10 Gs (07-02)
-    if header_total != 0 and abs(header_total - detail_total) > Decimal("10"):
-        raise ValueError(
-            f"Descuadre entre cabecera ({header_total}) y detalle ({detail_total}): supera tolerancia de 10 Gs"
-        )
+    # 4. Cuadre cabecera vs detalle (07-02): 10 Gs, o 1 Gs por línea porque cada una se redondea hacia arriba
+    if header_total == 0:
+        cab, header_total = det, detail_total
+    tolerancia = max(10, len(items))
+    for t in det:
+        if abs(cab[t] - det[t]) > tolerancia:
+            raise ValueError(f"Descuadre en {f'IVA {t}%' if t else 'exentas'}: la factura dice {cab[t]} y el detalle suma {det[t]} "
+                             f"(tolerancia de {tolerancia} Gs)")
+    # Manda el total del proveedor; el IVA sale de sus totales y no de sumar lineas redondeadas
+    def _iva(monto, tasa):
+        return iva_incluido(abs(monto), tasa) * (-1 if monto < 0 else 1) if tasa else Decimal(0)
+    total = header_total
+    iva_10, iva_5 = _iva(cab[10], 10), _iva(cab[5], 5)
+    asiento_lineas: list[dict] = [{"cuenta": c, "monto": int(m - _iva(m, t))} for (c, t), m in cuentas.items()]
+    resto = int(total - iva_10 - iva_5) - sum(x["monto"] for x in asiento_lineas)
+    max(asiento_lineas, key=lambda x: abs(x["monto"]))["monto"] += resto
 
     # 5. Stock & costo promedio ponderado global (07-07, 07-08, 07-12)
     for ni in norm_items:
@@ -3684,21 +3717,23 @@ async def create_direct_purchase_invoice(
                 Stock.product_id == ni["product_id"],
             ).with_for_update()
         )).scalar_one_or_none()
-        if qty_int < 0 and (not st or st.cantidad < abs(qty_int)):
+        # Nota de credito por mercaderia que nunca llego: el legacy la acepta sin existencia; aca se confirma
+        if qty_int < 0 and (not st or st.cantidad < abs(qty_int)) and not body.get("confirmar_sin_existencia"):
             raise ValueError(
-                f"No se puede devolver más que la existencia actual para {ni['product'].nombre}"
+                f"Se devuelve más que la existencia actual de {ni['product'].nombre} ({st.cantidad if st else 0})"
             )
         exist_total = Decimal(str((await db.execute(
             text("SELECT COALESCE(SUM(cantidad), 0) FROM stock WHERE product_id = :pid"),
             {"pid": ni["product_id"]},
         )).scalar() or 0))
-        divisor = (Decimal("100") + ni["iva_tasa"]) / Decimal("100")
-        costo_bruto_neto_iva = gs(ni["precio_bruto"] / divisor) if ni["iva_tasa"] > 0 else gs(ni["precio_bruto"])
-        costo_neto_sin_iva = gs(ni["neto_unit"] / divisor) if ni["iva_tasa"] > 0 else gs(ni["neto_unit"])
+        divisor = 1 + ni["iva_tasa"] / 100
+        costo_bruto_neto_iva = gs(round(ni["precio_bruto"] / divisor, 4))
+        costo_exacto = round(ni["neto_unit"] / divisor, 4)  # el promedio pondera el exacto y redondea una sola vez
+        costo_neto_sin_iva = gs(costo_exacto)
         prod = ni["product"]
         pp_ant = Decimal(str(prod.costo_promedio or 0))
         if qty_int > 0:
-            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty_int)), costo_neto_sin_iva)
+            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty_int)), costo_exacto)
             prod.ultimo_costo = costo_bruto_neto_iva
             prod.costo_promedio = pp_nuevo
             await db.execute(
@@ -3738,30 +3773,51 @@ async def create_direct_purchase_invoice(
             user_id=uuid.UUID(str(user_id)) if user_id else None,
         ))
 
-    # 6. Crear SupplierInvoice (saldo negativo permitido en NC 07-12; plazo 0 si no tiene 07-09)
+    # 6. La compra con sus lineas, igual que las del legacy: de ahi leen el libro de IVA y los informes de compras
     sup = await db.get(Supplier, uuid.UUID(str(supplier_id)))
     plazo_dias = sup.plazo_pago_dias if (sup and sup.plazo_pago_dias is not None) else 0
+    vence = vence or fecha_doc + timedelta(days=plazo_dias)
+    uid = uuid.UUID(str(user_id)) if user_id else None
+    po = PurchaseOrder(
+        id=uuid.uuid4(), company_id=uuid.UUID(str(company_id)), supplier_id=uuid.UUID(str(supplier_id)),
+        numero=await generate_po_number(db, "FC"), numero_factura=numero_factura, timbrado=timbrado,
+        fecha_documento=fecha_doc, fecha=datetime.combine(fecha_reg, datetime.now().time()).astimezone(), estado="recibido", moneda="PYG",
+        subtotal=total - iva_10 - iva_5, iva_10=iva_10, iva_5=iva_5, base_gravada_10=cab[10] - iva_10,
+        base_gravada_5=cab[5] - iva_5, base_exenta=cab[0], total=total, ajuste_redondeo=total - detail_total,
+        observaciones=(body.get("concepto") or f"{tipo_comprobante} {numero_factura}") + (" · timbrado vencido, confirmado" if vencido else ""), user_id=uid,
+    )
+    db.add(po)
+    for ni in norm_items:
+        if ni["product_id"]:
+            db.add(PurchaseOrderItem(
+                purchase_order_id=po.id, product_id=ni["product_id"], cantidad=ni["qty"], cantidad_recibida=ni["qty"],
+                precio_unitario=gs(ni["precio_bruto"]), descuento_pct=ni["descuento_pct"], iva_tasa=ni["iva_tasa"],
+                total=ni["subtotal"], warehouse_id=uuid.UUID(str(warehouse_id)) if warehouse_id else None,
+            ))
+
+    # 7. La deuda (saldo negativo permitido en NC 07-12; plazo 0 si no tiene 07-09)
     inv = SupplierInvoice(
         company_id=uuid.UUID(str(company_id)),
         supplier_id=uuid.UUID(str(supplier_id)),
+        purchase_order_id=po.id,
         numero_factura=numero_factura,
         timbrado=timbrado,
         fecha_emision=fecha_doc,
-        fecha_recepcion=fecha_doc,
-        fecha_vencimiento=fecha_doc + timedelta(days=plazo_dias),
-        subtotal=detail_total - iva_10 - iva_5,
+        fecha_recepcion=fecha_reg,
+        fecha_vencimiento=vence,
+        subtotal=total - iva_10 - iva_5,
         descuento=Decimal("0"),
         iva_10=iva_10,
         iva_5=iva_5,
-        total=detail_total,
-        saldo_pendiente=detail_total,
+        total=total,
+        saldo_pendiente=total,
         moneda="PYG",
         tipo_cambio=Decimal("1"),
-        condicion="credito" if plazo_dias > 0 else "contado",
+        condicion="credito" if vence > fecha_doc else "contado",
         tipo_comprobante=tipo_comprobante,
         estado="pendiente",
         concepto=body.get("concepto") or f"Compra directa {numero_factura}",
-        created_by=uuid.UUID(str(user_id)) if user_id else None,
+        created_by=uid,
     )
     db.add(inv)
     await db.flush()

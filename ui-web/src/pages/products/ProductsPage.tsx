@@ -1188,7 +1188,7 @@ export default function ProductsPage() {
               <div>
                 <div className="flex items-center gap-2.5 flex-wrap">
                   <span className="text-[10px] font-extrabold tracking-widest text-indigo-400 uppercase bg-indigo-500/10 px-2.5 py-0.5 rounded-md border border-indigo-500/20">
-                    MAESTRO DE ARTÍCULOS · GÓNDOLA & BALANZA
+                    MAESTRO DE ARTÍCULOS
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
@@ -1199,7 +1199,7 @@ export default function ProductsPage() {
                   Catálogo de Productos & Precios
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Artículos, códigos EAN/PLU de balanza, variantes por empaque, kits y márgenes en góndola
+                  Artículos, códigos de barra, empaques, kits y márgenes
                 </p>
               </div>
             </div>
@@ -1289,7 +1289,7 @@ export default function ProductsPage() {
             <p className="text-2xl font-black font-mono tracking-tight text-blue-300">
               {stats?.margen_promedio_pct || 0}%
             </p>
-            <p className="text-[11px] text-slate-400">Rentabilidad media góndola</p>
+            <p className="text-[11px] text-slate-400">Rentabilidad media</p>
           </div>
         </div>
       </div>
@@ -2971,7 +2971,7 @@ export default function ProductsPage() {
                       icon: Box,
                       title: "Producto Final",
                       badge: "Venta Salón",
-                      desc: "Facturable en cajas POS, góndolas y mostrador.",
+                      desc: "Facturable en pedidos y mostrador.",
                     },
                     {
                       key: "materia_prima",
@@ -3802,14 +3802,14 @@ export default function ProductsPage() {
           )}
 
           {/* ──────────────────────────────────────────────────────────
-              TAB 4: INVENTARIO, CAPACIDAD DE GÓNDOLA & PERECEDEROS
+              TAB 4: INVENTARIO, CAPACIDAD & PERECEDEROS
           ────────────────────────────────────────────────────────── */}
           {formTab === "inventario" && (
             <div className="space-y-4 animate-fade-in">
               <div className="bg-slate-50/80 dark:bg-slate-800/40 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-4">
                 <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300">
                   <Package className="w-4 h-4 text-blue-500" />
-                  <span>Control de Stock & Capacidad de Góndola</span>
+                  <span>Control de Stock & Capacidad</span>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -3829,7 +3829,7 @@ export default function ProductsPage() {
 
                   <div>
                     <label className="text-[11px] font-bold text-slate-500 dark:text-slate-400 block mb-1">
-                      Stock Máximo / Capacidad Góndola
+                      Stock Máximo / Capacidad
                     </label>
                     <input
                       type="number"
@@ -3877,7 +3877,7 @@ export default function ProductsPage() {
                         <div>
                           <div>Producto Perecedero</div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400 font-normal">
-                            Exige control de fecha de caducidad en recepción de depósito y auditoría de góndola
+                            Exige control de fecha de caducidad en recepción de depósito y control de depósito
                           </div>
                         </div>
                       </label>

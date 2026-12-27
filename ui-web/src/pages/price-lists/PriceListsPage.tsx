@@ -345,7 +345,7 @@ function DashboardTab({
             Estructura de Precios de {getEmpresa().nombre}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            El sistema opera con doble esquema activo: precios base de góndola para salón minorista y escalas automáticas por cantidad (ej. pack x3, fardo x6, caja x12) sincronizadas en cajas POS, además de listas para clientes corporativos y convenios.
+            El sistema opera con doble esquema activo: precio base y escalas automáticas por cantidad (ej. pack x3, fardo x6, caja x12) sincronizadas en cajas POS, además de listas para clientes corporativos y convenios.
           </p>
         </div>
 
@@ -431,7 +431,7 @@ function DashboardTab({
                 <span className="font-bold text-xs text-slate-800 dark:text-slate-200">Salón Minorista</span>
                 <span className="text-[10px] font-extrabold text-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 px-2 py-0.5 rounded-full">Automático</span>
               </div>
-              <p className="text-[11px] text-slate-500">Precio regular de góndola para 1 unidad.</p>
+              <p className="text-[11px] text-slate-500">Precio regular para 1 unidad.</p>
             </div>
 
             <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1">

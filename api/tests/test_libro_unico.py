@@ -40,7 +40,7 @@ return_items(return_id, sale_item_id, cantidad, total, iva_tasa)
 receivable_payments(id, company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion,
     bank_account_id, cheque_id, anulado, route_session_id)
 supplier_invoice_payments(id, invoice_id, payment_method, monto, moneda, fecha_pago, bank_account_id, route_session_id)
-supplier_invoices(id, company_id, supplier_id, numero_factura, fecha_emision, total, iva_10, iva_5, moneda,
+supplier_invoices(id, company_id, supplier_id, numero_factura, fecha_emision, fecha_recepcion, total, iva_10, iva_5, moneda,
     receipt_id, estado, asiento_lineas)
 suppliers(id, cuenta_contable)
 purchase_receipt_items(receipt_id, product_id, cantidad_recibida, costo_unitario)
