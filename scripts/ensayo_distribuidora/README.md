@@ -33,3 +33,8 @@ simula cortes y cierre de la app, reconecta y compara contra la base: cantidad, 
     npx tsx --tsconfig scripts/ensayo_distribuidora/celular/tsconfig.json scripts/ensayo_distribuidora/celular/sin_senal.ts 4977 20
 
 `/api/ensayo/ruta-hoy?codigo=` hace que las rutas de un vendedor valgan hoy; `/api/ensayo/campo?codigo=` muestra lo último que llegó de su celular.
+
+## Sueldos
+
+`cierre_sueldos.sh 2026-10 2026-11` cierra esos meses y `pagos_sueldos.sh` paga sueldos, aguinaldo y liquidaciones; los dos simulan SueldOK en una base desechable
+y comparan con el legacy. Los movimientos del personal se copiaron desde octubre: en septiembre solo vale la provisión de aguinaldo.
