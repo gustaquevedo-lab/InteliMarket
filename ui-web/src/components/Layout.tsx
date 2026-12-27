@@ -39,7 +39,6 @@ const navGroups: NavGroup[] = [
       { icon: LayoutDashboard, label: "Dashboard", path: "/" },
       { icon: TrendingUp, label: "Gerente de Ventas IA", path: "/sales-agent" },
       { icon: Bot, label: "Gerente Financiero IA", path: "/finance-agent" },
-      { icon: Sparkles, label: "Gerente de Marketing IA", path: "/marketing-agent" },
       { icon: Bot, label: "Marco IA (Cerebro)", path: "/asistente-virtual" },
     ]
   },
@@ -53,6 +52,7 @@ const navGroups: NavGroup[] = [
       { icon: RotateCcw, label: "Devoluciones & NC", path: "/returns" },
       { icon: Users, label: "Clientes Mayoristas", path: "/customers" },
       { icon: BadgeDollarSign, label: "Listas de Precios", path: "/price-lists" },
+      { icon: Percent, label: "Actividades de Proveedor", path: "/actividades" },
       { icon: DollarSign, label: "Comisiones de Vendedores", path: "/commissions" },
       { icon: Globe, label: "Portal Clientes", path: "/portal" },
     ]
@@ -102,6 +102,7 @@ const navGroups: NavGroup[] = [
     title: "Crédito, Cobranzas & Finanzas",
     items: [
       { icon: DollarSign, label: "Cuentas por Cobrar (AR)", path: "/accounts-receivable" },
+      { icon: Users, label: "Deuda Total por Cliente", path: "/deuda-clientes" },
       { icon: HandCoins, label: "Cuentas por Pagar (AP)", path: "/payments" },
       { icon: Landmark, label: "Cuentas Bancarias", path: "/bancos" },
       { icon: CreditCard, label: "Gestión de Cheques", path: "/cheques" },
@@ -116,7 +117,6 @@ const navGroups: NavGroup[] = [
   {
     title: "CRM & Comunicación",
     items: [
-      { icon: Users, label: "Fidelidad & CRM", path: "/crm" },
       { icon: PieChart, label: "Customer 360", path: "/customer360" },
       { icon: MessageCircle, label: "WhatsApp & Chat", path: "/whatsapp" },
       { icon: Megaphone, label: "Campañas & Promociones", path: "/promociones" },
@@ -135,7 +135,6 @@ const navGroups: NavGroup[] = [
     items: [
       { icon: LineChart, label: "Business Intelligence", path: "/reports" },
       { icon: PieChart, label: "Reportes Gerenciales", path: "/gerencial" },
-      { icon: Fingerprint, label: "Auditoría & Riesgos", path: "/audit" },
       { icon: Smartphone, label: "Apps Móviles & APKs", path: "/apps-moviles" },
       { icon: Building2, label: "Sucursales", path: "/branches" },
       { icon: Users, label: "Gestión de Usuarios", path: "/usuarios" },

@@ -1910,6 +1910,9 @@ export const api = {
     list: (params?: { search?: string; tipo?: string; activo?: boolean; exclude_proveedores?: boolean; updated_since?: string; limit?: number; offset?: number }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
     get: (id: string) => client.get<Customer>(`/v1/customers/${id}`),
     get360: (id: string) => client.get<any>(`/v1/customer360/profile/${id}`),
+    consolidatedDebts: (companyId: string, params?: { search?: string; solo_con_deuda?: boolean; solo_con_rechazados?: boolean; limit?: number; offset?: number }) =>
+      client.get<any>(`/v1/companies/${companyId}/customers/consolidated-debts`, params),
+    customerConsolidatedDebt: (companyId: string, id: string) => client.get<any>(`/v1/companies/${companyId}/customers/${id}/consolidated-debt`),
     lookupRuc: (doc: string) => client.get<{ ruc: string; ci: string; dv: string; nombre: string; razon_social: string; telefono?: string; email?: string; encontrado_en_db: boolean; fuente: string }>(`/v1/customers/lookup-ruc/${doc}`),
     create: (data: Partial<Customer>) => client.post<Customer>("/v1/customers", { ...data, company_id: COMPANY_ID }),
     update: (id: string, data: Partial<Customer>) => client.patch<Customer>(`/v1/customers/${id}`, data),

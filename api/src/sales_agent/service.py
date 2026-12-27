@@ -455,3 +455,9 @@ async def chat_with_sales_agent(
         action_outcome=outcome,
         suggested_prompts=prompts,
     )
+
+
+async def apply_price_proposal(db: AsyncSession, company_id: str, product_id: str, nuevo_precio, motivo: str | None = None) -> dict:
+    """En Distribuidora no hay un precio unico por producto: cada cliente compra con su lista. Cambiar uno solo
+    aca dejaria las listas desparejas, asi que el cambio se hace en Listas de Precios."""
+    return {"success": False, "error": "El precio depende de la lista de cada cliente. Cambialo en Listas de Precios."}

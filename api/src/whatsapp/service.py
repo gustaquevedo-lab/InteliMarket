@@ -812,3 +812,13 @@ async def seed_wa_templates(db: AsyncSession, tenant_id: UUID):
             )
             db.add(template)
     await db.commit()
+
+
+def verify_twilio_signature(auth_token: str, signature: str, url: str, params: dict) -> bool:
+    """Verifica firma HMAC-SHA1 de webhook Twilio (retrocompatibilidad)."""
+    if not auth_token or not signature:
+        return False
+    data_str = url + "".join(f"{k}{v}" for k, v in sorted(params.items()))
+    digest = hmac.new(auth_token.encode("utf-8"), data_str.encode("utf-8"), hashlib.sha1).digest()
+    expected = base64.b64encode(digest).decode("utf-8")
+    return hmac.compare_digest(expected, signature)

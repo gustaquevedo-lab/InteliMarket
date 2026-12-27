@@ -15,7 +15,6 @@ interface Toast {
 }
 
 interface ToastContextType {
-  toasts: Toast[]
   addToast: (toast: Omit<Toast, "id">) => void
   removeToast: (id: string) => void
   success: (title: string, message?: string) => void
@@ -25,6 +24,9 @@ interface ToastContextType {
 }
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined)
+// Lista aparte: si viajara en el contexto, cada aviso cambiaria el objeto que devuelve useToast y toda pantalla
+// que lo tiene en las dependencias de su carga volveria a pedir los datos, mostraria otro aviso, y asi sin fin.
+const ToastListContext = createContext<Toast[]>([])
 
 let nextId = 0
 
@@ -71,19 +73,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   const info = useCallback((title: string, message?: string) => addToast({ type: "info", title, message }), [addToast])
 
   const contextValue = React.useMemo(() => ({
-    toasts,
     addToast,
     removeToast,
     success,
     error,
     warning,
     info,
-  }), [toasts, addToast, removeToast, success, error, warning, info])
+  }), [addToast, removeToast, success, error, warning, info])
 
   return (
     <ToastContext.Provider value={contextValue}>
       {children}
-      <ToastContainer />
+      <ToastListContext.Provider value={toasts}><ToastContainer /></ToastListContext.Provider>
     </ToastContext.Provider>
   )
 }
@@ -95,7 +96,8 @@ export function useToast() {
 }
 
 function ToastContainer() {
-  const { toasts, removeToast } = useToast()
+  const { removeToast } = useToast()
+  const toasts = useContext(ToastListContext)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const handleCopyToast = async (toast: Toast) => {

@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from "./context/AuthContext"
 import { FeatureProvider, useFeatures } from "./context/FeatureContext"
 import { PermissionsProvider, usePermissions } from "./context/PermissionsContext"
 import { OfflineProvider } from "./context/OfflineContext"
+import { BranchProvider } from "./context/BranchContext"
 import { PWAUpdatePrompt } from "./components/PWAUpdatePrompt"
 import Layout from "./components/Layout"
 import ErrorBoundary from "./components/ErrorBoundary"
@@ -51,6 +52,7 @@ const PedidosCotizacionesPage = lazy(() => import("./pages/sales-orders/PedidosC
 const ReturnsPage = lazy(() => import("./pages/returns/ReturnsPage"))
 const DiscountsPage = lazy(() => import("./pages/discounts/DiscountsPage"))
 const CommissionsPage = lazy(() => import("./pages/commissions/CommissionsPage"))
+const ConsolidatedDebtsPage = lazy(() => import("./pages/customers/ConsolidatedDebtsPage"))
 const AccountsReceivablePage = lazy(() => import("./pages/accounts-receivable/AccountsReceivablePage"))
 const FinanceAgentPage = lazy(() => import("./pages/finance-agent/FinanceAgentPage"))
 const SalesAgentPage = lazy(() => import("./pages/sales-agent/SalesAgentPage"))
@@ -332,6 +334,7 @@ function AppRoutes() {
           ["discounts", <DiscountsPage />],
           ["commissions", <CommissionsPage />],
           ["accounts-receivable", <AccountsReceivablePage />],
+          ["deuda-clientes", <ConsolidatedDebtsPage />],
           ["finance-agent", <FinanceAgentPage />],
           ["sales-agent", <SalesAgentPage />],
           ["marketing-agent", <MarketingAgentPage />],
@@ -457,12 +460,14 @@ export default function App() {
         <FeatureProvider>
           <PermissionsProvider>
             <OfflineProvider>
+              <BranchProvider>
               <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
                 <PWAUpdatePrompt />
                 <ErrorBoundary>
                   <AppRoutes />
                 </ErrorBoundary>
               </BrowserRouter>
+              </BranchProvider>
             </OfflineProvider>
           </PermissionsProvider>
         </FeatureProvider>

@@ -384,7 +384,6 @@ export default function MarketingAgentPage() {
           { key: "anti_abandono", label: "Anti-Abandono VIP (42)", icon: HeartHandshake, badge: 42 },
           { key: "chat", label: "Copiloto de Marketing IA", icon: MessageSquare },
           { key: "sincronizacion", label: "Sincronización Tripartita", icon: Layers },
-          { key: "kiosco", label: `Verificador de Precios (${kioskBanners.length})`, icon: Monitor, badge: kioskBanners.filter(b => b.activo).length },
         ].map(t => {
           const Icon = t.icon
           const active = tab === t.key

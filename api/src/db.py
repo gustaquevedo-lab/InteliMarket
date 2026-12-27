@@ -3,6 +3,7 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.orm import DeclarativeBase
+from starlette.requests import HTTPConnection
 
 from api.src.config import settings
 
@@ -37,8 +38,36 @@ class Base(DeclarativeBase):
     pass
 
 
-async def get_db() -> AsyncSession:
+class SoltarSesionAlResponder:
+    """Confirma y suelta la conexion a la base ANTES de mandar la respuesta.
+
+    FastAPI cierra las dependencias con yield despues de enviar la respuesta completa: un celular con mala señal
+    bajando un listado retenia una conexion todo ese tiempo, y 30 asi dejaban trabado el sistema entero. Ademas el
+    cliente recibia "OK" antes del commit. Si el commit falla aca, sale como error y no como exito.
+    La sesion sigue usable: una tarea posterior abre otra transaccion y get_db la confirma al final."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        sesiones = scope["sesiones_db"] = []
+
+        async def enviar(message):
+            if message["type"] == "http.response.start":
+                while sesiones:
+                    await sesiones.pop().commit()
+            await send(message)
+
+        await self.app(scope, receive, enviar)
+
+
+async def get_db(conn: HTTPConnection) -> AsyncSession:
     async with async_session_factory() as session:
+        sesiones = conn.scope.get("sesiones_db")
+        if sesiones is not None:
+            sesiones.append(session)
         try:
             yield session
             await session.commit()
@@ -46,6 +75,8 @@ async def get_db() -> AsyncSession:
             await session.rollback()
             raise
         finally:
+            if sesiones and session in sesiones:
+                sesiones.remove(session)
             await session.close()
 
 

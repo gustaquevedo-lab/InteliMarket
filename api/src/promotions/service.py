@@ -1987,3 +1987,19 @@ async def _build_products_pdf(
     }
 
     return generate_promotion_products_pdf(company, promo_dict, products_details, user_name)
+
+
+async def delete_promotion(db: AsyncSession, promo_id: str) -> bool:
+    try:
+        pid = uuid.UUID(promo_id)
+    except ValueError:
+        return False
+    promo = await db.get(Promotion, pid)
+    if not promo:
+        return False
+    prev_pids = list(promo.producto_ids or [])
+    prev_cids = list(promo.categoria_ids or [])
+    await db.delete(promo)
+    await db.flush()
+    await _touch_products_for_promo(db, promo, prev_pids, prev_cids)
+    return True

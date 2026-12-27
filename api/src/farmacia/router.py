@@ -554,7 +554,7 @@ async def get_cold_chain_alertas(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await service.check_cold_chain_alertas(db, _cid(user)) if hasattr(service, 'check_cold_chain_alertas') else await service.check_cold_chain_alerts(db, _cid(user))
+    return await service.check_cold_chain_alerts(db, _cid(user))
 
 
 @router.post("/cold-chain/log", response_model=schemas.ColdChainResponse)

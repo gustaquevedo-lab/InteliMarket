@@ -1526,7 +1526,6 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
           { key: "entregas", label: "Entregas a Bóveda", icon: ShieldCheck, count: pendingHandoffs.length },
           { key: "historial", label: "Historial de Arqueos & Cierres", icon: Clock },
           { key: "cajeros", label: "Scorecard de Cajeros", icon: Users },
-          { key: "donaciones", label: "❤️ Donaciones & RSE", icon: Heart, count: donationStats?.cantidad_donaciones },
           { key: "reportes", label: "📊 Centro de Reportes", icon: FileSpreadsheet },
           { key: "bancos_mapping", label: "🏦 Linkeo Bancario", icon: Building2 },
           { key: "sueldok_faltantes", label: "⚖️ Faltantes & SueldOK", icon: ShieldAlert, count: shortageRequests.filter(r => r.estado === 'PENDIENTE').length },

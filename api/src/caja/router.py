@@ -799,7 +799,7 @@ async def export_remito_pdf(
         raise HTTPException(status_code=404, detail="Remito no encontrado")
     company = await _get_company_info(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Sistema"
-    pdf_bytes = pdf_reports.generate_remito_tesoreria_pdf(company, rem, rem.get("items", []), generated_by)
+    pdf_bytes = pdf_reports.generate_treasury_remittance_pdf(company, rem, rem.get("items", []), generated_by)
     return _pdf_response(pdf_bytes, f"remito_{rem.get('numero', remittance_id)}.pdf")
 
 

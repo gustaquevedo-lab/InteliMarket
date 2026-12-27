@@ -11,7 +11,6 @@ from api.src.finance_agent.schemas import (
     TriggerRunRequest, FinanceAgentRunResponse, FinanceRecommendationResponse, DecisionRequest, BulkDecisionRequest,
     LiquidityControlTower, InterAgentSyncResponse, CashFlowForecastResponse, FinanceChatRequest, FinanceChatResponse
 )
-from typing import Any as FinanceExecutiveSummaryResponse  # schema pendiente
 
 router = APIRouter(prefix="/api/v1/finance-agent", tags=["finance-agent"], dependencies=[Depends(require_auth)])
 
@@ -58,20 +57,6 @@ async def chat_with_cfo(
 async def trigger_run(body: Optional[TriggerRunRequest] = None, db: AsyncSession = Depends(get_db)):
     company_id = str(body.company_id) if body else DEFAULT_COMPANY_ID
     return await service.run_diagnosis(db, company_id)
-
-
-@router.get("/summary", response_model=FinanceExecutiveSummaryResponse)
-async def get_summary(company_id: str = Query(DEFAULT_COMPANY_ID), db: AsyncSession = Depends(get_db)):
-    return await service.get_financial_executive_summary(db, company_id)
-
-
-@router.post("/chat", response_model=FinanceChatResponse)
-async def chat_agent(
-    body: FinanceChatRequest,
-    company_id: str = Query(DEFAULT_COMPANY_ID),
-    db: AsyncSession = Depends(get_db)
-):
-    return await service.chat_finance_agent(db, company_id, body.query, body.user_name or "Gustavo")
 
 
 @router.get("/recommendations", response_model=list[FinanceRecommendationResponse])

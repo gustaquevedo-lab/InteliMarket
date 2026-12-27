@@ -8,7 +8,7 @@ from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.integrations import service
 from api.src.integrations import pos_service
-from api.src.integrations.schemas import IntegrationConfigCreate, IntegrationConfigUpdate, WebhookEvent, PosMatchRequest, PosClaimRequest
+from api.src.integrations.schemas import IntegrationConfigCreate, IntegrationConfigUpdate, PosMatchRequest, PosClaimRequest
 from api.src.integrations.models import PosTerminalClaim
 
 router = APIRouter(prefix="/api/v1/integrations", tags=["integrations"])
@@ -100,16 +100,6 @@ async def delete_config(config_id: str, db=Depends(get_db), _=Depends(require_pe
         raise HTTPException(404, "Config no encontrada")
 
 
-@router.post("/test/{destino}")
-async def test_integration(destino: str, db=Depends(get_db), _=Depends(require_auth)):
-    return await service.test_connection(db, destino)
-
-
 @router.get("/deliveries")
-def list_deliveries(limit: int = 50, db=Depends(get_db), _=Depends(require_auth)):
-    return service.get_recent_deliveries(db, limit)
-
-
-@router.post("/trigger")
-async def trigger_event(data: WebhookEvent, db=Depends(get_db), _=Depends(require_auth)):
-    return await service.emit_event(data.evento, data.payload, db=db)
+async def list_deliveries(limit: int = 50, db=Depends(get_db), _=Depends(require_auth)):
+    return await service.get_deliveries(db, limit=limit)

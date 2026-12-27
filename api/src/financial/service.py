@@ -2244,6 +2244,30 @@ async def generate_projection(db: AsyncSession, company_id: str, dias: int = 90)
     return projections
 
 
+async def get_projections(db: AsyncSession, company_id: str, desde: date | None = None, hasta: date | None = None) -> list[CashFlowProjection]:
+    """Proyeccion guardada por generate_projection."""
+    q = select(CashFlowProjection).where(CashFlowProjection.company_id == uuid.UUID(company_id))
+    if desde:
+        q = q.where(CashFlowProjection.fecha >= desde)
+    if hasta:
+        q = q.where(CashFlowProjection.fecha <= hasta)
+    return list((await db.execute(q.order_by(CashFlowProjection.fecha))).scalars().all())
+
+
+async def update_projection(db: AsyncSession, projection_id: str, data: CashFlowProjectionUpdate) -> CashFlowProjection | None:
+    result = await db.execute(select(CashFlowProjection).where(CashFlowProjection.id == uuid.UUID(projection_id)))
+    proj = result.scalar_one_or_none()
+    if not proj:
+        return None
+    for key, value in data.model_dump(exclude_unset=True).items():
+        setattr(proj, key, value)
+    if data.ingresos_estimados is not None or data.egresos_estimados is not None:
+        proj.saldo_final_proyectado = (proj.saldo_inicial or Decimal("0")) + (proj.ingresos_estimados or Decimal("0")) - (proj.egresos_estimados or Decimal("0"))
+    await db.flush()
+    await db.refresh(proj)
+    return proj
+
+
 async def get_cash_flow_dashboard(db: AsyncSession, company_id: str) -> dict:
     cid = uuid.UUID(company_id)
     today = _today()
@@ -2306,6 +2330,24 @@ async def get_cash_flow_dashboard(db: AsyncSession, company_id: str) -> dict:
             for p in projections
         ],
     }
+
+
+async def create_budget(db: AsyncSession, data: BudgetCreate) -> Budget:
+    budget = Budget(
+        company_id=data.company_id,
+        nombre=data.nombre,
+        periodo=data.periodo,
+        categoria=data.categoria,
+        monto_presupuestado=data.monto_presupuestado,
+        monto_ejecutado=Decimal("0"),
+        monto_disponible=data.monto_presupuestado,
+        area=data.area,
+        tipo=data.tipo,
+    )
+    db.add(budget)
+    await db.flush()
+    await db.refresh(budget)
+    return budget
 
 
 async def list_budgets(db: AsyncSession, company_id: str, periodo: str | None = None, area: str | None = None) -> list[Budget]:

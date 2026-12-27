@@ -19,7 +19,9 @@ import logging
 from api.src.config import settings
 from api.src.scheduler import start_scheduler
 from api.src.common.handlers import register_exception_handlers
+from api.src.common.compresion import ApiGZipMiddleware
 from api.src.common.logging import RequestLoggingMiddleware
+from api.src.db import SoltarSesionAlResponder
 
 logging.basicConfig(
     level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -207,7 +209,10 @@ como parámetro en los endpoints correspondientes.
     license_info={"name": "Proprietary"},
 )
 
+# Primero = el mas interno: si el commit falla, el manejador de errores todavia puede contestar.
+app.add_middleware(SoltarSesionAlResponder)
 register_exception_handlers(app)
+app.add_middleware(ApiGZipMiddleware, minimum_size=2000, compresslevel=4)
 app.add_middleware(RequestLoggingMiddleware)
 
 # CORSMiddleware se registra al final a propósito: en Starlette, el último

@@ -17,7 +17,7 @@ from typing import Optional
 from sqlalchemy import text, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.financial.models import SupplierInvoice
-from api.src.common.money import gs
+from api.src.common.money import gs, iva_incluido
 
 
 async def _exec(db: AsyncSession, query: str, params: Optional[dict] = None):
@@ -474,6 +474,171 @@ async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = Non
         }
         for r in results
     ]
+
+
+_COSTO_LINEA = """(CASE WHEN v.tipo_comprobante = 'notacredito' OR vi.total < 0 THEN -1 ELSE 1 END) * vi.cantidad *
+    COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), 0)"""
+
+
+async def _ventas_por(db: AsyncSession, company_id, desde, hasta, campos: str, grupo: str, branch_id=None, extra: str = "", params_extra: Optional[dict] = None, limit: Optional[int] = None) -> list:
+    """Lineas de venta agrupadas, con la misma utilidad que el resto de los reportes: venta sin IVA menos costo."""
+    where, params = _where_ventas(company_id, desde, hasta + timedelta(days=1) if hasta else None, branch_id)
+    params.update(params_extra or {})
+    if limit:
+        params["limit"] = limit
+    filas = (await _exec(db, f"""
+        SELECT {campos},
+            COUNT(DISTINCT v.id) as tickets, COUNT(DISTINCT vi.product_id) as skus,
+            COALESCE(SUM(CASE WHEN v.tipo_comprobante = 'notacredito' THEN -ABS(vi.cantidad) ELSE vi.cantidad END), 0) as cantidad,
+            COALESCE(SUM(vi.total), 0) as venta, COALESCE(SUM(vi.iva_monto), 0) as iva,
+            COALESCE(SUM(vi.descuento_monto), 0) as descuento, COALESCE(SUM({_COSTO_LINEA}), 0) as costo
+        FROM sales v
+        JOIN sale_items vi ON vi.sale_id = v.id
+        LEFT JOIN products p ON p.id = vi.product_id
+        LEFT JOIN suppliers sup ON sup.id = p.supplier_id
+        LEFT JOIN product_categories c ON c.id = p.categoria_id
+        WHERE {where} {extra}
+        GROUP BY {grupo}
+        ORDER BY venta DESC
+        {"LIMIT :limit" if limit else ""}
+    """, params)).all()
+    salida = []
+    for r in filas:
+        d = dict(r)
+        for k in ("cantidad", "venta", "iva", "descuento", "costo"):
+            d[k] = float(d[k] or 0)
+        d.update(margen_bruto(d["venta"], d["iva"], d["costo"]))
+        salida.append(d)
+    return salida
+
+
+def _pct(parte: float, total: float, dec: int = 1) -> float:
+    return round(parte / total * 100, dec) if total else 0.0
+
+
+def _filtro_proveedor(supplier_id: Optional[str]):
+    if not supplier_id or supplier_id == "todos":
+        return "", {}
+    if supplier_id == "sin_proveedor":
+        return " AND p.supplier_id IS NULL", {}
+    return " AND p.supplier_id = CAST(:supplier_id AS uuid)", {"supplier_id": supplier_id}
+
+
+async def get_sales_by_supplier(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, limit: Optional[int] = None, supplier_id: Optional[str] = None) -> list:
+    extra, px = _filtro_proveedor(supplier_id)
+    filas = await _ventas_por(db, company_id, fecha_desde, fecha_hasta,
+        "COALESCE(sup.id::text, 'sin_proveedor') as supplier_id, COALESCE(sup.razon_social, 'Sin Proveedor Asignado') as proveedor, COALESCE(sup.ruc, '—') as ruc",
+        "sup.id, sup.razon_social, sup.ruc", extra=extra, params_extra=px)
+    total = sum(f["venta"] for f in filas)
+    return [{
+        "supplier_id": f["supplier_id"], "proveedor": f["proveedor"], "ruc": f["ruc"], "skus_vendidos": f["skus"],
+        "unidades_vendidas": f["cantidad"], "total_ventas": f["venta"], "costo_total": f["costo_total"],
+        "utilidad_bruta": f["margen_bruto_gs"], "margen_pct": round(f["margen_bruto_pct"], 1), "participacion_pct": _pct(f["venta"], total),
+    } for f in (filas[:limit] if limit else filas)]
+
+
+async def get_sales_by_supplier_products(db: AsyncSession, company_id: str, supplier_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, limit: Optional[int] = None) -> list:
+    extra, px = _filtro_proveedor(supplier_id)
+    filas = await _ventas_por(db, company_id, fecha_desde, fecha_hasta, _CAMPOS_PRODUCTO, _GRUPO_PRODUCTO, extra=extra, params_extra=px)
+    total = sum(f["venta"] for f in filas)
+    return [{
+        "product_id": f["product_id"], "producto": f["producto"], "sku": f["sku"], "codigo_barra": f["codigo_barra"],
+        "costo_unitario": float(f["costo_promedio"] or f["ultimo_costo"] or 0), "precio_minorista": float(f["pvp"] or 0),
+        "margen_minorista_pct": _margen_lista(f), "precio_mayorista": None, "mayorista_min_qty": None, "margen_mayorista_pct": None,
+        "unidades_vendidas": f["cantidad"], "total_ventas": f["venta"], "costo_total": f["costo_total"],
+        "utilidad_bruta": f["margen_bruto_gs"], "margen_pct": round(f["margen_bruto_pct"], 1), "participacion_pct": _pct(f["venta"], total),
+    } for f in (filas[:limit] if limit else filas)]
+
+
+_CAMPOS_PRODUCTO = """p.id::text as product_id, COALESCE(p.nombre, 'Producto borrado') as producto, COALESCE(p.sku, '—') as sku,
+    COALESCE(p.codigo_barra, '—') as codigo_barra, COALESCE(c.nombre, 'Sin Categoría') as categoria, COALESCE(p.unidad_medida, 'UN') as unidad_medida,
+    COALESCE(p.precio_venta, 0) as pvp, COALESCE(p.ultimo_costo, 0) as ultimo_costo, COALESCE(p.costo_promedio, 0) as costo_promedio, p.iva_tasa as iva_tasa"""
+_GRUPO_PRODUCTO = "p.id, c.nombre"
+
+
+def _margen_lista(f: dict) -> float:
+    """Margen del precio de lista, sin IVA, contra el costo promedio (o el ultimo, si no hay)."""
+    pvp, costo = float(f["pvp"] or 0), float(f["costo_promedio"] or f["ultimo_costo"] or 0)
+    neto = pvp - float(iva_incluido(pvp, int(f["iva_tasa"] if f["iva_tasa"] is not None else 10)))
+    return _pct(neto - costo, neto, 2)
+
+
+def _resumen_ventas(filas: list, tickets: int) -> dict:
+    venta, cantidad = sum(f["venta"] for f in filas), sum(f["cantidad"] for f in filas)
+    m = margen_bruto(venta, sum(f["iva"] for f in filas), sum(f["costo"] for f in filas))
+    return {
+        "total_tickets": tickets, "total_unidades": cantidad, "total_venta": venta, "total_costo": m["costo_total"],
+        "total_descuento": sum(f["descuento"] for f in filas), "margen_bruto_gs": m["margen_bruto_gs"], "margen_bruto_pct": m["margen_bruto_pct"],
+        "ticket_promedio": int(gs(venta / tickets)) if tickets else 0, "ppp_global": int(gs(venta / cantidad)) if cantidad else 0,
+    }
+
+
+async def get_sales_detailed_day(db: AsyncSession, company_id: str, fecha: date, categoria_id: Optional[str] = None, search: Optional[str] = None, branch_id: Optional[str] = None) -> dict:
+    """Ventas de un dia, producto por producto."""
+    extra, px = "", {}
+    if categoria_id == "sin_categoria":
+        extra += " AND p.categoria_id IS NULL"
+    elif categoria_id and categoria_id != "todas":
+        extra, px["categoria_id"] = extra + " AND p.categoria_id = CAST(:categoria_id AS uuid)", categoria_id
+    if search and search.strip():
+        extra, px["search"] = extra + " AND (p.nombre ILIKE :search OR p.sku ILIKE :search OR p.codigo_barra ILIKE :search)", f"%{search.strip()}%"
+    a = (db, company_id, fecha, fecha)
+    filas = await _ventas_por(*a, _CAMPOS_PRODUCTO, _GRUPO_PRODUCTO, branch_id, extra, px)
+    dia = await _ventas_por(*a, "1 as uno", "1", branch_id, extra, px)
+    total = sum(f["venta"] for f in filas)
+    return {"fecha": str(fecha), "resumen": {"fecha": str(fecha), "total_skus": len(filas), **_resumen_ventas(filas, dia[0]["tickets"] if dia else 0)}, "items": [{
+        **{k: f[k] for k in ("product_id", "sku", "codigo_barra", "producto", "categoria", "unidad_medida", "cantidad")},
+        "pvp": float(f["pvp"]), "ppp": int(gs(f["venta"] / f["cantidad"])) if f["cantidad"] else 0,
+        "ultimo_costo": float(f["ultimo_costo"]), "costo_promedio": float(f["costo_promedio"]),
+        "total_venta": f["venta"], "total_costo": f["costo_total"], "total_descuento": f["descuento"], "margen_gs": f["margen_bruto_gs"],
+        "margen_pvp_pct": _margen_lista(f), "margen_ppp_pct": f["margen_bruto_pct"], "participacion_pct": _pct(f["venta"], total, 2),
+    } for f in filas]}
+
+
+_DIAS_SEMANA = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+
+
+async def get_sales_daily_consolidation(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> dict:
+    """Ventas dia por dia (hora de Asuncion: es la de la conexion)."""
+    filas = await _ventas_por(db, company_id, fecha_desde, fecha_hasta, "v.fecha::date as dia", "v.fecha::date", branch_id)
+    filas.sort(key=lambda f: f["dia"], reverse=True)
+    resumen = _resumen_ventas(filas, sum(f["tickets"] for f in filas))
+    dias = []
+    for f in filas:
+        r = _resumen_ventas([f], f["tickets"])
+        dias.append({"dia": str(f["dia"]), "dia_nombre": f"{_DIAS_SEMANA[f['dia'].weekday()]}, {f['dia']:%d/%m/%Y}", "tickets": f["tickets"], "total_skus": f["skus"],
+                     "unidades_vendidas": r["total_unidades"], "ppp_promedio": r["ppp_global"],
+                     **{k: r[k] for k in ("total_venta", "total_costo", "total_descuento", "margen_bruto_gs", "margen_bruto_pct", "ticket_promedio")}})
+    return {
+        "periodo": {"fecha_desde": str(fecha_desde) if fecha_desde else None, "fecha_hasta": str(fecha_hasta) if fecha_hasta else None, "total_dias": len(dias)},
+        "resumen": {"total_dias": len(dias), **resumen, "promedio_venta_diaria": int(gs(resumen["total_venta"] / len(dias))) if dias else 0},
+        "dias": dias,
+    }
+
+
+def _con_porcentaje(filas: list, clave: str) -> list:
+    total = sum(float(r["monto"] or 0) for r in filas)
+    return [{clave: r[clave], "cantidad": int(r["cantidad"]), "monto": float(r["monto"] or 0), "porcentaje": _pct(float(r["monto"] or 0), total)} for r in filas]
+
+
+async def get_sales_by_payment_method(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
+    """Por el pago registrado; la venta sin pago cargado (toda la historia migrada) sale por su condicion."""
+    where, params = _where_ventas(company_id, fecha_desde, fecha_hasta + timedelta(days=1) if fecha_hasta else None, None)
+    return _con_porcentaje((await _exec(db, f"""
+        WITH pagos AS (SELECT sale_id, forma_pago, SUM(monto) AS monto FROM sale_payments WHERE company_id = :company_id GROUP BY 1, 2)
+        SELECT COALESCE(sp.forma_pago, v.condicion::text, 'sin dato') AS forma_pago, COUNT(*) AS cantidad, SUM(COALESCE(sp.monto, v.total)) AS monto
+        FROM sales v LEFT JOIN pagos sp ON sp.sale_id = v.id WHERE {where} GROUP BY 1 ORDER BY monto DESC""", params)).all(), "forma_pago")
+
+
+async def get_expenses_by_category(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
+    where, params = "e.company_id = :company_id AND e.estado <> 'rechazado' AND COALESCE(e.anulado, false) = false", {"company_id": company_id}
+    if fecha_desde:
+        where, params["desde"] = where + " AND e.fecha_gasto >= :desde", fecha_desde
+    if fecha_hasta:
+        where, params["hasta"] = where + " AND e.fecha_gasto <= :hasta", fecha_hasta
+    return _con_porcentaje((await _exec(db, f"""
+        SELECT COALESCE(ec.nombre, 'Sin categoría') AS categoria, COUNT(*) AS cantidad, SUM(e.monto) AS monto
+        FROM expenses e LEFT JOIN expense_categories ec ON ec.id = e.category_id WHERE {where} GROUP BY 1 ORDER BY monto DESC""", params)).all(), "categoria")
 
 
 async def get_chart_comparison(db: AsyncSession, company_id: Optional[str] = None, agrupar_por: str = "dia", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
