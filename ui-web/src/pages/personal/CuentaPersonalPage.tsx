@@ -43,6 +43,7 @@ export default function CuentaPersonalPage() {
   const [nuevo, setNuevo] = useState({ codigo: "", nombre: "", cedula: "" })
   const [envio, setEnvio] = useState<any>(null)
   const [cierre, setCierre] = useState<Record<string, string>>({})
+  const [planilla, setPlanilla] = useState<any>(null)
   const [negativos, setNegativos] = useState<{ employee_codigo: string; monto: string }[]>([])
   const [cierreRes, setCierreRes] = useState<any>(null)
 
@@ -62,7 +63,7 @@ export default function CuentaPersonalPage() {
     }
   }, [tab, periodo, soloPendientes, persona]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { setEnvio(null); setCierreRes(null); cargar() }, [cargar])
+  useEffect(() => { setEnvio(null); setCierreRes(null); setPlanilla(null); setCierre({}); setNegativos([]); cargar() }, [cargar])
 
   const verExtracto = (codigo: string) => {
     const p = saldos.find((s) => s.employee_codigo === codigo)
@@ -118,6 +119,16 @@ export default function CuentaPersonalPage() {
     } catch (e: any) {
       setEnvio({ status: "error", message: e?.message })
     } finally { setBusy(false) }
+  }
+
+  const traerPlanilla = async () => {
+    setBusy(true)
+    try {
+      const p = await personalApi.planilla(periodo)
+      setPlanilla(p)
+      setCierre(p.diferencias.length ? {} : Object.fromEntries(Object.entries(p.cierre).filter(([k]) => k !== "saldos_negativos_detalle").map(([k, v]) => [k, String(v)])))
+      setNegativos(p.diferencias.length ? [] : p.cierre.saldos_negativos_detalle.map((n: any) => ({ employee_codigo: n.employee_codigo, monto: String(n.monto) })))
+    } catch (e) { setPlanilla(null); fallo(e) } finally { setBusy(false) }
   }
 
   const sumar = (campos: string[][]) => campos.reduce((s, [k]) => s + gs(Number(cierre[k])), 0)
@@ -230,7 +241,7 @@ export default function CuentaPersonalPage() {
       )}
 
       {tab === "sueldok" && (
-        <div className="space-y-4 max-w-3xl">
+        <div className="space-y-4 max-w-5xl">
           <div className="card p-4 space-y-2">
             <h3 className="font-bold">Novedades de {periodo}</h3>
             <p className="text-sm">{movs.length ? Object.entries(porEstado).map(([k, n]) => `${n} ${k}`).join(" · ") : "Sin movimientos en el período."}</p>
@@ -240,18 +251,25 @@ export default function CuentaPersonalPage() {
               <button className="btn-primary" disabled={busy} onClick={() => enviar(false)}>Enviar a SueldOK</button>
             </div>
             {envio && (envio.status === "enviado" && envio.synced
-              ? <p className="text-sm text-emerald-700 font-bold">Enviado: SueldOK respondió correctamente. Lote {envio.batch_id}, {envio.employees_count} funcionarios.</p>
+              ? <p className="text-sm text-emerald-700 font-bold">Enviado: SueldOK respondió correctamente. Lote {envio.batch_id}, {envio.employees_count} funcionarios. En SueldOK hay que seleccionar estos descuentos antes de calcular la planilla.</p>
               : <p className={`text-sm font-bold ${envio.status === "error" ? "text-red-600" : "text-amber-600"}`}>
                   {envio.dry_run ? `Vista previa, no se envió nada: ${envio.employees_count} funcionarios.` : `${envio.status === "error" ? "Error" : "Pendiente, SueldOK no confirmó"}: ${envio.message || ""}`}
                 </p>)}
-            {envio?.dry_run && <Tabla cabecera={["Funcionario", "Anticipos", "Cuotas", "Consumos", "Terceros", "Faltantes", "Sobrantes"]} filas={envio.payload.novedades.map((n: any) => [
-              `${n.employee_codigo} ${n.employee_nombre}`, formatPYG(n.anticipos_gs), formatPYG(n.cuotas_gs), formatPYG(n.consumos_gs), formatPYG(n.terceros_gs), formatPYG(n.faltantes_gs), formatPYG(n.sobrantes_gs),
+            {envio?.sin_encontrar?.length > 0 && <Tabla cabecera={["No está en SueldOK", "Cédula", "Descuento"]} filas={envio.sin_encontrar.map((n: any) => [`${n.employee_codigo} ${n.employee_nombre}`, n.cedula, formatPYG(n.monto)])} />}
+            {envio?.a_favor?.length > 0 && <p className="text-sm text-amber-600">A favor del funcionario, cargar en SueldOK como bonificación: {envio.a_favor.map((n: any) => `${n.employee_codigo} ${n.employee_nombre} ${formatPYG(n.monto)}`).join(", ")}</p>}
+            {envio?.dry_run && <Tabla cabecera={["Funcionario", "A descontar", "Anticipos", "Cuotas", "Consumos", "Terceros", "Faltantes", "Sobrantes", "Saldo anterior"]} filas={envio.payload.novedades.map((n: any) => [
+              `${n.employee_codigo} ${n.employee_nombre}`, formatPYG(n.descuento_gs), formatPYG(n.anticipos_gs), formatPYG(n.cuotas_gs), formatPYG(n.consumos_gs), formatPYG(n.terceros_gs), formatPYG(n.faltantes_gs), formatPYG(n.sobrantes_gs), formatPYG(n.saldo_negativo_anterior_gs),
             ])} />}
           </div>
 
           <div className="card p-4 space-y-3">
             <h3 className="font-bold">Recibir cierre de {periodo}</h3>
-            <p className="text-sm text-gray-500">Cargar los totales que devuelve SueldOK. Solo se admite desde el último día del período.</p>
+            <p className="text-sm text-gray-500">Con la planilla aprobada en SueldOK, traela y revisá los totales. Solo se admite desde el último día del período.</p>
+            <button className="btn-outline" disabled={busy} onClick={traerPlanilla}>Traer planilla de SueldOK</button>
+            {planilla && (planilla.diferencias.length
+              ? <><p className="text-sm text-red-600 font-bold">{planilla.diferencias.length} funcionarios no coinciden con la cuenta del personal. Corregilos en SueldOK y volvé a traerla.</p>
+                <Tabla cabecera={["Funcionario", "Cédula", "Cuenta del personal", "SueldOK"]} filas={planilla.diferencias.map((d: any) => [d.nombre, d.cedula, formatPYG(d.cuenta_personal), d.sueldok === null ? "No está en la planilla" : formatPYG(d.sueldok)])} /></>
+              : <p className="text-sm text-emerald-700 font-bold">Planilla de {planilla.funcionarios} funcionarios, sin diferencias.</p>)}
             <div className="grid grid-cols-2 gap-3">
               {[...CIERRE_DEBE, ...CIERRE_HABER, ["aguinaldo_provision", "Provisión de aguinaldo"]].map(([k, l]) => (
                 <div key={k}>{campo(l, <input type="number" min={0} className="input-field" value={cierre[k] || ""} onChange={(e) => setCierre({ ...cierre, [k]: e.target.value })} />)}</div>

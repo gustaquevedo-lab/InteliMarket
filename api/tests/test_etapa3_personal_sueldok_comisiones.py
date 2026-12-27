@@ -86,30 +86,82 @@ def test_cancel_movement_creates_counter_and_blocks_closed():
 
 # ── 3.2 SueldOK (10-11, 10-12, 10-13, 10-14, 10-21) ─────────────────────────
 
-def test_send_novedades_unconfigured_returns_pendiente_never_confirmado():
-    async def _run():
-        db = AsyncMock()
-        p_res = MagicMock()
-        p_res.first.return_value = SimpleNamespace(
-            id="p1", estado="abierto", fecha_inicio=date(2026, 12, 1), fecha_fin=date(2026, 12, 31),
-        )
-        m_res = MagicMock()
-        m_res.mappings.return_value.all.return_value = [
-            {
-                "cedula": "111222", "employee_codigo": "10", "employee_nombre": "Ana",
-                "anticipos_gs": 500000, "cuotas_gs": 0, "consumos_gs": 0, "terceros_gs": 0,
-                "faltantes_gs": 10000, "sobrantes_gs": 0, "saldo_negativo_anterior_gs": 0,
-            }
-        ]
-        cfg_res = MagicMock()
-        cfg_res.mappings.return_value.first.return_value = None
-        db.execute.side_effect = [p_res, m_res, cfg_res, MagicMock()]
-        res = await sueldok_service.send_period_novedades(db, "00000000-0000-0000-0000-000000000010", "2026-12")
-        assert res["status"] == "pendiente"
-        assert res["synced"] is False
-        assert res["employees_count"] == 1
+def _fila(cod, ci, **k):
+    return {"cedula": ci, "employee_codigo": cod, "employee_nombre": f"P{cod}", **{c: 0 for c in (
+        "anticipos_gs", "cuotas_gs", "consumos_gs", "terceros_gs", "faltantes_gs", "sobrantes_gs", "saldo_negativo_anterior_gs")}, **k}
 
-    asyncio.run(_run())
+
+def _enviar(respuesta, filas, ya=()):
+    per, movs, prev = MagicMock(), MagicMock(), MagicMock()
+    per.first.return_value = SimpleNamespace(id="p1", estado="abierto", fecha_inicio=date(2026, 12, 1), fecha_fin=date(2026, 12, 31))
+    movs.mappings.return_value.all.return_value, prev.all.return_value = filas, list(ya)
+    db = AsyncMock(execute=AsyncMock(side_effect=[per, movs, prev, MagicMock(), MagicMock()]))
+    with patch.object(sueldok_service, "_llamar_sueldok", new=AsyncMock(side_effect=respuesta)) as api:
+        return asyncio.run(sueldok_service.send_period_novedades(db, "00000000-0000-0000-0000-000000000010", "2026-12")), api, db
+
+
+def test_novedades_caido_queda_pendiente():
+    res, _, db = _enviar(sueldok_service.SueldokNoResponde("SueldOK no responde"), [_fila("10", "111", anticipos_gs=500)])
+    assert (res["status"], res["synced"], res["message"]) == ("pendiente", False, "SueldOK no responde")
+    assert db.execute.await_count == 4  # el período no pasa a enviado
+
+
+def test_novedades_manda_el_neto_y_avisa_lo_que_no_entra():
+    filas = [_fila("10", "111", anticipos_gs=500, faltantes_gs=20, sobrantes_gs=5), _fila("11", "222", sobrantes_gs=7), _fila("12", "333", cuotas_gs=90)]
+    resp = lambda *a, json: {"inserted": 2, "updated": 0, "unmatchedCi": [{"ci": "333", "ticketReference": "IM-2026-12-12"}]}
+    res, api, _ = _enviar(resp, filas, ya=[("13", "444", "P13")])
+    deudas = {d["ticketReference"]: d["amount"] for d in api.await_args.kwargs["json"]["debts"]}
+    assert deudas == {"IM-2026-12-10": 515, "IM-2026-12-12": 90, "IM-2026-12-13": 0}   # al 13 se le anuló todo: se corrige a cero
+    assert [x["monto"] for x in res["a_favor"]] == [7] and [x["employee_codigo"] for x in res["sin_encontrar"]] == ["12"]
+    assert res["status"] == "pendiente"
+
+
+def _planilla(items, nov, **k):
+    p = {"periodo": "2026-12", "status": "approved", "type": "monthly", "items": items, **k}
+    nov = [{**n, "descuento_gs": sueldok_service.descuento_neto(n)} for n in nov]
+    with patch.object(sueldok_service, "_llamar_sueldok", new=AsyncMock(return_value={"approvedPayroll": p})), \
+         patch.object(sueldok_service, "send_period_novedades", new=AsyncMock(return_value={"payload": {"novedades": nov}})):
+        return asyncio.run(sueldok_service.traer_planilla(AsyncMock(), "c", "2026-12"))
+
+
+def _item(ci, bruto, desc, bonus=0, **k):
+    ips = round((bruto - bonus) * .09)
+    return {"ci": ci, "nombre": ci, "totalGross": bruto, "bonus": bonus, "ipsWorker": ips, "ipsEmployer": round((bruto - bonus) * .165), "commercialDeduction": desc, "totalNet": bruto - ips - desc, **k}
+
+
+def test_la_planilla_propone_un_cierre_que_balancea():
+    nov = [_fila("10", "1.111", anticipos_gs=500), _fila("11", "222", anticipos_gs=2000), _fila("12", "333", sobrantes_gs=7)]
+    r = _planilla([_item("1111", 1000, 500), _item("222", 1000, 2000), _item("333", 1007, 0, bonus=7), _item("444", 1000, 0)], nov)
+    c = r["cierre"]
+    assert r["diferencias"] == [] and c["saldos_negativos_detalle"] == [{"employee_codigo": "11", "employee_nombre": "P11", "monto": 1090}]
+    assert c["sueldos_jornales"] == 4000 and c["anticipos_descontados"] == 2493
+    assert c["sueldos_jornales"] + c["aporte_patronal"] + c["saldos_negativos_total"] == c["ips_total"] + c["anticipos_descontados"] + c["sueldos_a_pagar"]
+
+
+def test_la_planilla_muestra_las_diferencias():
+    nov = [_fila("10", "111", anticipos_gs=500), _fila("11", "222", anticipos_gs=90)]
+    d = _planilla([_item("111", 1000, 400)], nov)["diferencias"]
+    assert [(x["cuenta_personal"], x["sueldok"]) for x in d] == [(500, 400), (90, None)]
+    with pytest.raises(ValueError, match="borrador"):
+        _planilla([], [], status="calculated")
+    with pytest.raises(ValueError, match="todavía no tiene"):
+        _planilla([], [], periodo="2026-11")
+
+
+def test_un_vendedor_no_ve_sueldos_ni_entra_a_sueldok():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api.src.auth.middleware import require_auth
+    from api.src.db import get_db
+    from api.src.sueldok.router import router
+    app = FastAPI()
+    app.include_router(router)
+    app.dependency_overrides[require_auth] = lambda: {"sub": "u", "rol": "vendedor"}
+    app.dependency_overrides[get_db] = lambda: None
+    c = TestClient(app)
+    b = "/api/v1/sueldok"
+    assert [c.get(b + "/live-overview").status_code, c.post(b + "/live-sso", json={}).status_code, c.get(b + "/sync-config").status_code,
+            c.get(b + "/periods/2026-12/planilla").status_code] == [403] * 4
 
 
 def test_receive_closing_blocks_unbalanced_and_pre_month_end_and_posts_accounts():

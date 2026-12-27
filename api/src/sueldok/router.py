@@ -14,6 +14,12 @@ router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"], dependencies=[Dep
 DEFAULT_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
 
+def _exigir_rol_sueldos(user: dict = Depends(require_auth)) -> None:
+    rol = (user.get("rol") or "").lower() if isinstance(user, dict) else ""
+    if not ((isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")):
+        raise HTTPException(status_code=403, detail="No autorizado para operar períodos de sueldos.")
+
+
 def _cid(user: Any, override: Optional[str] = None) -> str:
     if override:
         return override
@@ -90,7 +96,7 @@ async def export_bonuses(
     return await service.sync_payroll_data(db, config, {"evento": "EXPORT_BONUSES", "company_id": cid, **payload})
 
 
-@router.get("/sync-config")
+@router.get("/sync-config", dependencies=[Depends(_exigir_rol_sueldos)])
 async def get_config(
     company_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
@@ -102,7 +108,7 @@ async def get_config(
     return config
 
 
-@router.post("/sync-config")
+@router.post("/sync-config", dependencies=[Depends(_exigir_rol_sueldos)])
 async def create_config(
     data: dict = Body(...),
     company_id: Optional[str] = Query(None),
@@ -114,7 +120,7 @@ async def create_config(
     return res
 
 
-@router.put("/sync-config")
+@router.put("/sync-config", dependencies=[Depends(_exigir_rol_sueldos)])
 async def update_config(
     data: dict = Body(...),
     company_id: Optional[str] = Query(None),
@@ -128,7 +134,7 @@ async def update_config(
     return config
 
 
-@router.post("/sync/payroll")
+@router.post("/sync/payroll", dependencies=[Depends(_exigir_rol_sueldos)])
 async def sync_payroll(
     data: dict = Body(...),
     company_id: Optional[str] = Query(None),
@@ -142,7 +148,7 @@ async def sync_payroll(
     return await service.sync_payroll_data(db, config, data)
 
 
-@router.post("/sync/sales-commissions")
+@router.post("/sync/sales-commissions", dependencies=[Depends(_exigir_rol_sueldos)])
 async def sync_commissions(
     company_id: Optional[str] = Body(None, embed=True),
     periodo: str = Body(..., embed=True),
@@ -154,12 +160,6 @@ async def sync_commissions(
     if not config:
         raise HTTPException(status_code=501, detail="Envío automático de comisiones requiere aprobación del dueño (Etapa 3.4).")
     return await service.sync_sales_to_payroll(db, config, cid, periodo)
-
-
-def _exigir_rol_sueldos(user) -> None:
-    rol = (user.get("rol") or "").lower() if isinstance(user, dict) else ""
-    if not ((isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")):
-        raise HTTPException(status_code=403, detail="No autorizado para operar períodos de sueldos.")
 
 
 @router.post("/periods/{periodo_ym}/send-novedades")
@@ -177,6 +177,20 @@ async def send_novedades(
         return res
     except ValueError as e:
         await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/periods/{periodo_ym}/planilla")
+async def planilla_sueldok(
+    periodo_ym: str,
+    company_id: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    _exigir_rol_sueldos(user)
+    try:
+        return await service.traer_planilla(db, _cid(user, company_id), periodo_ym)
+    except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
@@ -207,8 +221,9 @@ async def available_events():
 
 
 @router.get("/live-overview")
-async def live_overview():
-    """Proxy server-side hacia SueldOK para no exponer apiKey en el navegador."""
+async def live_overview(user: dict = Depends(require_auth)):
+    """Proxy server-side hacia SueldOK para no exponer apiKey en el navegador. Trae los salarios de todos."""
+    _exigir_rol_sueldos(user)
     import httpx
     api_key = (settings.sueldok_api_key or "").strip()
     if not api_key:
@@ -226,8 +241,9 @@ async def live_overview():
 
 
 @router.post("/live-sso")
-async def live_sso(body: Dict[str, Any] = Body(default={})):
-    """Genera URL SSO en SueldOK usando la clave del servidor."""
+async def live_sso(body: Dict[str, Any] = Body(default={}), user: dict = Depends(require_auth)):
+    """Genera URL SSO en SueldOK usando la clave del servidor. Entra como dueño de la empresa."""
+    _exigir_rol_sueldos(user)
     import httpx
     api_key = (settings.sueldok_api_key or "").strip()
     if not api_key:

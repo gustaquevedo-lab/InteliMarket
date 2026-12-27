@@ -24,6 +24,7 @@ export const personalApi = {
   anular: (id: string, motivo: string) => client.post<any>(`${EA}/movements/${id}/cancel`, { motivo }),
   enviarNovedades: (periodo_ym: string, dryRun: boolean) =>
     client.post<any>(`/v1/sueldok/periods/${periodo_ym}/send-novedades?dry_run=${dryRun}`, {}),
+  planilla: (periodo_ym: string) => client.get<any>(`/v1/sueldok/periods/${periodo_ym}/planilla`),
   recibirCierre: (periodo_ym: string, cierre: Record<string, unknown>) =>
     client.post<any>(`/v1/sueldok/periods/${periodo_ym}/receive-closing`, cierre),
 }

@@ -11,11 +11,13 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs
+from api.src.config import settings
 from api.src.employee_accounts.service import add_months, date_to_ym, get_employee, hoy_py, _ensure_open_period
 from api.src.integrated_finance import libro
 from api.src.integrated_finance.auto_posting import PostingEngine, lineas_cierre_sueldos, post_payroll_closing_entry
@@ -233,6 +235,44 @@ async def sync_salary_advance_deduction(
     return res
 
 
+class SueldokNoResponde(ValueError):
+    pass
+
+
+async def _llamar_sueldok(metodo: str, ruta: str, **kw) -> dict:
+    """La clave del servidor identifica a la empresa en SueldOK."""
+    clave = (settings.sueldok_api_key or "").strip()
+    if not clave:
+        raise SueldokNoResponde("SueldOK no está configurado en el servidor")
+    try:
+        async with httpx.AsyncClient(timeout=45) as c:
+            resp = await c.request(metodo, settings.sueldok_base_url.rstrip("/") + ruta, headers={"Authorization": f"Bearer {clave}"}, **kw)
+        if resp.status_code != 200:
+            raise SueldokNoResponde(f"SueldOK respondió HTTP {resp.status_code}")
+        return resp.json()
+    except (httpx.HTTPError, json.JSONDecodeError) as e:
+        raise SueldokNoResponde(f"SueldOK no responde ({type(e).__name__})")
+
+
+def _solo_digitos(ci) -> str:
+    return "".join(c for c in str(ci or "") if c.isdigit()).lstrip("0")
+
+
+_CONCEPTOS = (("anticipos_gs", "Anticipos"), ("cuotas_gs", "Cuotas"), ("consumos_gs", "Consumos"), ("terceros_gs", "Terceros"),
+              ("saldo_negativo_anterior_gs", "Saldo anterior"), ("faltantes_gs", "Faltantes"))
+
+
+def descuento_neto(n: dict) -> int:
+    return sum(n[k] for k, _ in _CONCEPTOS) - n["sobrantes_gs"]
+
+
+def _deuda(n: dict, periodo_ym: str, fecha: date) -> dict:
+    """Un renglón por persona y mes: reenviar con la misma referencia corrige el importe, no lo suma."""
+    partes = [f"{t} {n[k]:,}".replace(",", ".") for k, t in (*_CONCEPTOS, ("sobrantes_gs", "Sobrantes a favor")) if n.get(k)]
+    return {"ci": n["cedula"], "originStore": "Cuenta del personal", "ticketReference": f"IM-{periodo_ym}-{n['employee_codigo']}",
+            "description": "; ".join(partes) or "Sin descuentos", "amount": n["descuento_gs"], "purchaseDate": fecha.isoformat(), "payrollPeriod": periodo_ym}
+
+
 async def send_period_novedades(
     db: AsyncSession,
     company_id: str,
@@ -292,76 +332,114 @@ async def send_period_novedades(
         })
 
     batch_id = f"IM-{company_id[:8]}-{periodo_ym}"
-    payload = {
-        "batch_id": batch_id,
-        "company_id": company_id,
-        "periodo_ym": periodo_ym,
-        "employees_count": len(novedades),
-        "novedades": novedades,
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-    }
-
-    if dry_run:
-        return {
-            "status": "pendiente",
-            "dry_run": True,
-            "batch_id": batch_id,
-            "periodo_ym": periodo_ym,
-            "employees_count": len(novedades),
-            "payload": payload,
-        }
-
-    config = await get_sync_config(db, company_id)
-    res = await sync_payroll_data(db, config, payload, endpoint_path="/api/v1/payroll/novedades")
-    now_utc = datetime.now(timezone.utc)
-
-    if res.get("status") == "success":
-        await db.execute(
-            text("""
-                UPDATE employee_account_movements
-                SET sueldok_sync_status = 'enviado', sueldok_synced = true,
-                    sueldok_sync_id = :bid, sueldok_synced_at = :now, sueldok_error = NULL
-                WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
-            """),
-            {"bid": batch_id, "now": now_utc, "cid": company_id, "ym": periodo_ym},
-        )
-        await db.execute(
-            text("""
-                UPDATE payroll_periods
-                SET estado = 'enviado_sueldok', sueldok_batch_id = :bid,
-                    sueldok_sent_at = :now, sueldok_response = CAST(:resp AS jsonb)
-                WHERE id = :pid
-            """),
-            {"bid": batch_id, "now": now_utc, "resp": json.dumps(res.get("response") or {}), "pid": str(period.id)},
-        )
-        return {
-            "status": "enviado",
-            "synced": True,
-            "batch_id": batch_id,
-            "periodo_ym": periodo_ym,
-            "employees_count": len(novedades),
-            "sueldok_response": res.get("response"),
-        }
-
-    err_msg = res.get("message") or "SueldOK no disponible"
-    await db.execute(
-        text("""
-            UPDATE employee_account_movements
-            SET sueldok_sync_status = 'pendiente', sueldok_synced = false,
-                sueldok_error = :err
-            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
-        """),
-        {"err": err_msg[:500], "cid": company_id, "ym": periodo_ym},
-    )
-    return {
+    # a quien ya se le envió algo y ahora no debe nada hay que ponerlo en cero
+    ya_enviados = {r[0]: (r[1], r[2]) for r in (await db.execute(
+        text("""SELECT employee_codigo, max(COALESCE(cedula, '')), max(COALESCE(employee_nombre, '')) FROM employee_account_movements
+                WHERE company_id = :cid AND periodo_ym = :ym AND sueldok_synced GROUP BY 1"""),
+        {"cid": company_id, "ym": periodo_ym},
+    )).all()}
+    for n in novedades:
+        n["descuento_gs"] = descuento_neto(n)
+    presentes = {n["employee_codigo"] for n in novedades}
+    a_enviar = [n for n in novedades if n["descuento_gs"] > 0 or n["employee_codigo"] in ya_enviados]
+    a_enviar += [{"employee_codigo": c, "cedula": ci, "employee_nombre": nom, "descuento_gs": 0} for c, (ci, nom) in ya_enviados.items() if c not in presentes]
+    deudas = [_deuda(n, periodo_ym, period.fecha_fin) for n in a_enviar]
+    # SueldOK no tiene cómo recibir un importe a favor: se carga ahí como bonificación
+    a_favor = [{"employee_codigo": n["employee_codigo"], "employee_nombre": n["employee_nombre"], "monto": -n["descuento_gs"]} for n in novedades if n["descuento_gs"] < 0]
+    res = {
         "status": "pendiente",
         "synced": False,
         "batch_id": batch_id,
         "periodo_ym": periodo_ym,
         "employees_count": len(novedades),
-        "message": err_msg,
-        "payload": payload,
+        "total_descuento_gs": sum(d["amount"] for d in deudas),
+        "a_favor": a_favor,
+        "sin_encontrar": [],
+        "payload": {"batch_id": batch_id, "periodo_ym": periodo_ym, "novedades": novedades, "debts": deudas},
     }
+    if dry_run:
+        return {**res, "dry_run": True}
+
+    faltan, error = [], None
+    if deudas:
+        try:
+            r = await _llamar_sueldok("POST", "/http/api/financial/sync-commercial-debts", json={"debts": deudas})
+            sin_ci = {x["ticketReference"] for x in r.get("unmatchedCi") or []}
+            faltan = [n for n, d in zip(a_enviar, deudas) if d["ticketReference"] in sin_ci]
+            ya_descontadas = len(deudas) - int(r.get("inserted") or 0) - int(r.get("updated") or 0) - len(sin_ci)
+            if ya_descontadas:
+                error = f"SueldOK ya liquidó {ya_descontadas} de estos descuentos y no los modificó"
+            elif faltan:
+                error = f"{len(faltan)} funcionarios no están cargados en SueldOK"
+        except SueldokNoResponde as e:
+            faltan, error = a_enviar, str(e)
+
+    now_utc = datetime.now(timezone.utc)
+    await db.execute(
+        text("""
+            UPDATE employee_account_movements
+            SET sueldok_sync_status = CASE WHEN employee_codigo = ANY(:faltan) THEN 'pendiente' ELSE 'enviado' END,
+                sueldok_synced = NOT (employee_codigo = ANY(:faltan)),
+                sueldok_error = CASE WHEN employee_codigo = ANY(:faltan) THEN :err END,
+                sueldok_sync_id = :bid, sueldok_synced_at = :now
+            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+              AND NOT (sueldok_synced AND employee_codigo = ANY(:faltan))
+        """),
+        {"faltan": [n["employee_codigo"] for n in faltan], "err": (error or "")[:500], "bid": batch_id, "now": now_utc, "cid": company_id, "ym": periodo_ym},
+    )
+    res["sin_encontrar"] = [{"employee_codigo": n["employee_codigo"], "employee_nombre": n["employee_nombre"], "cedula": n["cedula"], "monto": n["descuento_gs"]} for n in faltan]
+    if error:
+        return {**res, "message": error}
+    await db.execute(
+        text("""
+            UPDATE payroll_periods
+            SET estado = 'enviado_sueldok', sueldok_batch_id = :bid, sueldok_sent_at = :now
+            WHERE id = :pid
+        """),
+        {"bid": batch_id, "now": now_utc, "pid": str(period.id)},
+    )
+    return {**res, "status": "enviado", "synced": True}
+
+
+async def traer_planilla(db: AsyncSession, company_id: str, periodo_ym: str) -> dict:
+    """Trae la planilla aprobada en SueldOK y propone el cierre. Las diferencias por persona impiden cerrar: hay que resolverlas antes."""
+    planilla = (await _llamar_sueldok("GET", "/http/api/intelimarket/overview", params={"periodo": periodo_ym})).get("approvedPayroll")
+    # si no tiene el mes pedido, SueldOK devuelve otro
+    if not planilla or planilla.get("periodo") != periodo_ym or planilla.get("type", "monthly") != "monthly":
+        raise ValueError(f"SueldOK todavía no tiene la planilla de {periodo_ym}")
+    if planilla.get("status") not in ("approved", "paid"):
+        raise ValueError(f"La planilla de {periodo_ym} está en borrador en SueldOK: falta aprobarla")
+
+    nov = (await send_period_novedades(db, company_id, periodo_ym, dry_run=True))["payload"]["novedades"]
+    nuestros = {_solo_digitos(n["cedula"]): n for n in nov}
+    diferencias, negativos = [], []
+    t = dict(sueldos_jornales=0, aporte_patronal=0, ips_total=0, sueldos_a_pagar=0)
+    for it in planilla.get("items") or []:
+        n = nuestros.pop(_solo_digitos(it.get("ci")), None)
+        ent = lambda k: int(gs(it.get(k) or 0))
+        debe = n["descuento_gs"] if n else 0
+        a_favor = max(0, -debe)
+        otros = ent("advances") + ent("loanDeduction") + ent("judicialDeduction") + ent("otherDeduction")
+        if ent("commercialDeduction") != max(0, debe) or otros or ent("bonus") < a_favor:
+            diferencias.append({
+                "nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": debe,
+                "sueldok": ent("commercialDeduction") + otros - (ent("bonus") if a_favor else 0),
+            })
+        neto = round(it.get("totalNet") or 0)
+        t["sueldos_jornales"] += ent("totalGross") - ent("attendanceDeduction") - a_favor
+        t["aporte_patronal"] += ent("ipsEmployer")
+        t["ips_total"] += ent("ipsWorker") + ent("ipsEmployer")
+        t["sueldos_a_pagar"] += max(0, neto)
+        if neto < 0:
+            if n:
+                negativos.append({"employee_codigo": n["employee_codigo"], "employee_nombre": n["employee_nombre"], "monto": -neto})
+            else:
+                diferencias.append({"nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": 0, "sueldok": -neto})
+    # deudores que no entraron en la planilla: su anticipo se perdería al cerrar
+    diferencias += [{"nombre": n["employee_nombre"], "cedula": n["cedula"], "cuenta_personal": n["descuento_gs"], "sueldok": None} for n in nuestros.values() if n["descuento_gs"]]
+    cierre = {**t, "saldos_negativos_total": sum(x["monto"] for x in negativos), "anticipos_descontados": sum(n["descuento_gs"] for n in nov),
+              "saldos_negativos_detalle": negativos}
+    return {"periodo_ym": periodo_ym, "funcionarios": len(planilla.get("items") or []), "cierre": cierre, "diferencias": diferencias}
 
 
 async def receive_period_closing(

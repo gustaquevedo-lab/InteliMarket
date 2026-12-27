@@ -36,9 +36,22 @@ async def main():
         for q_, f, k in (("anticipos", debe, 1), ("faltantes", lambda n: n["faltantes_gs"], 2), ("sobrantes", lambda n: n["sobrantes_gs"], 3)): igual(f"novedades: {q_} por funcionario", {e: f(n) for e, n in nov.items() if f(n)}, {e: m for (e, x), m in L.items() if x == k})
         gente = {e for e, _ in L}; saldo = {e: L.get((e, 5), 0) + L.get((e, 6), 0) - L.get((e, 8), 0) - (debe(nov[e]) + nov[e]["faltantes_gs"] - nov[e]["sobrantes_gs"] if e in nov else 0) for e in gente}
         igual("saldo a cobrar por funcionario", saldo, {e: m for (e, x), m in L.items() if x == 9})
+        # SueldOK simulado: calcula con el sueldo, la bonificacion y el IPS del legacy y descuenta lo que InteliMarket le manda
+        recibido, ced = {}, {n["employee_codigo"]: n["cedula"] for n in nov.values()}
+        async def simulado(metodo, ruta, json=None, params=None):
+            if json: recibido.update({d["ci"]: d["amount"] for d in json["debts"]}); return {"inserted": len(json["debts"]), "updated": 0, "unmatchedCi": []}
+            items = []
+            for e in sorted(gente):
+                su, bo, ip, afavor = L.get((e, 5), 0), L.get((e, 6), 0), L.get((e, 8), 0), max(0, -nov[e]["descuento_gs"]) if e in nov else 0
+                de = recibido.get(ced.get(e), 0); items.append(dict(ci=ced.get(e, "x" + e), nombre=e, totalGross=su + bo + afavor, bonus=bo + afavor, ipsWorker=ip, ipsEmployer=round(ip / 9 * 16.5), commercialDeduction=de, totalNet=su + bo + afavor - ip - de))
+            items[0]["ipsEmployer"] += asi[("4224", "debe")] - sum(i["ipsEmployer"] for i in items)  # el patronal por persona no esta en el legacy: solo se compara el total
+            return {"approvedPayroll": dict(periodo=YM, status="approved", type="monthly", items=items)}
+        sk._llamar_sueldok = simulado
+        e1 = await sk.send_period_novedades(db, CID, YM); igual("envio a SueldOK (simulado): total neto a descontar", {"t": e1["total_descuento_gs"] - sum(a["monto"] for a in e1["a_favor"])}, {"t": sum(m * (-1 if k == 3 else 1) for (_, k), m in L.items() if k in (1, 2, 3))}); print("      ", e1["status"], "a favor", e1["a_favor"])
+        igual("movimientos marcados enviados", {"n": (await q("SELECT count(*) FROM employee_account_movements WHERE company_id=:c AND periodo_ym=:ym AND NOT anulado AND NOT sueldok_synced")).scalar()}, {"n": 0})
+        pl = await sk.traer_planilla(db, CID, YM); igual("planilla sin diferencias", {d["nombre"]: 1 for d in pl["diferencias"]}, {})
         neg = {e: -m for e, m in saldo.items() if m < 0 and (e, 5) in L or m < 0 and e in arr}
-        g = lambda k, d: asi.get((k, d), 0); cierre = dict(sueldos_jornales=g("4222", "debe"), personal_superior=g("4227", "debe"), comisiones=g("42227", "debe"), aporte_patronal=g("4224", "debe"), ips_total=g("2141", "haber"), sueldos_a_pagar=g("2142", "haber"),
-            anticipos_descontados=sum(debe(n) + n["faltantes_gs"] - n["sobrantes_gs"] for n in nov.values()), saldos_negativos_total=sum(neg.values()), saldos_negativos_detalle=[dict(employee_codigo=e, monto=m) for e, m in neg.items()])
+        cierre = pl["cierre"]; igual("arrastres propuestos por la planilla", {x["employee_codigo"]: x["monto"] for x in cierre["saldos_negativos_detalle"]}, neg)
         await db.commit(); r = await sk.receive_period_closing(db, CID, YM, cierre); await db.commit()
         igual("arrastre al mes siguiente", {x[0]: int(x[1]) for x in await q("SELECT employee_codigo, monto FROM employee_account_movements WHERE company_id=:c AND periodo_ym=:s AND tipo='saldo_negativo_anterior' AND NOT cerrado", s=sig)}, arr)
         igual("asiento por cuenta en el libro unico", {(x[0], x[1]): int(x[2]) for x in await q("SELECT a.codigo_legacy, e.tipo, sum(e.monto) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_tipo='cierre_sueldos' AND e.doc_id=:d GROUP BY 1,2", d=str(per[2]))}, asi)

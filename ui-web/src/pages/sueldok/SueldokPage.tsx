@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback } from "react"
 import {
   Users, Clock, CheckCircle, XCircle, AlertTriangle, TrendingUp,
   DollarSign, ExternalLink, Search, RefreshCw, Activity, Briefcase,
-  UserCheck, UserX, Coffee, Fingerprint, ShieldCheck, Camera, X
+  UserCheck, UserX, Coffee, Fingerprint, Camera, X
 } from "lucide-react"
 
 // ── Configuración de Integración con SueldOK (proxy en servidor, sin claves en el navegador) ──
@@ -10,7 +10,6 @@ const SUELDOK_BASE_URL = "https://sueldok.intellihouse.lat"
 const EMPRESA_ACTUAL = {
   nombre: "Casa Gonzalito S.R.L.",
   ruc: "80005427-0",
-  relojInfo: "SueldOK App Mobile",
 }
 
 const COLORES_AVATAR = [
@@ -46,6 +45,7 @@ function AvatarCircle({ initials, idx, size = 42 }: { initials: string; idx: num
 export default function SueldokPage() {
   const [tab, setTab] = useState<TabType>("dashboard")
   const [search, setSearch] = useState("")
+  const [error, setError] = useState("")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
@@ -79,12 +79,13 @@ export default function SueldokPage() {
       if (res.ok) {
         const json = await res.json()
         setData(json)
+        setError("")
         setLastUpdated(new Date())
       } else {
-        console.error("Error al cargar SueldOK overview:", res.status)
+        setError(res.status === 403 ? "Tu usuario no tiene permiso para ver sueldos." : (await res.json().catch(() => null))?.detail || `SueldOK respondió ${res.status}`)
       }
     } catch (err) {
-      console.error("Error conectando a SueldOK:", err)
+      setError("No se pudo conectar con SueldOK.")
     } finally {
       setLoading(false)
       setRefreshing(false)
@@ -175,14 +176,11 @@ export default function SueldokPage() {
           </div>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-              <h1 style={{ color: "white", fontWeight: 900, fontSize: 24, letterSpacing: "-0.5px", margin: 0 }}>SueldOK · RRHH</h1>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(16,185,129,0.15)", color: "#10b981", border: "1px solid rgba(16,185,129,0.3)", borderRadius: 20, padding: "3px 10px", fontSize: 11, fontWeight: 800 }}>
-                <span style={{ width: 7, height: 7, borderRadius: "50%", background: "#10b981" }} />
-                En Vivo: {EMPRESA_ACTUAL.relojInfo}
-              </span>
+              <h1 className="text-gray-900 dark:text-white" style={{ fontWeight: 900, fontSize: 24, letterSpacing: "-0.5px", margin: 0 }}>SueldOK · RRHH</h1>
+              {(data || error) && <span style={{ color: error ? "#dc2626" : "#059669", fontSize: 12, fontWeight: 800 }}>{error ? "Sin conexión" : "Conectado"}</span>}
             </div>
-            <p style={{ color: "#a5b4fc", fontSize: 13, fontWeight: 600, marginTop: 4, margin: 0 }}>
-              Gestión de Nómina & Asistencia Facial Integrada · {data?.company?.name || EMPRESA_ACTUAL.nombre}
+            <p style={{ color: "#6366f1", fontSize: 13, fontWeight: 600, margin: "4px 0 0" }}>
+              Nómina y asistencia · {data?.company?.name || EMPRESA_ACTUAL.nombre}
             </p>
           </div>
         </div>
@@ -221,6 +219,8 @@ export default function SueldokPage() {
         </div>
       </div>
 
+      {error && <p role="alert" style={{ color: "#dc2626", fontWeight: 700, fontSize: 14, margin: 0 }}>{error}{data ? " Los datos de abajo son de la última consulta." : ""}</p>}
+
       {/* ── TABS DE NAVEGACIÓN ── */}
       <div style={{ display: "flex", gap: 6, background: c.surface, border: `1px solid ${c.border}`, borderRadius: 14, padding: 6, width: "fit-content" }}>
         {([
@@ -245,7 +245,7 @@ export default function SueldokPage() {
       </div>
 
       {/* ── DASHBOARD TAB ── */}
-      {tab === "dashboard" && (
+      {data && tab === "dashboard" && (
         <>
           {/* Fila de KPIs Principales */}
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: 14 }}>
@@ -304,8 +304,8 @@ export default function SueldokPage() {
             ))}
           </div>
 
-          {/* Sección de 2 Columnas: Marcaciones en Vivo + Enlace Dahua */}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 20 }}>
+          {/* Marcaciones del día */}
+          <div>
             {/* Columna Izquierda: Últimas Marcaciones del Reloj */}
             {card(
               <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -314,7 +314,6 @@ export default function SueldokPage() {
                     <Fingerprint style={{ width: 20, height: 20, color: "#818cf8" }} />
                     <h3 style={{ color: "white", fontWeight: 800, fontSize: 16, margin: 0 }}>Últimas Marcaciones en Vivo</h3>
                   </div>
-                  <span style={{ color: c.muted, fontSize: 12 }}>Reloj Facial Dahua</span>
                 </div>
 
                 {todayAttendance.length === 0 ? (
@@ -349,58 +348,19 @@ export default function SueldokPage() {
                 )}
               </div>
             )}
-
-            {/* Columna Derecha: Estado de la Integración y Hardware */}
-            {card(
-              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <ShieldCheck style={{ width: 20, height: 20, color: "#10b981" }} />
-                  <h3 style={{ color: "white", fontWeight: 800, fontSize: 16, margin: 0 }}>Integración y Hardware</h3>
-                </div>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                  <div style={{ background: "rgba(30,41,59,0.5)", borderRadius: 14, padding: 14, border: `1px solid ${c.borderLight}` }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ color: c.muted, fontSize: 12, fontWeight: 600 }}>DISPOSITIVO PRINCIPAL</span>
-                      <span style={{ color: "#10b981", fontSize: 12, fontWeight: 800 }}>Online 🟢</span>
-                    </div>
-                    <p style={{ color: "white", fontWeight: 800, fontSize: 14, margin: 0 }}>Dahua DHI-ASI3214A-W (Facial / Biométrico)</p>
-                    <p style={{ color: c.muted, fontSize: 12, margin: "4px 0 0" }}>IP: 192.168.0.122 · Subnet Router Tailscale activo</p>
-                  </div>
-
-                  <div style={{ background: "rgba(30,41,59,0.5)", borderRadius: 14, padding: 14, border: `1px solid ${c.borderLight}` }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ color: c.muted, fontSize: 12, fontWeight: 600 }}>VINCULACIÓN DE PERSONAL</span>
-                      <span style={{ color: "#818cf8", fontSize: 12, fontWeight: 800 }}>30 Vinculados</span>
-                    </div>
-                    <p style={{ color: "white", fontWeight: 800, fontSize: 14, margin: 0 }}>30 de 37 funcionarios cruzados con ID del reloj</p>
-                    <p style={{ color: c.muted, fontSize: 12, margin: "4px 0 0" }}>Los rostros marcados en pared ingresan directo a la nómina</p>
-                  </div>
-
-                  <div style={{ background: "rgba(30,41,59,0.5)", borderRadius: 14, padding: 14, border: `1px solid ${c.borderLight}` }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <span style={{ color: c.muted, fontSize: 12, fontWeight: 600 }}>TOLERANCIA Y JORNADA</span>
-                      <span style={{ color: "#f59e0b", fontSize: 12, fontWeight: 800 }}>10 min tolerancia</span>
-                    </div>
-                    <p style={{ color: "white", fontWeight: 800, fontSize: 14, margin: 0 }}>Entrada: 08:00 · Salida: 18:00</p>
-                    <p style={{ color: c.muted, fontSize: 12, margin: "4px 0 0" }}>Cálculo automático de llegadas tardías y horas extras en IPS</p>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </>
       )}
 
       {/* ── ASISTENCIA TAB ── */}
-      {tab === "asistencia" && (
+      {data && tab === "asistencia" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <h3 style={{ color: "white", fontWeight: 800, fontSize: 18, margin: 0 }}>
               Registro de Marcaciones de Hoy ({todayAttendance.length})
             </h3>
             <span style={{ color: c.muted, fontSize: 13 }}>
-              Capturadas vía Reloj Facial Dahua & App SueldOK
+              Registradas en SueldOK
             </span>
           </div>
 
@@ -483,7 +443,7 @@ export default function SueldokPage() {
       )}
 
       {/* ── FUNCIONARIOS TAB ── */}
-      {tab === "funcionarios" && (
+      {data && tab === "funcionarios" && (
         <>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
             <div style={{ position: "relative", flex: 1, maxWidth: 380 }}>
