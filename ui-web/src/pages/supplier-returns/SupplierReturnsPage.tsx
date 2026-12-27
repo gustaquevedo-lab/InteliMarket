@@ -4,7 +4,7 @@ import { api, type Supplier, type SupplierReturn, type SupplierReturnWithItems, 
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { StatusBadge } from "../../components/DataTable"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 const MOTIVO_LABELS: Record<string, string> = {
   producto_vencido: "Producto vencido",
@@ -147,7 +147,7 @@ export default function SupplierReturnsPage() {
                   <td className="table-td text-sm">{MOTIVO_LABELS[r.motivo] || r.motivo}</td>
                   <td className="table-td font-mono">{formatPYG(r.total)}</td>
                   <td className="table-td"><StatusBadge status={r.estado} map={ESTADO_MAP} /></td>
-                  <td className="table-td text-xs text-gray-400">{new Date(r.fecha).toLocaleDateString("es-PY")}</td>
+                  <td className="table-td text-xs text-gray-400">{formatDate(r.fecha)}</td>
                 </tr>
               ))
             )}

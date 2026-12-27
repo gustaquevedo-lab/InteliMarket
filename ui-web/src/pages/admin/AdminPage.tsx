@@ -3,7 +3,7 @@ import { Shield, Users, DollarSign, TrendingUp, Search, Loader2, Edit, Check, X,
 import { api, type Tenant, type Backup, type BackupScheduleConfig } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { StatusBadge } from "../../components/DataTable"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 type BackupSchedule = BackupScheduleConfig
 
@@ -361,7 +361,7 @@ export default function AdminPage() {
                               <option value="cancelado">Cancelado</option>
                             </select>
                           </td>
-                          <td className="table-td text-sm text-gray-500">{t.fecha_inicio ? new Date(t.fecha_inicio).toLocaleDateString("es-PY") : "-"}</td>
+                          <td className="table-td text-sm text-gray-500">{t.fecha_inicio ? formatDate(t.fecha_inicio) : "-"}</td>
                           <td className="table-td">
                             <div className="flex items-center gap-1">
                               <button className="btn-ghost text-green-500" onClick={() => handleUpdatePlan(t.id)} disabled={saving}><Check className="w-4 h-4" /></button>
@@ -375,7 +375,7 @@ export default function AdminPage() {
                           <td className="table-td font-mono text-xs">{t.slug || "-"}</td>
                           <td className="table-td"><StatusBadge status={t.plan || "-"} map={{ starter: "badge-info", pro: "badge-accent", enterprise: "badge-warning" }} /></td>
                           <td className="table-td"><StatusBadge status={t.estado || "-"} /></td>
-                          <td className="table-td text-sm text-gray-500">{t.fecha_inicio ? new Date(t.fecha_inicio).toLocaleDateString("es-PY") : "-"}</td>
+                          <td className="table-td text-sm text-gray-500">{t.fecha_inicio ? formatDate(t.fecha_inicio) : "-"}</td>
                           <td className="table-td">
                             <button className="btn-ghost" title="Editar" onClick={() => { setEditingTenant(t.id); setEditForm({ plan: "", estado: "" }) }}><Edit className="w-4 h-4" /></button>
                           </td>
@@ -595,8 +595,8 @@ export default function AdminPage() {
                       <td className="table-td font-mono text-sm">{b.file_size ? (b.file_size / 1024 / 1024).toFixed(1) + " MB" : "—"}</td>
                       <td className="table-td"><StatusBadge status={b.backup_type || "-"} map={{ manual: "badge-info", automatic: "badge-accent" }} /></td>
                       <td className="table-td"><StatusBadge status={b.status || "-"} map={{ completed: "badge-success", pending: "badge-warning", failed: "badge-danger" }} /></td>
-                      <td className="table-td text-sm text-gray-500">{b.created_at ? new Date(b.created_at).toLocaleDateString("es-PY") : "—"}</td>
-                      <td className="table-td text-sm text-gray-500">{b.expires_at ? new Date(b.expires_at).toLocaleDateString("es-PY") : "—"}</td>
+                      <td className="table-td text-sm text-gray-500">{b.created_at ? formatDate(b.created_at) : "—"}</td>
+                      <td className="table-td text-sm text-gray-500">{b.expires_at ? formatDate(b.expires_at) : "—"}</td>
                       <td className="table-td">
                         <div className="flex items-center gap-1">
                           {b.status === "completed" && (

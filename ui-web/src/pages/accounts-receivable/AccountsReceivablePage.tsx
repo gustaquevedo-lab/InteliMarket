@@ -1418,10 +1418,10 @@ export default function AccountsReceivablePage() {
                               )}
                             </td>
                             <td className="p-3.5 text-xs text-gray-500 font-mono">
-                              {d.fecha_emision ? new Date(d.fecha_emision).toLocaleDateString("es-PY") : "—"}
+                              {d.fecha_emision ? formatDate(d.fecha_emision) : "—"}
                             </td>
                             <td className="p-3.5 text-xs font-mono">
-                              {d.fecha_vencimiento ? new Date(d.fecha_vencimiento).toLocaleDateString("es-PY") : "—"}
+                              {d.fecha_vencimiento ? formatDate(d.fecha_vencimiento) : "—"}
                             </td>
                             <td className="p-3.5 font-mono text-gray-600 dark:text-gray-300">
                               {formatPYG(d.monto_original)}
@@ -2131,7 +2131,7 @@ export default function AccountsReceivablePage() {
                                 {r.periodo_mes}
                               </td>
                               <td className="p-3.5 text-gray-500 font-mono text-[11px]">
-                                {r.created_at ? new Date(r.created_at).toLocaleDateString("es-PY") : "—"}
+                                {r.created_at ? formatDate(r.created_at) : "—"}
                               </td>
                               <td className="p-3.5 font-mono">
                                 {r.cantidad_funcionarios} socios

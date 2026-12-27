@@ -1,6 +1,6 @@
 """Credit account schemas"""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional
 from datetime import datetime, date
 import uuid
@@ -12,14 +12,14 @@ class CreditAccountCreate(BaseModel):
     customer_name: Optional[str] = None
     customer_ruc: Optional[str] = None
     limite_credito: float = 0
-    dias_plazo: int = 30
+    dias_plazo: int = Field(default=30, ge=1, le=365)
     tipo_credito: str = "N"
     facturas_permitidas: int = 0
 
 
 class CreditAccountUpdate(BaseModel):
     limite_credito: Optional[float] = None
-    dias_plazo: Optional[int] = None
+    dias_plazo: Optional[int] = Field(default=None, ge=1, le=365)
     tipo_credito: Optional[str] = None
     facturas_permitidas: Optional[int] = None
     activo: Optional[bool] = None

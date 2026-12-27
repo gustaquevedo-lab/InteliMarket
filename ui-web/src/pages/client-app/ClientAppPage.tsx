@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react"
 import { Smartphone, Store, Users, Package, DollarSign, TrendingUp, Clock, CheckCircle, XCircle, Activity, Search, Filter, Loader2, AlertCircle, MapPin, Globe, Settings, List, BarChart3, Tablet, Monitor, Shield, ToggleLeft } from "lucide-react"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import { api } from "../../api"
 
 type Tab = "clientes" | "dispositivos" | "configuracion"
@@ -235,7 +235,7 @@ export default function ClientAppPage() {
                         <td className="p-4 font-medium">{c.total_pedidos}</td>
                         <td className="p-4 font-medium text-emerald-600">{formatPYG(c.total_gastado)}</td>
                         <td className="p-4 text-xs text-gray-500">
-                          {c.ultimo_pedido ? new Date(c.ultimo_pedido).toLocaleDateString("es-PY") : "-"}
+                          {c.ultimo_pedido ? formatDate(c.ultimo_pedido) : "-"}
                         </td>
                         <td className="p-4">
                           <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${sc.color}`}>

@@ -435,7 +435,7 @@ export interface Supplier {
   updated_at?: string
 }
 export interface Quote { id: string; company_id?: string; customer_id?: string; customer?: Customer; numero?: string; fecha?: string; fecha_vencimiento?: string; valido_hasta?: string; estado?: string; subtotal?: number; total_iva?: number; total?: number; moneda?: string; observaciones?: string; condiciones_pago?: string; descuento_total?: number; iva_10?: number; iva_5?: number; sale_id?: string; items?: QuoteItem[]; created_at?: string; updated_at?: string }
-export interface QuoteItem { id?: string; cotizacion_id?: string; producto_id?: string; producto?: Product; product?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; descuento?: number; total?: number; descripcion?: string; created_at?: string }
+export interface QuoteItem { id?: string; product_id?: string; cotizacion_id?: string; producto_id?: string; producto?: Product; product?: Product; cantidad?: number; precio_unitario?: number; subtotal?: number; iva_tasa?: number; descuento?: number; total?: number; descripcion?: string; created_at?: string }
 export interface Discount { id: string; company_id?: string; nombre?: string; descripcion?: string; tipo?: string; valor?: number; aplica_a?: string; monto_minimo?: number; monto_maximo?: number; cantidad_minima?: number; fecha_inicio?: string; fecha_fin?: string; producto_ids?: string[]; categoria_ids?: string[]; cliente_ids?: string[]; activo?: boolean; created_at?: string; updated_at?: string }
 export interface CommissionRule { id: string; company_id?: string; nombre: string; tipo: string; porcentaje?: number; vendedor_id?: string; vendedor_nombre?: string; aplica_a?: string; producto_ids?: string[]; categoria_ids?: string[]; monto_minimo?: number; monto_maximo?: number; valido_desde?: string; valido_hasta?: string; activo?: boolean; created_at?: string; updated_at?: string }
 export interface SalesCommission { id: string; company_id?: string; vendedor_id?: string; vendedor_nombre?: string; vendedor?: Customer; sale_id?: string; sale_numero?: string; venta_id?: string; venta?: Sale; regla_id?: string; rule_id?: string; rule_nombre?: string; regla?: CommissionRule; monto_venta?: number; porcentaje?: number; comision?: number; monto_comision?: number; base_calculo?: number; estado?: string; fecha_pago?: string; created_at?: string; updated_at?: string }
@@ -2250,10 +2250,11 @@ export const api = {
     dashboard: () => client.get<ConsolidatedDashboard>("/v1/branches/dashboard"),
   },
   creditAccounts: {
-    list: (params?: { activo?: boolean }) => client.get<CreditAccount[]>("/v1/credit-accounts", params),
+    list: (params?: { activo?: boolean; search?: string; limit?: number }) => client.get<CreditAccount[]>("/v1/credit-accounts", params),
+    resumen: () => client.get<{ cuentas: number; limite: number; utilizado: number; disponible: number; excedidas: number }>("/v1/credit-accounts/resumen"),
     get: (id: string) => client.get<CreditAccount>(`/v1/credit-accounts/${id}`),
     create: (data: Partial<CreditAccount>) => client.post<CreditAccount>("/v1/credit-accounts", data),
-    update: (id: string, data: { limite_credito?: number; activo?: boolean }) => client.patch<CreditAccount>(`/v1/credit-accounts/${id}`, data),
+    update: (id: string, data: { limite_credito?: number; dias_plazo?: number; activo?: boolean }) => client.patch<CreditAccount>(`/v1/credit-accounts/${id}`, data),
     getByCustomer: (customerId: string) => client.get<CreditAccount>(`/v1/credit-accounts/customer/${customerId}`),
     movements: (id: string) => client.get<CreditMovement[]>(`/v1/credit-accounts/${id}/movements`),
     payment: (id: string, data: { monto: number; metodo_pago_id?: string; observaciones?: string }) => client.post<CreditAccount>(`/v1/credit-accounts/${id}/payment`, data),

@@ -4,7 +4,7 @@ import { CreditCard, ExternalLink, Search, CheckCircle, XCircle, Clock, Loader2,
 import { api } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { StatusBadge } from "../../components/DataTable"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 export default function PagoparPage() {
   const [transactions, setTransactions] = useState<Array<{ id: string; order_id: string; amount: number; status: string; payment_method: string | null; card_brand: string | null; card_last4: string | null; customer_email: string; customer_name: string; created_at: string }>>([])
@@ -160,7 +160,7 @@ export default function PagoparPage() {
                       cancelled: "badge-danger",
                     }} />
                   </td>
-                  <td className="table-td text-sm text-gray-500">{new Date(t.created_at).toLocaleDateString("es-PY")}</td>
+                  <td className="table-td text-sm text-gray-500">{formatDate(t.created_at)}</td>
                   <td className="table-td">
                     <button className="btn-ghost" title="Ver detalle" onClick={async () => {
                       try {

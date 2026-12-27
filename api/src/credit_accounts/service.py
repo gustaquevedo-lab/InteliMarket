@@ -1,7 +1,7 @@
 """Credit account service"""
 
 from api.src.common.money import gs
-from sqlalchemy import select, text, or_
+from sqlalchemy import func, select, text, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Any
 from datetime import datetime, timezone, date
@@ -49,11 +49,25 @@ async def create_credit_account(db: AsyncSession, data: CreditAccountCreate) -> 
         saldo_disponible=data.limite_credito,
         saldo_utilizado=0,
         dias_plazo=data.dias_plazo,
+        tipo_credito=data.tipo_credito,
+        facturas_permitidas=data.facturas_permitidas,
     )
     db.add(account)
     await db.commit()
     await db.refresh(account)
     return account
+
+
+async def resumen_credito(db: AsyncSession, company_id: str) -> dict:
+    """Totales de todas las cuentas de la empresa, no solo de las que muestra la pantalla."""
+    fila = (await db.execute(select(
+        func.count().label("cuentas"),
+        func.coalesce(func.sum(CreditAccount.limite_credito), 0).label("limite"),
+        func.coalesce(func.sum(CreditAccount.saldo_utilizado), 0).label("utilizado"),
+        func.coalesce(func.sum(CreditAccount.saldo_disponible), 0).label("disponible"),
+        func.count().filter(CreditAccount.saldo_utilizado > CreditAccount.limite_credito).label("excedidas"),
+    ).where(CreditAccount.company_id == company_id))).mappings().one()
+    return dict(fila)
 
 
 async def list_credit_accounts(

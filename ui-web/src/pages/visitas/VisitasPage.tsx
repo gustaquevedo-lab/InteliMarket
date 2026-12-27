@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
 import { useState, useEffect } from "react"
 import { Search, Filter, Calendar, Clock, DollarSign, ShoppingCart, Star, MapPin, CheckCircle, XCircle, AlertCircle } from "lucide-react"
@@ -131,7 +132,7 @@ export default function VisitasPage() {
                   <td className="p-3 text-gray-600">{RESULT_LABELS[v.result] || v.result || "-"}</td>
                   <td className="p-3 text-right font-medium">{Number(v.order_amount || 0).toLocaleString()}</td>
                   <td className="p-3 text-center">{v.customer_rating ? "⭐".repeat(v.customer_rating) : "-"}</td>
-                  <td className="p-3 text-gray-500 text-xs">{v.actual_arrival ? new Date(v.actual_arrival).toLocaleDateString() : v.routeDate ? new Date(v.routeDate).toLocaleDateString() : "-"}</td>
+                  <td className="p-3 text-gray-500 text-xs">{v.actual_arrival ? formatDate(v.actual_arrival) : v.routeDate ? formatDate(v.routeDate) : "-"}</td>
                   <td className="p-3 text-center">{v.checkin_lat ? <MapPin className="w-4 h-4 text-blue-500 mx-auto" /> : <span className="text-gray-300">-</span>}</td>
                 </tr>
               ))}

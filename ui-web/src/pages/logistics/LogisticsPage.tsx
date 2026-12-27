@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect } from "react"
 import { Truck, Route, Plus, Search, Loader2, X, MapPin, User, Calendar, CheckCircle, Clock, AlertCircle } from "lucide-react"
 import { api, type Delivery, type Route as RouteType, type Customer } from "../../api"
@@ -185,7 +186,7 @@ export default function LogisticsPage() {
                         )}
                       </td>
                       <td className="table-td text-sm text-gray-500">
-                        {d.fecha_programada ? new Date(d.fecha_programada).toLocaleDateString("es-PY") : "—"}
+                        {d.fecha_programada ? formatDate(d.fecha_programada) : "—"}
                       </td>
                       <td className="table-td">
                         <StatusBadge status={d.estado || "-"} map={{
@@ -243,7 +244,7 @@ export default function LogisticsPage() {
                     <td className="table-td text-sm text-gray-500">
                       <div className="flex items-center gap-1">
                         <Calendar className="w-3 h-3" />
-                        {r.fecha ? new Date(r.fecha).toLocaleDateString("es-PY") : "-"}
+                        {r.fecha ? formatDate(r.fecha) : "-"}
                       </div>
                     </td>
                     <td className="table-td text-sm">

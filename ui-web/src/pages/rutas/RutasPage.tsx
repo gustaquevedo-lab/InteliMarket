@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect, useMemo } from "react"
 import {
   Map, Plus, Play, Square, Users, Calendar, Clock, MoreHorizontal,
@@ -424,7 +425,7 @@ export default function RutasPage() {
                   <div className="flex items-center gap-3 text-[11px] text-slate-400 mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 font-mono">
                     <span className="flex items-center gap-1">
                       <Calendar className="w-3 h-3 text-slate-400" />
-                      {new Date(inst.fecha + "T00:00:00").toLocaleDateString("es-PY")}
+                      {formatDate(inst.fecha + "T00:00:00")}
                     </span>
                     {inst.started_at && (
                       <span className="flex items-center gap-1">
@@ -479,7 +480,7 @@ export default function RutasPage() {
                     </span>
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Preventista: <span className="font-bold text-slate-800 dark:text-slate-200">{getSellerName(selected.seller_id)}</span> — Fecha: {new Date(selected.fecha + "T00:00:00").toLocaleDateString("es-PY")}
+                    Preventista: <span className="font-bold text-slate-800 dark:text-slate-200">{getSellerName(selected.seller_id)}</span> — Fecha: {formatDate(selected.fecha + "T00:00:00")}
                   </p>
                 </div>
                 <div className="flex gap-2">

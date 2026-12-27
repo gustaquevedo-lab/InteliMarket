@@ -5,7 +5,7 @@ import {
 } from "lucide-react"
 import { api, type InteliContEntry } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 const statusColor = (s: string) =>
   s === "sincronizado" || s === "completado" ? "bg-green-100 text-green-700" :
@@ -175,7 +175,7 @@ export default function InteliContPage() {
                 ) : (
                   filtered.map(e => (
                     <tr key={e.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/50">
-                      <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{e.fecha ? new Date(e.fecha).toLocaleDateString("es-PY") : "-"}</td>
+                      <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{e.fecha ? formatDate(e.fecha) : "-"}</td>
                       <td className="px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">{e.numero ?? "-"}</td>
                       <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400 max-w-xs truncate">{e.concepto ?? "-"}</td>
                       <td className="px-4 py-3 text-sm text-right font-mono">{e.monto_debe ? formatPYG(e.monto_debe) : "-"}</td>
@@ -217,7 +217,7 @@ export default function InteliContPage() {
                 ) : (
                   pending.map((e: any) => (
                     <tr key={e.id} className="hover:bg-gray-50 dark:hover:bg-slate-700/50">
-                      <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{e.fecha ? new Date(e.fecha).toLocaleDateString("es-PY") : "-"}</td>
+                      <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400">{e.fecha ? formatDate(e.fecha) : "-"}</td>
                       <td className="px-4 py-3 text-sm text-gray-900 dark:text-white">{e.tipo_asiento ?? e.tipo ?? "-"}</td>
                       <td className="px-4 py-3 text-sm text-gray-600 dark:text-gray-400 max-w-xs truncate">{e.descripcion ?? e.concepto ?? "-"}</td>
                       <td className="px-4 py-3 text-sm text-right font-mono">{e.total_debe ? formatPYG(e.total_debe) : "-"}</td>

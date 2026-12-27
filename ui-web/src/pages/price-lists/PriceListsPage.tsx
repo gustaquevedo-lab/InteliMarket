@@ -11,7 +11,7 @@ import { useToast } from "../../context/ToastContext"
 import { usePermissions } from "../../context/PermissionsContext"
 import CurrencyInput from "../../components/CurrencyInput"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 export type TiersSummary = {
   total_lists: number
@@ -932,7 +932,7 @@ function AssignmentsTab({ lists }: { lists: PriceList[] }) {
                     <tr key={a.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                       <td className="p-4 uppercase text-[10px] font-black text-slate-500">{a.tipo}</td>
                       <td className="p-4 font-bold text-slate-900 dark:text-white">{a.tipo === "cliente" ? (customerNames[a.ref_id] || "…") : a.ref_id}</td>
-                      <td className="p-4 font-mono text-slate-400 text-[11px]">{a.created_at ? new Date(a.created_at).toLocaleDateString("es-PY") : "—"}</td>
+                      <td className="p-4 font-mono text-slate-400 text-[11px]">{a.created_at ? formatDate(a.created_at) : "—"}</td>
                       <td className="p-4 text-center">
                         <button onClick={() => handleDelete(a.id)} className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl transition">
                           <Trash2 className="w-4 h-4" />

@@ -3,11 +3,12 @@ import { creditoControlesApi } from "../../api/distribuidoraA"
 import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate } from "../../utils/format"
+import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { gs } from "../../utils/money"
 
 const VACIO = { customer_id: "", numero: "", banco: "", monto: "", fecha_cheque: "" }
 
-export default function ControlesCredito({ customers }: { customers: any[] }) {
+export default function ControlesCredito() {
   const toast = useToast()
   const { hasPermission } = usePermissions()
   const puede = hasPermission("customers:credit_limit")
@@ -49,12 +50,8 @@ export default function ControlesCredito({ customers }: { customers: any[] }) {
               return "Cheque autorizado"
             })
           }}>
-            <label>Cliente
-              <select required className="input-field" value={cheque.customer_id} onChange={e => setCheque({ ...cheque, customer_id: e.target.value })}>
-                <option value="">Seleccionar...</option>
-                {customers.map(c => <option key={c.id} value={c.id}>{c.razon_social || c.nombre} ({c.ruc || "sin RUC"})</option>)}
-              </select>
-            </label>
+            <div className="w-full max-w-md"><CustomerSearchInput label="Cliente" required customerId={cheque.customer_id || undefined}
+              onSelectCustomer={c => setCheque(q => ({ ...q, customer_id: c.id }))} onClear={() => setCheque(q => ({ ...q, customer_id: "" }))} /></div>
             <label>Número<input required className="input-field" value={cheque.numero} onChange={e => setCheque({ ...cheque, numero: e.target.value })} /></label>
             <label>Banco<input className="input-field" value={cheque.banco} onChange={e => setCheque({ ...cheque, banco: e.target.value })} /></label>
             <label>Monto (Gs)<input required type="number" min="1" className="input-field font-mono" value={cheque.monto} onChange={e => setCheque({ ...cheque, monto: e.target.value })} /></label>

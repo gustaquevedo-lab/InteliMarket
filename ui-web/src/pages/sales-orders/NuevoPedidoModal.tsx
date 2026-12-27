@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { AlertTriangle, Loader2, Plus, Search, X } from "lucide-react"
-import { api, type CotizacionPedido, type Product, type Warehouse } from "../../api"
+import { api, type CotizacionPedido, type Product, type Quote, type Warehouse } from "../../api"
 import CustomerSearchInput, { type CustomerOption } from "../../components/CustomerSearchInput"
 import { Modal } from "../../components/Modal"
 import { useToast } from "../../context/ToastContext"
@@ -11,9 +11,11 @@ interface Vendedor { user_id?: string | null; nombre: string; funcionario_codigo
 
 const LABEL = "block text-xs font-bold text-gray-600 dark:text-gray-300 mb-1"
 
-/** Pedido tomado en la oficina. Los precios, descuentos, IVA y disponible los calcula el servidor (`cotizar`),
+/** Pedido tomado en la oficina, o cotización con los mismos precios (sin plazo, actividades ni reserva). Los precios, descuentos, IVA y disponible los calcula el servidor (`cotizar`),
  *  con el mismo cálculo que después graba el pedido: acá no se hace ninguna cuenta. */
-export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: () => void }) {
+export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion = false, desde = null }: {
+  open: boolean; onClose: () => void; onCreated: () => void; cotizacion?: boolean; desde?: Quote | null
+}) {
   const toast = useToast()
   const [cliente, setCliente] = useState<CustomerOption | null>(null)
   const [depositos, setDepositos] = useState<Warehouse[]>([])
@@ -36,14 +38,16 @@ export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: b
   useEffect(() => {
     if (!open) return
     setCliente(null); setVendedor(""); setCondicion("contado"); setPlazo(""); setFechaEntrega(""); setObservaciones("")
-    setLineas([]); setCot(null); setError(""); setBusqueda(""); setEncontrados([])
+    if (desde) setCliente({ id: desde.customer_id!, razon_social: desde.customer?.razon_social, ruc: desde.customer?.ruc })
+    setLineas((desde?.items || []).map((i) => ({ product_id: i.product_id!, nombre: i.descripcion || "", cantidad: Number(i.cantidad), actividad_id: null })))
+    setCot(null); setError(""); setBusqueda(""); setEncontrados([])
     api.warehouses.list().then((l) => {
       const activos = l.filter((w) => w.activo !== false)
       setDepositos(activos)
       setDeposito(activos.find((w) => w.nombre === "Central")?.id || activos[0]?.id || "")
     }).catch(() => {})
     api.salesTargets.listReps().then((l) => setVendedores((l as Vendedor[]).filter((v) => v.activo !== false && v.funcionario_codigo))).catch(() => {})
-  }, [open])
+  }, [open, desde])
 
   useEffect(() => {
     const q = busqueda.trim()
@@ -90,12 +94,21 @@ export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: b
   const sinPrecio = (cot?.items || []).filter((i) => i.precio_unitario <= 0)
   const plazoNum = plazo ? Number(plazo) : null
   const superaPlazo = condicion === "credito" && !!cot && plazoNum !== null && plazoNum > cot.plazo_cliente
-  const listo = !!cliente && !!deposito && !!cot && !cotizando && !cot.aviso && cortos.length === 0 && sinPrecio.length === 0
+  const listo = !!cliente && !!deposito && !!cot && !cotizando && !cot.aviso && (cotizacion || cortos.length === 0) && sinPrecio.length === 0
 
   const grabar = async () => {
     if (!cliente || !cot) return
     setGrabando(true)
     try {
+      if (cotizacion) {
+        const q = await api.quotes.create({
+          customer_id: cliente.id, valido_hasta: fechaEntrega || undefined, observaciones: observaciones || undefined,
+          items: cot.items.map((i) => ({ product_id: i.product_id, descripcion: i.nombre, cantidad: i.cantidad, precio_unitario: i.precio_unitario, iva_tasa: i.iva_tasa })),
+        })
+        toast.success(`Cotización ${q.numero} creada`, formatPYG(Number(q.total)))
+        onCreated()
+        return
+      }
       const v = vendedores.find((x) => x.funcionario_codigo === vendedor)
       const o = await api.salesOrders.create({
         customer_id: cliente.id, warehouse_id: deposito, condicion,
@@ -111,39 +124,39 @@ export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: b
       else toast.success(`Pedido ${o.numero} creado`, formatPYG(Number(o.total)))
       onCreated()
     } catch (e: any) {
-      toast.error("No se pudo crear el pedido", e?.message)
+      toast.error(cotizacion ? "No se pudo crear la cotización" : "No se pudo crear el pedido", e?.message)
     } finally {
       setGrabando(false)
     }
   }
 
   return (
-    <Modal open={open} onClose={onClose} title="Nuevo pedido" size="2xl" closeOnOverlay={false}>
+    <Modal open={open} onClose={onClose} title={cotizacion ? "Nueva cotización" : "Nuevo pedido"} size="2xl" closeOnOverlay={false}>
       <div className="space-y-4 min-h-[24rem] max-h-[70vh] overflow-y-auto pr-1">
-        <CustomerSearchInput label="Cliente" required customerId={cliente?.id} onSelectCustomer={setCliente}
-          onClear={() => setCliente(null)} placeholder="Nombre, RUC o código de cliente..." />
+        {desde ? <p className="text-sm"><span className={LABEL}>Cliente · cotización {desde.numero} por {formatPYG(Number(desde.total))}</span><b>{desde.customer?.razon_social}</b> · {desde.customer?.ruc}</p> : <CustomerSearchInput label="Cliente" required customerId={cliente?.id} onSelectCustomer={setCliente}
+          onClear={() => setCliente(null)} placeholder="Nombre, RUC o código de cliente..." />}
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <label><span className={LABEL}>Vendedor</span>
+          {!cotizacion && <label><span className={LABEL}>Vendedor</span>
             <select name="vendedor" className="input-field" value={vendedor} onChange={(e) => elegirVendedor(e.target.value)}>
               <option value="">Oficina</option>
               {vendedores.map((v) => <option key={v.funcionario_codigo} value={v.funcionario_codigo!}>{v.nombre}</option>)}
-            </select></label>
+            </select></label>}
           <label><span className={LABEL}>Depósito</span>
             <select name="deposito" className="input-field" value={deposito} onChange={(e) => setDeposito(e.target.value)}>
               {depositos.map((d) => <option key={d.id} value={d.id}>{d.nombre}</option>)}
             </select></label>
-          <label><span className={LABEL}>Condición</span>
+          {!cotizacion && <label><span className={LABEL}>Condición</span>
             <select name="condicion" className="input-field" value={condicion} onChange={(e) => setCondicion(e.target.value)}>
               <option value="contado">Contado</option>
               <option value="credito">Crédito</option>
-            </select></label>
+            </select></label>}
           {condicion === "credito" && (
             <label><span className={LABEL}>Plazo (días)</span>
               <input name="plazo" type="number" min={1} max={90} className="input-field" value={plazo}
                 placeholder={cot ? `${cot.plazo_cliente} del cliente` : "El del cliente"} onChange={(e) => setPlazo(e.target.value)} /></label>
           )}
-          <label><span className={LABEL}>Entrega</span>
+          <label><span className={LABEL}>{cotizacion ? "Válida hasta" : "Entrega"}</span>
             <input name="entrega" type="date" className="input-field" value={fechaEntrega} onChange={(e) => setFechaEntrega(e.target.value)} /></label>
         </div>
         {[...(superaPlazo ? [`El cliente tiene ${cot!.plazo_cliente} días de plazo y pedís ${plazoNum}`] : []), ...(cot?.a_aprobacion || [])].map((m) => (
@@ -217,7 +230,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: b
           </div>
         )}
 
-        {!!cot?.actividades.length && (
+        {!cotizacion && !!cot?.actividades.length && (
           <div>
             <span className={LABEL}>Actividades para este pedido (elegí la que corresponde al cliente)</span>
             <div className="grid md:grid-cols-2 gap-x-4 max-h-44 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-600 p-2">
@@ -245,11 +258,11 @@ export default function NuevoPedidoModal({ open, onClose, onCreated }: { open: b
             {cotizando ? "Calculando..." : cot ? `IVA incluido: 10% ${formatPYG(cot.iva_10)} · 5% ${formatPYG(cot.iva_5)}${cot.descuento ? ` · Descuento ${formatPYG(cot.descuento)}` : ""}` : ""}
           </div>
           <div className="text-xl font-black font-mono text-primary">{formatPYG(cot?.total || 0)}</div>
-          {cortos.length > 0 && <div className="text-xs font-bold text-red-600">No hay stock suficiente de {cortos.map((c) => c.nombre).join(", ")}</div>}
+          {!cotizacion && cortos.length > 0 && <div className="text-xs font-bold text-red-600">No hay stock suficiente de {cortos.map((c) => c.nombre).join(", ")}</div>}
         </div>
         <button type="button" onClick={onClose} className="btn-outline" disabled={grabando}>Cancelar</button>
         <button type="button" onClick={grabar} className="btn-primary flex items-center gap-2" disabled={!listo || grabando}>
-          {grabando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} Crear pedido
+          {grabando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Plus className="w-4 h-4" />} {cotizacion ? "Crear cotización" : "Crear pedido"}
         </button>
       </div>
     </Modal>

@@ -9,6 +9,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.credit_accounts import service
+from api.src.sales_orders import permisos
 from api.src.credit_accounts.schemas import (
     CreditAccountCreate,
     CreditAccountUpdate,
@@ -48,6 +49,7 @@ async def create_account(
     user=Depends(require_auth),
 ):
     data.company_id = user["company_id"]
+    await permisos.exigir(db, user, data.company_id, "customers:credit_limit")
     return await service.create_credit_account(db, data)
 
 
@@ -65,6 +67,11 @@ async def list_accounts(
     return await service.list_credit_accounts(
         db, target_company_id, activo=activo, search=search, limit=limit, offset=offset
     )
+
+
+@router.get("/resumen")
+async def resumen_accounts(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.resumen_credito(db, user["company_id"])
 
 
 @router.get("/companies/{company_id}", response_model=list[CreditAccountResponse])

@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import {
   Shield, Plus, Edit, Trash2, Search, Loader2, X, Check, ChevronDown,
@@ -955,7 +956,7 @@ export default function RbacPage() {
                 <div>
                   <span className="text-[10px] text-gray-400 uppercase block">Alta en Sistema:</span>
                   <span className="font-mono text-gray-700 dark:text-gray-300">
-                    {selectedUser.created_at ? new Date(selectedUser.created_at).toLocaleDateString("es-PY") : "01/01/2026"}
+                    {selectedUser.created_at ? formatDate(selectedUser.created_at) : "01/01/2026"}
                   </span>
                 </div>
                 <div>

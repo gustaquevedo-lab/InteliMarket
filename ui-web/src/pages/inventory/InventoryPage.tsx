@@ -18,7 +18,7 @@ import {
   type PackBarcode,
 } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import AjustesTab from "./AjustesTab"
 import TomaFisicaTab from "./TomaFisicaTab"
 
@@ -1313,7 +1313,7 @@ export default function InventoryPage() {
                             {formatPYG(lot.costo_total_disponible)}
                           </td>
                           <td className="p-3.5 text-center font-mono font-bold text-gray-900 dark:text-white">
-                            {lot.fecha_vencimiento ? new Date(lot.fecha_vencimiento).toLocaleDateString("es-PY") : "Sin vencimiento"}
+                            {lot.fecha_vencimiento ? formatDate(lot.fecha_vencimiento) : "Sin vencimiento"}
                           </td>
                           <td className="p-3.5 text-center">
                             <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase inline-block ${

@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
 import { useState, useEffect } from "react"
 import { useFeatures } from "../../context/FeatureContext"
@@ -634,7 +635,7 @@ function OffersTab() {
                 <td className="px-5 py-3 text-right font-medium">{o.valor || "—"}</td>
                 <td className="px-5 py-3 font-mono text-xs">{o.codigo_cupon || "—"}</td>
                 <td className="px-5 py-3 font-mono text-xs">{getCustomerName(o.customer_id)}</td>
-                <td className="px-5 py-3 text-gray-500">{o.valido_hasta ? new Date(o.valido_hasta).toLocaleDateString("es-PY") : "—"}</td>
+                <td className="px-5 py-3 text-gray-500">{o.valido_hasta ? formatDate(o.valido_hasta) : "—"}</td>
                 <td className="px-5 py-3"><span className={`px-2 py-0.5 rounded-full text-xs ${o.usado ? "bg-gray-100 text-gray-500" : "bg-green-100 text-green-700"}`}>{o.usado ? "Usado" : "Disponible"}</span></td>
               </tr>
             ))}
@@ -728,7 +729,7 @@ function SurveysTab() {
               <h3 className="font-semibold text-gray-900 dark:text-white">Respuestas ({responses.length})</h3>
               {responses.map((r: any, i: number) => (
                 <div key={i} className="bg-gray-50 dark:bg-gray-700/30 rounded-lg p-3 text-sm">
-                  <p className="text-xs text-gray-500 mb-1">Cliente: {getCustomerName(r.customer_id)} · {new Date(r.created_at).toLocaleDateString("es-PY")}</p>
+                  <p className="text-xs text-gray-500 mb-1">Cliente: {getCustomerName(r.customer_id)} · {formatDate(r.created_at)}</p>
                   <pre className="text-xs font-mono whitespace-pre-wrap">{JSON.stringify(r.respuestas, null, 2)}</pre>
                 </div>
               ))}

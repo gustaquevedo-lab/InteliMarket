@@ -20,7 +20,7 @@ import { boutiqueApi, type DashboardData, type BoutProduct, type BoutVariant,
 import { intelientregasApi, type TrackDriver, type TrackDelivery, type TrackTrackingEvent } from "../../api/intelientregas"
 import { api, type Product, type Customer } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import { generatePedidoTicket } from "../../utils/boutiquePrint"
 
 const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
@@ -459,7 +459,7 @@ function PedidosSubTab() {
                 <div>
                   <p className="font-semibold text-gray-900 dark:text-white">{p.numero}</p>
                   <p className="text-xs text-gray-500">
-                    {new Date(p.fecha || p.created_at || "").toLocaleDateString("es-PY")} - {formatPYG(p.total)}
+                    {formatDate(p.fecha || p.created_at || "")} - {formatPYG(p.total)}
                     {p.sale_id && <span className="ml-2 text-purple-500">✓ Facturado</span>}
                   </p>
                 </div>
@@ -882,7 +882,7 @@ function SalesSubTab() {
             <tr key={s.id} className="text-sm hover:bg-gray-50 dark:hover:bg-gray-700/30">
               <td className="px-4 py-3 font-medium">{s.codigo}</td>
               <td className="px-4 py-3 text-gray-500">{getCustomerName(s.customer_id)}</td>
-              <td className="px-4 py-3 text-gray-500">{new Date(s.fecha).toLocaleDateString("es-PY")}</td>
+              <td className="px-4 py-3 text-gray-500">{formatDate(s.fecha)}</td>
               <td className="px-4 py-3 text-right font-mono font-bold">{formatPYG(s.total)}</td>
               <td className="px-4 py-3 text-center">
                 <span className="text-xs bg-blue-100 text-blue-700 dark:bg-blue-800 dark:text-blue-200 px-2 py-0.5 rounded">{s.tipo_venta}</span>
@@ -938,7 +938,7 @@ function ReturnsSubTab() {
             <tr key={r.id} className="text-sm hover:bg-gray-50 dark:hover:bg-gray-700/30">
               <td className="px-4 py-3 font-medium">{r.codigo}</td>
               <td className="px-4 py-3 text-gray-500">{r.motivo}</td>
-              <td className="px-4 py-3 text-gray-500">{new Date(r.fecha).toLocaleDateString("es-PY")}</td>
+              <td className="px-4 py-3 text-gray-500">{formatDate(r.fecha)}</td>
               <td className="px-4 py-3 text-center">
                 <span className={`text-xs px-2 py-0.5 rounded font-medium ${r.estado === "completado" ? "bg-green-100 text-green-700" : "bg-amber-100 text-amber-700"}`}>{r.estado}</span>
               </td>
@@ -1118,7 +1118,7 @@ function ClientDetail({ customerId, onBack }: { customerId: string; onBack: () =
                     </div>
                     {ix.notas && <p className="text-sm text-gray-600 dark:text-gray-300 mt-1">{ix.notas}</p>}
                   </div>
-                  <span className="text-xs text-gray-400">{new Date(ix.fecha).toLocaleDateString("es-PY")}</span>
+                  <span className="text-xs text-gray-400">{formatDate(ix.fecha)}</span>
                 </div>
               ))}
             </div>
@@ -1153,7 +1153,7 @@ function ClientDetail({ customerId, onBack }: { customerId: string; onBack: () =
                     {m.talle && <div><span className="text-gray-500">Talle:</span> <span className="font-medium">{m.talle}</span></div>}
                   </div>
                   {m.notas && <p className="text-xs text-gray-400 mt-2">{m.notas}</p>}
-                  <p className="text-xs text-gray-400 mt-1">{new Date(m.fecha_tomada || m.created_at).toLocaleDateString("es-PY")}</p>
+                  <p className="text-xs text-gray-400 mt-1">{formatDate(m.fecha_tomada || m.created_at)}</p>
                 </div>
               ))}
             </div>
@@ -1514,7 +1514,7 @@ function EventosTab() {
                   <span className={`text-xs px-2 py-0.5 rounded font-medium ${ev.estado === "activo" ? "bg-green-100 text-green-700" : ev.estado === "borrador" ? "bg-gray-100 text-gray-600" : "bg-blue-100 text-blue-700"}`}>{ev.estado}</span>
                 </div>
                 <div className="mt-2 text-xs text-gray-500 space-y-1">
-                  <p><CalendarDays className="w-3 h-3 inline mr-1" />{new Date(ev.fecha_inicio).toLocaleDateString("es-PY")} {ev.fecha_fin ? `- ${new Date(ev.fecha_fin).toLocaleDateString("es-PY")}` : ""}</p>
+                  <p><CalendarDays className="w-3 h-3 inline mr-1" />{formatDate(ev.fecha_inicio)} {ev.fecha_fin ? `- ${formatDate(ev.fecha_fin)}` : ""}</p>
                   {ev.ubicacion && <p><MapPin className="w-3 h-3 inline mr-1" />{ev.ubicacion}</p>}
                   {ev.invitados != null && <p><Users className="w-3 h-3 inline mr-1" />{ev.invitados} invitados {ev.capacidad_maxima ? `/ ${ev.capacidad_maxima}` : ""}</p>}
                 </div>

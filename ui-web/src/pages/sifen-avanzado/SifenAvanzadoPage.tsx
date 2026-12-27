@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect } from "react"
 import {
   BarChart3, FileText, BookOpen, ReceiptText, Truck, FileScan, ShieldCheck,
@@ -549,7 +550,7 @@ function EkuatiaTab() {
                       : <button onClick={() => verify(d.id)} className="px-2 py-0.5 text-xs bg-yellow-50 text-yellow-600 rounded hover:bg-yellow-100">Verificar</button>
                     }
                   </td>
-                  <td className="px-3 py-2 text-xs text-gray-500">{d.fecha_digitalizacion ? new Date(d.fecha_digitalizacion).toLocaleDateString() : "—"}</td>
+                  <td className="px-3 py-2 text-xs text-gray-500">{d.fecha_digitalizacion ? formatDate(d.fecha_digitalizacion) : "—"}</td>
                 </tr>
               ))}
               {docs.length === 0 && <tr><td colSpan={4} className="text-center py-8 text-gray-400">Sin documentos digitalizados</td></tr>}

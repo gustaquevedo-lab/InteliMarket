@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 
@@ -144,7 +145,7 @@ export default function SupplierDashboard() {
                     {(dashboard?.recent_orders || []).map((o: any) => (
                       <tr key={o.id} className="border-t border-gray-100 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700/30 cursor-pointer" onClick={() => { handleTabChange("ordenes"); setActiveTab("ordenes") }}>
                         <td className="px-5 py-3 font-medium">#{o.numero}</td>
-                        <td className="px-5 py-3 text-gray-500">{new Date(o.fecha).toLocaleDateString("es-PY")}</td>
+                        <td className="px-5 py-3 text-gray-500">{formatDate(o.fecha)}</td>
                         <td className="px-5 py-3"><span className={`px-2 py-1 rounded-full text-xs font-medium ${statusColors[o.estado] || "bg-gray-100"}`}>{statusLabels[o.estado] || o.estado}</span></td>
                         <td className="px-5 py-3 text-right font-medium">Gs. {o.total.toLocaleString()}</td>
                       </tr>
@@ -200,7 +201,7 @@ function OrdersTab({ orders, onConfirm }: { orders: any[]; onConfirm: (id: strin
                 <span className="font-medium text-gray-900 dark:text-white">#{o.numero}</span>
                 <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${statusColors[o.estado] || "bg-gray-100"}`}>{statusLabels[o.estado] || o.estado}</span>
               </div>
-              <p className="text-xs text-gray-500">{new Date(o.fecha).toLocaleDateString("es-PY")} · {o.item_count} items · Gs. {o.total.toLocaleString()}</p>
+              <p className="text-xs text-gray-500">{formatDate(o.fecha)} · {o.item_count} items · Gs. {o.total.toLocaleString()}</p>
               {o.estado === "enviada" && (
                 <button onClick={(e) => { e.stopPropagation(); onConfirm(o.id) }} className="mt-2 text-xs bg-green-500 hover:bg-green-600 text-white px-3 py-1 rounded-lg transition">
                   Confirmar Pedido
@@ -326,7 +327,7 @@ function DocumentsTab({ documents }: { documents: any[] }) {
                 <td className="px-5 py-3"><span className="px-2 py-0.5 rounded-full text-xs bg-gray-100 dark:bg-gray-700">{tipoLabels[d.tipo] || d.tipo}</span></td>
                 <td className="px-5 py-3"><a href={d.file_url} target="_blank" className="text-blue-600 hover:underline">{d.filename}</a></td>
                 <td className="px-5 py-3"><span className={`px-2 py-0.5 rounded-full text-xs ${d.estado === "aprobado" ? "bg-green-100 text-green-700" : d.estado === "rechazado" ? "bg-red-100 text-red-600" : "bg-yellow-100 text-yellow-700"}`}>{d.estado}</span></td>
-                <td className="px-5 py-3 text-gray-500">{new Date(d.created_at).toLocaleDateString("es-PY")}</td>
+                <td className="px-5 py-3 text-gray-500">{formatDate(d.created_at)}</td>
               </tr>
             ))}
             {documents.length === 0 && <tr><td colSpan={5} className="px-5 py-8 text-center text-gray-400">Sin documentos subidos</td></tr>}
@@ -353,7 +354,7 @@ function PaymentsTab({ payments }: { payments: any[] }) {
             {payments.map((p) => (
               <tr key={p.invoice_id} className="border-t border-gray-100 dark:border-gray-700">
                 <td className="px-5 py-3 font-medium">{p.numero || p.invoice_id.slice(0, 8)}</td>
-                <td className="px-5 py-3 text-gray-500">{new Date(p.fecha).toLocaleDateString("es-PY")}</td>
+                <td className="px-5 py-3 text-gray-500">{formatDate(p.fecha)}</td>
                 <td className="px-5 py-3 text-right">Gs. {p.total.toLocaleString()}</td>
                 <td className="px-5 py-3 text-right text-green-600">Gs. {p.pagado.toLocaleString()}</td>
                 <td className="px-5 py-3 text-right font-medium">Gs. {p.saldo.toLocaleString()}</td>

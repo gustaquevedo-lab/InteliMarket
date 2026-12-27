@@ -1,7 +1,7 @@
 import { useState, useEffect } from "react"
 import { Repeat, Calendar, Package, DollarSign, TrendingUp, Clock, CheckCircle, XCircle, PauseCircle, Play, SkipForward, User, Phone, MapPin, ShoppingCart, Plus, Trash2, Edit3, Search, Filter, Loader2, AlertCircle, BarChart3, List, Activity, Percent } from "lucide-react"
 import { useToast } from "../../hooks/useToast"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import { api } from "../../api"
 
 type Tab = "dashboard" | "plans" | "create" | "orders" | "products"
@@ -319,7 +319,7 @@ export default function SuscripcionesPage() {
                       <td className="p-4">{p.total_generated}</td>
                       <td className="p-4 font-medium">{formatPYG(p.total_spent)}</td>
                       <td className="p-4 text-xs">
-                        {p.next_generation_date ? new Date(p.next_generation_date + "T12:00:00").toLocaleDateString("es-PY") : "-"}
+                        {p.next_generation_date ? formatDate(p.next_generation_date + "T12:00:00") : "-"}
                         {p.delivery_day !== undefined && <span className="text-gray-500 ml-1">({WEEKDAYS[p.delivery_day]})</span>}
                       </td>
                       <td className="p-4">
@@ -491,7 +491,7 @@ export default function SuscripcionesPage() {
                   <tr key={o.id} className="text-sm">
                     <td className="py-3 pr-4 font-mono text-xs">{o.order_number}</td>
                     <td className="py-3 pr-4 font-medium">{formatPYG(o.total)}</td>
-                    <td className="py-3 pr-4">{o.scheduled_date ? new Date(o.scheduled_date + "T12:00:00").toLocaleDateString("es-PY") : "-"}</td>
+                    <td className="py-3 pr-4">{o.scheduled_date ? formatDate(o.scheduled_date + "T12:00:00") : "-"}</td>
                     <td className="py-3 pr-4 text-xs text-gray-500">{o.generated_at ? new Date(o.generated_at).toLocaleString("es-PY") : "-"}</td>
                     <td className="py-3">
                       <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${

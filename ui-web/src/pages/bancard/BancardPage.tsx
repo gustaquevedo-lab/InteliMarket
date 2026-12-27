@@ -4,7 +4,7 @@ import { CreditCard, ExternalLink, Search, CheckCircle, XCircle, Clock, Loader2,
 import { api } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { StatusBadge } from "../../components/DataTable"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 type Tab = "dashboard" | "transacciones"
 
@@ -196,7 +196,7 @@ export default function BancardPage() {
                       refunded: "badge-info",
                     }} />
                   </td>
-                  <td className="table-td text-sm text-gray-500">{new Date(t.created_at || t.fecha || "").toLocaleDateString("es-PY")}</td>
+                  <td className="table-td text-sm text-gray-500">{formatDate(t.created_at || t.fecha || "")}</td>
                   <td className="table-td">
                     <div className="flex gap-1">
                       <button className="btn-ghost" title="Verificar" onClick={() => handleVerify(t.id)} disabled={verifying === t.id}>

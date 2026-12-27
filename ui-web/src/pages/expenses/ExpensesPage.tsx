@@ -15,7 +15,7 @@ import {
   type BankAccount, type PettyCashFundCount, type PettyCashRendicion
 } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG, formatBRL, getTodayAsuncion } from "../../utils/format"
+import { formatDate, formatPYG, formatBRL, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import { useAuth } from "../../context/AuthContext"
 
@@ -1819,7 +1819,7 @@ export default function ExpensesPage() {
                                 </div>
                               </td>
                               <td className="py-3 px-4 font-mono text-gray-600 dark:text-gray-300">
-                                {r.created_at ? new Date(r.created_at).toLocaleDateString("es-PY") : "—"}
+                                {r.created_at ? formatDate(r.created_at) : "—"}
                               </td>
                               <td className="py-3 px-4 text-center">
                                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
@@ -2145,7 +2145,7 @@ export default function ExpensesPage() {
                               )}
                             </td>
                             <td className="p-3.5 font-mono text-gray-500 whitespace-nowrap">
-                              {e.fecha_gasto ? new Date(e.fecha_gasto).toLocaleDateString("es-PY") : "—"}
+                              {e.fecha_gasto ? formatDate(e.fecha_gasto) : "—"}
                             </td>
                             <td className="p-3.5 font-bold text-gray-900 dark:text-white max-w-xs">
                               <div className="flex items-center gap-1.5 flex-wrap">
@@ -2241,7 +2241,7 @@ export default function ExpensesPage() {
                                   </div>
                                   {rendFecha && (
                                     <p className="text-[9px] text-gray-400 font-mono">
-                                      {new Date(rendFecha).toLocaleDateString("es-PY")}
+                                      {formatDate(rendFecha)}
                                     </p>
                                   )}
                                 </div>

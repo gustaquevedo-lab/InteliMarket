@@ -1,12 +1,13 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import {
   Wallet, Plus, Search, Loader2, X, Check, DollarSign, TrendingUp, TrendingDown,
   History, ShieldAlert, Percent, Settings2, AlertCircle, Ban, FileX, MessageCircle,
   PiggyBank, ArrowRightLeft, ShieldCheck, RefreshCw, UserCheck, Phone, CheckCircle2,
   Clock, ArrowUpRight, ChevronRight, Eye, Building2
 } from "lucide-react"
-import { api, type CreditAccount, type CreditMovement, type Customer, type MoraConfig, type MoraPreviewResponse, type WriteoffRequest, type DunningConfig, type DunningPreviewResponse, type CustomerAdvance } from "../../api"
+import { api, type CreditAccount, type CreditMovement, type MoraConfig, type MoraPreviewResponse, type WriteoffRequest, type DunningConfig, type DunningPreviewResponse, type CustomerAdvance } from "../../api"
 import { useToast } from "../../context/ToastContext"
+import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { formatPYG } from "../../utils/format"
 
 type TabType = "cuentas" | "mora" | "dunning" | "anticipos" | "aprobaciones"
@@ -16,7 +17,7 @@ import ControlesCredito from "./ControlesCredito"
 export default function CreditAccountsPage() {
   const [activeTab, setActiveTab] = useState<TabType>("cuentas")
   const [accounts, setAccounts] = useState<CreditAccount[]>([])
-  const [customers, setCustomers] = useState<Customer[]>([])
+  const [resumen, setResumen] = useState<Awaited<ReturnType<typeof api.creditAccounts.resumen>> | null>(null)
   const [approvalRequests, setApprovalRequests] = useState<any[]>([])
   const [approvalRequestsVisible, setApprovalRequestsVisible] = useState(false)
   const [approvingId, setApprovingId] = useState<string | null>(null)
@@ -30,10 +31,10 @@ export default function CreditAccountsPage() {
   const [showMovementsModal, setShowMovementsModal] = useState(false)
   const [selectedAccount, setSelectedAccount] = useState<any | null>(null)
   const [movements, setMovements] = useState<CreditMovement[]>([])
-  const [form, setForm] = useState({ customer_id: "", limite_credito: "", dias_plazo: "30" })
+  const [form, setForm] = useState({ customer_id: "", limite_credito: "", dias_plazo: "15" })
   const [editingAccount, setEditingAccount] = useState<CreditAccount | null>(null)
   const [showEditModal, setShowEditModal] = useState(false)
-  const [editForm, setEditForm] = useState({ limite_credito: "", activo: true })
+  const [editForm, setEditForm] = useState({ limite_credito: "", dias_plazo: "", activo: true })
   const [paymentForm, setPaymentForm] = useState({ monto: "", observaciones: "" })
   const [submitting, setSubmitting] = useState(false)
 
@@ -144,14 +145,14 @@ export default function CreditAccountsPage() {
   const fetchData = async () => {
     setLoading(true)
     try {
-      const [accountsData, customersData, requestsData, writeoffData] = await Promise.allSettled([
-        api.creditAccounts.list(),
-        api.customers.list({ activo: true }),
+      const [accountsData, resumenData, requestsData, writeoffData] = await Promise.allSettled([
+        api.creditAccounts.list({ search: search.trim() || undefined, limit: 100 }),
+        api.creditAccounts.resumen(),
         api.creditApprovalRequests.list({ estado: "pendiente" }),
         api.writeoffRequests.list({ estado: "pendiente" }),
       ])
       if (accountsData.status === "fulfilled") setAccounts(accountsData.value)
-      if (customersData.status === "fulfilled") setCustomers(customersData.value)
+      if (resumenData.status === "fulfilled") setResumen(resumenData.value)
       if (requestsData.status === "fulfilled") {
         setApprovalRequests(requestsData.value)
         setApprovalRequestsVisible(true)
@@ -169,6 +170,16 @@ export default function CreditAccountsPage() {
   }
 
   useEffect(() => { fetchData(); fetchMora(); fetchDunning() }, [])
+
+  const primera = useRef(true)
+  useEffect(() => {
+    if (primera.current) { primera.current = false; return }
+    let vigente = true
+    const t = setTimeout(() => {
+      api.creditAccounts.list({ search: search.trim() || undefined, limit: 100 }).then(l => { if (vigente) setAccounts(l) }).catch(() => {})
+    }, 300)
+    return () => { vigente = false; clearTimeout(t) }
+  }, [search])
 
   const handleSaveMoraConfig = async () => {
     setSavingMora(true)
@@ -322,13 +333,13 @@ export default function CreditAccountsPage() {
     }
     setSubmitting(true)
     try {
-      await api.creditAccounts.create({ customer_id: form.customer_id, limite_credito: parseFloat(form.limite_credito) })
+      await api.creditAccounts.create({ customer_id: form.customer_id, limite_credito: parseFloat(form.limite_credito), dias_plazo: Number(form.dias_plazo) })
       toast.success("Creada", "Línea de crédito habilitada correctamente")
       setShowModal(false)
-      setForm({ customer_id: "", limite_credito: "", dias_plazo: "30" })
+      setForm({ customer_id: "", limite_credito: "", dias_plazo: "15" })
       fetchData()
-    } catch {
-      toast.error("Error", "No se pudo crear la cuenta de crédito")
+    } catch (e: any) {
+      toast.error("No se pudo crear la cuenta de crédito", e?.message)
     } finally {
       setSubmitting(false)
     }
@@ -337,7 +348,8 @@ export default function CreditAccountsPage() {
   const handleOpenEdit = (account: CreditAccount) => {
     setEditingAccount(account)
     setEditForm({
-      limite_credito: String(account.limite_credito || ""),
+      limite_credito: String(Number(account.limite_credito || 0)),
+      dias_plazo: String(account.dias_plazo || 15),
       activo: account.activo !== false,
     })
     setShowEditModal(true)
@@ -352,6 +364,7 @@ export default function CreditAccountsPage() {
     try {
       await api.creditAccounts.update(editingAccount.id, {
         limite_credito: parseFloat(editForm.limite_credito),
+        dias_plazo: Number(editForm.dias_plazo),
         activo: editForm.activo,
       })
       toast.success("Actualizado", "Línea de crédito modificada correctamente")
@@ -387,16 +400,10 @@ export default function CreditAccountsPage() {
     }
   }
 
-  const filtered = accounts.filter(a =>
-    !search ||
-    (a.customer_nombre?.toLowerCase().includes(search.toLowerCase()) ?? false) ||
-    (a.customer_ruc?.includes(search) ?? false)
-  )
-
-  const totalCredito = accounts.reduce((sum, a) => sum + Number(a.limite_credito || 0), 0)
-  const totalUtilizado = accounts.reduce((sum, a) => sum + Number(a.saldo_utilizado || 0), 0)
-  const totalDisponible = accounts.reduce((sum, a) => sum + Number(a.saldo_disponible || 0), 0)
-  const clientesConMora = accounts.filter(a => Number(a.saldo_utilizado || 0) > (a.limite_credito || 0)).length
+  const totalCredito = Number(resumen?.limite || 0)
+  const totalUtilizado = Number(resumen?.utilizado || 0)
+  const totalDisponible = Number(resumen?.disponible || 0)
+  const clientesConMora = resumen?.excedidas || 0
 
   return (
     <div className="space-y-6 min-w-0 animate-fade-in-up">
@@ -454,7 +461,7 @@ export default function CreditAccountsPage() {
             </div>
           </div>
           <div className="font-mono font-black text-2xl text-gray-900 dark:text-white mt-2">{formatPYG(totalCredito)}</div>
-          <p className="text-[11px] text-gray-400 mt-1">{accounts.length} clientes con línea</p>
+          <p className="text-[11px] text-gray-400 mt-1">{resumen?.cuentas || 0} clientes con línea</p>
         </div>
 
         <div className="card p-4 bg-white dark:bg-slate-900 border border-amber-500/30 rounded-2xl shadow-xs">
@@ -496,7 +503,7 @@ export default function CreditAccountsPage() {
       {/* ── NAVEGACIÓN POR PESTAÑAS (TABS OPERATIVAS) ───────────────────────── */}
       <div className="flex items-center gap-2 border-b border-gray-200 dark:border-gray-800 pb-2 overflow-x-auto no-scrollbar">
         {[
-          { key: "cuentas", label: "Líneas de Crédito & Cupos", icon: Wallet, count: accounts.length },
+          { key: "cuentas", label: "Líneas de Crédito & Cupos", icon: Wallet, count: resumen?.cuentas || 0 },
           { key: "mora", label: "Motor de Mora", icon: Percent, count: moraPreview?.items?.length },
           { key: "dunning", label: "Cobranzas (Dunning WhatsApp)", icon: MessageCircle, count: dunningPreview?.items?.length },
           { key: "aprobaciones", label: "Aprobaciones & Write-offs", icon: ShieldAlert, count: approvalRequests.length + writeoffRequests.length },
@@ -561,7 +568,9 @@ export default function CreditAccountsPage() {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-sm">
-                      {filtered.map(a => {
+                      {accounts.length === 0 && <tr><td colSpan={7} className="p-8 text-center text-gray-400">No hay cuentas que coincidan con la búsqueda.</td></tr>}
+                      {accounts.length === 100 && <tr><td colSpan={7} className="px-3.5 py-2 text-xs text-gray-500">Se muestran las 100 de mayor deuda. Para ver otra, buscá por nombre o RUC.</td></tr>}
+                      {accounts.map(a => {
                         const limite = a.limite_credito || 0
                         const utilizado = Number(a.saldo_utilizado || 0)
                         const pctUso = limite > 0 ? Math.min(100, Math.round((utilizado / limite) * 100)) : 0
@@ -584,6 +593,7 @@ export default function CreditAccountsPage() {
                             </td>
                             <td className="p-3.5 font-mono font-bold text-gray-900 dark:text-white">
                               {formatPYG(a.limite_credito)}
+                              <div className="text-[11px] font-normal text-gray-500">{a.dias_plazo || 15} días</div>
                             </td>
                             <td className="p-3.5 font-mono font-semibold text-amber-600">
                               {formatPYG(a.saldo_utilizado || 0)}
@@ -612,7 +622,7 @@ export default function CreditAccountsPage() {
                                 <button
                                   onClick={() => handleOpenEdit(a)}
                                   className="btn-outline py-1 px-2.5 text-xs flex items-center gap-1"
-                                  title="Editar límite o estado"
+                                  title="Editar límite, plazo o estado"
                                 >
                                   <Settings2 className="w-3.5 h-3.5" /> Editar
                                 </button>
@@ -878,7 +888,7 @@ export default function CreditAccountsPage() {
         </>
       )}
 
-      {activeTab === "aprobaciones" && <ControlesCredito customers={customers} />}
+      {activeTab === "aprobaciones" && <ControlesCredito />}
 
       {/* MODAL: Nueva Cuenta de Crédito */}
       {showModal && (
@@ -889,24 +899,22 @@ export default function CreditAccountsPage() {
             </div>
             <div className="p-6 space-y-4 text-xs">
               <div>
-                <label className="label-field">Cliente *</label>
-                <select className="input-field" value={form.customer_id} onChange={e => setForm({ ...form, customer_id: e.target.value })}>
-                  <option value="">Seleccionar cliente...</option>
-                  {customers.map(c => (
-                    <option key={c.id} value={c.id}>
-                      {c.razon_social || c.nombre} ({c.ruc || "Sin RUC"}){c.empresa_vinculada_nombre ? ` [🏢 ${c.empresa_vinculada_nombre}]` : ""}
-                    </option>
-                  ))}
-                </select>
+                <CustomerSearchInput label="Cliente" required customerId={form.customer_id || undefined}
+                  onSelectCustomer={c => setForm(f => ({ ...f, customer_id: c.id }))} onClear={() => setForm(f => ({ ...f, customer_id: "" }))} />
               </div>
               <div>
                 <label className="label-field">Límite de Crédito (₲) *</label>
                 <input className="input-field font-mono" type="number" placeholder="Ej: 5000000" value={form.limite_credito} onChange={e => setForm({ ...form, limite_credito: e.target.value })} />
               </div>
+              <div>
+                <label className="label-field">Plazo (días) *</label>
+                <input className="input-field font-mono" name="plazo" type="number" min={1} max={90} value={form.dias_plazo} onChange={e => setForm({ ...form, dias_plazo: e.target.value })} />
+                <p className="text-[11px] text-gray-400 mt-1">Un pedido con más días que estos va a aprobación.</p>
+              </div>
             </div>
             <div className="p-6 border-t flex justify-end gap-3">
               <button onClick={() => setShowModal(false)} className="btn-ghost text-xs">Cancelar</button>
-              <button onClick={handleSubmit} disabled={submitting || !form.customer_id || !form.limite_credito} className="btn-primary text-xs disabled:opacity-50">
+              <button onClick={handleSubmit} disabled={submitting || !form.customer_id || !form.limite_credito || !form.dias_plazo} className="btn-primary text-xs disabled:opacity-50">
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Habilitar Línea"}
               </button>
             </div>
@@ -939,6 +947,11 @@ export default function CreditAccountsPage() {
                   Utilizado actual: <span className="font-mono font-bold text-amber-600">{formatPYG(editingAccount.saldo_utilizado || 0)}</span>
                 </p>
               </div>
+              <div>
+                <label className="label-field">Plazo (días) *</label>
+                <input className="input-field font-mono" name="plazo" type="number" min={1} max={90} value={editForm.dias_plazo} onChange={e => setEditForm({ ...editForm, dias_plazo: e.target.value })} />
+                <p className="text-[11px] text-gray-400 mt-1">Un pedido con más días que estos va a aprobación.</p>
+              </div>
               <div className="flex items-center justify-between p-3 rounded-xl border border-gray-200 dark:border-gray-700">
                 <div>
                   <div className="font-semibold text-gray-900 dark:text-white">Estado de la cuenta</div>
@@ -961,7 +974,7 @@ export default function CreditAccountsPage() {
               <button onClick={() => setShowEditModal(false)} className="btn-ghost text-xs">Cancelar</button>
               <button
                 onClick={handleUpdate}
-                disabled={submitting || !editForm.limite_credito}
+                disabled={submitting || !editForm.limite_credito || !editForm.dias_plazo}
                 className="btn-primary text-xs disabled:opacity-50"
               >
                 {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : "Guardar Cambios"}

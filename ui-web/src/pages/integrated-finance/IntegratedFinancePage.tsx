@@ -6,7 +6,7 @@ import {
   Unlock, HelpCircle, Check, ArrowUpRight, ArrowDownRight, Printer, Sparkles, Filter
 } from "lucide-react"
 import { api, downloadAuthenticated } from "../../api"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
 
 const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
@@ -520,7 +520,7 @@ export default function IntegratedFinancePage() {
                             #{entry.asiento_numero || entry.numero || "—"}
                           </td>
                           <td className="p-3.5 text-slate-500">
-                            {entry.fecha ? new Date(entry.fecha).toLocaleDateString("es-PY") : "—"}
+                            {entry.fecha ? formatDate(entry.fecha) : "—"}
                           </td>
                           <td className="p-3.5 font-sans font-medium text-slate-900 dark:text-white max-w-sm truncate" title={entry.concepto}>
                             {entry.concepto || "Asiento contable automático"}
@@ -629,7 +629,7 @@ export default function IntegratedFinancePage() {
                               {w.numero_retencion || w.numero_comprobante || "—"}
                             </td>
                             <td className="p-3.5 text-slate-500">
-                              {w.fecha ? new Date(w.fecha).toLocaleDateString("es-PY") : "—"}
+                              {w.fecha ? formatDate(w.fecha) : "—"}
                             </td>
                             <td className="p-3.5 font-sans font-medium text-slate-900 dark:text-white">
                               {w.proveedor_nombre || w.contraparte_nombre || "Proveedor Local"}
@@ -722,7 +722,7 @@ export default function IntegratedFinancePage() {
                               {asset.categoria || "Equipamiento"}
                             </td>
                             <td className="p-3.5 text-slate-500">
-                              {asset.fecha_adquisicion ? new Date(asset.fecha_adquisicion).toLocaleDateString("es-PY") : "—"}
+                              {asset.fecha_adquisicion ? formatDate(asset.fecha_adquisicion) : "—"}
                             </td>
                             <td className="p-3.5 text-right font-semibold text-slate-700 dark:text-slate-300">
                               {formatPYG(asset.valor_adquisicion || 0)}

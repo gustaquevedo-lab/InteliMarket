@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { getEmpresa } from "../../utils/company"
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
 import { useState, useEffect } from "react"
@@ -515,7 +516,7 @@ function LealtadTab() {
                   </td>
                   <td className="px-4 py-2 font-bold">{t.tipo === "acumulacion" ? "+" : "-"}{t.puntos}</td>
                   <td className="px-4 py-2 text-gray-500">{t.concepto || "—"}</td>
-                  <td className="px-4 py-2 text-gray-500">{t.created_at ? new Date(t.created_at).toLocaleDateString() : "—"}</td>
+                  <td className="px-4 py-2 text-gray-500">{t.created_at ? formatDate(t.created_at) : "—"}</td>
                 </tr>
               ))}
               {txns.length === 0 && (
@@ -622,7 +623,7 @@ function OfertasTab() {
                 <span>Usos: {o.current_redemptions}/{o.max_redemptions || "∞"}</span>
               </div>
               <div className="text-xs text-gray-400 mt-1">
-                {o.starts_at && new Date(o.starts_at).toLocaleDateString()} → {o.ends_at && new Date(o.ends_at).toLocaleDateString()}
+                {o.starts_at && formatDate(o.starts_at)} → {o.ends_at && formatDate(o.ends_at)}
               </div>
             </div>
           ))}
@@ -738,7 +739,7 @@ function CuponesTab() {
                       {c.is_active ? "Activo" : "Agotado"}
                     </span>
                   </td>
-                  <td className="px-4 py-2 text-gray-500">{c.expires_at ? new Date(c.expires_at).toLocaleDateString() : "—"}</td>
+                  <td className="px-4 py-2 text-gray-500">{c.expires_at ? formatDate(c.expires_at) : "—"}</td>
                 </tr>
               ))}
               {coupons.length === 0 && (

@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect, useMemo, useCallback } from "react"
 import {
   Users, Plus, Edit, KeyRound, Search, Loader2, Power, Copy, Check,
@@ -445,7 +446,7 @@ export default function UsuariosPage() {
                         {u.telefono || "—"}
                       </td>
                       <td className="p-3.5 font-mono text-slate-400 text-[11px]">
-                        {u.last_login ? new Date(u.last_login).toLocaleDateString("es-PY") : "Sin registro"}
+                        {u.last_login ? formatDate(u.last_login) : "Sin registro"}
                       </td>
                       <td className="p-3.5 text-center">
                         <button

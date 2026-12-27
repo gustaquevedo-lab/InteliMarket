@@ -1,14 +1,20 @@
 from decimal import Decimal
 from datetime import datetime, timezone, date
 import uuid
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.customers.models import Customer
 from api.src.quotes.models import Quote, QuoteItem
 from api.src.quotes.schemas import QuoteCreate, QuoteUpdate, QuoteConvertToSale
 from api.src.sales.service import create_sale as create_sale_service
 from api.src.sales.schemas import SaleCreate, SaleItemInput
+
+
+def _hoy() -> date:
+    return datetime.now(ZoneInfo("America/Asuncion")).date()
 
 
 def _calculate_taxes(item: dict) -> dict:
@@ -17,8 +23,18 @@ def _calculate_taxes(item: dict) -> dict:
     return calculate_taxes(item)
 
 
+async def _con_cliente(db: AsyncSession, quotes: list[Quote]) -> list[Quote]:
+    ids = {q.customer_id for q in quotes}
+    if ids:
+        filas = await db.execute(select(Customer.id, Customer.razon_social, Customer.ruc).where(Customer.id.in_(ids)))
+        clientes = {i: {"razon_social": nombre, "ruc": ruc} for i, nombre, ruc in filas.all()}
+        for q in quotes:
+            q.customer = clientes.get(q.customer_id)
+    return quotes
+
+
 async def generate_quote_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now().strftime("%Y%m%d")
+    date_part = _hoy().strftime("%Y%m%d")
     result = await db.execute(
         select(Quote).where(Quote.company_id == company_id).order_by(Quote.created_at.desc()).limit(1)
     )
@@ -46,7 +62,7 @@ async def create_quote(db: AsyncSession, data: QuoteCreate) -> Quote:
         moneda=data.moneda,
         tipo_cambio=data.tipo_cambio,
         estado="vigente",
-        valido_hasta=data.valido_hasta or date.today(),
+        valido_hasta=data.valido_hasta or _hoy(),
         observaciones=data.observaciones,
         condiciones_pago=data.condiciones_pago,
         user_id=data.user_id,
@@ -108,7 +124,8 @@ async def get_quote_with_items(db: AsyncSession, quote_id: str) -> dict | None:
         return None
     items_result = await db.execute(select(QuoteItem).where(QuoteItem.quote_id == quote.id))
     items = items_result.scalars().all()
-    return {**{c.name: getattr(quote, c.name) for c in quote.__table__.columns}, "items": items}
+    await _con_cliente(db, [quote])
+    return {**{c.name: getattr(quote, c.name) for c in quote.__table__.columns}, "customer": quote.customer, "items": items}
 
 
 async def list_quotes(
@@ -126,7 +143,7 @@ async def list_quotes(
         query = query.where(Quote.estado == estado)
     query = query.order_by(Quote.fecha.desc()).limit(limit).offset(offset)
     result = await db.execute(query)
-    return list(result.scalars().all())
+    return await _con_cliente(db, list(result.scalars().all()))
 
 
 async def update_quote(db: AsyncSession, quote_id: str, data: QuoteUpdate) -> Quote | None:
@@ -266,7 +283,7 @@ async def convert_quote_to_sale(db: AsyncSession, quote_id: str, data: QuoteConv
 
 
 async def expire_quotes(db: AsyncSession, company_id: str | None = None) -> int:
-    query = select(Quote).where(Quote.estado == "vigente", Quote.valido_hasta < date.today())
+    query = select(Quote).where(Quote.estado == "vigente", Quote.valido_hasta < _hoy())
     if company_id:
         query = query.where(Quote.company_id == company_id)
     result = await db.execute(query)

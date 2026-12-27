@@ -1,7 +1,7 @@
 ﻿import { useState, useEffect, useCallback, useRef } from "react"
 import { intelientregasApi, type TrackDelivery, type TrackDriver, type TrackRoute, type TrackVehicle, type TrackStats } from "../../api/intelientregas"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import {
   Truck, MapPin, User, Route, Package, AlertCircle, CheckCircle, Clock, Navigation,
   Search, X, Loader2, RefreshCw, Phone, Star, ChevronRight, Eye, TrendingUp, Users,
@@ -488,7 +488,7 @@ export default function InteliEntregasPage() {
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-sm font-medium">{r.nombre}</p>
-                        <p className="text-xs text-gray-500">{r.fecha ? new Date(r.fecha).toLocaleDateString("es-PY") : "—"} · {r.total_stops} paradas</p>
+                        <p className="text-xs text-gray-500">{r.fecha ? formatDate(r.fecha) : "—"} · {r.total_stops} paradas</p>
                       </div>
                       <div className="flex items-center gap-2">
                         <span className={`text-[10px] px-2 py-0.5 rounded-full font-medium ${r.estado === "in_progress" ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-600"}`}>
@@ -1306,7 +1306,7 @@ function FleetFuelList({ vehicles }: { vehicles: TrackVehicle[] }) {
                 <td className="py-2 px-2 text-right font-medium">{f.litros}L</td>
                 <td className="py-2 px-2 text-right text-gray-500">Gs. {f.costo_por_litro?.toFixed(0) || 0}</td>
                 <td className="py-2 px-2 text-right font-medium text-amber-600">Gs. {(f.litros * f.costo_por_litro).toLocaleString()}</td>
-                <td className="py-2 px-2 text-right text-gray-500 text-xs">{new Date(f.fecha).toLocaleDateString("es-PY")}</td>
+                <td className="py-2 px-2 text-right text-gray-500 text-xs">{formatDate(f.fecha)}</td>
               </tr>
             )
           })}
@@ -1339,7 +1339,7 @@ function FleetExpenseList({ vehicles }: { vehicles: TrackVehicle[] }) {
             </div>
             <div className="text-right">
               <p className="text-sm font-bold text-red-600">Gs. {e.monto.toLocaleString()}</p>
-              <p className="text-[10px] text-gray-500">{new Date(e.fecha).toLocaleDateString("es-PY")}</p>
+              <p className="text-[10px] text-gray-500">{formatDate(e.fecha)}</p>
             </div>
           </div>
         )

@@ -34,7 +34,7 @@ class QuoteItemResponse(BaseModel):
 
 
 class QuoteCreate(BaseModel):
-    company_id: UUID
+    company_id: Optional[UUID] = None
     customer_id: UUID
     branch_id: Optional[UUID] = None
     valido_hasta: Optional[date] = None
@@ -56,10 +56,16 @@ class QuoteUpdate(BaseModel):
     condiciones_pago: Optional[str] = None
 
 
+class QuoteCustomer(BaseModel):
+    razon_social: Optional[str] = None
+    ruc: Optional[str] = None
+
+
 class QuoteResponse(BaseModel):
     id: UUID
     company_id: UUID
     customer_id: UUID
+    customer: Optional[QuoteCustomer] = None
     branch_id: Optional[UUID] = None
     numero: str
     fecha: datetime

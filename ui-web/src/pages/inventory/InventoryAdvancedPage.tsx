@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useEntityLookup, getProductName, getSupplierName } from "../../hooks/useEntityLookup"
 import { useState, useEffect } from "react"
 import { MapPin, ClipboardList, RotateCcw, Layers, Truck, Bell, PackageSearch } from "lucide-react"
@@ -128,7 +129,7 @@ function DashboardTab() {
                   <span className="font-medium">{l.referencia || "—"}</span>
                   <span className="text-gray-400 ml-2">{getProductName(l.product_id)}</span>
                 </div>
-                <span className="text-red-500 font-medium">{l.cantidad_disponible} uds · {l.fecha_vencimiento ? new Date(l.fecha_vencimiento).toLocaleDateString("es-PY") : "—"}</span>
+                <span className="text-red-500 font-medium">{l.cantidad_disponible} uds · {l.fecha_vencimiento ? formatDate(l.fecha_vencimiento) : "—"}</span>
               </div>
             ))}
             {(!data.expiring_lots || data.expiring_lots.length === 0) && <p className="px-5 py-6 text-center text-gray-400 text-sm">Sin lotes próximos a vencer</p>}
@@ -453,7 +454,7 @@ function LotsTab() {
           <div className="mt-3 bg-green-50 dark:bg-green-900/20 p-3 rounded-lg text-sm">
             <p className="font-medium text-green-700">Asignado: {allocResult.total_allocated} unidades</p>
             {allocResult.allocations?.map((a: any, i: number) => (
-              <p key={i} className="text-xs text-green-600">Lote {a.lot_id?.slice(0, 8)}: {a.cantidad} uds · Vence: {a.fecha_vencimiento ? new Date(a.fecha_vencimiento).toLocaleDateString() : "—"}</p>
+              <p key={i} className="text-xs text-green-600">Lote {a.lot_id?.slice(0, 8)}: {a.cantidad} uds · Vence: {a.fecha_vencimiento ? formatDate(a.fecha_vencimiento) : "—"}</p>
             ))}
           </div>
         )}
@@ -484,7 +485,7 @@ function LotsTab() {
                   <td className="px-4 py-2">
                     {l.fecha_vencimiento ? (
                       <span className={`${new Date(l.fecha_vencimiento) < new Date() ? "text-red-500 font-bold" : new Date(l.fecha_vencimiento) < new Date(Date.now() + 30*86400000) ? "text-orange-500" : ""}`}>
-                        {new Date(l.fecha_vencimiento).toLocaleDateString("es-PY")}
+                        {formatDate(l.fecha_vencimiento)}
                       </span>
                     ) : "—"}
                   </td>
@@ -564,7 +565,7 @@ function ConsignmentTab() {
                 <td className="px-5 py-3 font-mono text-xs">{getProductName(cs.product_id)}</td>
                 <td className="px-5 py-3 text-right font-medium">{cs.cantidad}</td>
                 <td className="px-5 py-3 text-right">{cs.costo_acordado ? `Gs. ${cs.costo_acordado.toLocaleString()}` : "—"}</td>
-                <td className="px-5 py-3">{cs.fecha_vencimiento ? new Date(cs.fecha_vencimiento).toLocaleDateString("es-PY") : "—"}</td>
+                <td className="px-5 py-3">{cs.fecha_vencimiento ? formatDate(cs.fecha_vencimiento) : "—"}</td>
                 <td className="px-5 py-3 text-right space-x-1">
                   <button onClick={() => recordMovement(cs.id, "venta")} className="text-xs bg-green-500 text-white px-2 py-1 rounded">Vender</button>
                   <button onClick={() => recordMovement(cs.id, "devolucion")} className="text-xs bg-blue-500 text-white px-2 py-1 rounded">Devolver</button>
@@ -648,7 +649,7 @@ function ReplenishTab() {
                 <td className="px-5 py-3 text-right">{r.cantidad_reorden || "—"}</td>
                 <td className="px-5 py-3 text-right">{r.lead_time_dias} días</td>
                 <td className="px-5 py-3">{r.auto_generar_oc ? <span className="text-green-600 font-medium">Sí</span> : "No"}</td>
-                <td className="px-5 py-3 text-xs">{r.ultima_alerta_at ? new Date(r.ultima_alerta_at).toLocaleDateString("es-PY") : "—"}</td>
+                <td className="px-5 py-3 text-xs">{r.ultima_alerta_at ? formatDate(r.ultima_alerta_at) : "—"}</td>
               </tr>
             ))}
             {rules.length === 0 && <tr><td colSpan={7} className="px-5 py-8 text-center text-gray-400">Sin reglas configuradas</td></tr>}

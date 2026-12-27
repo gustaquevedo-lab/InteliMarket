@@ -8,12 +8,14 @@ import {
   FileSpreadsheet, ArrowUpRight, Sparkles, Filter, ChevronRight,
   ShieldCheck, AlertTriangle
 } from "lucide-react"
-import { api, type SalesOrder, type Quote, type Customer, type Product } from "../../api"
+import { api, type SalesOrder, type Quote } from "../../api"
+import { useLocation } from "react-router-dom"
 import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
 import NuevoPedidoModal from "./NuevoPedidoModal"
+import { Modal } from "../../components/Modal"
 
 /* ═══════════════════════════════════════════════════════════════════════
    METADATOS DE ESTADOS (ESTILO FACTURACIÓN)
@@ -49,7 +51,9 @@ export default function PedidosCotizacionesPage() {
   const confirm = useConfirm()
   const { user } = useAuth()
 
-  const [tab, setTab] = useState<"orders" | "quotes">("orders")
+  const enCotizaciones = useLocation().pathname.endsWith("/quotes")
+  const [tab, setTab] = useState<"orders" | "quotes">(enCotizaciones ? "quotes" : "orders")
+  useEffect(() => { setTab(enCotizaciones ? "quotes" : "orders") }, [enCotizaciones])
   const [refreshing, setRefreshing] = useState(false)
 
   // ── PEDIDOS ──────────────────────────────────────────────────────────
@@ -69,11 +73,10 @@ export default function PedidosCotizacionesPage() {
   const [quoteSearch, setQuoteSearch] = useState("")
   const [quoteFilterEstado, setQuoteFilterEstado] = useState("todos")
   const [viewingQuote, setViewingQuote] = useState<Quote | null>(null)
+  const [quoteAPedido, setQuoteAPedido] = useState<Quote | null>(null)
   const [showCreateQuote, setShowCreateQuote] = useState(false)
 
   // ── SHARED DATA ──────────────────────────────────────────────────────
-  const [customers, setCustomers] = useState<Customer[]>([])
-  const [products, setProducts] = useState<Product[]>([])
 
   /* ── DATA FETCH ────────────────────────────────────────────────────── */
   const fetchOrders = useCallback(async () => {
@@ -101,26 +104,14 @@ export default function PedidosCotizacionesPage() {
     }
   }, [quoteFilterEstado])
 
-  const fetchShared = useCallback(async () => {
-    try {
-      const [c, p] = await Promise.all([
-        api.customers.list(),
-        api.products.list({ limit: 100 }),
-      ])
-      setCustomers(c)
-      setProducts(Array.isArray(p) ? p : (p as any)?.items || [])
-    } catch {}
-  }, [])
-
   useEffect(() => {
     fetchOrders()
     fetchQuotes()
-    fetchShared()
   }, [])
 
   const handleManualRefresh = async () => {
     setRefreshing(true)
-    await Promise.all([fetchOrders(), fetchQuotes(), fetchShared()])
+    await Promise.all([fetchOrders(), fetchQuotes()])
     setRefreshing(false)
   }
 
@@ -200,12 +191,15 @@ export default function PedidosCotizacionesPage() {
   const handleQuoteStatus = async (id: string, estado: string) => {
     try {
       const updated = await api.quotes.changeStatus(id, estado)
-      setQuotes(prev => prev.map(q => q.id === id ? updated : q))
+      setQuotes(prev => prev.map(q => q.id === id ? { ...updated, customer: q.customer } : q))
       toast.success("Estado actualizado", `Cotización marcada como ${QUOTE_STATUS_META[estado]?.label || estado}`)
     } catch (e: any) {
       toast.error("No se pudo actualizar el estado", e?.message)
     }
   }
+
+  const verCotizacion = (id: string) =>
+    api.quotes.get(id).then(setViewingQuote).catch((e: any) => toast.error("No se pudo abrir la cotización", e?.message))
 
   const handleExpireQuotes = async () => {
     try {
@@ -630,7 +624,7 @@ export default function PedidosCotizacionesPage() {
                         <td className="p-4 text-center">
                           <div className="flex items-center justify-center gap-1.5">
                             <button
-                              onClick={() => setViewingQuote(q)}
+                              onClick={() => verCotizacion(q.id)}
                               className="p-2 text-slate-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40 rounded-xl transition"
                               title="Ver detalle"
                             >
@@ -660,22 +654,37 @@ export default function PedidosCotizacionesPage() {
       <NuevoPedidoModal open={showCreateOrder} onClose={() => setShowCreateOrder(false)}
         onCreated={() => { setShowCreateOrder(false); fetchOrders() }} />
 
-      {/* ── MODAL CREAR COTIZACIÓN ── */}
-      {showCreateQuote && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="font-extrabold text-base text-slate-900 dark:text-white">Nueva Cotización Comercial</h3>
-                <p className="text-xs text-slate-400">Propuesta de precios con validez temporal</p>
-              </div>
-              <button onClick={() => setShowCreateQuote(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <QuoteForm customers={customers} products={products} onClose={() => setShowCreateQuote(false)} onCreated={fetchQuotes} />
+      <NuevoPedidoModal cotizacion open={showCreateQuote} onClose={() => setShowCreateQuote(false)}
+        onCreated={() => { setShowCreateQuote(false); fetchQuotes() }} />
+
+      <NuevoPedidoModal open={!!quoteAPedido} desde={quoteAPedido} onClose={() => setQuoteAPedido(null)}
+        onCreated={() => { handleQuoteStatus(quoteAPedido!.id, "convertida"); setQuoteAPedido(null); fetchOrders() }} />
+
+      {viewingQuote && (
+        <Modal open onClose={() => setViewingQuote(null)} title={`Cotización ${viewingQuote.numero}`} size="xl">
+          <p className="text-sm font-bold">{viewingQuote.customer?.razon_social} · {viewingQuote.customer?.ruc}</p>
+          <p className="text-xs text-gray-500 mb-3">Válida hasta {viewingQuote.valido_hasta ? formatDate(viewingQuote.valido_hasta) : "—"}{viewingQuote.observaciones && ` · ${viewingQuote.observaciones}`}</p>
+          <div className="max-h-[50vh] overflow-y-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="text-xs text-gray-500"><th className="text-left py-2">Producto</th><th className="text-right">Cantidad</th><th className="text-right">Precio</th><th className="text-right">Total</th></tr></thead>
+              <tbody>
+                {viewingQuote.items?.map(i => (
+                  <tr key={i.id} className="border-t border-gray-100 dark:border-gray-700">
+                    <td className="py-2">{i.descripcion}</td><td className="text-right font-mono">{Number(i.cantidad)}</td>
+                    <td className="text-right font-mono">{formatPYG(Number(i.precio_unitario))}</td><td className="text-right font-mono font-bold">{formatPYG(Number(i.total))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        </div>
+          <div className="flex items-center gap-3 pt-4 mt-3 border-t border-gray-100 dark:border-gray-700">
+            <span className="flex-1 text-xl font-black font-mono text-primary">{formatPYG(Number(viewingQuote.total || 0))}</span>
+            <button className="btn-outline" onClick={() => setViewingQuote(null)}>Cerrar</button>
+            {(viewingQuote.estado === "vigente" || viewingQuote.estado === "aceptada") && (
+              <button className="btn-primary" onClick={() => { setQuoteAPedido(viewingQuote); setViewingQuote(null) }}>Pasar a pedido</button>
+            )}
+          </div>
+        </Modal>
       )}
 
       {/* ── MODAL VER PEDIDO ── */}
@@ -729,167 +738,6 @@ export default function PedidosCotizacionesPage() {
           </div>
         </div>
       )}
-    </div>
-  )
-}
-
-function QuoteForm({ customers, products, onClose, onCreated }: any) {
-  const toast = useToast()
-  const [selectedCust, setSelectedCust] = useState<Customer | null>(null)
-  const [custSearch, setCustSearch] = useState("")
-  const [validoHasta, setValidoHasta] = useState("")
-  const [observaciones, setObservaciones] = useState("")
-  const [items, setItems] = useState<Array<{ product_id: string; nombre: string; cantidad: number; precio_unitario: number }>>([])
-  const [prodSearch, setProdSearch] = useState("")
-  const [saving, setSaving] = useState(false)
-
-  const filtCusts = customers.filter((c: any) => !custSearch || (c.razon_social || "").toLowerCase().includes(custSearch.toLowerCase()) || (c.ruc || "").includes(custSearch)).slice(0, 5)
-  const filtProds = products.filter((p: any) => !prodSearch || (p.nombre || "").toLowerCase().includes(prodSearch.toLowerCase()) || (p.codigo_barra || (p as any).codigo || "").includes(prodSearch)).slice(0, 6)
-
-  const subtotal = items.reduce((acc, i) => acc + i.cantidad * i.precio_unitario, 0)
-
-  const handleSubmit = async () => {
-    if (!selectedCust) { toast.error("Error", "Seleccioná un cliente"); return }
-    if (items.length === 0) { toast.error("Error", "Agregá al menos un producto"); return }
-    setSaving(true)
-    try {
-      await api.quotes.create({
-        customer_id: selectedCust.id,
-        valido_hasta: validoHasta || undefined,
-        observaciones,
-        items: items.map(i => ({
-          product_id: i.product_id,
-          cantidad: i.cantidad,
-          precio_unitario: i.precio_unitario,
-        })),
-      })
-      toast.success("Cotización creada", "La propuesta comercial fue generada")
-      onClose()
-      onCreated()
-    } catch (err: any) {
-      toast.error("Error", err?.message || "No se pudo crear la cotización")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="space-y-3 text-xs">
-      <div>
-        <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Cliente *</label>
-        {selectedCust ? (
-          <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-            <div className="flex-1">
-              <p className="font-bold text-slate-900 dark:text-white">{selectedCust.razon_social}</p>
-              <p className="text-[11px] text-slate-400 font-mono">RUC: {selectedCust.ruc}</p>
-            </div>
-            <button onClick={() => setSelectedCust(null)} className="text-rose-500 hover:text-rose-700">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        ) : (
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-            <input
-              value={custSearch}
-              onChange={e => setCustSearch(e.target.value)}
-              placeholder="Buscar cliente..."
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-slate-900 dark:text-white"
-            />
-            {custSearch && (
-              <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-20 max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {filtCusts.map((c: any) => (
-                  <button
-                    key={c.id}
-                    onClick={() => { setSelectedCust(c); setCustSearch("") }}
-                    className="w-full p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex justify-between"
-                  >
-                    <span className="font-bold text-xs">{c.razon_social}</span>
-                    <span className="font-mono text-slate-400 text-[11px]">{c.ruc}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div>
-        <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Válida Hasta</label>
-        <input type="date" value={validoHasta} onChange={e => setValidoHasta(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
-      </div>
-
-      <div>
-        <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Productos Cotizados *</label>
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-          <input
-            value={prodSearch}
-            onChange={e => setProdSearch(e.target.value)}
-            placeholder="Buscar producto..."
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-slate-900 dark:text-white"
-          />
-          {prodSearch && (
-            <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-20 max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {filtProds.map((p: any) => (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    setItems(prev => {
-                      const ex = prev.find(i => i.product_id === p.id)
-                      if (ex) return prev.map(i => i.product_id === p.id ? { ...i, cantidad: i.cantidad + 1 } : i)
-                      return [...prev, { product_id: p.id, nombre: p.nombre, cantidad: 1, precio_unitario: p.precio || 0 }]
-                    })
-                    setProdSearch("")
-                  }}
-                  className="w-full p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex justify-between"
-                >
-                  <span className="font-bold text-xs">{p.nombre}</span>
-                  <span className="font-mono font-bold text-emerald-600 text-xs">{formatPYG(p.precio || 0)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {items.length > 0 && (
-          <div className="mt-3 space-y-2 max-h-40 overflow-y-auto">
-            {items.map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                <div className="flex-1">
-                  <p className="font-bold text-xs">{item.nombre}</p>
-                  <p className="text-[10px] text-slate-400 font-mono">{formatPYG(item.precio_unitario)} c/u</p>
-                </div>
-                <input
-                  type="number"
-                  min={1}
-                  value={item.cantidad}
-                  onChange={e => setItems(prev => prev.map((i, k) => k === idx ? { ...i, cantidad: parseInt(e.target.value) || 1 } : i))}
-                  className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-1.5 text-center font-mono font-bold text-xs"
-                />
-                <span className="font-mono font-bold text-xs min-w-[80px] text-right">{formatPYG(item.cantidad * item.precio_unitario)}</span>
-                <button onClick={() => setItems(prev => prev.filter((_, k) => k !== idx))} className="text-rose-400 hover:text-rose-600 p-1">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-            <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-800 font-bold">
-              <span>Total Cotizado:</span>
-              <span className="font-mono text-amber-500 font-black text-sm">{formatPYG(subtotal)}</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-        <button onClick={onClose} className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 font-bold text-xs">
-          Cancelar
-        </button>
-        <button onClick={handleSubmit} disabled={saving} className="px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/20">
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{saving ? "Creando..." : "Crear Cotización"}</span>
-        </button>
-      </div>
     </div>
   )
 }

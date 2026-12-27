@@ -1,3 +1,4 @@
+import { formatDate } from "../utils/format"
 import { useState, useEffect } from "react"
 import { Loader2, Package, AlertTriangle, Truck, ClipboardCheck, Users, Gift, CreditCard, UserPlus, ShieldCheck, Wrench, Clock } from "lucide-react"
 import { api, COMPANY_ID, type Customer } from "../api"
@@ -132,7 +133,7 @@ export function AtencionClienteDashboard() {
             {recientes.map(c => (
               <div key={c.id} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 text-xs">
                 <span className="font-bold text-slate-700 dark:text-slate-200">{c.nombre}</span>
-                <span className="font-mono text-slate-400">{c.created_at ? new Date(c.created_at).toLocaleDateString("es-PY") : "—"}</span>
+                <span className="font-mono text-slate-400">{c.created_at ? formatDate(c.created_at) : "—"}</span>
               </div>
             ))}
           </div>

@@ -969,11 +969,11 @@ export default function FinancialPage() {
                                 {inv.timbrado || "—"}
                               </td>
                               <td className="p-3.5 text-xs text-gray-500 font-mono">
-                                {inv.fecha_emision ? new Date(inv.fecha_emision).toLocaleDateString("es-PY") : "—"}
+                                {inv.fecha_emision ? formatDate(inv.fecha_emision) : "—"}
                               </td>
                               <td className="p-3.5 text-xs font-mono">
                                 <span className={isVencida ? "text-red-600 font-bold" : "text-gray-600 dark:text-gray-300"}>
-                                  {inv.fecha_vencimiento ? new Date(inv.fecha_vencimiento).toLocaleDateString("es-PY") : "—"}
+                                  {inv.fecha_vencimiento ? formatDate(inv.fecha_vencimiento) : "—"}
                                 </span>
                               </td>
                               <td className="p-3.5 font-mono text-gray-600 dark:text-gray-300">
@@ -1043,7 +1043,7 @@ export default function FinancialPage() {
                                             <tr key={nc.id || idx} className="text-gray-300">
                                               <td className="py-2 text-purple-300 font-bold">{nc.numero}</td>
                                               <td className="py-2 text-gray-400">{nc.timbrado || "—"}</td>
-                                              <td className="py-2 text-gray-400">{nc.fecha ? new Date(nc.fecha).toLocaleDateString("es-PY") : "—"}</td>
+                                              <td className="py-2 text-gray-400">{nc.fecha ? formatDate(nc.fecha) : "—"}</td>
                                               <td className="py-2 font-sans text-gray-300">{nc.motivo || "Ajuste / Bonificación"}</td>
                                               <td className="py-2 text-right text-purple-400 font-bold">-{formatPYG(nc.monto)}</td>
                                               <td className="py-2 text-right text-emerald-400 font-bold">{formatPYG(saldoResultante)}</td>
@@ -1347,7 +1347,7 @@ export default function FinancialPage() {
                                 {cn.numero_factura_origen || "—"}
                               </td>
                               <td className="p-3.5 font-mono text-xs text-gray-500">
-                                {cn.fecha ? new Date(cn.fecha).toLocaleDateString("es-PY") : "—"}
+                                {cn.fecha ? formatDate(cn.fecha) : "—"}
                               </td>
                               <td className="p-3.5 text-xs">
                                 <div className="font-medium text-gray-800 dark:text-gray-200">{cn.motivo}</div>

@@ -14,7 +14,7 @@ import { serviciosApi, type SvcDashboard, type SvcAppointment, type SvcWorkOrder
   type SvcDispatchRanking, type SvcQuoteRequest, type SvcProperty, type SvcEquipment,
   type SvcReview, type SvcTimer } from "../../api/servicios"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 
 type TabKey = "dashboard" | "tecnicos" | "calendario" | "cotizaciones" | "ordenes" | "contratos" | "inventario" | "facturacion"
 
@@ -1026,7 +1026,7 @@ function OrdenesTab() {
                   <p className="text-xs text-gray-400 mt-1">
                     {wo.customer_nombre && <><User className="w-3 h-3 inline mr-1" />{wo.customer_nombre} | </>}
                     {wo.technician_nombre && <><Wrench className="w-3 h-3 inline mr-1" />{wo.technician_nombre} | </>}
-                    {wo.fecha_programada && <><CalendarDays className="w-3 h-3 inline mr-1" />{new Date(wo.fecha_programada).toLocaleDateString("es-PY")}</>}
+                    {wo.fecha_programada && <><CalendarDays className="w-3 h-3 inline mr-1" />{formatDate(wo.fecha_programada)}</>}
                   </p>
                   {wo.problema_reportado && <p className="text-xs text-gray-400 mt-0.5 truncate">{wo.problema_reportado}</p>}
                   {wo.satisfaccion_nps != null && (
@@ -1110,8 +1110,8 @@ function ContratosTab() {
             <div><span className="text-gray-500">Monto mensual:</span> <span className="font-bold">{formatPYG(detailContract.monto_mensual_pyg)}</span></div>
             <div><span className="text-gray-500">Visitas:</span> {detailContract.visitas_realizadas}/{detailContract.visitas_incluidas_anio} ({detailContract.visitas_restantes} restantes)</div>
             <div><span className="text-gray-500">Frecuencia:</span> {detailContract.frecuencia_visitas}</div>
-            <div><span className="text-gray-500">Inicio:</span> {detailContract.fecha_inicio ? new Date(detailContract.fecha_inicio).toLocaleDateString("es-PY") : "—"}</div>
-            <div><span className="text-gray-500">Fin:</span> {detailContract.fecha_fin ? new Date(detailContract.fecha_fin).toLocaleDateString("es-PY") : "—"}</div>
+            <div><span className="text-gray-500">Inicio:</span> {detailContract.fecha_inicio ? formatDate(detailContract.fecha_inicio) : "—"}</div>
+            <div><span className="text-gray-500">Fin:</span> {detailContract.fecha_fin ? formatDate(detailContract.fecha_fin) : "—"}</div>
           </div>
           {/* Visit compliance bar */}
           {detailContract.visitas_incluidas_anio && detailContract.visitas_incluidas_anio > 0 && (
@@ -1132,7 +1132,7 @@ function ContratosTab() {
               <div className="space-y-1 mt-2">
                 {visits.map((v) => (
                   <div key={v.id} className="flex justify-between p-2 bg-gray-50 dark:bg-gray-700/50 rounded text-sm">
-                    <span>{v.fecha_programada ? new Date(v.fecha_programada).toLocaleDateString("es-PY") : "—"}</span>
+                    <span>{v.fecha_programada ? formatDate(v.fecha_programada) : "—"}</span>
                     <span className="text-xs text-gray-400">{v.estado} {v.technician_id ? `— ${v.technician_id.slice(0, 8)}` : ""}</span>
                   </div>
                 ))}
@@ -1187,7 +1187,7 @@ function ContratosTab() {
                 </div>
                 <div className="flex gap-2 mt-2 text-xs text-gray-400">
                   {c.renovacion_auto && <Badge color="blue">Auto-renovable</Badge>}
-                  {c.fecha_proximo_cobro && <span>Prox. cobro: {new Date(c.fecha_proximo_cobro).toLocaleDateString("es-PY")}</span>}
+                  {c.fecha_proximo_cobro && <span>Prox. cobro: {formatDate(c.fecha_proximo_cobro)}</span>}
                 </div>
               </div>
             )
@@ -1444,7 +1444,7 @@ function FacturacionTab() {
                   <tr key={inv.id} className={`text-sm hover:bg-gray-50 dark:hover:bg-gray-700/30 ${diasMora > 30 ? "bg-red-50 dark:bg-red-900/5" : diasMora > 0 ? "bg-yellow-50 dark:bg-yellow-900/5" : ""}`}>
                     <td className="px-4 py-3 font-mono text-xs">{inv.numero}</td>
                     <td className="px-4 py-3">{inv.customer_nombre || inv.customer_id?.slice(0, 8)}</td>
-                    <td className="px-4 py-3 text-gray-500">{inv.fecha_emision ? new Date(inv.fecha_emision).toLocaleDateString("es-PY") : "—"}</td>
+                    <td className="px-4 py-3 text-gray-500">{inv.fecha_emision ? formatDate(inv.fecha_emision) : "—"}</td>
                     <td className="px-4 py-3 text-center"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${estadoColors[inv.estado || ""] || "bg-gray-100"}`}>{inv.estado}</span></td>
                     <td className="px-4 py-3 text-right font-mono font-bold">{formatPYG(inv.total)}</td>
                     <td className="px-4 py-3 text-right font-mono">{formatPYG(saldo)}</td>

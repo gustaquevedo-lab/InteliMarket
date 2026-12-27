@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect } from "react"
 import {
   Users, Search, Loader2, CreditCard, ShoppingCart, DollarSign, FileText, RefreshCcw, CheckCircle, XCircle,
@@ -147,7 +148,7 @@ function ClientesTab() {
               <KpiCard icon={DollarSign} label="Saldo" value={balance?.saldo != null ? `Gs. ${(balance.saldo).toLocaleString()}` : "—"} color={balance?.saldo > 0 ? "red" : "green"} />
               <KpiCard icon={CreditCard} label="Límite de Crédito" value={balance?.limite_credito != null ? `Gs. ${(balance.limite_credito).toLocaleString()}` : "—"} color="indigo" />
               <KpiCard icon={ShoppingCart} label="Total Compras" value={info?.total_compras != null ? `Gs. ${(info.total_compras).toLocaleString()}` : "—"} color="blue" />
-              <KpiCard icon={Calendar} label="Última Compra" value={info?.ultima_compra ? new Date(info.ultima_compra).toLocaleDateString() : "—"} color="orange" />
+              <KpiCard icon={Calendar} label="Última Compra" value={info?.ultima_compra ? formatDate(info.ultima_compra) : "—"} color="orange" />
             </div>
           </div>
 
@@ -161,7 +162,7 @@ function ClientesTab() {
                       <FileText className="w-4 h-4 text-gray-400" />
                       <div>
                         <p className="text-sm font-medium">{s.numero || `#${s.id?.slice(0, 8)}`}</p>
-                        <p className="text-xs text-gray-500">{s.fecha ? new Date(s.fecha).toLocaleDateString() : ""}</p>
+                        <p className="text-xs text-gray-500">{s.fecha ? formatDate(s.fecha) : ""}</p>
                       </div>
                     </div>
                     <div className="text-right">
@@ -294,7 +295,7 @@ function ConsultasTab() {
                   {actionResult.data.map((s: any) => (
                     <div key={s.id} className="flex items-center justify-between py-1.5 border-b last:border-0 text-sm">
                       <span className="text-gray-700">{s.numero || `#${s.id?.slice(0, 8)}`}</span>
-                      <span className="text-gray-500">{s.fecha ? new Date(s.fecha).toLocaleDateString() : ""}</span>
+                      <span className="text-gray-500">{s.fecha ? formatDate(s.fecha) : ""}</span>
                       <span className="font-medium">Gs. {(s.total ?? 0).toLocaleString()}</span>
                     </div>
                   ))}
@@ -306,7 +307,7 @@ function ConsultasTab() {
           {actionResult.type === "info" && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <KpiCard icon={ShoppingCart} label="Total Compras" value={actionResult.data.total_compras != null ? `Gs. ${(actionResult.data.total_compras).toLocaleString()}` : "—"} color="blue" />
-              <KpiCard icon={Calendar} label="Última Compra" value={actionResult.data.ultima_compra ? new Date(actionResult.data.ultima_compra).toLocaleDateString() : "—"} color="orange" />
+              <KpiCard icon={Calendar} label="Última Compra" value={actionResult.data.ultima_compra ? formatDate(actionResult.data.ultima_compra) : "—"} color="orange" />
               <KpiCard icon={UserCheck} label="Nombre" value={actionResult.data.nombre || "—"} color="purple" />
             </div>
           )}

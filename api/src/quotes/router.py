@@ -12,7 +12,9 @@ router = APIRouter(prefix="/api/v1", tags=["quotes"], dependencies=[Depends(requ
 
 
 @router.post("/quotes", response_model=QuoteResponse, status_code=status.HTTP_201_CREATED)
-async def create_quote(body: QuoteCreate, db: AsyncSession = Depends(get_db)):
+async def create_quote(body: QuoteCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    body.company_id = body.company_id or user["company_id"]
+    body.user_id = body.user_id or user["id"]
     return await service.create_quote(db, body)
 
 
@@ -44,7 +46,7 @@ async def update_quote(quote_id: str, body: QuoteUpdate, db: AsyncSession = Depe
     return result
 
 
-@router.post("/quotes/{quote_id}/status")
+@router.post("/quotes/{quote_id}/status", response_model=QuoteResponse)
 async def change_quote_status(
     quote_id: str,
     estado: str = Query(...),

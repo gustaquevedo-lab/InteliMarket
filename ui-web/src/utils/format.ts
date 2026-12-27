@@ -54,6 +54,9 @@ export function formatCurrency(value: number | string | null | undefined, curren
 
 export function formatDate(date: string | Date | null | undefined): string {
   if (!date) return "—"
+  // Una fecha sin hora (vencimiento, validez) no lleva zona horaria: convertirla la corría un día atrás.
+  const sola = typeof date === "string" && /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  if (sola) return `${sola[3]}/${sola[2]}/${sola[1]}`
   const d = typeof date === "string" ? new Date(date) : date
   return d.toLocaleDateString("es-PY", {
     timeZone: "America/Asuncion",

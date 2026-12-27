@@ -1,3 +1,4 @@
+import { formatDate } from "../../utils/format"
 import { useState, useEffect, useRef } from "react"
 import {
   TrendingUp, Award, DollarSign, Bot, Sparkles, CheckCircle2, XCircle,
@@ -680,7 +681,7 @@ Estoy conectado en tiempo real a la base de datos de ventas, metas comerciales y
                   <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">{r.descripcion}</p>
 
                   <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex justify-between items-center text-xs">
-                    <span className="text-slate-400 text-[11px]">{new Date(r.created_at).toLocaleDateString('es-PY')}</span>
+                    <span className="text-slate-400 text-[11px]">{formatDate(r.created_at)}</span>
 
                     {r.estado === "pendiente" ? (
                       <div className="flex gap-2">

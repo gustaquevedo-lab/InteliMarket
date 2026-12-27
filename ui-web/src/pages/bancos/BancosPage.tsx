@@ -1,7 +1,7 @@
 import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
 import { api, type BankAccount } from "../../api"
-import { formatPYG, getTodayAsuncion } from "../../utils/format"
+import { formatDate, formatPYG, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
 import { useToast } from "../../context/ToastContext"
@@ -1151,7 +1151,7 @@ export default function BancosPage() {
                           <div key={c.id} className="flex items-center justify-between text-xs p-2 rounded-lg bg-gray-50 dark:bg-slate-800/50">
                             <div>
                               <div className="font-semibold text-gray-800 dark:text-gray-200">N° {c.numero} — {c.beneficiario}</div>
-                              <div className="text-gray-400 text-[11px]">{c.fecha_pago ? `Vence: ${new Date(c.fecha_pago).toLocaleDateString("es-PY")}` : ""}</div>
+                              <div className="text-gray-400 text-[11px]">{c.fecha_pago ? `Vence: ${formatDate(c.fecha_pago)}` : ""}</div>
                             </div>
                             <span className="font-bold text-gray-900 dark:text-white font-mono">{formatGs(c.monto)}</span>
                           </div>
@@ -1179,7 +1179,7 @@ export default function BancosPage() {
                           <div key={d.id} className="flex items-center justify-between text-xs p-2 rounded-lg bg-gray-50 dark:bg-slate-800/50">
                             <div>
                               <div className="font-semibold text-gray-800 dark:text-gray-200">{d.descripcion}</div>
-                              <div className="text-gray-400 text-[11px]">{new Date(d.fecha).toLocaleDateString("es-PY")}</div>
+                              <div className="text-gray-400 text-[11px]">{formatDate(d.fecha)}</div>
                             </div>
                             <span className="font-bold text-gray-900 dark:text-white font-mono">{formatGs(d.monto)}</span>
                           </div>
@@ -1315,7 +1315,7 @@ export default function BancosPage() {
                         {filteredBankTxns.map(t => (
                           <tr key={t.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors">
                             <td className="p-3.5 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300 font-mono">
-                              {t.fecha ? new Date(t.fecha).toLocaleDateString("es-PY") : "—"}
+                              {t.fecha ? formatDate(t.fecha) : "—"}
                             </td>
                             <td className="p-3.5 whitespace-nowrap">
                               <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${
@@ -1444,7 +1444,7 @@ export default function BancosPage() {
                               {t.tipo === "credito" ? "+ Ingreso" : "- Egreso"}
                             </span>
                             <span className="font-bold text-sm text-gray-900 dark:text-white font-mono">{formatGs(t.monto)}</span>
-                            <span className="text-xs text-gray-400">· {t.fecha ? new Date(t.fecha).toLocaleDateString("es-PY") : ""}</span>
+                            <span className="text-xs text-gray-400">· {t.fecha ? formatDate(t.fecha) : ""}</span>
                           </div>
                           <div className="text-xs text-gray-600 dark:text-gray-300">{t.descripcion || "Sin descripción"}</div>
                           {t.referencia && <div className="text-[11px] text-gray-400 font-mono">Ref: {t.referencia}</div>}
@@ -1616,11 +1616,11 @@ export default function BancosPage() {
                                 {formatGs(c.monto)}
                               </td>
                               <td className="p-3.5 whitespace-nowrap text-xs text-gray-500 font-mono">
-                                {c.fecha_emision ? new Date(c.fecha_emision).toLocaleDateString("es-PY") : "—"}
+                                {c.fecha_emision ? formatDate(c.fecha_emision) : "—"}
                               </td>
                               <td className="p-3.5 whitespace-nowrap text-xs font-mono">
                                 <div className="text-gray-900 dark:text-white font-medium">
-                                  {c.fecha_pago ? new Date(c.fecha_pago).toLocaleDateString("es-PY") : "—"}
+                                  {c.fecha_pago ? formatDate(c.fecha_pago) : "—"}
                                 </div>
                                 {c.dias_para_vencer != null && c.estado !== "cobrado" && c.estado !== "anulado" && (
                                   <div className={`text-[10px] font-semibold ${
@@ -1763,7 +1763,7 @@ export default function BancosPage() {
                     <div>
                       <div className="font-bold text-sm text-gray-900 dark:text-white">{s.descripcion}</div>
                       <div className="text-xs text-gray-500 mt-0.5">
-                        {formatGs(s.monto)} · {s.fecha ? new Date(s.fecha).toLocaleDateString("es-PY") : "—"} · {s.diferencia_dias === 0 ? "mismo día" : `±${s.diferencia_dias} días`}
+                        {formatGs(s.monto)} · {s.fecha ? formatDate(s.fecha) : "—"} · {s.diferencia_dias === 0 ? "mismo día" : `±${s.diferencia_dias} días`}
                       </div>
                     </div>
                     <button onClick={() => handleReconcile(reconcileModal.txId, s.tipo, s.id)} className="btn-primary text-xs">
@@ -1804,7 +1804,7 @@ export default function BancosPage() {
                     <input type="checkbox" checked={c.selected} onChange={() => toggleAutoCandidate(c.txId)} className="rounded text-primary" />
                     <div className="flex-1">
                       <div className="text-sm font-semibold text-gray-900 dark:text-white">{c.descripcion}</div>
-                      <div className="text-xs text-gray-500">{formatGs(c.monto)} · {c.fecha ? new Date(c.fecha).toLocaleDateString("es-PY") : ""} → {c.suggestion.descripcion}</div>
+                      <div className="text-xs text-gray-500">{formatGs(c.monto)} · {c.fecha ? formatDate(c.fecha) : ""} → {c.suggestion.descripcion}</div>
                     </div>
                   </label>
                 ))
