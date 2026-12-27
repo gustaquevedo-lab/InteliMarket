@@ -12,6 +12,7 @@ import re
 
 from api.src.returns.models import Return, ReturnItem
 from api.src.integrated_finance import libro
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.returns.schemas import ReturnCreate, ReturnApprove
 from api.src.inventory.models import Stock, InventoryMovement
 from api.src.products.models import Product
@@ -143,11 +144,14 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
     db.add(return_obj)
     await db.flush()
 
+    control: bool | None = None
+    tope_linea: dict[str, Decimal] = {}
     # ── Anti doble-devolucion (cuando hay ítems físicos) ──────────────────
     if data.sale_id and data.items:
         ya_devuelto = await get_returned_quantities(db, data.sale_id)
         sale_items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == data.sale_id))
-        original_qty = {str(si.id): Decimal(str(si.cantidad)) for si in sale_items_result.scalars().all()}
+        lineas = {str(si.id): si for si in sale_items_result.scalars().all()}
+        original_qty = {k: Decimal(str(si.cantidad)) for k, si in lineas.items()}
 
         for item_data in data.items:
             if not item_data.sale_item_id:
@@ -163,6 +167,15 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
                     f"{desc}: ya se devolvió {ya_devuelto.get(sid, Decimal(0))} de {original_qty[sid]}. "
                     f"Disponible para devolver: {disponible}."
                 )
+            # Vendido con descuento: se acredita lo que el cliente pago, no el precio de lista.
+            si = lineas[sid]
+            if (si.descuento_monto or 0) > 0 and original_qty[sid] > 0:
+                if control is None:
+                    control = await regla_empresa(db, data.company_id, CONTROL_ESTRICTO)
+                if control:
+                    neto = Decimal(str(si.total)) / original_qty[sid]
+                    item_data.precio_unitario = gs(neto)
+                    tope_linea[sid] = gs(neto * solicitado)
 
     if es_descuento and not data.items:
         monto_desc = gs(Decimal(str(data.monto_descuento or 0)))
@@ -184,6 +197,7 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
         for item_data in data.items:
             iva_tasa = Decimal(str(item_data.iva_tasa if item_data.iva_tasa is not None else 10))
             item_total = gs(gs(Decimal(str(item_data.precio_unitario))) * Decimal(str(item_data.cantidad)))
+            item_total = min(item_total, tope_linea.get(str(item_data.sale_item_id), item_total))
             if iva_tasa == Decimal("0"):
                 item_base = item_total
                 iva_monto = Decimal("0")

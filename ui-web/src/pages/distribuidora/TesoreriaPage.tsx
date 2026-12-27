@@ -1,10 +1,11 @@
 import { useState, useEffect } from "react"
 import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck, COMPANY_ID } from "../../api"
+import { hoyPy } from "../../api/distribuidoraB"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { Loader2, Building2, Truck, Plus, DollarSign, AlertTriangle, Lock, RotateCcw, ArrowRightLeft } from "lucide-react"
 
-const today = new Date().toISOString().split("T")[0]
+const today = hoyPy()
 
 const formatPYG = (n?: number | null) => {
   if (n == null) return "Gs 0"

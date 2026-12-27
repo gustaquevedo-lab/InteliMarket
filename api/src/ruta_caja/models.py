@@ -70,6 +70,7 @@ class RouteLiquidationItem(Base):
     tipo = Column(String(30), nullable=False)
     account_code = Column(String(30), nullable=True)
     account_name = Column(String(150), nullable=True)
+    concepto = Column(String(255), nullable=True)
     numero = Column(String(50), nullable=False)
     banco = Column(String(100), nullable=True)
     monto = Column(Numeric(18, 0), nullable=False)

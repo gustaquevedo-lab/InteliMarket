@@ -155,6 +155,8 @@ async def test_authorize_liquidation_records_employee_account_movement():
     db = _mock_db()
     db.add = MagicMock(side_effect=added.append)
     db.get.side_effect = [liq, ses]
+    db.execute.return_value = MagicMock()  # sin cheques en la rendicion
+    db.execute.return_value.scalars.return_value.all.return_value = []
 
     await authorize_liquidation(db, str(liq.id), str(sup_id))
     movs = [x for x in added if isinstance(x, EmployeeAccountMovement)]
@@ -187,7 +189,9 @@ async def test_list_route_sessions_attaches_liquidation():
     r_usr.all.return_value = [(cob_id, "Juan Perez")]
 
     db = _mock_db()
-    db.execute.side_effect = [r_ses, r_liq, r_usr]
+    r_items = MagicMock()
+    r_items.scalars.return_value.all.return_value = []
+    db.execute.side_effect = [r_ses, r_liq, r_items, r_usr]
 
     out = await list_route_sessions(db, str(cid), fecha=date(2026, 12, 25))
     assert len(out) == 1

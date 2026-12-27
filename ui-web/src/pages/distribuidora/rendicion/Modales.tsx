@@ -1,0 +1,298 @@
+import { useEffect, useState } from "react"
+import { Loader2 } from "lucide-react"
+import { api, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../../api"
+import CustomerSearchInput, { type CustomerOption } from "../../../components/CustomerSearchInput"
+import { Modal } from "../../../components/Modal"
+import { useToast } from "../../../context/ToastContext"
+import { formatDate, formatInputPYG, formatPYG } from "../../../utils/format"
+import { gs } from "../../../utils/money"
+import { MOVIMIENTOS } from "./tipos"
+
+export const CAMPO = "w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+const LABEL = "block text-xs font-bold text-slate-600 dark:text-slate-300 mb-1"
+const PRIMARIO = "rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+
+export function Monto({ value, onChange, name, negativo = false }: { value: number; onChange: (n: number) => void; name: string; negativo?: boolean }) {
+  const [menos, setMenos] = useState(value < 0)
+  return (
+    <input name={name} inputMode="numeric" placeholder="0" className={`${CAMPO} text-right font-mono`}
+      value={(menos || value < 0 ? "-" : "") + (value ? formatInputPYG(Math.abs(value)).formatted : "")}
+      onChange={(e) => {
+        const n = formatInputPYG(e.target.value).numValue, neg = negativo && e.target.value.trim().startsWith("-")
+        setMenos(neg); onChange(neg ? -n : n)
+      }} />
+  )
+}
+
+function Pie({ texto, ocupado, disabled, onClick }: { texto: string; ocupado?: boolean; disabled?: boolean; onClick: () => void }) {
+  return (
+    <div className="flex justify-end">
+      <button type="button" className={PRIMARIO} disabled={disabled || ocupado} onClick={onClick}>
+        {ocupado ? <Loader2 className="h-4 w-4 animate-spin" /> : texto}
+      </button>
+    </div>
+  )
+}
+
+type Base = { session: RouteSession; onClose: () => void; onDone: () => void }
+type Factura = PlanillaCaja["facturas"][number]
+
+function useGuardar(onDone: () => void, onClose: () => void) {
+  const toast = useToast()
+  const [ocupado, setOcupado] = useState(false)
+  const guardar = async (accion: () => Promise<unknown>, listo: string) => {
+    setOcupado(true)
+    try {
+      await accion()
+      toast.success(listo)
+      onDone(); onClose()
+    } catch (e: any) {
+      toast.error("No se pudo guardar", e?.message)
+    } finally {
+      setOcupado(false)
+    }
+  }
+  return { ocupado, guardar }
+}
+
+export function CobroModal({ session, onClose, onDone }: Base) {
+  const { ocupado, guardar } = useGuardar(onDone, onClose)
+  const [cliente, setCliente] = useState<CustomerOption | null>(null)
+  const [docs, setDocs] = useState<{ id: string; numero_documento: string; fecha_vencimiento: string | null; saldo_pendiente: number; dias_mora: number }[] | null>(null)
+  const [pago, setPago] = useState<Record<string, number>>({})
+  const [forma, setForma] = useState("efectivo")
+  const [ch, setCh] = useState({ numero: "", banco: "", librador: "", vence: session.fecha })
+  const [error, setError] = useState("")
+
+  useEffect(() => {
+    setDocs(null); setPago({}); setError("")
+    if (!cliente) return
+    api.accountsReceivable.pendingForCustomer(cliente.id).then(setDocs).catch((e) => setError(e?.message || "No se pudieron leer las cuentas del cliente"))
+  }, [cliente])
+
+  const total = Object.values(pago).reduce((a, b) => a + b, 0)
+  const pasado = docs?.some((d) => (pago[d.id] || 0) > Number(d.saldo_pendiente))
+  const faltaCheque = forma === "cheque" && (!ch.numero.trim() || !ch.banco.trim() || !ch.vence)
+
+  return (
+    <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title="Cobro de facturas" subtitle="Se descuenta de la cuenta del cliente y entra en esta caja"
+      footer={<div className="flex items-center justify-between gap-3"><span className="text-sm font-bold">Total {formatPYG(total)}</span>
+        <Pie texto="Registrar cobro" ocupado={ocupado} disabled={!cliente || total <= 0 || pasado || faltaCheque} onClick={() => guardar(() => api.accountsReceivable.registerPayment({
+          customer_id: cliente!.id, monto_total: total, forma_pago: forma, route_session_id: session.id, cobrador_id: session.cobrador_id,
+          ...(forma === "cheque" ? { cheque_numero: ch.numero.trim(), cheque_banco: ch.banco.trim(), cheque_librador: ch.librador.trim() || cliente!.razon_social, cheque_fecha_cobro: ch.vence } : {}),
+          allocations: Object.entries(pago).filter(([, m]) => m > 0).map(([accounts_receivable_id, monto]) => ({ accounts_receivable_id, monto })),
+        }), "Cobro registrado")} /></div>}>
+      <div className="space-y-4">
+        <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        {cliente && !docs && !error && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
+        {docs?.length === 0 && <p className="text-sm text-slate-500">Este cliente no tiene facturas pendientes.</p>}
+        {!!docs?.length && (
+          <div className="max-h-64 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-slate-50 dark:bg-slate-800 text-xs text-slate-500"><tr><th className="p-2 text-left">Factura</th><th className="p-2 text-left">Vence</th><th className="p-2 text-right">Saldo</th><th className="w-40 p-2 text-right">Cobra</th></tr></thead>
+              <tbody>
+                {docs.map((d) => (
+                  <tr key={d.id} className="border-t border-slate-100 dark:border-slate-800">
+                    <td className="p-2 font-mono">{d.numero_documento}</td>
+                    <td className={`p-2 ${d.dias_mora > 0 ? "text-red-600" : ""}`}>{formatDate(d.fecha_vencimiento)}</td>
+                    <td className="p-2 text-right"><button type="button" className="font-mono text-blue-600 hover:underline" title="Cobrar todo el saldo" onClick={() => setPago((p) => ({ ...p, [d.id]: Number(d.saldo_pendiente) }))}>{formatPYG(d.saldo_pendiente)}</button></td>
+                    <td className="p-2"><Monto name={`cobra-${d.numero_documento}`} value={pago[d.id] || 0} onChange={(n) => setPago((p) => ({ ...p, [d.id]: n }))} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {pasado && <p className="text-sm text-red-600">Hay una factura con más cobro que saldo.</p>}
+        <div className="flex gap-4 text-sm">
+          {[["efectivo", "Efectivo"], ["cheque", "Cheque"]].map(([v, l]) => (
+            <label key={v} className="flex items-center gap-2"><input type="radio" name="forma" checked={forma === v} onChange={() => setForma(v)} /> {l}</label>
+          ))}
+        </div>
+        {forma === "cheque" && (
+          <div className="grid grid-cols-2 gap-3">
+            <div><label className={LABEL}>Número</label><input name="ch-numero" className={CAMPO} value={ch.numero} onChange={(e) => setCh({ ...ch, numero: e.target.value })} /></div>
+            <div><label className={LABEL}>Banco</label><input name="ch-banco" className={CAMPO} value={ch.banco} onChange={(e) => setCh({ ...ch, banco: e.target.value })} /></div>
+            <div><label className={LABEL}>Librador (si no es el cliente)</label><input name="ch-librador" className={CAMPO} value={ch.librador} onChange={(e) => setCh({ ...ch, librador: e.target.value })} /></div>
+            <div><label className={LABEL}>Fecha de cobro</label><input name="ch-vence" type="date" className={CAMPO} value={ch.vence} onChange={(e) => setCh({ ...ch, vence: e.target.value })} /></div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+export function FirmaModal({ session, factura, onClose, onDone }: Base & { factura: Factura }) {
+  const { ocupado, guardar } = useGuardar(onDone, onClose)
+  const queda = factura.total - factura.devuelto
+  const [monto, setMonto] = useState(queda)
+  const [motivo, setMotivo] = useState("")
+  return (
+    <Modal open onClose={onClose} title="Factura firmada" subtitle={`${factura.numero} · ${factura.cliente || ""}`}
+      footer={<Pie texto="Dejar por cobrar" ocupado={ocupado} disabled={monto <= 0 || monto > queda || (!factura.puede_firmar && !motivo.trim())} onClick={() => guardar(() => api.distribuidora.rutaCaja.firmarFactura({
+        sale_id: factura.sale_id, route_session_id: session.id, cobrador_id: session.cobrador_id, monto, override_motivo: motivo.trim() || undefined,
+      }), "La factura quedó por cobrar")} />}>
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600 dark:text-slate-300">El cliente firmó en lugar de pagar. Lo firmado pasa a su cuenta y no se le pide al cobrador.</p>
+        <div><label className={LABEL}>Monto firmado (queda {formatPYG(queda)})</label><Monto name="firmado" value={monto} onChange={setMonto} /></div>
+        {!factura.puede_firmar && (
+          <div><label className={LABEL}>Este cliente no está habilitado para firmar. Motivo de la excepción (la aprueba un encargado)</label>
+            <input name="motivo-firma" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)} /></div>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+const MOTIVOS: [string, string][] = [["no_es_su_pedido", "No es su pedido"], ["sin_dinero", "Sin dinero"], ["pvd_cerrado", "Local cerrado"], ["faltante", "Faltante"], ["corto_vencimiento", "Corto vencimiento"],
+  ["vencido", "Vencido"], ["averia_transporte", "Avería de transporte"], ["diferencia_precio", "Diferencia de precio"], ["devolucion_total", "Devolución total"], ["otro", "Otro"]]
+
+export function DevolucionModal({ session, factura, onClose, onDone }: Base & { factura: Factura }) {
+  const toast = useToast()
+  const { ocupado, guardar } = useGuardar(onDone, onClose)
+  const [items, setItems] = useState<any[] | null>(null)
+  const [cant, setCant] = useState<Record<string, string>>({})
+  const [motivo, setMotivo] = useState("no_es_su_pedido")
+  useEffect(() => { api.sales.getItems(factura.sale_id).then(setItems).catch((e) => { setItems([]); toast.error("No se pudo leer la factura", e?.message) }) }, [factura.sale_id])
+
+  const n = (id: string) => Number((cant[id] || "").replace(",", ".")) || 0
+  const neto = (i: any) => (Number(i.cantidad) > 0 ? Number(i.total) / Number(i.cantidad) : 0)
+  const lineas = (items || []).filter((i) => n(i.id) > 0)
+  const total = lineas.reduce((a, i) => a + gs(neto(i) * n(i.id)), 0)
+  const pasado = lineas.some((i) => n(i.id) > i.cantidad_disponible)
+
+  const crear = async () => {
+    const r = await api.returns.create({
+      sale_id: factura.sale_id, customer_id: factura.customer_id, motivo, route_session_id: session.id,
+      items: lineas.map((i) => ({ sale_item_id: i.id, product_id: i.product_id, cantidad: n(i.id), precio_unitario: i.precio_unitario, iva_tasa: i.iva_tasa, condicion: "buen_estado" })),
+    } as any)
+    await api.returns.approve(r.id).catch(() => toast.warning("Devolución pendiente", "Se descuenta de la caja cuando un encargado la apruebe en Devoluciones."))
+  }
+
+  return (
+    <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title="Devolución" subtitle={`${factura.numero} · ${factura.cliente || ""}`}
+      footer={<div className="flex items-center justify-between"><span className="text-sm font-bold">Devuelve {formatPYG(total)}</span><Pie texto="Registrar devolución" ocupado={ocupado} disabled={!lineas.length || pasado} onClick={() => guardar(crear, "Devolución registrada")} /></div>}>
+      {!items ? <Loader2 className="h-5 w-5 animate-spin text-slate-400" /> : (
+        <div className="space-y-4">
+          <div className="flex items-end gap-3">
+            <div className="flex-1"><label className={LABEL}>Motivo</label><select name="motivo-dev" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)}>{MOTIVOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
+            <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => setCant(Object.fromEntries(items.map((i) => [i.id, String(i.cantidad_disponible)])))}>Devuelve todo</button>
+          </div>
+          <table className="w-full text-sm">
+            <thead className="text-xs text-slate-500"><tr><th className="p-2 text-left">Producto</th><th className="p-2 text-right">Facturado</th><th className="p-2 text-right">Precio</th><th className="w-28 p-2 text-right">Devuelve</th></tr></thead>
+            <tbody>{items.map((i) => (
+              <tr key={i.id} className="border-t border-slate-100 dark:border-slate-800">
+                <td className="p-2">{i.descripcion}</td>
+                <td className="p-2 text-right">{Number(i.cantidad_disponible).toLocaleString("es-PY")}</td>
+                <td className="p-2 text-right font-mono">{formatPYG(gs(neto(i)))}</td>
+                <td className="p-2"><input name={`dev-${i.product_sku || i.id}`} inputMode="decimal" className={`${CAMPO} text-right ${n(i.id) > i.cantidad_disponible ? "border-red-500" : ""}`} value={cant[i.id] || ""} onChange={(e) => setCant({ ...cant, [i.id]: e.target.value })} /></td>
+              </tr>))}</tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function CuentaInput({ banco, value, onChange }: { banco: boolean; value: { codigo: string; nombre: string } | null; onChange: (c: { codigo: string; nombre: string } | null) => void }) {
+  const [q, setQ] = useState("")
+  const [op, setOp] = useState<{ codigo: string; nombre: string }[]>([])
+  useEffect(() => {
+    if (value || (!banco && q.trim().length < 2)) { setOp([]); return }
+    let vivo = true
+    const t = setTimeout(() => api.distribuidora.rutaCaja.cuentas(q.trim(), banco).then((r) => vivo && setOp(r)).catch(() => vivo && setOp([])), 200)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [q, banco, value])
+  if (value) return (
+    <div className="flex items-center justify-between rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm">
+      <span><b className="font-mono">{value.codigo}</b> {value.nombre}</span>
+      <button type="button" className="text-xs font-semibold text-blue-600" onClick={() => onChange(null)}>Cambiar</button>
+    </div>
+  )
+  return (
+    <div>
+      <input name="cuenta" className={CAMPO} placeholder={banco ? "Banco o número de cuenta" : "Número o nombre de la cuenta: combustible, flete, 41125..."} value={q} onChange={(e) => setQ(e.target.value)} />
+      {op.length > 0 && <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+        {op.map((c) => <button type="button" key={c.codigo} className="block w-full px-3 py-1.5 text-left text-sm hover:bg-blue-50 dark:hover:bg-slate-800" onClick={() => onChange(c)}><b className="font-mono">{c.codigo}</b> {c.nombre}</button>)}
+      </div>}
+    </div>
+  )
+}
+
+/** Cheque recibido por facturas de contado, o cualquier otro movimiento de la caja. Queda en el borrador hasta enviar la rendición. */
+export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolean; session: RouteSession; onClose: () => void; onAdd: (l: LineaCaja) => void }) {
+  const [tipo, setTipo] = useState(cheque ? "cheque" : "gasto")
+  const [l, setL] = useState({ concepto: "", numero: "", banco: "", vencimiento: session.fecha, monto: 0 })
+  const [cliente, setCliente] = useState<CustomerOption | null>(null)
+  const [cuenta, setCuenta] = useState<{ codigo: string; nombre: string } | null>(null)
+  const m = MOVIMIENTOS.find((x) => x.tipo === tipo)
+  const listo = l.monto > 0 && (cheque ? cliente && l.numero.trim() && l.banco.trim() && l.vencimiento : l.concepto.trim() && (!m?.cuenta || cuenta))
+  return (
+    <Modal open onClose={onClose} closeOnOverlay={false} title={cheque ? "Cheque recibido" : "Otro movimiento de la caja"} subtitle={cheque ? "Pago de facturas de contado de esta carga" : undefined}
+      footer={<Pie texto="Agregar" disabled={!listo} onClick={() => {
+        onAdd({ tipo, monto: l.monto, numero: l.numero.trim() || undefined, concepto: l.concepto.trim() || (cheque ? cliente!.razon_social?.slice(0, 150) : undefined),
+          ...(cheque ? { banco: l.banco.trim(), vencimiento: l.vencimiento, customer_id: cliente!.id, cliente: cliente!.razon_social } : {}),
+          ...(m?.cuenta && cuenta ? { account_code: cuenta.codigo, account_name: cuenta.nombre.slice(0, 150) } : {}) })
+        onClose()
+      }} />}>
+      <div className="space-y-4">
+        {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null) }}>{MOVIMIENTOS.map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
+        {cheque && <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />}
+        <div><label className={LABEL}>{cheque ? "Librador (si no es el cliente)" : m?.pide}</label><input name="concepto" maxLength={cheque ? 150 : 255} className={CAMPO} value={l.concepto} onChange={(e) => setL({ ...l, concepto: e.target.value })} /></div>
+        {m?.cuenta && <div><label className={LABEL}>{m.cuenta === "banco" ? "Cuenta bancaria" : "Cuenta contable"}</label><CuentaInput key={tipo} banco={m.cuenta === "banco"} value={cuenta} onChange={setCuenta} /></div>}
+        <div className="grid grid-cols-2 gap-3">
+          <div><label className={LABEL}>{cheque ? "Número de cheque" : "Número de comprobante (opcional)"}</label><input name="numero" maxLength={50} className={CAMPO} value={l.numero} onChange={(e) => setL({ ...l, numero: e.target.value })} /></div>
+          <div><label className={LABEL}>Monto</label><Monto name="monto" value={l.monto} onChange={(monto) => setL({ ...l, monto })} /></div>
+          {cheque && <>
+            <div><label className={LABEL}>Banco</label><input name="banco" maxLength={100} className={CAMPO} value={l.banco} onChange={(e) => setL({ ...l, banco: e.target.value })} /></div>
+            <div><label className={LABEL}>Fecha de cobro</label><input name="vence" type="date" className={CAMPO} value={l.vencimiento} onChange={(e) => setL({ ...l, vencimiento: e.target.value })} /></div>
+          </>}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+export function ServicioModal({ session, onClose, onDone }: Base) {
+  const { ocupado, guardar } = useGuardar(onDone, onClose)
+  const [cliente, setCliente] = useState<CustomerOption | null>(null)
+  const [condicion, setCondicion] = useState("contado")
+  const [s, setS] = useState({ descripcion: "", cantidad: "1", precio: 0, iva: "10" })
+  return (
+    <Modal open onClose={onClose} closeOnOverlay={false} title="Factura de servicio" subtitle="Texto libre, sin producto del depósito"
+      footer={<Pie texto="Emitir factura" ocupado={ocupado} disabled={!cliente || !s.descripcion.trim() || s.precio <= 0} onClick={() => guardar(() => api.distribuidora.rutaCaja.createServiceInvoice(session.id, {
+        customer_id: cliente!.id, condicion, items: [{ descripcion: s.descripcion.trim(), cantidad: Number(s.cantidad.replace(",", ".")) || 1, precio_unitario: s.precio, iva_tasa: Number(s.iva) }],
+      }), "Factura emitida")} />}>
+      <div className="space-y-4">
+        <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
+        <div><label className={LABEL}>Descripción</label><input name="svc-desc" className={CAMPO} value={s.descripcion} onChange={(e) => setS({ ...s, descripcion: e.target.value })} /></div>
+        <div className="grid grid-cols-2 gap-3">
+          <div><label className={LABEL}>Cantidad</label><input inputMode="decimal" className={CAMPO} value={s.cantidad} onChange={(e) => setS({ ...s, cantidad: e.target.value })} /></div>
+          <div><label className={LABEL}>Precio con IVA</label><Monto name="svc-precio" value={s.precio} onChange={(precio) => setS({ ...s, precio })} /></div>
+          <div><label className={LABEL}>IVA</label><select className={CAMPO} value={s.iva} onChange={(e) => setS({ ...s, iva: e.target.value })}><option value="10">10 %</option><option value="5">5 %</option><option value="0">Exenta</option></select></div>
+          <div><label className={LABEL}>Condición</label><select className={CAMPO} value={condicion} onChange={(e) => setCondicion(e.target.value)}><option value="contado">Contado</option><option value="credito">Crédito</option></select></div>
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+export function AbrirCajaModal({ fecha, onClose, onOpened }: { fecha: string; onClose: () => void; onOpened: (id: string) => void }) {
+  const toast = useToast()
+  const [gente, setGente] = useState<{ user_id: string; nombre: string }[]>([])
+  const [quien, setQuien] = useState("")
+  const [ocupado, setOcupado] = useState(false)
+  useEffect(() => { api.salesTargets.listReps().then((l: any[]) => setGente(l.filter((v) => v.user_id && v.activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre)))).catch((e) => toast.error("No se pudo leer la lista de cobradores", e?.message)) }, [])
+  return (
+    <Modal open onClose={onClose} title="Abrir caja sin carga" subtitle={`Para cobros y gastos del ${formatDate(fecha)}. La caja de una carga se abre sola al facturarla.`}
+      footer={<Pie texto="Abrir caja" ocupado={ocupado} disabled={!quien} onClick={async () => {
+        setOcupado(true)
+        try { const s = await api.distribuidora.rutaCaja.openSession({ company_id: "", cobrador_id: quien, fecha, fondo_inicial: 0, created_by: "" }); onOpened(s.id); onClose() }
+        catch (e: any) { toast.error("No se pudo abrir", e?.message) } finally { setOcupado(false) }
+      }} />}>
+      <label className={LABEL}>Cobrador</label>
+      <select name="cobrador" className={CAMPO} value={quien} onChange={(e) => setQuien(e.target.value)}><option value="">Elegir...</option>{gente.map((g) => <option key={g.user_id} value={g.user_id}>{g.nombre}</option>)}</select>
+    </Modal>
+  )
+}

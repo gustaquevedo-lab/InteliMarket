@@ -2117,20 +2117,28 @@ def sync_rescamion(pg, my):
 def sync_plan_de_cuentas(pg, my):
     with my.cursor() as cur:
         cur.execute(
-            "SELECT CODICUENT, CATEGORIA, TIPO, SECTOR, RUBROS, SUBRUBROS, INACTIVO "
+            "SELECT CODICUENT, CATEGORIA, TIPO, SECTOR, RUBROS, SUBRUBROS, INACTIVO, REFERENCIA "
             "FROM plan_de_cuentas"
         )
         legacy_rows = cur.fetchall()
     rows = []
-    for (cod, categoria, tipo, sector, rubros, subrubros, inactivo) in legacy_rows:
+    for (cod, categoria, tipo, sector, rubros, subrubros, inactivo, nombre) in legacy_rows:
         rows.append((
             uuid.uuid5(NS, f"cuenta:{cod}"), COMPANY_ID, str(cod),
             txt(categoria), txt(tipo), txt(sector), txt(rubros), txt(subrubros),
-            not bool(inactivo),
+            not bool(inactivo), txt(nombre),
         ))
     n = upsert(pg, "general_ledger_accounts", ["id", "company_id", "codigo_legacy",
                                                  "categoria", "tipo", "sector", "rubro",
-                                                 "subrubro", "activo"], rows)
+                                                 "subrubro", "activo", "nombre"], rows)
+    # Los informes contables leen account_plans: su nombre salia del texto de un asiento cualquiera.
+    if DRY_RUN:
+        return {str(cod) for (cod, *_r) in legacy_rows}
+    with pg.cursor() as cur:
+        cur.execute("""UPDATE account_plans p SET nombre = left(g.nombre, 200) FROM general_ledger_accounts g
+                       WHERE g.company_id = p.company_id AND g.codigo_legacy = p.codigo AND g.company_id = %s
+                         AND g.nombre <> '' AND p.nombre IS DISTINCT FROM left(g.nombre, 200)""", (COMPANY_ID,))
+    pg.commit()
     log(f"  plan_de_cuentas: {n} filas (resync completo)")
     return {str(cod) for (cod, *_r) in legacy_rows}
 
@@ -3931,6 +3939,7 @@ def main():
         "rescamion": lambda: sync_rescamion(pg, my),
         "viajes": lambda: sync_viajes_y_cajas(pg, my),
         "contabilidad": None,  # plan de cuentas + asientos, se arma abajo
+        "plan_cuentas": None,
         "efectivo": lambda: sync_efectivo(pg, my),
         "pedidos_ruta": lambda: sync_pedidos(pg, my),
         "limite_credito": lambda: sync_limite_credito(pg, my),
@@ -4040,8 +4049,9 @@ def main():
         sync_viajes_y_cajas(pg, my)
 
     log("\n[4f] Contabilidad (plan de cuentas + libro diario)")
-    if not ONLY or ONLY == "contabilidad":
+    if not ONLY or ONLY in ("contabilidad", "plan_cuentas"):
         sync_plan_de_cuentas(pg, my)
+    if not ONLY or ONLY == "contabilidad":
         sync_asientos(pg, my)
     # ~70.000 lineas del MySQL productivo: una vez por dia, de madrugada, no en cada corrida horaria
     if ONLY in ("contabilidad", "contab_ventana") or (not ONLY and datetime.now(ZoneInfo("America/Asuncion")).hour == 5):

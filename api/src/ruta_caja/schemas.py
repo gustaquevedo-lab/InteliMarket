@@ -5,12 +5,13 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class LiquidationItemCreate(BaseModel):
     tipo: str  # cheque, pagare_entregado, cheque_devuelto, cobro, cobro_cheque_plazo, cobro_cheque_devuelto, cobro_pagare, otro_ingreso, deposito, gasto, pago_proveedor, anticipo, devolucion, credito
-    numero: str
+    numero: str = ""
+    concepto: Optional[str] = Field(default=None, max_length=255)
     banco: Optional[str] = None
     monto: Decimal
     customer_id: Optional[UUID] = None
@@ -33,6 +34,7 @@ class LiquidationItemResponse(BaseModel):
     liquidation_id: UUID
     tipo: str
     numero: str
+    concepto: Optional[str] = None
     banco: Optional[str] = None
     monto: Decimal
     customer_id: Optional[UUID] = None
@@ -82,6 +84,8 @@ class RouteSessionResponse(BaseModel):
     opened_at: datetime
     closed_at: Optional[datetime] = None
     created_by: UUID
+    patente: Optional[str] = None
+    chofer_nombre: Optional[str] = None
     legacy_caja_id: Optional[int] = None
     trip_id: Optional[UUID] = None
     requiere_autorizacion: bool = False

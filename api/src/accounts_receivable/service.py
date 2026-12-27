@@ -495,8 +495,8 @@ async def _record_treasury_ingress(
     bank_tx_id = None
 
     if forma_pago == "efectivo":
-        if destino_fondos == "caja" and caja_session_id:
-            pass
+        if (destino_fondos == "caja" and caja_session_id) or getattr(data, "route_session_id", None):
+            pass  # queda en esa caja; a la boveda entra cuando se rinde
         else:
             vault_entry_id = uuid.uuid4()
             await db.execute(
@@ -2190,9 +2190,13 @@ async def create_signed_invoice(
     if existing:
         return {"error": "Esta factura ya tiene una cuenta a cobrar / firmada registrada", "status": 409}
 
-    monto = Decimal(str(data.monto if data.monto is not None else sale.total))
-    if monto <= 0 or monto > Decimal(str(sale.total)):
-        return {"error": f"El monto ({monto}) debe ser mayor a 0 y no superar el total de la factura ({sale.total})", "status": 400}
+    devuelto = (await db.execute(
+        text("SELECT COALESCE(SUM(total), 0) FROM returns WHERE sale_id = :sid AND estado = 'aprobado'"), {"sid": str(data.sale_id)}
+    )).scalar()
+    por_cobrar = Decimal(str(sale.total)) - Decimal(str(devuelto or 0))
+    monto = Decimal(str(data.monto if data.monto is not None else por_cobrar))
+    if monto <= 0 or monto > por_cobrar:
+        return {"error": f"El monto ({monto}) debe ser mayor a 0 y no superar lo que queda de la factura ({por_cobrar})", "status": 400}
 
     cust_res = await db.execute(
         text("SELECT razon_social, COALESCE(factura_firmada_autorizada, false) AS autorizada FROM customers WHERE id = :cid"),

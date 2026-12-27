@@ -35,6 +35,7 @@ sales(id, company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, ba
     trip_id, estado, tipo_comprobante)
 sale_items(id, sale_id, cantidad, costo_unitario, iva_tasa)
 sale_payments(sale_id, forma_pago)
+accounts_receivable(id, sale_id, tipo, estado, monto_original, created_at)
 returns(id, company_id, numero, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion)
 return_items(return_id, sale_item_id, cantidad, total, iva_tasa)
 receivable_payments(id, company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion,
@@ -174,6 +175,22 @@ def test_cierre_de_caja_cancela_el_transito_con_devolucion_credito_y_faltante():
             "SELECT SUM(CASE WHEN tipo='debe' THEN monto END), SUM(CASE WHEN tipo='haber' THEN monto END) FROM general_ledger_entries"
         ))).one()
         assert debe == haber
+
+    correr(p)
+
+
+def test_cierre_de_caja_con_factura_de_contado_firmada():
+    async def p(db):
+        sesion, liq = nuevo(), nuevo()
+        await _insert(db, "route_sessions", id=sesion, company_id=EMPRESA, fecha="2026-12-10")
+        await venta(db, 110000, 10000, sesion=sesion)
+        firmada = await venta(db, 55000, 5000, sesion=sesion)
+        await _insert(db, "accounts_receivable", id=nuevo(), sale_id=firmada, tipo="factura_firmada", estado="pendiente",
+                      monto_original=55000, created_at="2026-12-10")
+        await _insert(db, "route_liquidations", id=liq, route_session_id=sesion, cheques_declarado=0,
+                      efectivo_declarado=110000, efectivo_esperado=110000, estado="autorizada")
+        assert await libro.asentar_cierre_caja(db, liq) is True, await libro.listar_pendientes(db, EMPRESA)
+        assert await saldos(db, "cierre_caja") == {"1115": 110000, "1124": 55000, "1127": -165000}
 
     correr(p)
 

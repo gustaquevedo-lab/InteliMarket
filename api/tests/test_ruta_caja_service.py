@@ -61,6 +61,7 @@ def _sesion(legacy_caja_id=267575):
     ses.fecha = date(2026, 7, 21)
     ses.estado = "abierta"
     ses.legacy_caja_id = legacy_caja_id
+    ses.closed_at = None
     return ses
 
 
@@ -143,10 +144,10 @@ async def test_sesion_propia_usa_cobros_de_ar_con_zona_asuncion():
     from api.src.ruta_caja import service
     db = _mock_db()
     db.get.return_value = _sesion(legacy_caja_id=None)
-    db.execute.side_effect = [_filas(), MagicMock(fetchone=MagicMock(return_value=(0, 0))),
+    db.execute.side_effect = [_filas(), MagicMock(fetchone=MagicMock(return_value=(0, 0))), _filas(),
                               MagicMock(scalar=MagicMock(return_value=120000))]
     await service.close_session(db, str(uuid.uuid4()), 120000, 0, 0, 0, 0, [])
-    assert "AT TIME ZONE" in str(db.execute.call_args_list[2][0][0])
+    assert "AT TIME ZONE" in str(db.execute.call_args_list[3][0][0])
     liq_obj = db.add.call_args_list[0][0][0]
     assert liq_obj.efectivo_esperado == 120000
 
@@ -157,7 +158,30 @@ async def test_sesion_propia_descuenta_lo_que_el_cliente_rechazo():
     from api.src.ruta_caja import service
     db = _mock_db()
     ses = _sesion(legacy_caja_id=None)
-    db.execute.side_effect = [_filas(("facturas", 101240, 50620)), MagicMock(fetchone=MagicMock(return_value=(15124, 5000))),
+    db.execute.side_effect = [_filas(("facturas", 101240, 50620)), MagicMock(fetchone=MagicMock(return_value=(15124, 5000))), _filas(),
                               MagicMock(scalar=MagicMock(return_value=0))]
     r = service.calcular_rendicion(await service.movimientos_sesion(db, ses))
     assert (r["credito"], r["devoluciones"], r["total"]) == (45620, 15124, 40496)
+
+
+@pytest.mark.asyncio
+async def test_contado_que_el_cliente_firmo_no_se_le_exige_al_cobrador():
+    """Contado 100.000 firmado entero; despues devuelve 20.000: 80.000 por cobrar, 20.000 devueltos, nada para entregar."""
+    from api.src.ruta_caja import service
+    db = _mock_db()
+    db.execute.side_effect = [_filas(("facturas", 100000, 0)), MagicMock(fetchone=MagicMock(return_value=(20000, 0))),
+                              _filas((100000, 20000)), MagicMock(scalar=MagicMock(return_value=0))]
+    r = service.calcular_rendicion(await service.movimientos_sesion(db, _sesion(legacy_caja_id=None)))
+    assert (r["credito"], r["devoluciones"], r["total"]) == (80000, 20000, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accion", ["observe_liquidation", "reject_liquidation"])
+async def test_rendicion_devuelta_reabre_la_caja(accion):
+    from api.src.ruta_caja import service
+    db = _mock_db()
+    ses = _sesion()
+    ses.estado = "cerrada"
+    db.get.side_effect = [MagicMock(estado="pendiente"), ses]
+    await getattr(service, accion)(db, str(uuid.uuid4()), str(uuid.uuid4()), "falta el recibo")
+    assert ses.estado == "abierta"

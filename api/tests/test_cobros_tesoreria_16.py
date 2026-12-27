@@ -207,6 +207,8 @@ async def test_signed_invoice_enforces_authorization_and_customer_term(monkeypat
                 total=Decimal("100000"), condicion="contado", fecha_vencimiento=vence["factura"],
                 fecha=datetime(2026, 12, 21, 1, tzinfo=timezone.utc), estado="confirmado",  # 22:00 del 20 en Asunción
             ))
+        if "FROM returns" in sql:
+            return MagicMock(scalar=MagicMock(return_value=0))
         if "FROM accounts_receivable" in sql:
             return _first_result(None)
         if "FROM customers" in sql:
@@ -229,6 +231,8 @@ async def test_signed_invoice_enforces_authorization_and_customer_term(monkeypat
                 total=Decimal("100000"), condicion="contado", fecha_vencimiento=vence["factura"],
                 fecha=datetime(2026, 12, 21, 1, tzinfo=timezone.utc), estado="confirmado",  # 22:00 del 20 en Asunción
             ))
+        if "FROM returns" in sql:
+            return MagicMock(scalar=MagicMock(return_value=0))
         if "FROM accounts_receivable" in sql:
             return _first_result(None)
         if "FROM customers" in sql:

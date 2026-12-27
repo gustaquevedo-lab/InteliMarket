@@ -23,7 +23,7 @@ REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "04-01": ("cargas", CARGA, ""),
     "04-02": ("cargas", HOJA + ["peso de la carga", "carga facturada"], "Que una persona imprima el consolidado y lo compare; la numeración fiscal se prueba al salir en vivo."),
     "04-04": ("cajas", ["camion acepta la carga", "salida registrada", "llegada registrada", "camion, chofer, ayudante y km", "un registro de camion por caja"], ""),
-    "04-08": ("cajas", ["caja cerrada", "diferencia de caja", "importe por concepto en cada caja", "rendicion autorizada", "autorizacion previa"], "Cargar una caja completa desde la pantalla: la prueba entra directo al sistema."),
+    "04-08": ("cajas", ["caja cerrada", "diferencia de caja", "importe por concepto en cada caja", "rendicion autorizada", "autorizacion previa"], ""),
     "04-15": ("cajas", CIERRE, ""),
     "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "vencimiento de la firmada al plazo del cliente, factura contado", "vencimiento de la firmada al plazo pactado, factura a credito"], ""),
     "05-04": ("cajas", ["cobro registrado", "saldo de la cuenta despues del cobro", "importe por concepto en cada caja"], ""),

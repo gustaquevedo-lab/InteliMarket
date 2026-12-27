@@ -1,15 +1,23 @@
 import { useState, useEffect } from "react"
 import { api, COMPANY_ID } from "../../api"
+import { hoyPy } from "../../api/distribuidoraB"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { RouteLiquidation } from "../../api"
+import { formatDate } from "../../utils/format"
+import { TIPOS_LINEA } from "./rendicion/tipos"
 import { Loader2, CheckCircle, XCircle, Eye, AlertCircle } from "lucide-react"
 
-const today = new Date().toISOString().split("T")[0]
+const today = hoyPy()
 
 const formatPYG = (n?: number | null) => {
   if (n == null) return "Gs 0"
   return `Gs ${Number(n).toLocaleString("es-PY")}`
+}
+
+const MONTOS: Record<string, string> = {
+  anticipos: "Anticipos", pagares: "Pagarés", gastos: "Gastos", otros_ingresos: "Otros ingresos",
+  pagos_proveedores: "Pagos a proveedores", descuentos: "Descuentos", efectivo_negativo: "Efectivo negativo",
 }
 
 const estadoBadge = (estado: string) => {
@@ -115,10 +123,12 @@ export default function LiquidacionesPage() {
           {preAuths.map(a => (
             <div key={a.id} className="flex items-center justify-between bg-white rounded border p-2.5 text-xs gap-3">
               <div className="space-y-0.5">
-                <div className="font-semibold">Sesión {String(a.route_session_id).slice(0, 8)}</div>
+                <div className="font-semibold">{a.cobrador_nombre || "Caja sin cobrador"}{a.patente ? ` · ${a.patente}` : ""}{a.fecha ? ` · ${formatDate(a.fecha)}` : ""}</div>
+                {a.solicitante_nombre && <div className="text-gray-500">Pide: {a.solicitante_nombre}</div>}
                 <div className="text-gray-500">
-                  {Object.entries(a.snapshot_montos || {}).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${k}: ${formatPYG(Number(v))}`).join(" · ")}
+                  {Object.entries(a.snapshot_montos || {}).filter(([, v]) => Number(v) > 0).map(([k, v]) => `${MONTOS[k] || k}: ${formatPYG(Number(v))}`).join(" · ")}
                 </div>
+                {a.observaciones && <div className="text-gray-700 whitespace-pre-line">{a.observaciones}</div>}
               </div>
               <button
                 onClick={() => handleApprovePreAuth(a.id)}
@@ -151,8 +161,8 @@ export default function LiquidacionesPage() {
                   </div>
                   <div className="grid grid-cols-3 gap-4 mt-2 text-sm">
                     <div>
-                      <p className="text-xs text-gray-500">Declarado</p>
-                      <p className="font-semibold">{formatPYG(liq.efectivo_declarado)}</p>
+                      <p className="text-xs text-gray-500">Entregado (efectivo y cheques)</p>
+                      <p className="font-semibold">{formatPYG(Number(liq.efectivo_declarado) + Number(liq.cheques_declarado))}</p>
                     </div>
                     <div>
                       <p className="text-xs text-gray-500">Esperado</p>
@@ -165,7 +175,7 @@ export default function LiquidacionesPage() {
                       </p>
                     </div>
                   </div>
-                  {liq.cheques_declarado > 0 && (
+                  {Number(liq.cheques_declarado) > 0 && (
                     <p className="text-xs text-gray-500">Cheques: {formatPYG(liq.cheques_declarado)} · Pagarés: {formatPYG(liq.pagares_declarado)}</p>
                   )}
                 </div>
@@ -194,11 +204,11 @@ export default function LiquidacionesPage() {
             <h2 className="text-lg font-bold">Revisar liquidación</h2>
             <div className="grid grid-cols-2 gap-3 text-sm">
               <div className="bg-gray-50 rounded-lg p-3">
-                <p className="text-xs text-gray-500">Efectivo declarado</p>
-                <p className="font-bold">{formatPYG(selected.efectivo_declarado)}</p>
+                <p className="text-xs text-gray-500">Entregado (efectivo y cheques)</p>
+                <p className="font-bold">{formatPYG(Number(selected.efectivo_declarado) + Number(selected.cheques_declarado))}</p>
               </div>
               <div className="bg-blue-50 rounded-lg p-3">
-                <p className="text-xs text-gray-500">Efectivo esperado</p>
+                <p className="text-xs text-gray-500">Debía entregar</p>
                 <p className="font-bold text-blue-700">{formatPYG(selected.efectivo_esperado)}</p>
               </div>
               <div className={`rounded-lg p-3 col-span-2 ${Number(selected.diferencia) < 0 ? "bg-red-50" : "bg-green-50"}`}>
@@ -214,7 +224,7 @@ export default function LiquidacionesPage() {
                 <div className="space-y-1">
                   {selected.items.map((it: any) => (
                     <div key={it.id} className="flex justify-between text-xs bg-gray-50 rounded px-2 py-1">
-                      <span className="text-gray-500 capitalize">{it.tipo} #{it.numero}</span>
+                      <span className="text-gray-600">{TIPOS_LINEA[it.tipo] || it.tipo}{it.concepto ? ` · ${it.concepto}` : ""}{it.numero !== "S/N" ? ` · N° ${it.numero}` : ""}{it.account_code ? ` · cta. ${it.account_code}` : ""}</span>
                       <span className="font-medium">{formatPYG(it.monto)}</span>
                     </div>
                   ))}

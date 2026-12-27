@@ -459,6 +459,17 @@ async def asentar_deposito(db, deposit_id):
 
 # ── Cierre de caja (09-04, 09-08) ───────────────────────────────────────────
 
+async def firmadas_de_contado(db, session_id) -> Decimal:
+    """Facturas de contado de la carga que el cliente firmo (05-03): quedan por cobrar y no se le exigen al cobrador.
+    Lo devuelto despues de firmar ya bajo esa deuda; lo devuelto antes ya no estaba en el monto firmado."""
+    return sum((max(Decimal(0), gs(r[0]) - gs(r[1])) for r in await _filas(
+        db, """SELECT a.monto_original, COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.sale_id = a.sale_id AND r.estado = 'aprobado'
+                      AND r.fecha_aprobacion > a.created_at), 0)
+               FROM accounts_receivable a JOIN sales s ON s.id = a.sale_id
+               WHERE s.route_session_id = :s AND s.condicion <> 'credito' AND s.estado NOT IN ('anulado', 'cancelado')
+                 AND a.tipo = 'factura_firmada' AND a.estado <> 'anulado'""", s=session_id)), Decimal(0))
+
+
 async def asentar_cierre_caja(db, liquidation_id):
     """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros y pagos
     registrados en el sistema ya tienen su asiento; aca solo entra lo cargado unicamente en la liquidacion."""
@@ -515,7 +526,8 @@ async def asentar_cierre_caja(db, liquidation_id):
         else:
             creditos = {str(v.id) for v in ventas if v.condicion == "credito"}
             debe.append(("factura_firmada", sum(
-                (gs(d.monto) if d.tipo == "debe" else -gs(d.monto)) for d in docs if str(d.sale_id) in creditos)))
+                (gs(d.monto) if d.tipo == "debe" else -gs(d.monto)) for d in docs if str(d.sale_id) in creditos)
+                + await firmadas_de_contado(db, sid)))
 
         # cuentas que elige quien carga la linea
         for it in items:

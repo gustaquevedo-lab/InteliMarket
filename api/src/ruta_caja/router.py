@@ -10,6 +10,8 @@ from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.db import get_db
 from api.src.ruta_caja import service
+from api.src.ruta_caja.models import RouteSession
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa, tiene_permiso
 from api.src.ruta_caja.schemas import (
     BankDepositCreate,
     BankDepositResponse,
@@ -28,6 +30,13 @@ from api.src.ruta_caja.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/distribuidora", tags=["ruta-caja"])
+
+
+async def _ve_todas(db: AsyncSession, user: dict) -> bool:
+    """En empresas con control estricto, quien no opera ni autoriza cajas solo ve las suyas."""
+    if not await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO):
+        return True
+    return await tiene_permiso(db, user, "ruta_caja:operate") or await tiene_permiso(db, user, "ruta_caja:authorize")
 
 
 # ───────────────────── Route Sessions ─────────────────────────
@@ -56,8 +65,10 @@ async def list_sessions(
     cobrador_id: Optional[str] = Query(None),
     estado: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    user: dict = Depends(require_auth),
 ):
+    if not await _ve_todas(db, user):
+        cobrador_id = user["id"]
     return await service.list_route_sessions(db, company_id, fecha, cobrador_id, estado)
 
 
@@ -115,6 +126,26 @@ async def virtual_close_session(
         ar_summary=detail.get("ar_summary"),
         rendicion=detail.get("rendicion"),
     )
+
+
+@router.get("/cuentas")
+async def cuentas_del_plan(
+    search: str = Query("", max_length=60),
+    bancos: bool = Query(False),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    return await service.buscar_cuentas(db, user["company_id"], search.strip(), bancos)
+
+
+@router.get("/route-sessions/{session_id}/planilla")
+async def planilla(session_id: str, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    session = await db.get(RouteSession, session_id)
+    if not session or str(session.company_id) != str(user["company_id"]):
+        raise HTTPException(status_code=404, detail="Sesión no encontrada")
+    if str(session.cobrador_id) != str(user["id"]) and not await _ve_todas(db, user):
+        raise HTTPException(status_code=403, detail="Solo podés ver tus propias cajas")
+    return await service.planilla_sesion(db, session)
 
 
 @router.get("/route-sessions/{session_id}", response_model=RouteSessionDetailResponse)

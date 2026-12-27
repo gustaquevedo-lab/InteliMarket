@@ -5,11 +5,13 @@ import json
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
+from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.money import gs
 from api.src.ruta_caja.rendicion import calcular_rendicion
 from api.src.integrated_finance import libro
 from api.src.ruta_caja.models import (
@@ -99,6 +101,21 @@ async def list_route_sessions(
             "diferencia": diferencia_liquidacion(l),
         }
 
+    if liqs_by_sid:
+        por_liq: dict = {}
+        ids = [l["id"] for l in liqs_by_sid.values()]
+        for it in (await db.execute(select(RouteLiquidationItem).where(RouteLiquidationItem.liquidation_id.in_(ids)))).scalars().all():
+            por_liq.setdefault(it.liquidation_id, []).append(it)
+        for l in liqs_by_sid.values():
+            l["items"] = por_liq.get(l["id"], [])
+
+    viajes: dict = {}
+    if any(s.trip_id for s in sessions):
+        viajes = {str(r[0]): (r[1], r[2]) for r in (await db.execute(
+            text("SELECT id, patente, chofer_nombre FROM trips WHERE id = ANY(CAST(:ids AS uuid[]))"),
+            {"ids": [str(s.trip_id) for s in sessions if s.trip_id]},
+        )).fetchall()}
+
     cobs = list({s.cobrador_id for s in sessions if s.cobrador_id})
     cob_names: dict = {}
     if cobs:
@@ -111,6 +128,8 @@ async def list_route_sessions(
         out.append({
             **{c.key: getattr(s, c.key) for c in s.__table__.columns},
             "cobrador_nombre": cob_names.get(s.cobrador_id),
+            "patente": viajes.get(str(s.trip_id), (None, None))[0],
+            "chofer_nombre": viajes.get(str(s.trip_id), (None, None))[1],
             "liquidation": liqs_by_sid.get(s.id),
         })
     return out
@@ -245,9 +264,19 @@ async def list_pending_authorizations(db: AsyncSession, company_id: str) -> dict
         .where(RouteSession.company_id == company_id, RouteLiquidation.estado == "pendiente")
         .order_by(RouteLiquidation.created_at.desc())
     )).all()
+    quien: dict = {}
+    if pre:
+        quien = {str(r.id): r for r in (await db.execute(text("""
+            SELECT a.id, s.fecha, c.nombre AS cobrador, u.nombre AS solicitante, t.patente
+            FROM route_session_authorizations a JOIN route_sessions s ON s.id = a.route_session_id
+            LEFT JOIN users c ON c.id = s.cobrador_id LEFT JOIN users u ON u.id = a.solicitado_por
+            LEFT JOIN trips t ON t.id = s.trip_id
+            WHERE a.company_id = :cid AND a.estado = 'pendiente'"""), {"cid": str(company_id)})).fetchall()}
     return {
         "preclose_authorizations": [
-            {**{c.key: getattr(a, c.key) for c in a.__table__.columns}} for a in pre
+            {**{c.key: getattr(a, c.key) for c in a.__table__.columns},
+             **({"fecha": str(q.fecha), "cobrador_nombre": q.cobrador, "solicitante_nombre": q.solicitante, "patente": q.patente}
+                if (q := quien.get(str(a.id))) else {})} for a in pre
         ],
         "pending_liquidations": [
             {
@@ -277,7 +306,7 @@ _MOV_SQL = text("""
     SELECT i.tipo, COALESCE(SUM(i.monto), 0), 0
     FROM route_liquidation_items i
     JOIN route_liquidations l ON l.id = i.liquidation_id
-    WHERE l.route_session_id = :sid AND i.tipo = ANY(:tipos)
+    WHERE l.route_session_id = :sid AND i.tipo = ANY(:tipos) AND l.estado NOT IN ('observada', 'rechazada')
     GROUP BY i.tipo
 """)
 
@@ -305,7 +334,7 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
             WHERE r.route_session_id = :sid AND r.estado = 'aprobado' AND s.estado NOT IN ('anulado', 'cancelado')
         """), {"sid": str(session.id)})).fetchone()
         if not mov.get("credito"):
-            mov["credito"] = credito_ventas - Decimal(dev[1] or 0)
+            mov["credito"] = credito_ventas - Decimal(dev[1] or 0) + await libro.firmadas_de_contado(db, session.id)
         mov["devoluciones"] = max(Decimal(mov.get("devoluciones") or 0), Decimal(dev[0] or 0))
         if not mov.get("cobros"):
             ar = await db.execute(text("""
@@ -389,7 +418,7 @@ async def close_session(
     # Regla 04-08: otros ingresos y egresos requieren cuenta contable por línea.
     for item in items:
         d = item if isinstance(item, dict) else item.model_dump()
-        if d.get("tipo") in ("otro_ingreso", "gasto") and not (d.get("account_code") or "").strip():
+        if d.get("tipo") in ("otro_ingreso", "gasto", "deposito") and not (d.get("account_code") or "").strip():
             raise HTTPException(
                 status_code=400,
                 detail=f"La línea de tipo '{d.get('tipo')}' requiere cuenta contable (account_code)",
@@ -423,11 +452,19 @@ async def close_session(
                 detail="El monto originalmente autorizado ya no concuerda; solicite nueva autorización",
             )
 
+    # Observada o rechazada: la caja se volvio a abrir y lo corregido reemplaza a lo anterior.
+    if session.closed_at is not None:
+        previas = select(RouteLiquidation.id).where(
+            RouteLiquidation.route_session_id == session.id, RouteLiquidation.estado.in_(("observada", "rechazada")))
+        await db.execute(delete(RouteLiquidationItem).where(RouteLiquidationItem.liquidation_id.in_(previas)))
+        await db.execute(delete(RouteLiquidation).where(
+            RouteLiquidation.route_session_id == session.id, RouteLiquidation.estado.in_(("observada", "rechazada"))))
+
     liq = RouteLiquidation(
         route_session_id=session_id,
         efectivo_declarado=efectivo_declarado,
         cheques_declarado=cheques_declarado,
-        pagares_declarado=pagares_declarado,
+        pagares_declarado=pagares_declarado or _snap["pagares"],
         nc_aplicadas=nc_aplicadas,
         descuentos_autorizados=descuentos_autorizados,
         diferencia_aprobada_por=override_supervisor_id,
@@ -442,7 +479,8 @@ async def close_session(
         db.add(RouteLiquidationItem(
             liquidation_id=liq.id,
             tipo=d["tipo"],
-            numero=d["numero"],
+            numero=(d.get("numero") or "").strip() or "S/N",
+            concepto=(d.get("concepto") or "").strip() or None,
             banco=d.get("banco"),
             monto=d["monto"],
             customer_id=d.get("customer_id"),
@@ -525,10 +563,93 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
         await db.flush()
         liq.employee_account_entry_id = mov.id
     await db.flush()
+    if session is not None:
+        await _cheques_a_cartera(db, session, liq, supervisor_id)
     if session is not None and await libro.libro_activo(db, session.company_id):
         await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
     return liq
+
+
+async def _cheques_a_cartera(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:
+    """Los cheques recibidos por facturas de contado entran a la cartera al autorizar la rendicion. Los de cobros de
+    deudas ya entraron con su recibo. Quien autoriza la rendicion responde por el cheque sin autorizacion previa (02-15)."""
+    if session.legacy_caja_id is not None:
+        return
+    from api.src.checks.schemas import CheckCreate
+    from api.src.checks.service import record_check
+    items = (await db.execute(select(RouteLiquidationItem).where(
+        RouteLiquidationItem.liquidation_id == liq.id, RouteLiquidationItem.tipo == "cheque",
+        RouteLiquidationItem.customer_id.isnot(None)))).scalars().all()
+    for it in items:
+        vence = it.vencimiento or session.fecha
+        ch = await record_check(
+            db, CheckCreate(company_id=session.company_id, customer_id=it.customer_id, numero=it.numero, banco=it.banco,
+                            titular=it.concepto, monto=it.monto, fecha_emision=session.fecha, fecha_vencimiento=vence,
+                            observaciones=f"Rendición de caja {session.fecha:%d/%m/%Y}"),
+            require_authorization=True, exception_by=UUID(str(supervisor_id)), exception_motivo="autorizado con la rendición de caja")
+        ch.es_diferido = vence > session.fecha
+        ch.cobrador_id, ch.route_session_id = session.cobrador_id, session.id
+
+
+async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
+    """Todo lo que respalda la rendicion: facturas de la carga, cobros, devoluciones, lineas cargadas y autorizacion previa."""
+    p = {"sid": str(session.id)}
+
+    async def filas(sql: str) -> list[dict]:
+        return [dict(r._mapping) for r in (await db.execute(text(sql), p)).fetchall()]
+
+    facturas = await filas("""
+        SELECT s.id::text AS sale_id, s.numero, s.customer_id::text AS customer_id, s.condicion, s.total::bigint AS total,
+               c.razon_social AS cliente, c.codigo_legacy AS codigo, COALESCE(c.factura_firmada_autorizada, false) AS puede_firmar,
+               (SELECT a.monto_original::bigint FROM accounts_receivable a WHERE a.sale_id = s.id AND a.estado <> 'anulado'
+                 AND a.tipo = 'factura_firmada' LIMIT 1) AS firmado,
+               COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.sale_id = s.id AND r.estado = 'aprobado'), 0)::bigint AS devuelto
+        FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
+        WHERE (s.route_session_id = :sid OR s.id IN (SELECT so.sale_id FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
+                                                     WHERE ts.route_session_id = :sid))
+          AND s.estado NOT IN ('anulado', 'cancelado')
+        ORDER BY s.numero""")
+    cobros = await filas("""
+        SELECT p.id::text AS id, p.numero_recibo, p.monto_total::bigint AS monto, p.forma_pago, c.razon_social AS cliente,
+               (SELECT string_agg(a.numero_documento, ', ' ORDER BY a.numero_documento) FROM receivable_payment_allocations x
+                 JOIN accounts_receivable a ON a.id = x.accounts_receivable_id WHERE x.receivable_payment_id = p.id) AS documentos
+        FROM receivable_payments p LEFT JOIN customers c ON c.id = p.customer_id
+        WHERE p.route_session_id = :sid AND COALESCE(p.anulado, false) = false ORDER BY p.created_at""")
+    devoluciones = await filas("""
+        SELECT r.id::text AS id, r.numero, r.total::bigint AS total, r.estado, s.numero AS factura, c.razon_social AS cliente
+        FROM returns r LEFT JOIN sales s ON s.id = r.sale_id LEFT JOIN customers c ON c.id = r.customer_id
+        WHERE r.route_session_id = :sid AND r.estado NOT IN ('rechazado', 'anulado') ORDER BY r.created_at""")
+    items = await filas("""
+        SELECT i.tipo, i.numero, i.concepto, i.banco, i.monto::bigint AS monto, i.customer_id::text AS customer_id, c.razon_social AS cliente,
+               i.vencimiento::text AS vencimiento, i.account_code, i.account_name
+        FROM route_liquidation_items i JOIN route_liquidations l ON l.id = i.liquidation_id
+        LEFT JOIN customers c ON c.id = i.customer_id WHERE l.route_session_id = :sid""")
+    aut = await filas("""
+        SELECT a.id::text AS id, a.estado, a.snapshot_montos AS montos, a.observaciones, u.nombre AS autorizado_por
+        FROM route_session_authorizations a LEFT JOIN users u ON u.id = a.autorizado_por
+        WHERE a.route_session_id = :sid ORDER BY a.created_at DESC LIMIT 1""")
+    tope = (await db.execute(text("SELECT config->>'caja_max_diferencia' FROM companies WHERE id = :c"), {"c": str(session.company_id)})).scalar()
+    return {"facturas": facturas, "cobros": cobros, "devoluciones": devoluciones, "items": items,
+            "autorizacion": aut[0] if aut else None, "max_diferencia": int(gs(tope)) if tope else 100000}
+
+
+async def buscar_cuentas(db: AsyncSession, company_id: str, search: str, bancos: bool) -> list[dict]:
+    rows = (await db.execute(text("""
+        SELECT codigo_legacy AS codigo, COALESCE(NULLIF(nombre, ''), concat_ws(' - ', sector, subrubro)) AS nombre, sector
+        FROM general_ledger_accounts
+        WHERE company_id = :c AND activo AND (NOT :bancos OR sector = 'DISPONIBILIDADES')
+          AND (codigo_legacy LIKE :pre OR nombre ILIKE :q OR sector ILIKE :q OR subrubro ILIKE :q)
+        ORDER BY (codigo_legacy = :exacto) DESC, (nombre ILIKE :q) DESC, codigo_legacy LIMIT 40"""),
+        {"c": str(company_id), "bancos": bancos, "pre": f"{search}%", "q": f"%{search}%", "exacto": search})).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+async def _reabrir(db: AsyncSession, liq: RouteLiquidation) -> None:
+    """La rendicion devuelta se corrige y se vuelve a enviar: la caja queda abierta de nuevo."""
+    session = await db.get(RouteSession, liq.route_session_id)
+    if session is not None:
+        session.estado = "abierta"
 
 
 async def observe_liquidation(
@@ -540,6 +661,7 @@ async def observe_liquidation(
     if liq.estado in ("autorizada", "cerrada"):
         raise HTTPException(status_code=400, detail="No se puede observar una liquidación ya autorizada")
     liq.estado = "observada"
+    await _reabrir(db, liq)
     liq.supervisor_id = supervisor_id
     liq.observaciones = observaciones
     await db.flush()
@@ -556,6 +678,7 @@ async def reject_liquidation(
     if liq.estado in ("autorizada", "cerrada"):
         raise HTTPException(status_code=400, detail="No se puede rechazar una liquidación ya autorizada")
     liq.estado = "rechazada"
+    await _reabrir(db, liq)
     liq.supervisor_id = supervisor_id
     liq.observaciones = observaciones
     await db.flush()

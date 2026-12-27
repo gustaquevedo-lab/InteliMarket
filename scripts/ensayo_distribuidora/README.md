@@ -21,3 +21,6 @@ ni de respuesta; este ensayo sí. El script corta toda conexión que no sea a la
 Con la interfaz servida en 5199, `node pantallas/recorrer.cjs ROL SALIDA [ruta,ruta]` abre cada pantalla del menú, anota errores y saca una foto.
 Las fotos hay que mirarlas: una pantalla puede abrir bien y mostrar ceros o datos inventados. De a un rol por vez.
 `pantallas/rutas_faltantes.py` lista las direcciones que la interfaz pide y no existen; `pantallas/tiempos.py`, las consultas lentas.
+
+Una caja real completa por la pantalla: `ENSAYO_PREPARAR=274394 ENSAYO_NOTAS=notas.json ENSAYO_PLAN=plan.json ENSAYO_DB=pantallas dia_real.py cajas ...`
+la deja facturada y repartida, sin rendir; `pantallas/flujo_caja.cjs` la carga con clics y compara con el legacy. `pantallas/flujo_cobro.cjs` prueba cobros en efectivo y cheque.

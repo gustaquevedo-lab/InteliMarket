@@ -1,548 +1,243 @@
-import { useState, useEffect } from "react"
-import { api, COMPANY_ID } from "../../api"
-import { useAuth } from "../../context/AuthContext"
-import { useToast } from "../../context/ToastContext"
-import { RouteSession, RouteLiquidation } from "../../api"
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { AlertCircle, CheckCircle, Loader2, Plus, Printer, Trash2 } from "lucide-react"
+import { api, COMPANY_ID, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../api"
 import { hoyPy } from "../../api/distribuidoraB"
-import {
-  Loader2, AlertCircle, CheckCircle, Clock, Eye, Plus, Trash2,
-} from "lucide-react"
+import { usePermissions } from "../../context/PermissionsContext"
+import { useToast } from "../../context/ToastContext"
+import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
+import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, ServicioModal } from "./rendicion/Modales"
+import { COMPONENTES, MOVIMIENTOS, TIPOS_LINEA, montosAutorizables, suma } from "./rendicion/tipos"
 
-const today = hoyPy()
+type Factura = PlanillaCaja["facturas"][number]
+type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" } | { m: "firma" | "devolucion"; f: Factura } | null
 
-const formatPYG = (n?: number | null) => {
-  if (n == null) return "Gs 0"
-  return `Gs ${Number(n).toLocaleString("es-PY")}`
-}
+const ESTADO: Record<string, string> = { abierta: "bg-blue-100 text-blue-800", cerrada: "bg-amber-100 text-amber-800" }
+const BOTON = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 print:hidden"
+const clave = (id: string) => `rendicion:${id}`
+const nombreCaja = (s: RouteSession) => [s.cobrador_nombre || "Sin cobrador", s.patente || (s.trip_id ? "" : "sin carga"), s.estado].filter(Boolean).join(" · ")
 
-const estadoBadge = (estado: string) => {
-  const map: Record<string, string> = {
-    abierta: "bg-blue-100 text-blue-800",
-    cerrada: "bg-yellow-100 text-yellow-800",
-    liquidada: "bg-green-100 text-green-800",
-    observada: "bg-orange-100 text-orange-800",
-  }
+function Seccion({ titulo, total, accion, vacio, children }: { titulo: string; total?: number; accion?: ReactNode; vacio?: string; children?: ReactNode }) {
   return (
-    <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${map[estado] || "bg-gray-100 text-gray-700"}`}>
-      {estado}
-    </span>
+    <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+      <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+        <h2 className="text-sm font-bold">{titulo}{total !== undefined && <span className="ml-2 font-mono font-normal text-slate-500">{formatPYG(total)}</span>}</h2>
+        {accion}
+      </header>
+      {vacio ? <p className="px-4 pb-4 text-sm text-slate-500">{vacio}</p> : <div className="overflow-x-auto border-t border-slate-100 dark:border-slate-800">{children}</div>}
+    </section>
   )
 }
 
-type ItemForm = { tipo: string; numero: string; banco: string; monto: string; vencimiento: string; account_code: string; account_name: string }
-
-const ITEM_TIPOS = [
-  { value: "cheque", label: "Cheque" },
-  { value: "pagare_entregado", label: "Pagaré entregado" },
-  { value: "cheque_devuelto", label: "Cheque devuelto" },
-  { value: "cobro", label: "Cobro factura" },
-  { value: "cobro_cheque_plazo", label: "Cobro cheque a plazo" },
-  { value: "cobro_cheque_devuelto", label: "Cobro cheque devuelto" },
-  { value: "cobro_pagare", label: "Cobro pagaré" },
-  { value: "otro_ingreso", label: "Otro ingreso (req. cuenta)" },
-  { value: "gasto", label: "Gasto / Otro egreso (req. cuenta)" },
-  { value: "anticipo", label: "Anticipo / Personal" },
-  { value: "pago_proveedor", label: "Pago a proveedor" },
-  { value: "deposito", label: "Depósito / Transferencia" },
-  { value: "devolucion", label: "Devolución / NC" },
-]
-
 export default function RendicionesPage() {
-  const { user } = useAuth()
   const toast = useToast()
-  const companyId = COMPANY_ID
-  const cobradorId = user?.id || ""
+  const { hasPermission } = usePermissions()
+  const opera = hasPermission("ruta_caja:operate")
+  const [fecha, setFecha] = useState(hoyPy())
+  const [cajas, setCajas] = useState<RouteSession[]>([])
+  const [sid, setSid] = useState("")
+  const [caja, setCaja] = useState<RouteSession | null>(null)
+  const [plan, setPlan] = useState<PlanillaCaja | null>(null)
+  const [cargando, setCargando] = useState(true)
+  const [error, setError] = useState("")
+  const [lineas, setLineas] = useState<LineaCaja[]>([])
+  const [efectivo, setEfectivo] = useState(0)
+  const [motivo, setMotivo] = useState("")
+  const [abierto, setAbierto] = useState<Abierto>(null)
+  const [ocupado, setOcupado] = useState(false)
 
-  const [sessionsList, setSessionsList] = useState<RouteSession[]>([])
-  const [selectedSessionId, setSelectedSessionId] = useState<string>("")
-  const [session, setSession] = useState<RouteSession | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [showModal, setShowModal] = useState(false)
-  const [submitting, setSubmitting] = useState(false)
-  const [requestingAuth, setRequestingAuth] = useState(false)
-  const [showServiceModal, setShowServiceModal] = useState(false)
-  const [serviceSaving, setServiceSaving] = useState(false)
-  const [svcCustomerId, setSvcCustomerId] = useState("")
-  const [svcCondicion, setSvcCondicion] = useState("contado")
-  const [svcItems, setSvcItems] = useState<Array<{ descripcion: string; cantidad: string; precio_unitario: string; iva_tasa: string }>>([
-    { descripcion: "", cantidad: "1", precio_unitario: "", iva_tasa: "10" },
-  ])
+  // Al cambiar rápido de día o de caja, la respuesta de la anterior no debe pisar a la elegida.
+  const actual = useRef({ sid, fecha })
+  actual.current = { sid, fecha }
 
-  const [efectivo, setEfectivo] = useState("")
-  const [cheques, setCheques] = useState("")
-  const [pagares, setPagares] = useState("")
-  const [items, setItems] = useState<ItemForm[]>([])
-
-  const loadSession = async (targetId?: string) => {
-    if (!companyId || !cobradorId) return
-    setLoading(true)
+  const verCajas = useCallback(async (elegir?: string) => {
+    setCargando(true); setError("")
     try {
-      const sessions = await api.distribuidora.rutaCaja.listSessions({
-        company_id: companyId,
-        fecha: today,
-        cobrador_id: cobradorId,
-      })
-      setSessionsList(sessions || [])
-      if (sessions && sessions.length > 0) {
-        const sid = targetId || selectedSessionId || sessions[0].id
-        const validSid = sessions.some(s => s.id === sid) ? sid : sessions[0].id
-        setSelectedSessionId(validSid)
-        const detail = await api.distribuidora.rutaCaja.getSession(validSid)
-        setSession(detail)
-      } else {
-        setSession(null)
-        setSelectedSessionId("")
-      }
-    } catch {
-      setSession(null)
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  useEffect(() => { loadSession() }, [companyId, cobradorId])
-
-  const addItem = () => setItems(prev => [...prev, { tipo: "cheque", numero: "", banco: "", monto: "", vencimiento: "", account_code: "", account_name: "" }])
-  const removeItem = (i: number) => setItems(prev => prev.filter((_, idx) => idx !== i))
-  const updateItem = (i: number, field: keyof ItemForm, value: string) =>
-    setItems(prev => prev.map((it, idx) => idx === i ? { ...it, [field]: value } : it))
-
-  const handleRequestAuth = async () => {
-    if (!session) return
-    const sumBy = (t: string) => items.filter(it => it.tipo === t).reduce((s, it) => s + (Number(it.monto) || 0), 0)
-    setRequestingAuth(true)
-    try {
-      await api.distribuidora.rutaCaja.requestAuth(session.id, {
-        anticipos: sumBy("anticipo"),
-        pagares: (Number(pagares) || 0) + sumBy("pagare_entregado"),
-        gastos: sumBy("gasto"),
-        otros_ingresos: sumBy("otro_ingreso"),
-        pagos_proveedores: sumBy("pago_proveedor"),
-        descuentos: 0,
-        efectivo_negativo: (Number(efectivo) || 0) < 0 ? Math.abs(Number(efectivo)) : 0,
-      })
-      toast.success("Autorización previa solicitada al supervisor")
+      const l = await api.distribuidora.rutaCaja.listSessions({ company_id: COMPANY_ID, fecha })
+      if (actual.current.fecha !== fecha) return
+      l.sort((a, b) => a.estado.localeCompare(b.estado) || (a.cobrador_nombre || "").localeCompare(b.cobrador_nombre || ""))
+      setCajas(l)
+      setSid((s) => (elegir && l.some((x) => x.id === elegir) ? elegir : l.some((x) => x.id === s) ? s : l[0]?.id || ""))
     } catch (e: any) {
-      toast.error(e?.message || "No se pudo solicitar autorización")
+      if (actual.current.fecha !== fecha) return
+      setCajas([]); setSid(""); setError(e?.message || "No se pudieron leer las cajas")
     } finally {
-      setRequestingAuth(false)
+      if (actual.current.fecha === fecha) setCargando(false)
     }
-  }
+  }, [fecha])
+  useEffect(() => { verCajas() }, [verCajas])
 
-  const handleVirtualClose = async () => {
-    if (!session) return
-    try {
-      const detail = await api.distribuidora.rutaCaja.virtualClose(session.id)
-      setSession(detail)
-      setTimeout(() => window.print(), 300)
-    } catch (e: any) {
-      toast.error(e?.message || "No se pudo hacer el cierre virtual")
-    }
-  }
+  const verCaja = useCallback(async (id: string) => {
+    const [c, p] = await Promise.all([api.distribuidora.rutaCaja.getSession(id), api.distribuidora.rutaCaja.planilla(id)])
+    if (actual.current.sid === id) { setCaja(c); setPlan(p) }
+    return { c, p }
+  }, [])
 
-  const handleSubmit = async () => {
-    if (!session) return
-    const validItems = items.filter(it => it.numero && it.monto)
-    const missingAcc = validItems.find(it => (it.tipo === "gasto" || it.tipo === "otro_ingreso") && !it.account_code.trim())
-    if (missingAcc) {
-      toast.error(`Falta la cuenta contable en la línea "${missingAcc.tipo}"`)
-      return
-    }
-    setSubmitting(true)
-    try {
-      await api.distribuidora.rutaCaja.closeSession(session.id, {
-        efectivo_declarado: Number(efectivo) || 0,
-        cheques_declarado: Number(cheques) || 0,
-        pagares_declarado: Number(pagares) || 0,
-        nc_aplicadas: 0,
-        descuentos_autorizados: 0,
-        items: validItems.map(it => ({
-          tipo: it.tipo,
-          numero: it.numero,
-          banco: it.banco || undefined,
-          monto: Number(it.monto),
-          vencimiento: it.vencimiento || undefined,
-          account_code: it.account_code.trim() || undefined,
-          account_name: it.account_name.trim() || undefined,
-        })),
-      })
-      toast.success("Rendición enviada al supervisor")
-      setShowModal(false)
-      loadSession(session.id)
-    } catch (e: any) {
-      toast.error(e?.message || "Error al rendir")
-    } finally {
-      setSubmitting(false)
-    }
-  }
+  // Lo cargado a mano se guarda en esta computadora hasta enviarlo: la autorización previa la da otra persona y puede tardar.
+  useEffect(() => {
+    setCaja(null); setPlan(null); setLineas([]); setEfectivo(0); setMotivo("")
+    if (!sid) return
+    let vivo = true
+    verCaja(sid).then(({ c, p }) => {
+      if (!vivo) return
+      let b: { lineas: LineaCaja[]; efectivo: number } | null = null
+      try { b = JSON.parse(localStorage.getItem(clave(sid)) || "null") } catch { /* borrador ilegible: se empieza de nuevo */ }
+      if (c.estado === "abierta" && b) { setLineas(b.lineas || []); setEfectivo(b.efectivo || 0) }
+      else { setLineas(p.items); setEfectivo(Number(c.liquidation?.efectivo_declarado || 0)) }
+    }).catch((e) => vivo && setError(e?.message || "No se pudo leer la caja"))
+    return () => { vivo = false }
+  }, [sid, verCaja])
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <Loader2 className="animate-spin text-gray-400 w-8 h-8" />
-      </div>
-    )
-  }
+  const borrador = (l: LineaCaja[], e: number) => { setLineas(l); setEfectivo(e); localStorage.setItem(clave(sid), JSON.stringify({ lineas: l, efectivo: e })) }
+  const recargar = () => { verCaja(sid).catch((e) => toast.error("No se pudo actualizar la caja", e?.message)) }
 
-  const liq: RouteLiquidation | undefined = session?.liquidation
-  const ar = session?.ar_summary
+  const editable = caja?.estado === "abierta" && opera
+  const abiertaAun = caja?.estado === "abierta"
+  const cheques = lineas.filter((l) => l.tipo === "cheque")
+  const movs = lineas.filter((l) => l.tipo !== "cheque")
+
+  const cuenta = useMemo(() => {
+    const r: Record<string, number> = { ...(caja?.rendicion || {}) }
+    if (!abiertaAun) return { r, debe: Number(caja?.liquidation?.efectivo_esperado ?? r.total ?? 0) }
+    const comp: Record<string, string> = { gasto: "gastos", otro_ingreso: "otros_ingresos", deposito: "depositos", anticipo: "anticipos", pago_proveedor: "pagos_proveedores", pagare_entregado: "pagares", cheque_devuelto: "cheques_devueltos", cobro_cheque_plazo: "cobros_cheques_plazo", cobro_cheque_devuelto: "cobros_cheques_devueltos", cobro_pagare: "cobros_pagares" }
+    let debe = Number(r.total || 0)
+    for (const m of MOVIMIENTOS) { const s = suma(movs, m.tipo); r[comp[m.tipo]] = Number(r[comp[m.tipo]] || 0) + s; debe += m.signo * s }
+    return { r, debe }
+  }, [caja, lineas, abiertaAun])
+
+  const chequesTotal = abiertaAun ? suma(cheques) + (plan?.cobros || []).filter((c) => c.forma_pago === "cheque").reduce((a, c) => a + c.monto, 0) : Number(caja?.liquidation?.cheques_declarado || 0)
+  const diferencia = efectivo + chequesTotal - cuenta.debe
+  const montos = montosAutorizables(movs, efectivo)
+  const pideAut = Object.values(montos).some((m) => m > 0)
+  const aut = plan?.autorizacion
+  const coincide = !!aut && Object.keys(montos).every((k) => Number(aut.montos?.[k] || 0) === montos[k])
+  const autorizada = !pideAut || (aut?.estado === "autorizada" && coincide)
+  const pasada = Math.abs(diferencia) > (plan?.max_diferencia ?? 100000)
+
+  const hacer = async (f: () => Promise<unknown>, listo: string) => {
+    setOcupado(true)
+    try { await f(); toast.success(listo) } catch (e: any) { toast.error("No se pudo completar", e?.message); recargar() } finally { setOcupado(false) }
+  }
+  const pedirAut = () => hacer(async () => {
+    const detalle = movs.filter((l) => MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.aut).map((l) => `${TIPOS_LINEA[l.tipo]}: ${l.concepto || ""} ${formatPYG(l.monto)}${l.account_code ? ` (cta. ${l.account_code} ${l.account_name || ""})` : ""}`).join("\n")
+    await api.distribuidora.rutaCaja.requestAuth(sid, { ...montos, observaciones: detalle || undefined })
+    await verCaja(sid)
+  }, "Autorización pedida")
+  const enviar = () => hacer(async () => {
+    await api.distribuidora.rutaCaja.closeSession(sid, {
+      efectivo_declarado: efectivo, cheques_declarado: chequesTotal, pagares_declarado: 0, nc_aplicadas: 0, descuentos_autorizados: 0,
+      diferencia_aprobada_motivo: pasada ? motivo.trim() || undefined : undefined,
+      items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined })),
+    })
+    localStorage.removeItem(clave(sid))
+    await Promise.all([verCaja(sid), verCajas(sid)])
+  }, "Rendición enviada")
+
+  const liq = caja?.liquidation
+  const quitar = (l: LineaCaja) => editable && <button type="button" title="Quitar" className="text-red-500 hover:text-red-700 print:hidden" onClick={() => borrador(lineas.filter((x) => x !== l), efectivo)}><Trash2 className="h-4 w-4" /></button>
 
   return (
-    <div className="max-w-2xl mx-auto p-4 space-y-4">
-      <div className="flex items-center justify-between flex-wrap gap-2">
-        <h1 className="text-xl font-bold">Mi Rendición</h1>
-        <div className="flex items-center gap-2 print:hidden">
-          {sessionsList.length > 1 && (
-            <select
-              value={selectedSessionId}
-              onChange={e => loadSession(e.target.value)}
-              className="border rounded-lg px-2 py-1 text-sm"
-            >
-              {sessionsList.map((s, idx) => (
-                <option key={s.id} value={s.id}>Caja #{idx + 1} ({s.estado})</option>
-              ))}
-            </select>
-          )}
-          {session && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="border rounded-lg px-3 py-1 text-sm hover:bg-gray-50"
-            >
-              Imprimir Planilla
-            </button>
-          )}
+    <div className="mx-auto max-w-7xl space-y-4 p-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold">Rendición de caja</h1>
+          {caja && <p className="text-sm text-slate-500">{nombreCaja({ ...caja, cobrador_nombre: cajas.find((c) => c.id === sid)?.cobrador_nombre, patente: cajas.find((c) => c.id === sid)?.patente })} · abierta {formatDateTime(caja.opened_at)}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          <input name="fecha" type="date" value={fecha} onChange={(e) => e.target.value && setFecha(e.target.value)} className={`${CAMPO} !w-auto`} />
+          <select name="caja" value={sid} onChange={(e) => setSid(e.target.value)} disabled={!cajas.length} className={`${CAMPO} !w-auto max-w-xs`}>
+            {!cajas.length && <option value="">Sin cajas</option>}
+            {cajas.map((c) => <option key={c.id} value={c.id}>{nombreCaja(c)}</option>)}
+          </select>
+          {opera && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "abrir" })}><Plus className="h-4 w-4" /> Abrir caja</button>}
+          {caja && <button type="button" className={BOTON} onClick={() => window.print()}><Printer className="h-4 w-4" /> Imprimir</button>}
         </div>
       </div>
 
-      {!session ? (
-        <div className="rounded-lg border border-yellow-200 bg-yellow-50 p-4 flex items-start gap-3">
-          <AlertCircle className="text-yellow-500 mt-0.5 flex-shrink-0" size={20} />
-          <p className="text-yellow-800 text-sm">No tenés sesión abierta hoy — contactá al supervisor para que te abra una.</p>
-        </div>
-      ) : (
-        <>
-          <div className="rounded-lg border p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-gray-700">Sesión del día</span>
-              {estadoBadge(session.estado)}
-            </div>
-            <p className="text-xs text-gray-500">Apertura: {new Date(session.opened_at).toLocaleTimeString("es-PY", { timeZone: "America/Asuncion" })}</p>
-            {(session as any).cierre_virtual_at && (
-              <p className="text-xs font-bold text-amber-700">
-                Cierre virtual (no rinde la caja): {new Date((session as any).cierre_virtual_at).toLocaleString("es-PY", { timeZone: "America/Asuncion" })}
-              </p>
-            )}
-          </div>
+      {error && <div className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800"><AlertCircle className="h-5 w-5 shrink-0" />{error}</div>}
+      {cargando || (sid && !caja && !error) ? <div className="flex h-40 items-center justify-center"><Loader2 className="h-8 w-8 animate-spin text-slate-400" /></div>
+        : !caja || !plan ? !error && <div className="rounded-lg border border-slate-200 bg-slate-50 dark:bg-slate-900 p-6 text-center text-sm text-slate-500">No hay cajas del {formatDate(fecha)}. La de una carga se abre sola al facturarla.</div>
+        : (
+          <div className="grid gap-4 lg:grid-cols-[1fr_340px]">
+            <div className="space-y-4">
+              {liq && ["observada", "rechazada"].includes(liq.estado) && abiertaAun && (
+                <div className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-800"><b>Rendición {liq.estado}.</b> {liq.observaciones || "Sin nota."} Corregila y volvé a enviarla.</div>
+              )}
+              <Seccion titulo={`Facturas de la carga (${plan.facturas.length})`} total={cuenta.r.facturas || 0} vacio={plan.facturas.length ? undefined : "Esta caja no tiene facturas de una carga."}
+                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "servicio" })}><Plus className="h-4 w-4" /> Factura de servicio</button>}>
+                <table className="w-full text-sm">
+                  <thead className="text-xs text-slate-500"><tr><th className="px-4 py-2 text-left">Factura</th><th className="px-2 py-2 text-left">Cliente</th><th className="px-2 py-2 text-right">Total</th><th className="px-4 py-2 text-right">Cómo se pagó</th></tr></thead>
+                  <tbody>{plan.facturas.map((f) => (
+                    <tr key={f.sale_id} data-factura={f.numero} data-codigo={f.codigo} className="border-t border-slate-100 dark:border-slate-800">
+                      <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">{f.numero}</td>
+                      <td className="px-2 py-2">{f.cliente || "Sin cliente"}</td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right font-mono">{formatPYG(f.total)}{f.devuelto > 0 && <div className="text-xs text-orange-700">devolvió {formatPYG(f.devuelto)}</div>}</td>
+                      <td className="whitespace-nowrap px-4 py-2 text-right">
+                        {f.condicion === "credito" ? <span className="text-xs font-semibold text-violet-700">A crédito</span> : f.firmado != null ? <span className="text-xs font-semibold text-violet-700">Firmada {formatPYG(f.firmado)}</span>
+                          : editable && f.devuelto < f.total ? <button type="button" className="text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => setAbierto({ m: "firma", f })}>Firmó</button> : <span className="text-xs text-slate-500">Contado</span>}
+                        {editable && f.devuelto < f.total && <button type="button" className="ml-3 text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => setAbierto({ m: "devolucion", f })}>Devolvió</button>}
+                      </td>
+                    </tr>))}</tbody>
+                </table>
+              </Seccion>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-lg border p-3 bg-gray-50">
-              <p className="text-xs text-gray-500">Fondo inicial</p>
-              <p className="font-bold text-gray-800">{formatPYG(session.fondo_inicial)}</p>
-            </div>
-            <div className="rounded-lg border p-3 bg-blue-50">
-              <p className="text-xs text-gray-500">Cobrado en AR (efectivo)</p>
-              <p className="font-bold text-blue-700">{formatPYG(ar?.total_efectivo)}</p>
-            </div>
-            <div className="rounded-lg border p-3 bg-purple-50">
-              <p className="text-xs text-gray-500">Pagarés del día</p>
-              <p className="font-bold text-purple-700">{formatPYG(ar?.total_pagares)}</p>
-            </div>
-            <div className="rounded-lg border p-3 bg-green-50">
-              <p className="text-xs text-gray-500">NCs aplicadas</p>
-              <p className="font-bold text-green-700">{formatPYG(ar?.total_nc)}</p>
-            </div>
-          </div>
+              {plan.devoluciones.some((d) => d.estado === "pendiente") && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Falta aprobar en Devoluciones: {plan.devoluciones.filter((d) => d.estado === "pendiente").map((d) => `${d.numero} (${formatPYG(d.total)})`).join(", ")}. Mientras tanto no se descuenta de la caja.</div>}
 
-          {session.rendicion && (
-            <div className="rounded-lg border p-4 space-y-1 text-sm">
-              <p className="font-semibold">Qué tenés que entregar</p>
-              {([
-                ["facturas", "+ Facturas de la carga"],
-                ["cobros", "+ Cobros de facturas"],
-                ["cobros_cheques_plazo", "+ Cobros cheques a plazo"],
-                ["cobros_cheques_devueltos", "+ Cobros cheques devueltos"],
-                ["cobros_pagares", "+ Cobros pagarés"],
-                ["otros_ingresos", "+ Otros ingresos"],
-                ["credito", "− Facturas firmadas (crédito)"],
-                ["devoluciones", "− Devoluciones / notas de crédito"],
-                ["depositos", "− Depósitos y transferencias de clientes"],
-                ["gastos", "− Gastos / Otros egresos"],
-                ["pagares", "− Pagarés entregados"],
-                ["cheques_devueltos", "− Cheques devueltos"],
-                ["pagos_proveedores", "− Pagos a proveedores"],
-                ["anticipos", "− Anticipos / Personales"],
-              ] as const).map(([k, label]) => (
-                <div key={k} className="flex justify-between"><span className="text-gray-600">{label}</span><span>{formatPYG(session.rendicion?.[k])}</span></div>
-              ))}
-              <div className="flex justify-between border-t pt-1 font-bold"><span>= Efectivo y cheques a entregar</span><span>{formatPYG(session.rendicion.total)}</span></div>
-            </div>
-          )}
+              <Seccion titulo="Cobros a clientes" total={plan.cobros.reduce((a, c) => a + c.monto, 0)} vacio={plan.cobros.length ? undefined : "Sin cobros de facturas anteriores."}
+                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "cobro" })}><Plus className="h-4 w-4" /> Cobro</button>}>
+                <table className="w-full text-sm"><tbody>{plan.cobros.map((c) => (
+                  <tr key={c.id} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{c.cliente}<div className="text-xs text-slate-500">{c.documentos}</div></td><td className="px-2 py-2 text-xs capitalize">{c.forma_pago}</td><td className="px-4 py-2 text-right font-mono">{formatPYG(c.monto)}</td></tr>))}</tbody></table>
+              </Seccion>
 
-          {liq && (
-            <div className="rounded-lg border p-4 space-y-2">
-              <div className="flex items-center gap-2">
-                <Eye size={16} className="text-gray-400" />
-                <span className="font-semibold text-sm">Liquidación</span>
-                {estadoBadge(liq.estado)}
+              <Seccion titulo="Cheques recibidos por facturas de contado" total={suma(cheques)} vacio={cheques.length ? undefined : "Sin cheques."}
+                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "cheque" })}><Plus className="h-4 w-4" /> Cheque</button>}>
+                <table className="w-full text-sm"><tbody>{cheques.map((l, i) => (
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.cliente || l.concepto}<div className="text-xs text-slate-500">{l.banco} N° {l.numero}</div></td><td className="px-2 py-2 text-xs">Se cobra el {formatDate(l.vencimiento)}</td><td className="px-2 py-2 text-right font-mono">{formatPYG(l.monto)}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
+              </Seccion>
+
+              <Seccion titulo="Gastos, depósitos y otros movimientos" vacio={movs.length ? undefined : "Sin otros movimientos."}
+                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "mov" })}><Plus className="h-4 w-4" /> Movimiento</button>}>
+                <table className="w-full text-sm"><tbody>{movs.map((l, i) => (
+                  <tr key={i} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{l.concepto || TIPOS_LINEA[l.tipo] || l.tipo}<div className="text-xs text-slate-500">{TIPOS_LINEA[l.tipo] || l.tipo}{l.numero && l.numero !== "S/N" ? ` · N° ${l.numero}` : ""}{l.account_code ? ` · ${l.account_code} ${l.account_name || ""}` : ""}</div></td><td className="whitespace-nowrap px-2 py-2 text-right font-mono">{(MOVIMIENTOS.find((m) => m.tipo === l.tipo)?.signo ?? -1) > 0 ? "+" : "−"} {formatPYG(l.monto)}</td><td className="w-10 px-3">{quitar(l)}</td></tr>))}</tbody></table>
+              </Seccion>
+            </div>
+
+            <aside className="h-fit space-y-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-4 lg:sticky lg:top-4">
+              <div className="flex items-center justify-between"><h2 className="font-bold">Cuenta de la caja</h2><span className={`rounded px-2 py-0.5 text-xs font-semibold ${ESTADO[caja.estado] || "bg-slate-100"}`}>{caja.estado}</span></div>
+              <dl className="space-y-1 text-sm">
+                {COMPONENTES.filter(([k]) => Number(cuenta.r[k] || 0) !== 0).map(([k, label, signo]) => (
+                  <div key={k} className="flex justify-between gap-2"><dt className="text-slate-600 dark:text-slate-300">{label}</dt><dd className="whitespace-nowrap font-mono">{signo > 0 ? "+" : "−"} {formatPYG(cuenta.r[k])}</dd></div>))}
+                <div className="flex justify-between border-t border-slate-200 dark:border-slate-700 pt-2 font-bold"><dt>Tiene que entregar</dt><dd data-dato="debe" className="font-mono">{formatPYG(cuenta.debe)}</dd></div>
+              </dl>
+              <div className="space-y-2 text-sm">
+                <div className="flex items-center justify-between gap-3"><label htmlFor="efectivo" className="font-semibold">Efectivo</label>
+                  {editable ? <div className="w-44"><Monto name="efectivo" negativo value={efectivo} onChange={(n) => borrador(lineas, n)} /></div> : <span className="font-mono">{formatPYG(efectivo)}</span>}</div>
+                <div className="flex justify-between"><span className="font-semibold">Cheques</span><span className="font-mono">{formatPYG(chequesTotal)}</span></div>
+                <div className={`flex justify-between rounded-lg p-2 font-bold ${diferencia === 0 ? "bg-emerald-50 text-emerald-800" : diferencia < 0 ? "bg-red-50 text-red-700" : "bg-amber-50 text-amber-800"}`}>
+                  <span>{diferencia === 0 ? "Sin diferencia" : diferencia < 0 ? "Falta" : "Sobra"}</span><span data-dato="diferencia" className="font-mono">{formatPYG(Math.abs(diferencia))}</span></div>
               </div>
-              <div className="grid grid-cols-2 gap-2 text-sm">
-                <div><span className="text-gray-500">Declarado:</span> <span className="font-medium">{formatPYG(liq.efectivo_declarado)}</span></div>
-                <div><span className="text-gray-500">Esperado:</span> <span className="font-medium">{formatPYG(liq.efectivo_esperado)}</span></div>
-                <div className="col-span-2">
-                  <span className="text-gray-500">Diferencia:</span>{" "}
-                  <span className={`font-bold ${Number(liq.diferencia) < 0 ? "text-red-600" : "text-green-600"}`}>
-                    {formatPYG(liq.diferencia)}
-                  </span>
-                </div>
-              </div>
-              {liq.estado === "observada" && liq.observaciones && (
-                <div className="rounded bg-orange-50 border border-orange-200 p-2 text-sm text-orange-800">
-                  <strong>Nota del supervisor:</strong> {liq.observaciones}
+              {editable && (
+                <div className="space-y-3 print:hidden">
+                  {pideAut && (autorizada ? <p className="flex gap-2 text-sm text-emerald-700"><CheckCircle className="h-4 w-4 shrink-0" /> Movimientos autorizados{aut?.autorizado_por ? ` por ${aut.autorizado_por}` : ""}.</p>
+                    : aut?.estado === "pendiente" && coincide ? <div className="text-sm text-amber-800">Esperando que un supervisor autorice los movimientos. <button type="button" className="font-semibold text-blue-600 hover:underline" onClick={recargar}>Actualizar</button></div>
+                    : <div className="space-y-2"><p className="text-sm text-slate-600 dark:text-slate-300">{aut && !coincide ? "Los montos cambiaron desde el último pedido de autorización." : "Los gastos, anticipos, ingresos y pagos los autoriza otra persona antes de cerrar."}</p>
+                        <button type="button" disabled={ocupado} onClick={pedirAut} className="w-full rounded-lg border border-amber-400 bg-amber-50 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50">Pedir autorización</button></div>)}
+                  {pasada && <div><label className="mb-1 block text-xs font-bold text-red-700">La diferencia pasa de {formatPYG(plan.max_diferencia)}: la cierra un gerente, con motivo</label><input name="motivo" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)} /></div>}
+                  <button type="button" disabled={ocupado || !autorizada || (pasada && !motivo.trim())} onClick={enviar} className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">{ocupado && <Loader2 className="h-4 w-4 animate-spin" />} Enviar rendición</button>
+                  <button type="button" disabled={ocupado} className={`${BOTON} w-full justify-center`} onClick={() => hacer(async () => { await api.distribuidora.rutaCaja.virtualClose(sid); await verCaja(sid); setTimeout(() => window.print(), 300) }, "Cierre virtual registrado")}>Cierre virtual e imprimir</button>
                 </div>
               )}
-              {liq.estado === "autorizada" && (
-                <div className="flex items-center gap-2 text-green-700 text-sm">
-                  <CheckCircle size={16} /> Liquidación autorizada
-                </div>
-              )}
-            </div>
-          )}
-
-          {session.estado === "abierta" && !liq && (
-            <div className="flex gap-2">
-              <button
-                onClick={() => setShowServiceModal(true)}
-                className="border border-blue-600 text-blue-700 px-4 py-3 rounded-lg font-semibold hover:bg-blue-50 transition"
-              >
-                + Factura de Servicio
-              </button>
-              <button
-                onClick={handleVirtualClose}
-                className="border border-amber-500 text-amber-700 px-4 py-3 rounded-lg font-semibold hover:bg-amber-50 transition"
-              >
-                Cierre virtual
-              </button>
-              <button
-                onClick={() => setShowModal(true)}
-                className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700 transition"
-              >
-                Rendir al supervisor
-              </button>
-            </div>
-          )}
-        </>
-      )}
-
-      {showModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-end sm:items-center justify-center p-4">
-          <div className="bg-white rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 p-5">
-            <h2 className="text-lg font-bold">Rendir al supervisor</h2>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-sm font-medium text-gray-700">Efectivo en mano (Gs)</label>
-                <input
-                  type="number"
-                  value={efectivo}
-                  onChange={e => setEfectivo(e.target.value)}
-                  className="mt-1 w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="0"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-gray-700">Cheques (total, Gs)</label>
-                <input
-                  type="number"
-                  value={cheques}
-                  onChange={e => setCheques(e.target.value)}
-                  className="mt-1 w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="0"
-                />
-              </div>
-              <div>
-                <label className="text-sm font-medium text-gray-700">Pagarés (total, Gs)</label>
-                <input
-                  type="number"
-                  value={pagares}
-                  onChange={e => setPagares(e.target.value)}
-                  className="mt-1 w-full border rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="0"
-                />
-              </div>
-            </div>
-
-            <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-gray-700">Detalle cheques / pagarés</span>
-                <button onClick={addItem} className="text-blue-600 text-sm flex items-center gap-1 hover:underline">
-                  <Plus size={14} /> Agregar
-                </button>
-              </div>
-              {items.map((item, i) => (
-                <div key={i} className="border rounded-lg p-3 mb-2 space-y-2 bg-gray-50">
-                  <div className="flex gap-2">
-                    <select
-                      value={item.tipo}
-                      onChange={e => updateItem(i, "tipo", e.target.value)}
-                      className="border rounded px-2 py-1 text-sm"
-                    >
-                      {ITEM_TIPOS.map(t => (
-                        <option key={t.value} value={t.value}>{t.label}</option>
-                      ))}
-                    </select>
-                    <input
-                      placeholder="Número"
-                      value={item.numero}
-                      onChange={e => updateItem(i, "numero", e.target.value)}
-                      className="flex-1 border rounded px-2 py-1 text-sm"
-                    />
-                    <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600">
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      placeholder="Banco (opt)"
-                      value={item.banco}
-                      onChange={e => updateItem(i, "banco", e.target.value)}
-                      className="flex-1 border rounded px-2 py-1 text-sm"
-                    />
-                    <input
-                      type="number"
-                      placeholder="Monto Gs"
-                      value={item.monto}
-                      onChange={e => updateItem(i, "monto", e.target.value)}
-                      className="flex-1 border rounded px-2 py-1 text-sm"
-                    />
-                  </div>
-                  <input
-                    type="date"
-                    value={item.vencimiento}
-                    onChange={e => updateItem(i, "vencimiento", e.target.value)}
-                    className="w-full border rounded px-2 py-1 text-sm"
-                  />
-                  {(item.tipo === "gasto" || item.tipo === "otro_ingreso") && (
-                    <div className="flex gap-2">
-                      <input
-                        placeholder="Cuenta contable *"
-                        value={item.account_code}
-                        onChange={e => updateItem(i, "account_code", e.target.value)}
-                        className="w-36 border border-amber-400 rounded px-2 py-1 text-sm"
-                      />
-                      <input
-                        placeholder="Nombre cuenta (opt)"
-                        value={item.account_name}
-                        onChange={e => updateItem(i, "account_name", e.target.value)}
-                        className="flex-1 border rounded px-2 py-1 text-sm"
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="flex gap-2 pt-2">
-              <button
-                onClick={() => setShowModal(false)}
-                className="border rounded-lg px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleRequestAuth}
-                disabled={requestingAuth}
-                className="border border-amber-400 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm font-medium hover:bg-amber-100 disabled:opacity-50"
-              >
-                {requestingAuth ? "..." : "Solicitar Autorización"}
-              </button>
-              <button
-                onClick={handleSubmit}
-                disabled={submitting}
-                className="flex-1 bg-blue-600 text-white rounded-lg py-2 text-sm font-medium hover:bg-blue-700 disabled:opacity-50 flex items-center justify-center gap-2"
-              >
-                {submitting && <Loader2 size={14} className="animate-spin" />}
-                Enviar rendición
-              </button>
-            </div>
+              {!abiertaAun && liq && <p className="text-sm">{liq.estado === "autorizada" ? <span className="flex gap-2 text-emerald-700"><CheckCircle className="h-4 w-4" /> Rendición autorizada</span> : "Enviada. Falta que otro supervisor la autorice en Liquidaciones."}</p>}
+              {caja.cierre_virtual_at && <p className="text-xs text-slate-500">Cierre virtual: {formatDateTime(caja.cierre_virtual_at)}. No rinde la caja.</p>}
+            </aside>
           </div>
-        </div>
-      )}
+        )}
 
-      {showServiceModal && session && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 p-5">
-            <h2 className="text-lg font-bold">Factura de Servicio (texto libre)</h2>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs font-medium text-gray-700">ID Cliente *</label>
-                <input value={svcCustomerId} onChange={e => setSvcCustomerId(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-1.5 text-sm" placeholder="UUID cliente" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-gray-700">Condición</label>
-                <select value={svcCondicion} onChange={e => setSvcCondicion(e.target.value)} className="mt-1 w-full border rounded-lg px-2 py-1.5 text-sm">
-                  <option value="contado">Contado</option>
-                  <option value="credito">Crédito</option>
-                </select>
-              </div>
-            </div>
-            <div className="space-y-2">
-              {svcItems.map((it, idx) => (
-                <div key={idx} className="border rounded p-2 space-y-1.5 bg-gray-50">
-                  <input
-                    placeholder="Descripción del servicio *"
-                    value={it.descripcion}
-                    onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, descripcion: e.target.value } : x))}
-                    className="w-full border rounded px-2 py-1 text-sm"
-                  />
-                  <div className="flex gap-2">
-                    <input type="number" placeholder="Cant." value={it.cantidad} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, cantidad: e.target.value } : x))} className="w-20 border rounded px-2 py-1 text-sm" />
-                    <input type="number" placeholder="Precio Gs" value={it.precio_unitario} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, precio_unitario: e.target.value } : x))} className="flex-1 border rounded px-2 py-1 text-sm" />
-                    <select value={it.iva_tasa} onChange={e => setSvcItems(prev => prev.map((x, i) => i === idx ? { ...x, iva_tasa: e.target.value } : x))} className="w-20 border rounded px-2 py-1 text-sm">
-                      <option value="10">10%</option>
-                      <option value="5">5%</option>
-                      <option value="0">Exenta</option>
-                    </select>
-                  </div>
-                </div>
-              ))}
-              <button type="button" onClick={() => setSvcItems(p => [...p, { descripcion: "", cantidad: "1", precio_unitario: "", iva_tasa: "10" }])} className="text-xs text-blue-600 hover:underline">+ Agregar línea</button>
-            </div>
-            <div className="flex gap-2 pt-2">
-              <button onClick={() => setShowServiceModal(false)} className="border rounded-lg px-4 py-2 text-sm">Cancelar</button>
-              <button
-                disabled={serviceSaving || !svcCustomerId.trim()}
-                onClick={async () => {
-                  setServiceSaving(true)
-                  try {
-                    const res = await api.distribuidora.rutaCaja.createServiceInvoice(session.id, {
-                      customer_id: svcCustomerId.trim(),
-                      condicion: svcCondicion,
-                      items: svcItems.filter(x => x.descripcion.trim()).map(x => ({
-                        descripcion: x.descripcion.trim(),
-                        cantidad: Number(x.cantidad) || 1,
-                        precio_unitario: Number(x.precio_unitario) || 0,
-                        iva_tasa: Number(x.iva_tasa),
-                      })),
-                    })
-                    toast.success(`Factura ${res.numero} emitida (${formatPYG(res.total)})`)
-                    setShowServiceModal(false)
-                    loadSession(session.id)
-                  } catch (e: any) {
-                    toast.error(e?.message || "Error al emitir factura de servicio")
-                  } finally {
-                    setServiceSaving(false)
-                  }
-                }}
-                className="flex-1 bg-blue-600 text-white rounded-lg py-2 text-sm font-medium disabled:opacity-50"
-              >
-                {serviceSaving ? "Emitiendo..." : "Emitir Factura"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {caja && abierto?.m === "cobro" && <CobroModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && abierto?.m === "firma" && <FirmaModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && abierto?.m === "devolucion" && <DevolucionModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && abierto?.m === "servicio" && <ServicioModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && (abierto?.m === "cheque" || abierto?.m === "mov") && <LineaModal cheque={abierto.m === "cheque"} session={caja} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, l], efectivo)} />}
+      {abierto?.m === "abrir" && <AbrirCajaModal fecha={fecha} onClose={() => setAbierto(null)} onOpened={(id) => verCajas(id)} />}
     </div>
   )
 }

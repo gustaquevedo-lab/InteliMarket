@@ -204,6 +204,8 @@ async def cargas(h, D):
 CONCEPTO = {"cobros facturas": "cobro", "cobros cheques a plazo": "cobro_cheque_plazo", "cobros cheques devueltos": "cobro_cheque_devuelto", "cobros pagares": "cobro_pagare", "otros ingresos": "otro_ingreso",
             "factura firmada": "credito", "devoluciones": "devolucion", "otros egresos": "gasto", "pagares": "pagare_entregado", "cheques devueltos": "cheque_devuelto", "pagosproveedores": "pago_proveedor", "anticipos/personales": "anticipo"}
 async def cajas(h, D):
+    prep = os.getenv("ENSAYO_PREPARAR")   # deja UNA caja facturada y repartida, sin rendir, para cargarla por la pantalla (pantallas/flujo_caja.cjs)
+    if prep: D["cajas_grupo"] = [c for c in D["cajas_grupo"] if c["IDCAJA"] == int(prep)]; D["cobros"] = []
     iva = {str(r[0]): float(r[1]) for r in await q("SELECT id,iva_tasa FROM products WHERE iva_tasa IS NOT NULL")}
     G = D["cajas_grupo"]; ig = {c["IDCAJA"] for c in G}; F = [f for f in D["facturas"] if f["ID_CAJA"] in ig]; fid = {f["IDFACVENTAS"] for f in F}
     items = grupo([i for i in D["items"] if i["IDVENTAS"] in fid], lambda i: i["IDVENTAS"]); await stock_para([i for l in items.values() for i in l])
@@ -221,7 +223,7 @@ async def cajas(h, D):
     tot_v, pactado, nf, notas = {}, {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
     for x in D["notas_firmadas"]: notas[x["IDFACVENTA"]] += ent(x["MONTO"])
     liqs, venta, cuentas = [], {}, collections.defaultdict(lambda: collections.Counter())
-    primera = next(c["IDCAJA"] for c in G if cob.get(c["IDCAJA"]))
+    primera = next((c["IDCAJA"] for c in G if cob.get(c["IDCAJA"])), None)
     for n, c in enumerate(sorted(G, key=lambda c: c["IDCAJA"] == primera)):   # la que prueba el bloqueo va ultima
         i, cobrador = c["IDCAJA"], usuarios[n]; sid = None
         if facs.get(i):
@@ -255,6 +257,13 @@ async def cajas(h, D):
             if not cierto("caja sin carga abierta", r.status_code == 200, f"caja {i}: {r.text[:200]}"): continue
             sid = r.json()["id"]
         como("adm")
+        if prep:
+            num = {str(r[0]): r[1] for r in await q("SELECT id,numero FROM sales WHERE route_session_id=:s", s=sid)}; suma = lambda l: sum(ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])) for m in l)
+            dev = grupo(json.load(open(os.environ["ENSAYO_NOTAS"])), lambda x: x["factura"]); cj = lambda *n: suma(m for m in movs[i] if m["CONCEPTO"].strip().lower() in n)
+            json.dump(dict(sesion=sid, fecha=c["FECHA"][:10], firmadas=[dict(factura=num[venta[x["NUMERO"]]], monto=ent(x["MONTO"])) for x in firm.get(i, [])],
+                devoluciones=[dict(factura=num[venta[f["NUMFAC"]]], motivo=l[0]["motivo"], items=[dict(sku=cod(x["sku"]), cantidad=x["cantidad"]) for x in l]) for f in facs[i] if (l := dev.get(f["IDFACVENTAS"]))],
+                movimientos=[dict(cuenta=str(x["IDCODICUENT"]), concepto=x["CONCEPTO"], monto=ent(x["MONTO"])) for x in D["asientos"] if x["ID_CAJAS"] == i], cheques=[dict(monto=ent(x["VALOR"]), vence=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i],
+                efectivo=cj("efectivo"), legacy=dict(facturas=cj("mercaderias en transito ventas"), firmadas=cj("factura firmada"), devoluciones=cj("devoluciones"))), open(os.environ["ENSAYO_PLAN"], "w")); return
         for x in firm.get(i, []):   # 05-03
             s = venta.get(x["NUMERO"]); det = f"caja {i} factura {x['NUMERO']:.0f}"
             if not cierto("firmada con su factura", s, det): continue
