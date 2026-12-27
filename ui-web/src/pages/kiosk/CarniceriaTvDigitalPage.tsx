@@ -8,7 +8,7 @@ import {
 } from "lucide-react"
 import { api, type TvCutItem, type TvCutsResponse } from "../../api"
 
-const SLIDE_DURATION_SEC = 9
+const SLIDE_DURATION_SEC = 5
 
 // Foto protagonista de gran formato para pizarra de 2 productos
 function CutHeroImage({
