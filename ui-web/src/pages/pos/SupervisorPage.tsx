@@ -1542,9 +1542,9 @@ try {
   const totalHandoffPyg = handoffs.reduce((sum, h) => sum + h.monto_pyg, 0)
 
   // Totales acumulados en vivo en todo el piso
-  const totalPygPiso = sessions.reduce((acc, s) => acc + (s.efectivo_acumulado || 0), 0)
-  const totalUsdPiso = sessions.reduce((acc, s) => acc + (s.efectivo_usd_acumulado || 0), 0)
-  const totalBrlPiso = sessions.reduce((acc, s) => acc + (s.efectivo_brl_acumulado || 0), 0)
+  const totalPygPiso = sessions.reduce((acc, s) => acc + Number(s.efectivo_acumulado || 0), 0)
+  const totalUsdPiso = sessions.reduce((acc, s) => acc + Number(s.efectivo_usd_acumulado || 0), 0)
+  const totalBrlPiso = sessions.reduce((acc, s) => acc + Number(s.efectivo_brl_acumulado || 0), 0)
 
   const ORIGEN_LABEL: Record<string, string> = {
     cash_drop: "Sangría / Drop Cash",

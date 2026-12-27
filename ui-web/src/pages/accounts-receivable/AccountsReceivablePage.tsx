@@ -1845,13 +1845,13 @@ export default function AccountsReceivablePage() {
                   <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800">
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Funcionarios con Saldo</span>
                     <p className="text-xl font-black font-mono text-indigo-400 mt-0.5">
-                      {agreements.reduce((sum, a) => sum + (a.cantidad_funcionarios || 0), 0)}
+                      {agreements.reduce((sum, a) => sum + Number(a.cantidad_funcionarios || 0), 0)}
                     </p>
                   </div>
                   <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 col-span-2 sm:col-span-1">
                     <span className="text-[10px] font-bold text-slate-400 uppercase">Total a Facturar / Remitir</span>
                     <p className="text-xl font-black font-mono text-amber-400 mt-0.5">
-                      {formatPYG(agreements.reduce((sum, a) => sum + (a.total_saldo_pendiente || 0), 0))}
+                      {formatPYG(agreements.reduce((sum, a) => sum + Number(a.total_saldo_pendiente || 0), 0))}
                     </p>
                   </div>
                 </div>
@@ -3432,7 +3432,7 @@ export default function AccountsReceivablePage() {
                     onClick={() => {
                       const totalLote = pendingDocs
                         .filter(d => selectedBatchDocs[d.id] !== false)
-                        .reduce((sum, d) => sum + (d.saldo_pendiente || 0), 0)
+                        .reduce((sum, d) => sum + Number(d.saldo_pendiente || 0), 0)
                       handleDistribuirFifo(totalLote)
                     }}
                     className="px-3 py-2 btn-outline text-xs text-gray-700 dark:text-gray-300 font-semibold shrink-0"
@@ -4125,7 +4125,7 @@ export default function AccountsReceivablePage() {
                                 setSelectedInvoiceIds(newIds)
                                 const totalSeleccionado = reciboInvoices
                                   .filter(item => newIds.includes(item.id))
-                                  .reduce((acc, curr) => acc + (curr.saldo_pendiente || 0), 0)
+                                  .reduce((acc, curr) => acc + Number(curr.saldo_pendiente || 0), 0)
                                 if (totalSeleccionado > 0) {
                                   setMontoCobrado(String(totalSeleccionado))
                                 }

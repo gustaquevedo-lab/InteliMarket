@@ -976,8 +976,8 @@ async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = No
     # agregado como respaldo), sumarlas duplicaba el mismo saldo dos veces.
     por_cobrar = (await _exec(db, """
         SELECT
-            CASE WHEN EXISTS (SELECT 1 FROM accounts_receivable WHERE estado = 'pendiente' AND company_id = :company_id)
-                THEN COALESCE((SELECT SUM(saldo_pendiente) FROM accounts_receivable WHERE estado = 'pendiente' AND company_id = :company_id), 0)
+            CASE WHEN EXISTS (SELECT 1 FROM accounts_receivable WHERE estado IN ('pendiente', 'parcial') AND company_id = :company_id)
+                THEN COALESCE((SELECT SUM(saldo_pendiente) FROM accounts_receivable WHERE estado IN ('pendiente', 'parcial') AND company_id = :company_id), 0)
                 ELSE COALESCE((SELECT SUM(ca.saldo_actual) FROM customer_accounts ca JOIN customers c ON c.id = ca.customer_id
                                WHERE ca.saldo_actual > 0 AND c.company_id = :company_id), 0)
             END AS total

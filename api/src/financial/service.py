@@ -2085,7 +2085,7 @@ async def _compute_daily_cash_flow(db: AsyncSession, company_id: str, dias: int)
         text("""
             SELECT fecha_vencimiento, COALESCE(SUM(saldo_pendiente), 0) as total
             FROM accounts_receivable
-            WHERE company_id = :cid AND estado = 'pendiente' AND fecha_vencimiento IS NOT NULL
+            WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND fecha_vencimiento IS NOT NULL
             GROUP BY fecha_vencimiento
         """),
         {"cid": company_id},
@@ -2291,7 +2291,7 @@ async def get_cash_flow_dashboard(db: AsyncSession, company_id: str) -> dict:
 
     # Overdue summaries
     overdue_ar = (await db.execute(
-        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :cid AND estado = 'pendiente' AND fecha_vencimiento < CURRENT_DATE"),
+        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND fecha_vencimiento < CURRENT_DATE"),
         {"cid": cid}
     )).scalar() or 0
 
@@ -2707,7 +2707,7 @@ async def get_financial_dashboard(db: AsyncSession, company_id: str) -> dict:
     ar_result = await db.execute(
         _text("""
             SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable
-            WHERE company_id = :company_id AND estado = 'pendiente'
+            WHERE company_id = :company_id AND estado IN ('pendiente', 'parcial')
         """),
         {"company_id": company_id},
     )
@@ -2761,7 +2761,7 @@ async def get_financial_ratios(db: AsyncSession, company_id: str) -> dict:
     ar_total = await db.execute(
         _text("""
             SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable
-            WHERE company_id = :company_id AND estado = 'pendiente'
+            WHERE company_id = :company_id AND estado IN ('pendiente', 'parcial')
         """),
         {"company_id": str(cid)},
     )

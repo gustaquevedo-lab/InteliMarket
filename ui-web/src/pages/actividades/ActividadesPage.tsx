@@ -190,8 +190,8 @@ export default function ActividadesPage() {
 
   // Totales de métricas
   const kpis = useMemo(() => {
-    const totalPresupuesto = actividades.reduce((acc, a) => acc + (a.presupuesto || 0), 0)
-    const totalConsumido = actividades.reduce((acc, a) => acc + (a.consumido || 0), 0)
+    const totalPresupuesto = actividades.reduce((acc, a) => acc + Number(a.presupuesto || 0), 0)
+    const totalConsumido = actividades.reduce((acc, a) => acc + Number(a.consumido || 0), 0)
     const totalSaldo = totalPresupuesto - totalConsumido
     const rendicionesAbiertas = rendiciones.filter((r) => r.estado === "cerrada").length
     return { totalPresupuesto, totalConsumido, totalSaldo, rendicionesAbiertas }

@@ -17,14 +17,19 @@ fs.mkdirSync(out, { recursive: true })
   const cola = [...lista]
   await Promise.all(Array.from({ length: 6 }, async () => {
     for (let it; (it = cola.shift());) {
-      const pg = await ctx.newPage(), e = { ...it, http: [], js: [], lento: [] }, t0 = Date.now(), veces = {}
+      const pg = await ctx.newPage(), e = { ...it, http: [], js: [], lento: [] }, t0 = Date.now(), veces = {}, vivos = new Set()
+      pg.on("request", r => { if (r.url().includes("/api/")) vivos.add(r) }); for (const f of ["requestfinished", "requestfailed"]) pg.on(f, r => vivos.delete(r))
       pg.on("request", r => { const u = r.method() + " " + r.url().replace(UI, ""); if (u.includes(" /api") && !/monitor|heartbeat/.test(u)) veces[u] = (veces[u] || 0) + 1 })
       pg.on("response", async r => { const u = r.url().replace(UI, ""); if (u.startsWith("/api") && r.status() >= 400) e.http.push(`${r.status()} ${r.request().method()} ${u.slice(0, 150)} ${(await r.text().catch(() => "")).slice(0, 160)}`)
         const ms = r.request().timing().responseEnd; if (u.startsWith("/api") && ms > 2500) e.lento.push(`${Math.round(ms)}ms ${u.slice(0, 110)}`) })
       pg.on("pageerror", x => e.js.push(String(x).slice(0, 250)))
       pg.on("console", m => { if (m.type() === "error" && !/Failed to load resource|WebSocket/.test(m.text())) e.js.push(m.text().slice(0, 250)) })
-      try { await pg.goto(UI + it.p, { waitUntil: "domcontentloaded", timeout: 30000 }); await pg.waitForLoadState("networkidle", { timeout: 9000 }).catch(() => {}); await pg.waitForTimeout(400)
+      try { await pg.goto(UI + it.p, { waitUntil: "domcontentloaded", timeout: 30000 }); await pg.waitForTimeout(600)
+        for (let quieto = 0; quieto < 4 && Date.now() - t0 < 30000;) { await pg.waitForTimeout(200); quieto = vivos.size ? 0 : quieto + 1 }
+        for (const r of vivos) e.lento.push("SIN RESPUESTA en 30 s " + r.url().replace(UI, "").slice(0, 110))
+        e.carga = Date.now() - t0; await pg.waitForTimeout(700)
         for (const [u, n] of Object.entries(veces)) if (n > 3) e.js.push(`PIDE ${n} VECES ${u.slice(0, 130)}`)
+        e.pide = Object.keys(veces)
         e.url = pg.url().replace(UI, ""); e.txt = (await pg.locator("main").first().innerText().catch(() => pg.innerText("body"))).slice(0, 700)
         await pg.screenshot({ path: path.join(out, it.p.replace(/\W+/g, "_") + ".png") }) } catch (x) { e.js.push("NO ABRE " + String(x).slice(0, 200)) }
       e.ms = Date.now() - t0; e.http = [...new Set(e.http)]; e.js = [...new Set(e.js)]; R.push(e); await pg.close()

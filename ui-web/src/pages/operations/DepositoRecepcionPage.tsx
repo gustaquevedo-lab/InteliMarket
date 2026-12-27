@@ -660,7 +660,7 @@ export default function DepositoRecepcionPage() {
   const handleConfirmReceipt = async () => {
     if (!selectedPO?.id) return
 
-    const totalRecibir = itemsDraft.reduce((acc, it) => acc + (it.cantidad_recibir || 0), 0)
+    const totalRecibir = itemsDraft.reduce((acc, it) => acc + Number(it.cantidad_recibir || 0), 0)
     if (totalRecibir <= 0) {
       toast.error("Sin mercadería", "Debe registrar al menos 1 unidad recibida.")
       return
@@ -908,7 +908,7 @@ export default function DepositoRecepcionPage() {
             <div className="flex justify-between items-center text-sm">
               <span className="text-slate-500 dark:text-slate-400 font-medium">Total Unidades:</span>
               <span className="font-mono text-slate-900 dark:text-white font-black text-base">
-                {itemsDraft.reduce((acc, it) => acc + (it.cantidad_recibir || 0), 0)} un.
+                {itemsDraft.reduce((acc, it) => acc + Number(it.cantidad_recibir || 0), 0)} un.
               </span>
             </div>
           </div>
@@ -957,9 +957,9 @@ export default function DepositoRecepcionPage() {
   })
 
   // Métricas del borrador de recepción
-  const totalOrdenado = itemsDraft.reduce((acc, it) => acc + (it.cantidad_ordenada || 0), 0)
-  const totalRecibiendo = itemsDraft.reduce((acc, it) => acc + (it.cantidad_recibir || 0), 0)
-  const totalAverias = itemsDraft.reduce((acc, it) => acc + (it.cantidad_rechazada || 0), 0)
+  const totalOrdenado = itemsDraft.reduce((acc, it) => acc + Number(it.cantidad_ordenada || 0), 0)
+  const totalRecibiendo = itemsDraft.reduce((acc, it) => acc + Number(it.cantidad_recibir || 0), 0)
+  const totalAverias = itemsDraft.reduce((acc, it) => acc + Number(it.cantidad_rechazada || 0), 0)
   const itemsCompletados = itemsDraft.filter((it) => it.cantidad_recibir >= it.cantidad_ordenada && it.cantidad_recibir > 0).length
   const pctProgreso = itemsDraft.length > 0 ? Math.round((itemsCompletados / itemsDraft.length) * 100) : 0
 

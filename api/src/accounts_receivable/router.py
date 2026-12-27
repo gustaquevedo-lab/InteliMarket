@@ -174,7 +174,7 @@ async def customer_statement_pdf(company_id: str, customer_id: str, db: AsyncSes
         text("""
             SELECT numero_documento, fecha_emision, fecha_vencimiento, monto_original, saldo_pendiente, dias_mora
             FROM accounts_receivable
-            WHERE company_id = :cid AND customer_id = :cust_id AND estado = 'pendiente'
+            WHERE company_id = :cid AND customer_id = :cust_id AND estado IN ('pendiente', 'parcial')
             ORDER BY fecha_vencimiento
         """),
         {"cid": company_id, "cust_id": customer_id},

@@ -270,10 +270,10 @@ export default function ReportsPage() {
   }, [suppliersData])
 
   const supplierStats = useMemo(() => {
-    const totalVentas = suppliersData.reduce((acc, s) => acc + (s.total_ventas || 0), 0)
-    const totalCosto = suppliersData.reduce((acc, s) => acc + (s.costo_total || 0), 0)
-    const totalUtilidad = suppliersData.reduce((acc, s) => acc + (s.utilidad_bruta || 0), 0)
-    const totalUnidades = suppliersData.reduce((acc, s) => acc + (s.unidades_vendidas || 0), 0)
+    const totalVentas = suppliersData.reduce((acc, s) => acc + Number(s.total_ventas || 0), 0)
+    const totalCosto = suppliersData.reduce((acc, s) => acc + Number(s.costo_total || 0), 0)
+    const totalUtilidad = suppliersData.reduce((acc, s) => acc + Number(s.utilidad_bruta || 0), 0)
+    const totalUnidades = suppliersData.reduce((acc, s) => acc + Number(s.unidades_vendidas || 0), 0)
     const margenPct = totalVentas > 0 ? (totalUtilidad / totalVentas) * 100 : 0
     return {
       totalVentas,

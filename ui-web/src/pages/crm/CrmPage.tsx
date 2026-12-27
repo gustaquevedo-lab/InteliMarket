@@ -285,7 +285,7 @@ export default function CrmPage() {
     const total = retailCustomers.length || 4422
     const conTelefono = retailCustomers.filter(c => c.telefono).length
     const conEmail = retailCustomers.filter(c => c.email).length
-    const totalStockPremios = rewards.reduce((acc, r) => acc + (r.stock || 0), 0)
+    const totalStockPremios = rewards.reduce((acc, r) => acc + Number(r.stock || 0), 0)
     const totalPatrocinadores = new Set(rewards.map(r => r.supplier_id || r.patrocinador_nombre).filter(Boolean)).size
 
     return {

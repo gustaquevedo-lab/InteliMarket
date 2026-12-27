@@ -1,7 +1,7 @@
 """Purchases service — suppliers, orders, receipts, requisitions, forecasting, suggestions, budgets, reports"""
 
 from api.src.common.money import gs, iva_incluido
-from sqlalchemy import select, text, case, func
+from sqlalchemy import select, text, case, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from typing import Optional, List, Dict, Any
@@ -340,8 +340,22 @@ async def list_purchase_orders(
     company_id: str,
     supplier_id: str | None = None,
     estado: str | None = None,
+    dias: int | None = None,
+    search: str | None = None,
 ) -> list[PurchaseOrder]:
     query = select(PurchaseOrder).where(PurchaseOrder.company_id == uuid.UUID(company_id))
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        query = query.where(or_(
+            PurchaseOrder.numero.ilike(like),
+            PurchaseOrder.supplier_id.in_(select(Supplier.id).where(or_(Supplier.razon_social.ilike(like), Supplier.ruc.ilike(like)))),
+        )).limit(500)
+    elif dias:
+        # Son 110.000 ordenes desde que existe el sistema anterior: mandarlas todas tardaba 8 s y frenaba al resto.
+        query = query.where(or_(
+            PurchaseOrder.estado.not_in(["recibido", "facturado", "cancelado"]),
+            PurchaseOrder.fecha >= datetime.now(timezone.utc) - timedelta(days=dias),
+        ))
     if supplier_id:
         query = query.where(PurchaseOrder.supplier_id == uuid.UUID(supplier_id))
     if estado:

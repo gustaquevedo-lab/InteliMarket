@@ -1975,7 +1975,7 @@ export const api = {
   },
   stock: {
     lowStock: () => client.get<StockItem[]>(`/v1/companies/${COMPANY_ID}/low-stock`),
-    listByWarehouse: (warehouseId: string) => client.get<StockItem[]>(`/v1/warehouses/${warehouseId}/stock`),
+    listByWarehouse: (warehouseId: string, con_stock = false) => client.get<StockItem[]>(`/v1/warehouses/${warehouseId}/stock`, { con_stock }),
   },
   caja: {
     registers: {
@@ -2430,7 +2430,7 @@ export const api = {
 
     listPurchaseSuggestions: (estado?: string) => client.get<any[]>("/v1/purchases/suggestions", estado ? { estado } : undefined),
     orders: () => client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`),
-    listPOs: () => client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`),
+    listPOs: (params?: { search?: string; dias?: number }) => client.get<PurchaseOrder[]>(`/v1/companies/${COMPANY_ID}/purchase-orders`, params),
     getOrder: (id: string) => client.get<PurchaseOrder>(`/v1/purchase-orders/${id}`),
     getOrderItems: (id: string) => client.get<PurchaseOrderItem[]>(`/v1/purchase-orders/${id}/items`),
     createOrder: (data: Partial<PurchaseOrder>) => client.post<PurchaseOrder>("/v1/purchase-orders", { ...data, company_id: COMPANY_ID }),

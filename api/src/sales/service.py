@@ -1791,7 +1791,7 @@ async def cancel_sale(
             text("""
                 UPDATE accounts_receivable
                 SET estado = 'cancelado', saldo_pendiente = 0
-                WHERE sale_id = :sale_id AND estado = 'pendiente'
+                WHERE sale_id = :sale_id AND estado IN ('pendiente', 'parcial')
             """),
             {"sale_id": str(sale.id)},
         )

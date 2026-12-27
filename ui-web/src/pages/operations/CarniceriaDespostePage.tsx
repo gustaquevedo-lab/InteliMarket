@@ -326,7 +326,7 @@ export default function CarniceriaDespostePage() {
                 🥩 {templates.length} plantillas de cortes
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                ⚖️ {orders.reduce((acc: number, o: any) => acc + (o.cantidad_objetivo || 0), 0).toFixed(0)} kg procesados
+                ⚖️ {orders.reduce((acc: number, o: any) => acc + Number(o.cantidad_objetivo || 0), 0).toFixed(0)} kg procesados
               </span>
             </div>
           </div>
@@ -381,7 +381,7 @@ export default function CarniceriaDespostePage() {
               <Package className="w-4 h-4 text-blue-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-blue-300">
-              {orders.reduce((acc: number, o: any) => acc + (o.cantidad_objetivo || 0), 0).toFixed(0)} <span className="text-xs text-slate-400 font-semibold">kg</span>
+              {orders.reduce((acc: number, o: any) => acc + Number(o.cantidad_objetivo || 0), 0).toFixed(0)} <span className="text-xs text-slate-400 font-semibold">kg</span>
             </p>
             <p className="text-[11px] text-slate-400">Histórico de medias reses</p>
           </div>
@@ -392,7 +392,7 @@ export default function CarniceriaDespostePage() {
               <TrendingUp className="w-4 h-4 text-emerald-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {yieldReport.length > 0 ? `${(yieldReport.reduce((a: number, r: any) => a + (r.rendimiento_pct || 0), 0) / yieldReport.length).toFixed(1)}%` : "—"}
+              {yieldReport.length > 0 ? `${(yieldReport.reduce((a: number, r: any) => a + Number(r.rendimiento_pct || 0), 0) / yieldReport.length).toFixed(1)}%` : "—"}
             </p>
             <p className="text-[11px] text-slate-400">Eficiencia en despiece</p>
           </div>

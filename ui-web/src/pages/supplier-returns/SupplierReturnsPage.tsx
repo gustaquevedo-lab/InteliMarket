@@ -85,8 +85,8 @@ export default function SupplierReturnsPage() {
     }
   }
 
-  const totalPendiente = returns.filter(r => r.estado === "pendiente").reduce((s, r) => s + (r.total || 0), 0)
-  const totalAprobado = returns.filter(r => r.estado === "aprobado").reduce((s, r) => s + (r.total || 0), 0)
+  const totalPendiente = returns.filter(r => r.estado === "pendiente").reduce((s, r) => s + Number(r.total || 0), 0)
+  const totalAprobado = returns.filter(r => r.estado === "aprobado").reduce((s, r) => s + Number(r.total || 0), 0)
 
   return (
     <div className="space-y-6">

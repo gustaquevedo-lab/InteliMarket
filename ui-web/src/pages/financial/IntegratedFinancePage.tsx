@@ -153,8 +153,8 @@ export default function IntegratedFinancePage() {
 
   // Active Assets calculations
   const activosVigentes = assets.filter((a: any) => a.estado === "activo")
-  const totalValorLibros = activosVigentes.reduce((acc, a) => acc + (a.valor_libros || 0), 0)
-  const totalDeprecAcumulada = activosVigentes.reduce((acc, a) => acc + (a.depreciacion_acumulada || 0), 0)
+  const totalValorLibros = activosVigentes.reduce((acc, a) => acc + Number(a.valor_libros || 0), 0)
+  const totalDeprecAcumulada = activosVigentes.reduce((acc, a) => acc + Number(a.depreciacion_acumulada || 0), 0)
 
   // Current selected period object
   const currentPeriodObj = periods.find(p => p.id === selectedPeriod)

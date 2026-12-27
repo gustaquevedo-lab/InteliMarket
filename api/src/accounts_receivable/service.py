@@ -74,7 +74,7 @@ async def get_aging_report(db: AsyncSession, company_id: str) -> dict:
         FROM accounts_receivable ar
         LEFT JOIN customers c ON c.id = ar.customer_id
         WHERE ar.company_id = :company_id
-        AND ar.estado = 'pendiente'
+        AND ar.estado IN ('pendiente', 'parcial')
         ORDER BY ar.fecha_vencimiento DESC NULLS LAST
     """)
     result = await db.execute(query, {"company_id": company_id, "today": today})
@@ -316,7 +316,7 @@ async def apply_payment_to_receivable(
     result = await db.execute(
         text("""
             SELECT id, saldo_pendiente FROM accounts_receivable
-            WHERE company_id = :company_id AND sale_id = :sale_id AND estado = 'pendiente'
+            WHERE company_id = :company_id AND sale_id = :sale_id AND estado IN ('pendiente', 'parcial')
             ORDER BY fecha_vencimiento ASC
             LIMIT 1
             FOR UPDATE
@@ -369,7 +369,7 @@ async def get_dso(db: AsyncSession, company_id: str, dias: int = 90) -> float | 
         return None
 
     saldo_result = await db.execute(
-        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :company_id AND estado = 'pendiente'"),
+        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :company_id AND estado IN ('pendiente', 'parcial')"),
         {"company_id": company_id},
     )
     saldo_pendiente = Decimal(str(saldo_result.scalar() or 0))
@@ -383,9 +383,9 @@ async def get_receivable_summary(db: AsyncSession, company_id: str) -> dict:
             COUNT(*) as total,
             COALESCE(SUM(saldo_pendiente), 0) as total_pendiente,
             COALESCE(SUM(CASE WHEN estado = 'pagado' THEN 1 ELSE 0 END), 0) as pagados,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' THEN 1 ELSE 0 END), 0) as pendientes,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN 1 ELSE 0 END), 0) as vencidos,
-            COALESCE(SUM(CASE WHEN estado = 'pendiente' AND fecha_vencimiento < :today THEN saldo_pendiente ELSE 0 END), 0) as monto_vencido
+            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'parcial') THEN 1 ELSE 0 END), 0) as pendientes,
+            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'parcial') AND fecha_vencimiento < :today THEN 1 ELSE 0 END), 0) as vencidos,
+            COALESCE(SUM(CASE WHEN estado IN ('pendiente', 'parcial') AND fecha_vencimiento < :today THEN saldo_pendiente ELSE 0 END), 0) as monto_vencido
         FROM accounts_receivable
         WHERE company_id = :company_id
     """)
@@ -418,7 +418,7 @@ async def list_customer_pending_documents(db: AsyncSession, company_id: str, cus
                    COALESCE(s.total, ar.monto_original) as total_factura
             FROM accounts_receivable ar
             LEFT JOIN sales s ON ar.sale_id = s.id
-            WHERE ar.company_id = :company_id AND ar.customer_id = :customer_id AND ar.estado = 'pendiente'
+            WHERE ar.company_id = :company_id AND ar.customer_id = :customer_id AND ar.estado IN ('pendiente', 'parcial')
             ORDER BY ar.fecha_vencimiento ASC NULLS LAST
         """),
         {"company_id": company_id, "customer_id": customer_id},
@@ -915,7 +915,7 @@ async def get_aging_for_report(
             CASE WHEN ar.fecha_vencimiento IS NULL THEN 0 ELSE (DATE(:today) - ar.fecha_vencimiento)::int END as dias_mora
         FROM accounts_receivable ar
         LEFT JOIN customers c ON c.id = ar.customer_id
-        WHERE ar.company_id = :company_id AND ar.estado = 'pendiente'
+        WHERE ar.company_id = :company_id AND ar.estado IN ('pendiente', 'parcial')
     """
     params = {"company_id": company_id, "today": today}
     if fecha_desde:
@@ -1037,7 +1037,7 @@ async def apply_global_payment(
     query = """
         SELECT id, numero_documento, fecha_emision, fecha_vencimiento, monto_original, saldo_pendiente, customer_id
         FROM accounts_receivable
-        WHERE company_id = :company_id AND customer_id = :customer_id AND estado = 'pendiente' AND saldo_pendiente > 0
+        WHERE company_id = :company_id AND customer_id = :customer_id AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
     """
     params = {"company_id": company_id, "customer_id": str(data.customer_id)}
 
@@ -1270,7 +1270,7 @@ async def get_deuda_detallada_data(
     params = {"company_id": company_id, "today": today}
 
     if solo_con_saldo:
-        query += " AND ar.estado = 'pendiente' AND ar.saldo_pendiente > 0"
+        query += " AND ar.estado IN ('pendiente', 'parcial') AND ar.saldo_pendiente > 0"
     if customer_id:
         query += " AND ar.customer_id = :customer_id"
         params["customer_id"] = customer_id
@@ -1417,8 +1417,8 @@ async def get_corporate_agreements_summary(db: AsyncSession, company_id: str) ->
             TRIM(c.empresa_vinculada_nombre) as empresa_nombre,
             MAX(COALESCE(c.empresa_vinculada_ruc, '')) as empresa_ruc,
             COUNT(DISTINCT c.id) as total_funcionarios,
-            COUNT(DISTINCT CASE WHEN ar.saldo_pendiente > 0 AND ar.estado = 'pendiente' AND ar.corporate_remission_id IS NULL THEN c.id END) as funcionarios_con_deuda,
-            COALESCE(SUM(CASE WHEN ar.estado = 'pendiente' AND ar.corporate_remission_id IS NULL THEN ar.saldo_pendiente ELSE 0 END), 0) as deuda_pendiente_corte,
+            COUNT(DISTINCT CASE WHEN ar.saldo_pendiente > 0 AND ar.estado IN ('pendiente', 'parcial') AND ar.corporate_remission_id IS NULL THEN c.id END) as funcionarios_con_deuda,
+            COALESCE(SUM(CASE WHEN ar.estado IN ('pendiente', 'parcial') AND ar.corporate_remission_id IS NULL THEN ar.saldo_pendiente ELSE 0 END), 0) as deuda_pendiente_corte,
             COALESCE(COUNT(DISTINCT ar.corporate_remission_id), 0) as total_remisiones
         FROM customers c
         LEFT JOIN accounts_receivable ar ON ar.customer_id = c.id AND ar.company_id = :company_id
@@ -1457,7 +1457,7 @@ async def get_corporate_agreement_pending_docs(db: AsyncSession, company_id: str
         LEFT JOIN credit_accounts ca ON ca.customer_id = c.id AND ca.company_id = ar.company_id
         WHERE ar.company_id = :company_id
           AND TRIM(c.empresa_vinculada_nombre) ILIKE :empresa_nombre
-          AND ar.estado = 'pendiente'
+          AND ar.estado IN ('pendiente', 'parcial')
           AND ar.corporate_remission_id IS NULL
         ORDER BY COALESCE(c.razon_social, 'Funcionario') ASC, ar.fecha_vencimiento ASC NULLS LAST, ar.fecha_emision ASC
     """)
@@ -1534,7 +1534,7 @@ async def create_corporate_remission(db: AsyncSession, company_id: str, data, us
             SELECT ar.id, ar.customer_id, ar.saldo_pendiente, c.empresa_vinculada_ruc
             FROM accounts_receivable ar
             JOIN customers c ON c.id = ar.customer_id
-            WHERE ar.id = ANY(:ids) AND ar.company_id = :company_id AND ar.estado = 'pendiente' AND ar.corporate_remission_id IS NULL
+            WHERE ar.id = ANY(:ids) AND ar.company_id = :company_id AND ar.estado IN ('pendiente', 'parcial') AND ar.corporate_remission_id IS NULL
         """)
         r_docs = await db.execute(q_docs, {"ids": doc_ids, "company_id": company_id})
     else:
@@ -1543,7 +1543,7 @@ async def create_corporate_remission(db: AsyncSession, company_id: str, data, us
             FROM accounts_receivable ar
             JOIN customers c ON c.id = ar.customer_id
             WHERE ar.company_id = :company_id AND TRIM(c.empresa_vinculada_nombre) ILIKE :empresa
-              AND ar.estado = 'pendiente' AND ar.corporate_remission_id IS NULL
+              AND ar.estado IN ('pendiente', 'parcial') AND ar.corporate_remission_id IS NULL
         """)
         r_docs = await db.execute(q_docs, {"company_id": company_id, "empresa": f"%{empresa_nombre}%"})
 
@@ -1912,7 +1912,7 @@ class AccountsReceivableService:
             stmt = sa_select(Account).where(
                 Account.company_id == uuid.UUID(company_id),
                 Account.customer_id == uuid.UUID(customer_id),
-                Account.estado == "pendiente",
+                Account.estado.in_(["pendiente", "parcial"]),
             )
             result = await self.db.execute(stmt)
             docs = result.scalars().all()
@@ -1989,7 +1989,7 @@ class AccountsReceivableService:
             LEFT JOIN customers c ON c.id = ar.customer_id
             WHERE ar.company_id = :company_id
             AND ar.route_id = :route_id
-            AND ar.estado = 'pendiente'
+            AND ar.estado IN ('pendiente', 'parcial')
             GROUP BY ar.customer_id, ar.company_id, c.razon_social, c.nombre_fantasia, c.ruc, c.telefono
             HAVING SUM(ar.saldo_pendiente) > 0
             ORDER BY saldo_total DESC

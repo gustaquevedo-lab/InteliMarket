@@ -169,7 +169,7 @@ export default function InventoryPage() {
       setWarehouses(whList)
 
       const targetWhs = selectedWarehouse === "all" ? whList : whList.filter(w => w.id === selectedWarehouse)
-      const stockPromises = targetWhs.map(w => api.stock.listByWarehouse(w.id))
+      const stockPromises = targetWhs.map(w => api.stock.listByWarehouse(w.id, selectedWarehouse === "all"))
       const stockResults = await Promise.allSettled(stockPromises)
       const allStock = stockResults
         .filter((r): r is PromiseFulfilledResult<StockItem[]> => r.status === "fulfilled")

@@ -1082,10 +1082,10 @@ export default function ExpensesPage() {
   }
 
   // Cálculos KPIs Cockpit
-  const totalFondosAutorizado = funds.reduce((acc, f) => acc + (f.monto_autorizado || 0), 0)
-  const totalFondosSaldoActual = funds.reduce((acc, f) => acc + (f.saldo_actual || 0), 0)
+  const totalFondosAutorizado = funds.reduce((acc, f) => acc + Number(f.monto_autorizado || 0), 0)
+  const totalFondosSaldoActual = funds.reduce((acc, f) => acc + Number(f.saldo_actual || 0), 0)
   const gastosPendientes = expenses.filter(e => e.estado === "pendiente")
-  const totalPendienteMonto = gastosPendientes.reduce((acc, e) => acc + (e.monto || 0), 0)
+  const totalPendienteMonto = gastosPendientes.reduce((acc, e) => acc + Number(e.monto || 0), 0)
 
   // Filtrado de gastos en tabla
   const filteredExpenses = expenses.filter(e => {
@@ -2741,7 +2741,7 @@ export default function ExpensesPage() {
                           <div className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800">
                             <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300 uppercase">Gasto Directo</span>
                             <p className="text-lg font-black font-mono text-blue-900 dark:text-blue-100 mt-1">
-                              {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + (s.directo || 0), 0) || 0)}
+                              {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + Number(s.directo || 0), 0) || 0)}
                             </p>
                             <span className="text-[10px] text-blue-600 dark:text-blue-400 font-medium">
                               Imputación por sector
@@ -2751,7 +2751,7 @@ export default function ExpensesPage() {
                           <div className="p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
                             <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">Prorrateo Global</span>
                             <p className="text-lg font-black font-mono text-emerald-900 dark:text-emerald-100 mt-1">
-                              {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + (s.prorrateado || 0), 0) || 0)}
+                              {formatPYG(reportSectorData.por_sector?.reduce((acc: number, s: any) => acc + Number(s.prorrateado || 0), 0) || 0)}
                             </p>
                             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">
                               Distribución transversal
@@ -2906,7 +2906,7 @@ export default function ExpensesPage() {
                           <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
                             <span className="text-[11px] font-bold text-slate-500 uppercase">Monto Total Autorizado</span>
                             <p className="text-lg font-black font-mono text-slate-900 dark:text-white mt-1">
-                              {formatPYG(reportFundsData.reduce((acc, f) => acc + (f.monto_autorizado || 0), 0))}
+                              {formatPYG(reportFundsData.reduce((acc, f) => acc + Number(f.monto_autorizado || 0), 0))}
                             </p>
                             <span className="text-[10px] text-slate-400 font-medium">{reportFundsData.length} fondos registrados</span>
                           </div>
@@ -2914,7 +2914,7 @@ export default function ExpensesPage() {
                           <div className="p-3.5 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800">
                             <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 uppercase">Disponible en Gavetas</span>
                             <p className="text-lg font-black font-mono text-emerald-900 dark:text-emerald-100 mt-1">
-                              {formatPYG(reportFundsData.reduce((acc, f) => acc + (f.saldo_actual || 0), 0))}
+                              {formatPYG(reportFundsData.reduce((acc, f) => acc + Number(f.saldo_actual || 0), 0))}
                             </p>
                             <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium">Efectivo para cambio/gastos</span>
                           </div>
@@ -2922,7 +2922,7 @@ export default function ExpensesPage() {
                           <div className="p-3.5 rounded-2xl bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800">
                             <span className="text-[11px] font-bold text-blue-700 dark:text-blue-300 uppercase">Gastado / A Reponer</span>
                             <p className="text-lg font-black font-mono text-blue-900 dark:text-blue-100 mt-1">
-                              {formatPYG(reportFundsData.reduce((acc, f) => acc + (f.gastado || 0), 0))}
+                              {formatPYG(reportFundsData.reduce((acc, f) => acc + Number(f.gastado || 0), 0))}
                             </p>
                             <span className="text-[10px] text-blue-600 dark:text-blue-400 font-medium">Comprobantes acumulados</span>
                           </div>

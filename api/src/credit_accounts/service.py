@@ -100,7 +100,7 @@ async def list_credit_accounts(
             text("""
                 SELECT customer_id, COALESCE(MAX(GREATEST(0, CURRENT_DATE - fecha_vencimiento)), 0) as max_mora
                 FROM accounts_receivable
-                WHERE company_id = :cid AND estado = 'pendiente'
+                WHERE company_id = :cid AND estado IN ('pendiente', 'parcial')
                 GROUP BY customer_id
             """),
             {"cid": company_id},
@@ -958,7 +958,7 @@ async def process_payment(db: AsyncSession, company_id: str, customer_id: str, d
     docs_result = await db.execute(
         text("""
             SELECT id, saldo_pendiente FROM accounts_receivable
-            WHERE company_id = :company_id AND customer_id = :customer_id AND estado = 'pendiente'
+            WHERE company_id = :company_id AND customer_id = :customer_id AND estado IN ('pendiente', 'parcial')
             ORDER BY fecha_vencimiento ASC
             FOR UPDATE
         """),
@@ -1008,7 +1008,7 @@ async def get_movements(db: AsyncSession, account_id: str, limit: int = 50, offs
         text("""
             SELECT id, numero_documento, fecha_emision AS fecha, monto_original AS monto,
                    estado, saldo_pendiente, tipo AS tipo_documento,
-                   CASE WHEN estado = 'pendiente' THEN GREATEST(0, CURRENT_DATE - fecha_vencimiento) ELSE 0 END AS dias_mora
+                   CASE WHEN estado IN ('pendiente', 'parcial') THEN GREATEST(0, CURRENT_DATE - fecha_vencimiento) ELSE 0 END AS dias_mora
             FROM accounts_receivable
             WHERE company_id = :cid AND customer_id = :custid
         """),
@@ -1124,7 +1124,7 @@ async def _get_mora_candidates(db: AsyncSession, company_id: str, config: MoraCo
             FROM accounts_receivable ar
             JOIN credit_accounts ca ON ca.customer_id = ar.customer_id AND ca.company_id = ar.company_id
             LEFT JOIN customers c ON c.id = ar.customer_id
-            WHERE ar.company_id = :cid AND ar.estado = 'pendiente' AND ar.fecha_vencimiento < CURRENT_DATE
+            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.fecha_vencimiento < CURRENT_DATE
               AND ar.tipo <> 'recargo_mora'
               AND NOT EXISTS (
                   SELECT 1 FROM accounts_receivable rm
@@ -1438,7 +1438,7 @@ async def _get_dunning_candidates(db: AsyncSession, company_id: str, config: Dun
                    COUNT(*) AS documentos_count
             FROM accounts_receivable ar
             LEFT JOIN customers c ON c.id = ar.customer_id
-            WHERE ar.company_id = :cid AND ar.estado = 'pendiente' AND ar.fecha_vencimiento < CURRENT_DATE
+            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.fecha_vencimiento < CURRENT_DATE
             GROUP BY ar.customer_id, c.razon_social, c.empresa_vinculada_nombre, c.telefono
         """),
         {"cid": company_id},

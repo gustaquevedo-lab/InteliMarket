@@ -83,7 +83,6 @@ const navGroups: NavGroup[] = [
       { icon: Warehouse, label: "Depósitos & Stock", path: "/inventory", permission: "inventory:adjust" },
       { icon: ArrowLeftRight, label: "Transferencias entre Depósitos", path: "/transferencias", permission: "inventory:transfer" },
       { icon: MapPin, label: "Conteo Cíclico & Lotes", path: "/advanced-inventory", permission: "inventory:cycle_count" },
-      { icon: AlertTriangle, label: "Mermas (Shrinkage)", path: "/shrinkage" },
       { icon: ClipboardList, label: "Reabastecimiento", path: "/auto-replenish" },
     ]
   },
@@ -92,7 +91,6 @@ const navGroups: NavGroup[] = [
     items: [
       { icon: ShoppingBag, label: "Gestión de Compras", path: "/purchases" },
       { icon: Truck, label: "Recepción de Mercadería", path: "/deposito", permission: "purchases:receive" },
-      { icon: TrendingUp, label: "Forecast de Demanda", path: "/demand-forecast" },
       { icon: Briefcase, label: "Contratos & Rebates", path: "/contratos-proveedores" },
       { icon: Upload, label: "Importaciones CSV", path: "/imports" },
       { icon: Globe, label: "Portal Proveedores", path: "/portal/proveedores/dashboard" },
@@ -134,7 +132,6 @@ const navGroups: NavGroup[] = [
     title: "Inteligencia & Sistema",
     items: [
       { icon: LineChart, label: "Business Intelligence", path: "/reports" },
-      { icon: PieChart, label: "Reportes Gerenciales", path: "/gerencial" },
       { icon: Smartphone, label: "Apps Móviles & APKs", path: "/apps-moviles" },
       { icon: Building2, label: "Sucursales", path: "/branches" },
       { icon: Users, label: "Gestión de Usuarios", path: "/usuarios" },

@@ -548,7 +548,7 @@ export default function AdminPage() {
             </div>
             <div className="card p-5">
               <div className="flex items-center gap-3 mb-2"><HardDrive className="w-5 h-5 text-green-500" /><span className="text-[10px] font-black uppercase tracking-widest text-gray-400">Espacio usado</span></div>
-              <p className="text-base sm:text-lg xl:text-lg 2xl:text-xl font-black font-mono tracking-tight truncate text-green-500">{(backups.reduce((a, b) => a + (b.file_size || 0), 0) / 1024 / 1024).toFixed(1)} MB</p>
+              <p className="text-base sm:text-lg xl:text-lg 2xl:text-xl font-black font-mono tracking-tight truncate text-green-500">{(backups.reduce((a, b) => a + Number(b.file_size || 0), 0) / 1024 / 1024).toFixed(1)} MB</p>
             </div>
             <div className="card p-5">
               <div className="flex items-center gap-3 mb-2"><Clock className="w-5 h-5 text-amber-500" /><span className="text-[10px] font-black uppercase tracking-widest text-gray-400">Retención</span></div>

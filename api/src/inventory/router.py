@@ -90,8 +90,8 @@ async def delete_warehouse(
 # ---------------------------------------------------------------------------
 
 @router.get("/warehouses/{warehouse_id}/stock", response_model=list[StockResponse])
-async def get_warehouse_stock(warehouse_id: str, db: AsyncSession = Depends(get_db)):
-    return await service.get_stock_by_warehouse(db, warehouse_id)
+async def get_warehouse_stock(warehouse_id: str, con_stock: bool = Query(False), db: AsyncSession = Depends(get_db)):
+    return await service.get_stock_by_warehouse(db, warehouse_id, con_stock)
 
 
 @router.get("/companies/{company_id}/stock")

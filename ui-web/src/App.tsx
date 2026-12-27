@@ -459,16 +459,16 @@ export default function App() {
       <AuthProvider>
         <FeatureProvider>
           <PermissionsProvider>
-            <OfflineProvider>
+            <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+              <OfflineProvider>
               <BranchProvider>
-              <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
                 <PWAUpdatePrompt />
                 <ErrorBoundary>
                   <AppRoutes />
                 </ErrorBoundary>
-              </BrowserRouter>
               </BranchProvider>
-            </OfflineProvider>
+              </OfflineProvider>
+            </BrowserRouter>
           </PermissionsProvider>
         </FeatureProvider>
       </AuthProvider>

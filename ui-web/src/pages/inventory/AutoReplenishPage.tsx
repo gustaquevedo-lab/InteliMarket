@@ -233,7 +233,7 @@ export default function AutoReplenishPage() {
 
   const totalSuggestedCost = suggestions
     .filter(s => selectedItems.includes(s.id))
-    .reduce((sum, s) => sum + (s.costo_total_estimado || 0), 0)
+    .reduce((sum, s) => sum + Number(s.costo_total_estimado || 0), 0)
 
   const tabs: { k: Tab; l: string; i: any; count?: number; badge?: string }[] = [
     { k: "suggestions", l: "Sugerencias de Compra", i: ClipboardList, count: dashboard?.sugerencias_pendientes, badge: dashboard?.sugerencias_pendientes ? "amber" : undefined },
@@ -366,8 +366,8 @@ export default function AutoReplenishPage() {
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Inversión</span>
               <Coins className="w-4 h-4 text-orange-400" />
             </div>
-            <p className="text-lg font-black font-mono tracking-tight text-orange-300 truncate" title={formatPYG(suggestions.reduce((s, x) => s + (x.costo_total_estimado || 0), 0))}>
-              {formatPYG(suggestions.reduce((s, x) => s + (x.costo_total_estimado || 0), 0))}
+            <p className="text-lg font-black font-mono tracking-tight text-orange-300 truncate" title={formatPYG(suggestions.reduce((s, x) => s + Number(x.costo_total_estimado || 0), 0))}>
+              {formatPYG(suggestions.reduce((s, x) => s + Number(x.costo_total_estimado || 0), 0))}
             </p>
             <p className="text-[11px] text-slate-400">Costo estimado total</p>
           </div>

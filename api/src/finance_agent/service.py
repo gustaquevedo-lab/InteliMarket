@@ -119,7 +119,7 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
             COALESCE(SUM(CASE WHEN fecha_vencimiento < :today OR dias_mora > 0 THEN saldo_pendiente ELSE 0 END), 0) as ar_moroso,
             COUNT(DISTINCT CASE WHEN (fecha_vencimiento < :today OR dias_mora > 0) AND saldo_pendiente > 0 THEN customer_id END) as clientes_morosos
         FROM accounts_receivable
-        WHERE company_id = :cid AND estado = 'pendiente' AND saldo_pendiente > 0
+        WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
     """)
     r_ar = (await db.execute(q_ar, {"cid": company_id, "today": today})).fetchone()
     ar_vigente = float(r_ar[0]) if r_ar and r_ar[0] else 0.0
@@ -322,7 +322,7 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
     q_ar_daily = text("""
         SELECT ar.fecha_vencimiento, SUM(ar.saldo_pendiente)
         FROM accounts_receivable ar
-        WHERE ar.company_id = :cid AND ar.estado = 'pendiente'
+        WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial')
               AND ar.fecha_vencimiento BETWEEN :s AND :e
         GROUP BY ar.fecha_vencimiento
     """)

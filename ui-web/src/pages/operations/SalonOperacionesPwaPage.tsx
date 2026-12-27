@@ -955,7 +955,7 @@ export default function SalonOperacionesPwaPage() {
     const peso = Number(despostePesoEntrada) || 1
     const costo = Number(desposteCostoTotal) || 0
     const costoKgGancho = costo / peso
-    const valorizadoTotal = desposteCortesEstimados.reduce((acc: number, c: { valor_venta?: number }) => acc + (c.valor_venta || 0), 0)
+    const valorizadoTotal = desposteCortesEstimados.reduce((acc: number, c: { valor_venta?: number }) => acc + Number(c.valor_venta || 0), 0)
     const margenBruto = valorizadoTotal - costo
     const margenPct = valorizadoTotal > 0 ? (margenBruto / valorizadoTotal) * 100 : 0
     return { costoKgGancho, valorizadoTotal, margenBruto, margenPct }

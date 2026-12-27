@@ -1,3 +1,4 @@
+import { useLocation } from "react-router-dom"
 import { createContext, useContext, useState, useEffect, useCallback, useRef, type ReactNode } from "react"
 import { offlineDB, type PendingSale, type OfflineCartItem, type CachedProduct, type CachedCustomer, type CachedReceipt } from "../utils/offlineDB"
 import { syncFullCatalog, getCachedCatalog, syncPendingSales, syncPendingCupones, scheduleSyncRetry, cancelSyncRetry, saveOfflineReceipt, getOfflineReceipt, generateOfflineReceipt } from "../utils/syncManager"
@@ -124,6 +125,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const [cachedCustomers, setCachedCustomers] = useState<CachedCustomer[]>([])
   const [lastSync, setLastSync] = useState<string | null>(null)
   const consecutiveFailsRef = useRef(0)
+  // Catalogo completo y PINs (1,1 MB) solo para la caja: bajarlos en cada pantalla ocupaba las conexiones del navegador.
+  const enCaja = /^\/(pos|caja-rapida)(\/|$)/.test(useLocation().pathname)
 
   useEffect(() => {
     let cancelled = false
@@ -196,7 +199,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (isOnline) {
-      syncCatalogFn()
+      if (enCaja) syncCatalogFn()
       scheduleSyncRetry(() => {
         offlineDB.pendingSales.getAll().then(s => setPendingSales(s))
       })
@@ -204,17 +207,17 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       cancelSyncRetry()
     }
     return () => cancelSyncRetry()
-  }, [isOnline])
+  }, [isOnline, enCaja])
 
   // Refresco periodico de los PINs de autorizacion de supervisor, sin
   // depender de que la conexion "flapee" -- si la caja queda online varias
   // horas seguidas (turno completo), igual conviene refrescar de tanto en
   // tanto para reflejar PINs nuevos o cuentas dadas de baja.
   useEffect(() => {
-    if (!isOnline) return
+    if (!isOnline || !enCaja) return
     const t = setInterval(() => { syncSupervisorPins().catch(() => {}) }, 10 * 60 * 1000)
     return () => clearInterval(t)
-  }, [isOnline])
+  }, [isOnline, enCaja])
 
   // Chismorreo entre cajas: SOLO mientras el servidor central no responde.
   // Con el servidor arriba, este es el que manda -- no tiene sentido gastar

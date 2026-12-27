@@ -83,8 +83,8 @@ function DroppableColumn({
   invoicing: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: trip.id })
-  const totalWeight = orders.reduce((s, o) => s + (o.peso_kg || 0), 0)
-  const totalMonto = orders.reduce((s, o) => s + (o.total || 0), 0) || (trip.total_monto || 0)
+  const totalWeight = orders.reduce((s, o) => s + Number(o.peso_kg || 0), 0)
+  const totalMonto = orders.reduce((s, o) => s + Number(o.total || 0), 0) || (trip.total_monto || 0)
   const maxWeight = vehicle?.max_weight_kg || 0
 
   return (
@@ -297,7 +297,7 @@ export default function DespachoPage() {
     return trips.some((t) => {
       const vehicle = getVehicle(t)
       if (!vehicle) return false
-      const totalKg = (tripStops[t.id] || []).reduce((s, o) => s + (o.peso_kg || 0), 0)
+      const totalKg = (tripStops[t.id] || []).reduce((s, o) => s + Number(o.peso_kg || 0), 0)
       return vehicle.max_weight_kg > 0 && totalKg > vehicle.max_weight_kg
     })
   }

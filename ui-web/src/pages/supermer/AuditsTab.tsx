@@ -220,7 +220,7 @@ function PlantillasTab({ data, search, setSearch, fetchAll }: { data: AuditTempl
     }
   }
 
-  const totalWeight = formItems.reduce((s, i) => s + (i.peso || 0), 0)
+  const totalWeight = formItems.reduce((s, i) => s + Number(i.peso || 0), 0)
 
   return (
     <div className="space-y-4">

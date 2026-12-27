@@ -262,7 +262,7 @@ export default function DsdPage() {
                 🚚 {schedules.length} camiones agendados
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                📦 {receivings.reduce((acc, r) => acc + (r.total_bultos_recibidos || 0), 0)} bultos recibidos hoy
+                📦 {receivings.reduce((acc, r) => acc + Number(r.total_bultos_recibidos || 0), 0)} bultos recibidos hoy
               </span>
             </div>
           </div>
@@ -327,7 +327,7 @@ export default function DsdPage() {
               <PackageOpen className="w-4 h-4 text-purple-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-purple-300">
-              {dash.bultos_recibidos_hoy ?? receivings.reduce((acc, r) => acc + (r.total_bultos_recibidos || 0), 0)}
+              {dash.bultos_recibidos_hoy ?? receivings.reduce((acc, r) => acc + Number(r.total_bultos_recibidos || 0), 0)}
             </p>
             <p className="text-[11px] text-slate-400">Cajas y unidades</p>
           </div>
@@ -338,7 +338,7 @@ export default function DsdPage() {
               <XCircle className="w-4 h-4 text-rose-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
-              {dash.bultos_rechazados_hoy ?? receivings.reduce((acc, r) => acc + (r.total_bultos_rechazados || 0), 0)}
+              {dash.bultos_rechazados_hoy ?? receivings.reduce((acc, r) => acc + Number(r.total_bultos_rechazados || 0), 0)}
             </p>
             <p className="text-[11px] text-slate-400">Por inconformidad</p>
           </div>

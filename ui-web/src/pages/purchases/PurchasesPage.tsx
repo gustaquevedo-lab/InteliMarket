@@ -206,6 +206,18 @@ export default function PurchasesPage() {
 
   // Paginación y Filtros de Órdenes
   const [searchPO, setSearchPO] = useState("")
+  // La lista trae lo abierto y los ultimos 90 dias; al buscar se consulta todo el historial.
+  useEffect(() => {
+    const q = searchPO.trim()
+    if (q.length < 3) return
+    const t = setTimeout(() => {
+      api.purchases.listPOs({ search: q }).then(r => setOrders(prev => {
+        const ids = new Set(prev.map(o => o.id))
+        return [...prev, ...(r || []).filter(o => !ids.has(o.id))]
+      })).catch(() => {})
+    }, 400)
+    return () => clearTimeout(t)
+  }, [searchPO])
   const [filterPOStatus, setFilterPOStatus] = useState("todos")
   const [filterPOSupplier, setFilterPOSupplier] = useState("")
   const [pagePO, setPagePO] = useState(1)
@@ -5467,31 +5479,7 @@ export default function PurchasesPage() {
                 </div>
               ))
             ) : (
-              [
-                { cat: "Lácteos & Refrigerados", ejec: 45000000, total: 60000000 },
-                { cat: "Bebidas & Cervezas", ejec: 82000000, total: 100000000 },
-                { cat: "Carnicería & Aves", ejec: 95000000, total: 110000000 },
-                { cat: "Almacén & Canasta Básica", ejec: 120000000, total: 150000000 },
-                { cat: "Frutas & Verdulería", ejec: 28000000, total: 35000000 },
-                { cat: "Artículos de Limpieza", ejec: 34000000, total: 45000000 },
-              ].map((b, idx) => {
-                const pct = Math.round((b.ejec / b.total) * 100)
-                return (
-                  <div key={idx} className="card p-5 space-y-3">
-                    <div className="flex justify-between items-center">
-                      <h4 className="font-bold text-sm text-gray-900 dark:text-white">{b.cat}</h4>
-                      <span className="font-mono text-xs font-bold text-indigo-600">{pct}%</span>
-                    </div>
-                    <div className="w-full bg-slate-100 dark:bg-slate-700 h-2.5 rounded-full overflow-hidden">
-                      <div className="bg-indigo-600 h-full rounded-full" style={{ width: `${pct}%` }} />
-                    </div>
-                    <div className="flex justify-between text-xs font-mono">
-                      <span className="text-gray-400">Ejecutado: {formatPYG(b.ejec)}</span>
-                      <span className="text-gray-600 dark:text-gray-300 font-bold">Límite: {formatPYG(b.total)}</span>
-                    </div>
-                  </div>
-                )
-              })
+              <p className="text-sm text-gray-400">Todavía no hay presupuestos de compra cargados.</p>
             )}
           </div>
         </div>
@@ -7428,7 +7416,7 @@ export default function PurchasesPage() {
                 <div className="text-right font-mono">
                   <span className="text-gray-500 font-bold mr-2">Total Estimado:</span>
                   <span className="text-base font-extrabold text-indigo-600 dark:text-indigo-400">
-                    {formatPYG(manualPOItems.reduce((acc, it) => acc + (it.subtotal || 0), 0))}
+                    {formatPYG(manualPOItems.reduce((acc, it) => acc + Number(it.subtotal || 0), 0))}
                   </span>
                 </div>
               </div>

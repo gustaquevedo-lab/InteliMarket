@@ -498,14 +498,12 @@ export default function Customer360Page() {
         </div>
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS EN VIVO */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mt-6 pt-6 border-t border-slate-800/80">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-6 pt-6 border-t border-slate-800/80">
           {[
-            { label: "Base Clientes Retail", val: `${dashboardStats?.total_customers?.toLocaleString("es-PY") || "10.495"} clientes`, sub: "Padrón & Cupones sincronizados", color: "text-cyan-300", icon: Users },
-            { label: "WhatsApp Normalizado", val: `${dashboardStats?.total_with_phone?.toLocaleString("es-PY") || "6.953"} líneas`, sub: "Formato E.164 verificado", color: "text-emerald-400", icon: MessageCircle },
-            { label: "Clientes de Brasil (PT)", val: `${dashboardStats?.total_brasil?.toLocaleString("es-PY") || "322"} clientes`, sub: "Idioma Portugués activo (+55)", color: "text-amber-300", icon: Award },
-            { label: "Clientes Paraguay", val: `${dashboardStats?.total_paraguay?.toLocaleString("es-PY") || "10.173"} clientes`, sub: "Nacional / Frontera (+595)", color: "text-blue-300", icon: UserCheck },
-            { label: "Puntos ExtraClub", val: `${((dashboardStats?.total_points_loyalty || 0) / 1000000).toFixed(2)}M pts`, sub: "Programa de lealtad auditado", color: "text-purple-300", icon: Sparkles },
-            { label: "Socios ExtraClub", val: `${dashboardStats?.total_socios_vip || 341} socios`, sub: "Con tarjeta física o digital", color: "text-indigo-300", icon: HeartHandshake },
+            { label: "Base de Clientes", val: `${dashboardStats?.total_customers?.toLocaleString("es-PY") ?? "—"} clientes`, sub: "Padrón de clientes", color: "text-cyan-300", icon: Users },
+            { label: "WhatsApp Normalizado", val: `${dashboardStats?.total_with_phone?.toLocaleString("es-PY") ?? "—"} líneas`, sub: "Formato E.164 verificado", color: "text-emerald-400", icon: MessageCircle },
+            { label: "Clientes de Brasil (PT)", val: `${dashboardStats?.total_brasil?.toLocaleString("es-PY") ?? "—"} clientes`, sub: "Idioma Portugués activo (+55)", color: "text-amber-300", icon: Award },
+            { label: "Clientes Paraguay", val: `${dashboardStats?.total_paraguay?.toLocaleString("es-PY") ?? "—"} clientes`, sub: "Nacional / Frontera (+595)", color: "text-blue-300", icon: UserCheck },
           ].map((kpi) => (
             <div key={kpi.label} className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
               <div className="flex items-center justify-between">

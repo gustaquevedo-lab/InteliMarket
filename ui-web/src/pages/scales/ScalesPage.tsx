@@ -103,8 +103,8 @@ export default function ScalesPage() {
           scale_nombre: s.nombre, exitosos: 0, fallidos: 0, total_productos: 0, error: err?.message,
         })))
       )
-      const totalExitosos = resultados.reduce((acc: number, r: any) => acc + (r.exitosos || 0), 0)
-      const totalFallidos = resultados.reduce((acc: number, r: any) => acc + (r.fallidos || 0), 0)
+      const totalExitosos = resultados.reduce((acc: number, r: any) => acc + Number(r.exitosos || 0), 0)
+      const totalFallidos = resultados.reduce((acc: number, r: any) => acc + Number(r.fallidos || 0), 0)
       const conError = resultados.filter((r: any) => r.error)
       if (conError.length > 0) {
         toast.error("Sincronización con errores", conError.map((r: any) => `${r.scale_nombre}: ${r.error}`).join(" · "))

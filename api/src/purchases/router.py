@@ -175,9 +175,11 @@ async def list_purchase_orders(
     company_id: str,
     supplier_id: str | None = Query(None),
     estado: str | None = Query(None),
+    dias: int = Query(90, ge=1, description="Ordenes abiertas siempre; las cerradas, solo de estos dias"),
+    search: str | None = Query(None, description="Numero o proveedor, en todo el historial"),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_purchase_orders(db, company_id, supplier_id, estado)
+    return await service.list_purchase_orders(db, company_id, supplier_id, estado, dias, search)
 
 
 @router.get("/purchase-orders/{po_id}", response_model=POWithItems)

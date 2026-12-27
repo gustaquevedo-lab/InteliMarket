@@ -984,13 +984,13 @@ async def recalculate_score(db: AsyncSession, company_id: str, customer_id: str)
     # AR real: solo 'pagado'/'pendiente' existen como estado (no 'vencido' —
     # eso se determina via dias_mora > 0 sobre un saldo pendiente).
     ar_r = await db.execute(
-        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :cid AND customer_id = :cuid AND estado = 'pendiente'"),
+        text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id = :cid AND customer_id = :cuid AND estado IN ('pendiente', 'parcial')"),
         {"cid": cid, "cuid": cuid},
     )
     saldo_pendiente = float(ar_r.scalar() or 0)
 
     ar_count = await db.execute(
-        text("SELECT COUNT(*) FROM accounts_receivable WHERE company_id = :cid AND customer_id = :cuid AND estado = 'pendiente' AND dias_mora > 0"),
+        text("SELECT COUNT(*) FROM accounts_receivable WHERE company_id = :cid AND customer_id = :cuid AND estado IN ('pendiente', 'parcial') AND dias_mora > 0"),
         {"cid": cid, "cuid": cuid},
     )
     docs_vencidos = ar_count.scalar() or 0

@@ -35,8 +35,8 @@ export default function SpiPage() {
     (t.customer_name ?? "").toLowerCase().includes(search.toLowerCase())
   )
 
-  const totalApproved = transactions.filter(t => t.status === "approved").reduce((a, b) => a + (b.amount ?? 0), 0)
-  const totalPending = transactions.filter(t => t.status === "pending").reduce((a, b) => a + (b.amount ?? 0), 0)
+  const totalApproved = transactions.filter(t => t.status === "approved").reduce((a, b) => a + Number(b.amount ?? 0), 0)
+  const totalPending = transactions.filter(t => t.status === "pending").reduce((a, b) => a + Number(b.amount ?? 0), 0)
 
   const handleCheckout = async () => {
     if (!checkoutForm.amount || !checkoutForm.order_id) {

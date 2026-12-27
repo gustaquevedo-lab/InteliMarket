@@ -153,7 +153,7 @@ export default function AccountsPayablePage() {
       const invoices = await api.accountsPayable.list({ estado: "pendiente", supplier_id: supplierId })
       const safeInvoices = Array.isArray(invoices) ? invoices : []
       setPaymentInvoices(safeInvoices)
-      const totalPending = safeInvoices.reduce((sum, inv) => sum + (inv.saldo_pendiente || 0), 0)
+      const totalPending = safeInvoices.reduce((sum, inv) => sum + Number(inv.saldo_pendiente || 0), 0)
       setMontoPagado(totalPending.toString())
       setSelectedInvoiceIds(safeInvoices.map(i => i.id))
     } catch {

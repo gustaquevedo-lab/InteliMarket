@@ -393,7 +393,7 @@ export default function CreditAccountsPage() {
     (a.customer_ruc?.includes(search) ?? false)
   )
 
-  const totalCredito = accounts.reduce((sum, a) => sum + (a.limite_credito || 0), 0)
+  const totalCredito = accounts.reduce((sum, a) => sum + Number(a.limite_credito || 0), 0)
   const totalUtilizado = accounts.reduce((sum, a) => sum + Number(a.saldo_utilizado || 0), 0)
   const totalDisponible = accounts.reduce((sum, a) => sum + Number(a.saldo_disponible || 0), 0)
   const clientesConMora = accounts.filter(a => Number(a.saldo_utilizado || 0) > (a.limite_credito || 0)).length

@@ -128,7 +128,7 @@ export default function PedidosCotizacionesPage() {
     const en_curso = orders.filter(o => o.estado === "aprobado" || o.estado === "en_preparacion" || o.estado === "listo").length
     const completados = orders.filter(o => o.estado === "completado" || o.estado === "facturado").length
     const cancelados = orders.filter(o => o.estado === "cancelado" || o.estado === "rechazado").length
-    const monto = orders.filter(o => o.estado !== "cancelado" && o.estado !== "rechazado").reduce((acc, o) => acc + (o.total || 0), 0)
+    const monto = orders.filter(o => o.estado !== "cancelado" && o.estado !== "rechazado").reduce((acc, o) => acc + Number(o.total || 0), 0)
     return { total, pendientes, en_curso, completados, cancelados, monto }
   }, [orders])
 
@@ -137,7 +137,7 @@ export default function PedidosCotizacionesPage() {
     const vigentes = quotes.filter(q => q.estado === "vigente").length
     const aceptadas = quotes.filter(q => q.estado === "aceptada" || q.estado === "convertida").length
     const rechazadas = quotes.filter(q => q.estado === "rechazada" || q.estado === "expirada").length
-    const monto = quotes.filter(q => q.estado === "vigente" || q.estado === "aceptada").reduce((acc, q) => acc + (q.total || 0), 0)
+    const monto = quotes.filter(q => q.estado === "vigente" || q.estado === "aceptada").reduce((acc, q) => acc + Number(q.total || 0), 0)
     return { total, vigentes, aceptadas, rechazadas, monto }
   }, [quotes])
 

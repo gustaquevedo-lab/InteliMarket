@@ -194,17 +194,21 @@ async def get_stock(db: AsyncSession, warehouse_id: str, product_id: str) -> Sto
     return result.scalar_one_or_none()
 
 
-async def get_stock_by_warehouse(db: AsyncSession, warehouse_id: str) -> list[dict]:
+async def get_stock_by_warehouse(db: AsyncSession, warehouse_id: str, con_stock: bool = False) -> list[dict]:
     # El frontend siempre esperó s.product?.nombre / s.product?.sku (y
     # s.warehouse?.nombre), pero este endpoint nunca devolvió esa relación
     # -- StockResponse solo tenía product_id crudo. Resultado: en Inventario
     # nunca se veían nombres de producto, solo el ID, en toda la pantalla.
-    result = await db.execute(
+    # Los articulos inactivos no van en ningun informe de existencias.
+    query = (
         select(Stock, Product, Warehouse)
         .join(Product, Stock.product_id == Product.id)
         .join(Warehouse, Stock.warehouse_id == Warehouse.id)
-        .where(Stock.warehouse_id == warehouse_id)
+        .where(Stock.warehouse_id == warehouse_id, Product.activo.is_(True))
     )
+    if con_stock:
+        query = query.where((Stock.cantidad != 0) | (Stock.cantidad_reservada != 0))
+    result = await db.execute(query)
     rows = result.all()
     return [
         {
@@ -280,7 +284,7 @@ async def get_company_stock(
     query = (
         select(Stock, Product.nombre, Product.sku, Product.stock_minimo)
         .join(Product, Stock.product_id == Product.id)
-        .where(Product.company_id == company_id)
+        .where(Product.company_id == company_id, Product.activo.is_(True))
     )
     if warehouse_id:
         query = query.where(Stock.warehouse_id == warehouse_id)
@@ -319,6 +323,7 @@ async def get_low_stock(
         .where(
             Stock.cantidad <= Product.stock_minimo,
             Product.company_id == company_id,
+            Product.activo.is_(True),
         )
         .order_by(Product.nombre)
         .offset(offset)
