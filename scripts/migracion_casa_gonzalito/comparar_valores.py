@@ -245,6 +245,29 @@ def main():
                 if len(price_samples) < 10:
                     price_samples.append((slug, cod, leg_p, im_p))
 
+    # 5. Saldos abiertos documento por documento: clientes (05-02) y proveedores (07-10 / 07-12)
+    saldo_diffs = 0
+    for nombre, sql, pref, tabla, quien in (
+        ("Clientes", "SELECT IDCTA_A_COBRAR, IDCLIENTES, MONTO - COBRO FROM ctas_a_cobrar WHERE MONTO - COBRO <> 0", "ar", "accounts_receivable", "customer_id"),
+        ("Proveedores", "SELECT @ID, IDPROVEEDOR, MONTO - PAGOS FROM ctas_a_pagar WHERE MONTO - PAGOS <> 0", "ap", "supplier_invoices", "supplier_id"),
+    ):
+        if "@ID" in sql:
+            with my.cursor() as cur:
+                cur.execute("SHOW KEYS FROM ctas_a_pagar WHERE Key_name = 'PRIMARY'")
+                sql = sql.replace("@ID", cur.fetchone()[4])
+        with my.cursor() as cur:
+            cur.execute(sql)
+            leg = {uuid.uuid5(NS, f"{pref}:{i}"): (str(q), int(round(float(m)))) for i, q, m in cur.fetchall()}
+        with pg.cursor() as cur:
+            cur.execute(f"SELECT id, saldo_pendiente, {quien}::text FROM {tabla} WHERE company_id = %s AND saldo_pendiente <> 0", (COMPANY_ID,))
+            im = {i: (q, int(m)) for i, m, q in cur.fetchall()}
+        difs = [(str(k), leg.get(k), im.get(k)) for k in leg.keys() | im.keys() if (leg.get(k) or (0, 0))[1] != (im.get(k) or (0, 0))[1]]
+        saldo_diffs += len(difs)
+        print(f"Saldos {nombre}: documentos={len(leg)} de {len({q for q, _ in leg.values()})} | legacy={sum(m for _, m in leg.values()):,} | "
+              f"InteliMarket={sum(m for _, m in im.values()):,} | difs={len(difs)}")
+        if difs:
+            print("  Ejemplos:", difs[:8])
+
     total_stock_diff = sum(stock_diffs_by_dep.values()) + sum(stock_missing_by_dep.values())
     total_price_diff = sum(price_diffs_by_list.values())
     total_cost_diff = len(cost_diffs)
@@ -275,7 +298,7 @@ def main():
     my.close()
     pg.close()
 
-    if total_stock_diff == 0 and not disp_diffs and total_price_diff == 0 and total_cost_diff == 0 and total_avg_diff == 0:
+    if total_stock_diff == 0 and not disp_diffs and not saldo_diffs and total_price_diff == 0 and total_cost_diff == 0 and total_avg_diff == 0:
         print("RESULTADO: OK (0 diferencias en stock, precios, ultimo_costo y costo_promedio)")
         return 0
     print("RESULTADO: CON DIFERENCIAS")

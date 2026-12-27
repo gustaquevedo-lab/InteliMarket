@@ -36,7 +36,11 @@ def test_weighted_average_cost_matches_legacy_sku_3012():
         Decimal("754"), Decimal("14818.05"), Decimal("1120"), Decimal("14836")
     )
     assert got == Decimal("14829")
-    # Existencia previa <= 0 toma costo neto nuevo
+    # Existencia negativa: el legacy conserva el promedio (76353, 26-nov-2026: -1 + 20 a 54.000 queda en 50.637,27)
+    assert p_service.compute_weighted_average_cost(
+        Decimal("-1"), Decimal("50637.27"), Decimal("20"), Decimal("54000")
+    ) == Decimal("50637.27")
+    # Existencia previa 0 toma costo neto nuevo
     assert p_service.compute_weighted_average_cost(
         Decimal("0"), Decimal("5000"), Decimal("10"), Decimal("7500")
     ) == Decimal("7500")

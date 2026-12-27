@@ -3512,8 +3512,8 @@ def compute_weighted_average_cost(
 ) -> Decimal:
     """Reglas 07-08 / 06-03 / 07-12: promedio ponderado GLOBAL (todos los depósitos), sin IVA.
     - qty <= 0 (NC / devolución / salida): no cambia el promedio.
-    - exist_total <= 0: toma el costo neto nuevo.
-    - exist_total + qty <= 0: conserva el promedio anterior.
+    - exist_total = 0: toma el costo neto nuevo.
+    - exist_total < 0: conserva el promedio anterior (asi lo hace el legacy: 792 de 792 en 2025-26).
     """
     ex = Decimal(str(exist_total or 0))
     pp = Decimal(str(pp_ant or 0))
@@ -3521,9 +3521,9 @@ def compute_weighted_average_cost(
     cn = Decimal(str(costo_neto_sin_iva or 0))
     if q <= 0:
         return pp
-    if ex <= 0:
+    if ex == 0:
         return gs(cn)
-    if ex + q <= 0:
+    if ex < 0:
         return pp
     return gs((ex * pp + q * cn) / (ex + q))
 
