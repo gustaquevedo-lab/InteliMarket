@@ -809,6 +809,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
     def _process_precios(batch, productos_validos, max_ts):
         rows = []
         tier_rows = []
+        tier_cods = []
         for row in batch:
             if full:
                 _pk, cod, *precios, c2, c3, c5, iva, fecmod = row
@@ -818,6 +819,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
             cod = txt_keep(cod, 50)
             if not cod or cod not in productos_validos:
                 continue
+            tier_cods.append(cod)
             pid = uuid.uuid5(NS, f"prod:{cod}")
             precios_iva = [_iva_price(p, iva) for p in precios]
             for (slug, _n), precio in zip(ALL_PRICE_LISTS, precios_iva):
@@ -840,6 +842,13 @@ def sync_precios(pg, my, full=FULL_RELOAD):
                 max_ts = dt
         n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
                                              "moneda", "activo"], rows)
+        # un tramo que el legacy ya no tiene se apaga: si no, se seguiria cobrando
+        vigentes = {t[0] for t in tier_rows}
+        viejos = [i for cod in tier_cods for i in (uuid.uuid5(NS, f"tier:{cod}:{t}") for t in ("pl1:c2", "pl1:c3", "pl4:c5")) if i not in vigentes]
+        if viejos and not DRY_RUN:
+            with pg.cursor() as cur:
+                cur.execute("UPDATE sp_tiered_prices SET activo = false WHERE activo AND id = ANY(%s)", (viejos,))
+            pg.commit()
         if tier_rows:
             upsert(pg, "sp_tiered_prices", ["id", "company_id", "price_list_id", "product_id",
                                             "min_qty", "precio_unitario", "moneda", "activo"], tier_rows)
