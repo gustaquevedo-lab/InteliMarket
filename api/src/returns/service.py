@@ -427,6 +427,10 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     if not return_obj or return_obj.estado not in ("pendiente", "Pendiente"):
         return None
 
+    es_descuento = bool(getattr(return_obj, "es_descuento", False) or (return_obj.tipo or "").lower() in ("descuento", "ajuste_financiero"))
+    if not es_descuento and not (data.warehouse_id or return_obj.warehouse_id):
+        raise ValueError("La factura no tiene depósito: indicá a cuál vuelve la mercadería")
+
     return_obj.estado = "aprobado"
     return_obj.aprobado_por = data.aprobado_por
     return_obj.fecha_aprobacion = datetime.now(timezone.utc)
@@ -435,7 +439,6 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
 
     warehouse_id = str(data.warehouse_id or return_obj.warehouse_id or "")
 
-    es_descuento = bool(getattr(return_obj, "es_descuento", False) or (return_obj.tipo or "").lower() in ("descuento", "ajuste_financiero"))
     items_result = await db.execute(select(ReturnItem).where(ReturnItem.return_id == return_obj.id))
     return_items = list(items_result.scalars().all())
     if not es_descuento:
@@ -559,7 +562,10 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     # ── Impacto en Cuentas por Cobrar y Línea de Crédito ──
     # Si la venta original tenía cuentas por cobrar o se pagó con Extra Club / Crédito,
     # la devolución debe reducir la deuda pendiente y liberar la línea de crédito del cliente.
-    if sale:
+    # Nota que rinde otra caja que la de la factura: ahi se le devuelve al cliente (efectivo o N/C a aplicar); si ademas
+    # bajara la deuda se le acreditaria dos veces.
+    rinde_otra_caja = bool(sale and return_obj.route_session_id and return_obj.route_session_id != sale.route_session_id)
+    if sale and not rinde_otra_caja:
         monto_dev = Decimal(str(return_obj.total or 0))
         ar_result = await db.execute(select(Account).where(Account.sale_id == sale.id))
         ar_list = ar_result.scalars().all()

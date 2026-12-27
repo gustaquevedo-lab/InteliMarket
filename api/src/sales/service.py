@@ -514,6 +514,16 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         or any(p.forma_pago in ("EXTRA_CLUB", "CREDITO") for p in (data.payments or []))
     )
 
+    # Antes del db.add(sale): un SELECT despues dispararia el INSERT a medio armar.
+    # Con libro contable propio la venta guarda el costo promedio del momento: de ahi sale el costo de ventas (09-03)
+    costos: dict = {}
+    sin_costo = {i.product_id for i in data.items if not i.costo_unitario}
+    if sin_costo:
+        from api.src.integrated_finance import libro
+        if await libro.libro_activo(db, data.company_id):
+            costos = {pid: gs(c or 0) for pid, c in (await db.execute(
+                select(Product.id, Product.costo_promedio).where(Product.id.in_(sin_costo)))).all()}
+
     sale = Sale(
         id=data.id or uuid.uuid4(),
         company_id=data.company_id,
@@ -562,7 +572,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
             iva_tasa=item_data.iva_tasa,
             iva_monto=taxes["iva_monto"],
             total=taxes["total"],
-            costo_unitario=item_data.costo_unitario,
+            costo_unitario=item_data.costo_unitario or costos.get(item_data.product_id, item_data.costo_unitario),
             actividad_id=getattr(item_data, "actividad_id", None),
         )
         db.add(item)

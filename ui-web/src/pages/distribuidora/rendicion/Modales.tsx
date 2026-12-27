@@ -82,7 +82,7 @@ export function CobroModal({ session, onClose, onDone }: Base) {
           ...(forma === "cheque" ? { cheque_numero: ch.numero.trim(), cheque_banco: ch.banco.trim(), cheque_librador: ch.librador.trim() || cliente!.razon_social, cheque_fecha_cobro: ch.vence } : {}),
           allocations: Object.entries(pago).filter(([, m]) => m > 0).map(([accounts_receivable_id, monto]) => ({ accounts_receivable_id, monto })),
         }), "Cobro registrado")} /></div>}>
-      <div className="space-y-4">
+      <div className="min-h-[22rem] space-y-4">
         <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
         {error && <p className="text-sm text-red-600">{error}</p>}
         {cliente && !docs && !error && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
@@ -148,38 +148,100 @@ export function FirmaModal({ session, factura, onClose, onDone }: Base & { factu
 const MOTIVOS: [string, string][] = [["no_es_su_pedido", "No es su pedido"], ["sin_dinero", "Sin dinero"], ["pvd_cerrado", "Local cerrado"], ["faltante", "Faltante"], ["corto_vencimiento", "Corto vencimiento"],
   ["vencido", "Vencido"], ["averia_transporte", "Avería de transporte"], ["diferencia_precio", "Diferencia de precio"], ["devolucion_total", "Devolución total"], ["otro", "Otro"]]
 
-export function DevolucionModal({ session, factura, onClose, onDone }: Base & { factura: Factura }) {
+type FacturaVieja = { id: string; numero: string; factura_numero?: string | null; fecha: string; total: number; condicion: string }
+
+/** Nota de crédito de una factura que salió en otra caja: se busca por cliente y la rinde esta caja. */
+export function NotaOtraFacturaModal(base: Base & { propias: string[] }) {
+  const [cliente, setCliente] = useState<CustomerOption | null>(null)
+  const [facturas, setFacturas] = useState<FacturaVieja[] | null>(null)
+  const [filtro, setFiltro] = useState("")
+  const [error, setError] = useState("")
+  const [elegida, setElegida] = useState<FacturaVieja | null>(null)
+
+  useEffect(() => {
+    setFacturas(null); setError(""); setFiltro("")
+    if (!cliente) return
+    let vivo = true
+    api.sales.list({ customer_id: cliente.id, tipo_comprobante: "factura", all_dates: true, limit: 200 })
+      .then((l) => vivo && setFacturas((l as unknown as FacturaVieja[]).filter((f) => !base.propias.includes(f.id))))
+      .catch((e) => vivo && setError(e?.message || "No se pudieron leer las facturas del cliente"))
+    return () => { vivo = false }
+  }, [cliente])
+
+  const numero = (f: FacturaVieja) => f.factura_numero || f.numero
+  if (elegida) return <DevolucionModal {...base} otraCaja factura={{ sale_id: elegida.id, numero: numero(elegida), customer_id: cliente!.id, cliente: cliente!.razon_social } as Factura} />
+  const ver = (facturas || []).filter((f) => numero(f).includes(filtro.trim()))
+  return (
+    <Modal open onClose={base.onClose} size="lg" closeOnOverlay={false} title="Nota de crédito de otra factura" subtitle="Una factura entregada antes, en otra carga">
+      <div className="min-h-[22rem] space-y-4">
+        <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
+        {error && <p className="text-sm text-red-600">{error}</p>}
+        {cliente && !facturas && !error && <Loader2 className="h-5 w-5 animate-spin text-slate-400" />}
+        {facturas?.length === 0 && <p className="text-sm text-slate-500">Este cliente no tiene otras facturas.</p>}
+        {!!facturas?.length && <>
+          <div><label className={LABEL}>Número de factura</label><input name="filtro-factura" inputMode="numeric" className={CAMPO} value={filtro} onChange={(e) => setFiltro(e.target.value)} placeholder="Los últimos números alcanzan" /></div>
+          <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+            <table className="w-full text-sm"><tbody>{ver.map((f) => (
+              <tr key={f.id} data-vieja={numero(f)} className="border-t border-slate-100 dark:border-slate-800 first:border-0">
+                <td className="p-2 font-mono text-xs">{numero(f)}</td>
+                <td className="p-2">{formatDate(f.fecha)}</td>
+                <td className="p-2 text-xs capitalize">{f.condicion}</td>
+                <td className="p-2 text-right font-mono">{formatPYG(f.total)}</td>
+                <td className="p-2 text-right"><button type="button" className="text-xs font-semibold text-blue-600 hover:underline" onClick={() => setElegida(f)}>Elegir</button></td>
+              </tr>))}</tbody></table>
+            {!ver.length && <p className="p-3 text-sm text-slate-500">Ninguna factura con ese número entre las últimas {facturas.length}.</p>}
+          </div>
+        </>}
+      </div>
+    </Modal>
+  )
+}
+
+export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }: Base & { factura: Factura; otraCaja?: boolean }) {
   const toast = useToast()
   const { ocupado, guardar } = useGuardar(onDone, onClose)
   const [items, setItems] = useState<any[] | null>(null)
   const [cant, setCant] = useState<Record<string, string>>({})
   const [motivo, setMotivo] = useState("no_es_su_pedido")
+  const [descuento, setDescuento] = useState(false)
+  const [monto, setMonto] = useState(0)
+  const [tasa, setTasa] = useState("10")
   useEffect(() => { api.sales.getItems(factura.sale_id).then(setItems).catch((e) => { setItems([]); toast.error("No se pudo leer la factura", e?.message) }) }, [factura.sale_id])
 
   const n = (id: string) => Number((cant[id] || "").replace(",", ".")) || 0
   const neto = (i: any) => (Number(i.cantidad) > 0 ? Number(i.total) / Number(i.cantidad) : 0)
   const lineas = (items || []).filter((i) => n(i.id) > 0)
-  const total = lineas.reduce((a, i) => a + gs(neto(i) * n(i.id)), 0)
-  const pasado = lineas.some((i) => n(i.id) > i.cantidad_disponible)
+  const total = descuento ? monto : lineas.reduce((a, i) => a + gs(neto(i) * n(i.id)), 0)
+  const pasado = !descuento && lineas.some((i) => n(i.id) > i.cantidad_disponible)
 
   const crear = async () => {
     const r = await api.returns.create({
       sale_id: factura.sale_id, customer_id: factura.customer_id, motivo, route_session_id: session.id,
-      items: lineas.map((i) => ({ sale_item_id: i.id, product_id: i.product_id, cantidad: n(i.id), precio_unitario: i.precio_unitario, iva_tasa: i.iva_tasa, condicion: "buen_estado" })),
+      ...(descuento ? { es_descuento: true, tipo: "descuento", monto_descuento: monto, iva_tasa_descuento: Number(tasa), items: [] }
+        : { items: lineas.map((i) => ({ sale_item_id: i.id, product_id: i.product_id, cantidad: n(i.id), precio_unitario: i.precio_unitario, iva_tasa: i.iva_tasa, condicion: "buen_estado" })) }),
     } as any)
     await api.returns.approve(r.id).catch(() => toast.warning("Devolución pendiente", "Se descuenta de la caja cuando un encargado la apruebe en Devoluciones."))
   }
 
   return (
-    <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title="Devolución" subtitle={`${factura.numero} · ${factura.cliente || ""}`}
-      footer={<div className="flex items-center justify-between"><span className="text-sm font-bold">Devuelve {formatPYG(total)}</span><Pie texto="Registrar devolución" ocupado={ocupado} disabled={!lineas.length || pasado} onClick={() => guardar(crear, "Devolución registrada")} /></div>}>
+    <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title={otraCaja ? "Nota de crédito de otra factura" : "Devolución"} subtitle={`${factura.numero} · ${factura.cliente || ""}`}
+      footer={<div className="flex items-center justify-between"><span className="text-sm font-bold">Devuelve {formatPYG(total)}</span><Pie texto="Registrar devolución" ocupado={ocupado} disabled={total <= 0 || pasado} onClick={() => guardar(crear, "Devolución registrada")} /></div>}>
       {!items ? <Loader2 className="h-5 w-5 animate-spin text-slate-400" /> : (
         <div className="space-y-4">
           <div className="flex items-end gap-3">
             <div className="flex-1"><label className={LABEL}>Motivo</label><select name="motivo-dev" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)}>{MOTIVOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
-            <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => setCant(Object.fromEntries(items.map((i) => [i.id, String(i.cantidad_disponible)])))}>Devuelve todo</button>
+            {!descuento && <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => setCant(Object.fromEntries(items.map((i) => [i.id, String(i.cantidad_disponible)])))}>Devuelve todo</button>}
           </div>
-          <table className="w-full text-sm">
+          {otraCaja && <>
+            <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">Baja lo que hay que entregar en esta caja. Si al cliente no se le devuelve efectivo, cargá después un <b>Otro ingreso</b> por el mismo monto en la cuenta de notas a aplicar. La deuda de la factura no cambia.</p>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="solo-descuento" checked={descuento} onChange={(e) => setDescuento(e.target.checked)} /> Es un descuento: no vuelve mercadería</label>
+          </>}
+          {descuento ? (
+            <div className="flex gap-3">
+              <div className="flex-1"><label className={LABEL}>Monto con IVA</label><Monto name="monto-descuento" value={monto} onChange={setMonto} /></div>
+              <div className="w-32"><label className={LABEL}>IVA</label><select name="iva-descuento" className={CAMPO} value={tasa} onChange={(e) => setTasa(e.target.value)}><option value="10">10 %</option><option value="5">5 %</option><option value="0">Exento</option></select></div>
+            </div>
+          ) : <table className="w-full text-sm">
             <thead className="text-xs text-slate-500"><tr><th className="p-2 text-left">Producto</th><th className="p-2 text-right">Facturado</th><th className="p-2 text-right">Precio</th><th className="w-28 p-2 text-right">Devuelve</th></tr></thead>
             <tbody>{items.map((i) => (
               <tr key={i.id} className="border-t border-slate-100 dark:border-slate-800">
@@ -188,7 +250,7 @@ export function DevolucionModal({ session, factura, onClose, onDone }: Base & { 
                 <td className="p-2 text-right font-mono">{formatPYG(gs(neto(i)))}</td>
                 <td className="p-2"><input name={`dev-${i.product_sku || i.id}`} inputMode="decimal" className={`${CAMPO} text-right ${n(i.id) > i.cantidad_disponible ? "border-red-500" : ""}`} value={cant[i.id] || ""} onChange={(e) => setCant({ ...cant, [i.id]: e.target.value })} /></td>
               </tr>))}</tbody>
-          </table>
+          </table>}
         </div>
       )}
     </Modal>
@@ -299,7 +361,7 @@ export function ServicioModal({ session, onClose, onDone }: Base) {
       footer={<Pie texto="Emitir factura" ocupado={ocupado} disabled={!cliente || !s.descripcion.trim() || s.precio <= 0} onClick={() => guardar(() => api.distribuidora.rutaCaja.createServiceInvoice(session.id, {
         customer_id: cliente!.id, condicion, items: [{ descripcion: s.descripcion.trim(), cantidad: Number(s.cantidad.replace(",", ".")) || 1, precio_unitario: s.precio, iva_tasa: Number(s.iva) }],
       }), "Factura emitida")} />}>
-      <div className="space-y-4">
+      <div className="min-h-[22rem] space-y-4">
         <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
         <div><label className={LABEL}>Descripción</label><input name="svc-desc" className={CAMPO} value={s.descripcion} onChange={(e) => setS({ ...s, descripcion: e.target.value })} /></div>
         <div className="grid grid-cols-2 gap-3">

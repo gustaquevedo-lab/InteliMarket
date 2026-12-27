@@ -36,8 +36,8 @@ sales(id, company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, ba
 sale_items(id, sale_id, cantidad, costo_unitario, iva_tasa)
 sale_payments(sale_id, forma_pago)
 accounts_receivable(id, sale_id, tipo, estado, monto_original, created_at)
-returns(id, company_id, numero, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion)
-return_items(return_id, sale_item_id, cantidad, total, iva_tasa)
+returns(id, company_id, numero, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion, route_session_id)
+return_items(return_id, sale_item_id, product_id, cantidad, total, iva_tasa)
 receivable_payments(id, company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion,
     bank_account_id, cheque_id, anulado, route_session_id)
 supplier_invoice_payments(id, invoice_id, payment_method, monto, moneda, fecha_pago, bank_account_id, route_session_id)
@@ -45,10 +45,10 @@ supplier_invoices(id, company_id, supplier_id, numero_factura, fecha_emision, fe
     receipt_id, estado, asiento_lineas)
 suppliers(id, cuenta_contable)
 purchase_receipt_items(receipt_id, product_id, cantidad_recibida, costo_unitario)
-products(id, tipo, iva_tasa, cuenta_servicio)
+products(id, tipo, iva_tasa, cuenta_servicio, costo_promedio)
 bank_accounts(id, company_id, account_code)
 bank_deposits(id, company_id, fecha, referencia, bank_account_id, monto_efectivo, monto_menudo, monto_cheques)
-route_sessions(id, company_id, fecha, legacy_caja_id)
+route_sessions(id, company_id, fecha, legacy_caja_id, closed_at)
 route_liquidations(id, route_session_id, cheques_declarado, efectivo_declarado, efectivo_esperado, estado)
 route_liquidation_items(liquidation_id, tipo, monto, account_code, vencimiento)
 check_events(id, check_id, estado_anterior, estado_nuevo, created_at)
@@ -175,6 +175,41 @@ def test_cierre_de_caja_cancela_el_transito_con_devolucion_credito_y_faltante():
             "SELECT SUM(CASE WHEN tipo='debe' THEN monto END), SUM(CASE WHEN tipo='haber' THEN monto END) FROM general_ledger_entries"
         ))).one()
         assert debe == haber
+
+    correr(p)
+
+
+def test_nota_de_factura_de_otra_caja_se_rinde_en_la_suya_y_con_la_fecha_del_cierre():
+    """71 de las 126 notas del cierre 6583 eran de facturas viejas: la nota pasa por el transito de la caja que la rinde."""
+    async def p(db):
+        vieja, sesion, liq, dev = nuevo(), nuevo(), nuevo(), nuevo()
+        for s in (vieja, sesion):
+            await _insert(db, "route_sessions", id=s, company_id=EMPRESA, fecha="2026-11-28", closed_at="2026-12-01")
+        factura_vieja = await venta(db, 55000, 5000, condicion="credito", sesion=vieja)
+        await venta(db, 110000, 10000, sesion=sesion)
+        await _insert(db, "returns", id=dev, company_id=EMPRESA, numero="DEV-2", sale_id=factura_vieja, total=11000, route_session_id=sesion,
+                      iva_10=1000, iva_5=0, es_descuento=True, estado="aprobado", fecha_aprobacion="2026-12-01")
+        await libro.asentar_devolucion(db, dev)
+        await _insert(db, "route_liquidations", id=liq, route_session_id=sesion, cheques_declarado=0,
+                      efectivo_declarado=99000, efectivo_esperado=99000, estado="autorizada")
+        await _insert(db, "route_liquidation_items", liquidation_id=liq, tipo="devolucion", monto=11000)
+        assert await libro.asentar_cierre_caja(db, liq) is True, await libro.listar_pendientes(db, EMPRESA)
+        assert await saldos(db, "cierre_caja") == {"1115": 99000, "1127": -99000}
+        fechas = (await db.execute(text("SELECT DISTINCT fecha FROM general_ledger_entries WHERE doc_tipo='cierre_caja'"))).scalars().all()
+        assert [str(f)[:10] for f in fechas] == ["2026-12-01"]
+
+    correr(p)
+
+
+def test_devolucion_vuelve_al_costo_promedio_de_hoy():
+    async def p(db):
+        dev, prod = nuevo(), nuevo()
+        await _insert(db, "products", id=prod, costo_promedio=21500)
+        await _insert(db, "returns", id=dev, company_id=EMPRESA, numero="DEV-3", sale_id=await venta(db), total=11000, iva_10=1000, iva_5=0,
+                      es_descuento=False, estado="aprobado", fecha_aprobacion="2026-12-10")
+        await _insert(db, "return_items", return_id=dev, product_id=prod, cantidad=2, total=11000, iva_tasa=10)
+        assert await libro.asentar_devolucion(db, dev) is True
+        assert await saldos(db) == {"3112": 10000, "1213": 1000, "1115": -11000, "1212": 43000, "4233": -43000}
 
     correr(p)
 

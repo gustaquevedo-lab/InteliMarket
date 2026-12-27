@@ -1227,7 +1227,7 @@ export interface DocumentoPorCobrar { id: string; numero: string; banco?: string
 export interface PlanillaCaja {
   facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
   cobros: { id: string; numero_recibo?: string; monto: number; forma_pago?: string; cliente?: string; documentos?: string }[]
-  devoluciones: { id: string; numero: string; total: number; estado: string; factura?: string; cliente?: string }[]
+  devoluciones: { id: string; sale_id?: string; numero: string; total: number; estado: string; factura?: string; cliente?: string }[]
   items: LineaCaja[]
   autorizacion: { id: string; estado: string; montos: Record<string, number>; autorizado_por?: string } | null
   max_diferencia: number
@@ -1940,6 +1940,7 @@ export const api = {
   },
   sales: {
     list: (params?: {
+      customer_id?: string
       fecha_desde?: string
       fecha_hasta?: string
       desde?: string

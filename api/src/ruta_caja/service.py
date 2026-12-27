@@ -371,10 +371,11 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
         if k == "facturas":
             credito_ventas = Decimal(c or 0)
     if propia:
-        # lo rechazado o faltante en la entrega no se le exige al cobrador; el credito va neto de sus devoluciones
+        # lo rechazado o faltante en la entrega no se le exige al cobrador; el credito va neto de sus devoluciones.
+        # La nota de una factura de otra caja no baja el credito de esta: se devuelve en efectivo o se carga como N/C a aplicar
         dev = (await db.execute(text("""
             SELECT COALESCE(SUM(r.total), 0) AS total,
-                   COALESCE(SUM(r.total) FILTER (WHERE s.condicion = 'credito'), 0) AS de_credito
+                   COALESCE(SUM(r.total) FILTER (WHERE s.condicion = 'credito' AND s.route_session_id = r.route_session_id), 0) AS de_credito
             FROM returns r JOIN sales s ON s.id = r.sale_id
             WHERE r.route_session_id = :sid AND r.estado = 'aprobado' AND s.estado NOT IN ('anulado', 'cancelado')
         """), {"sid": str(session.id)})).fetchone()
@@ -680,7 +681,7 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
         FROM receivable_payments p LEFT JOIN customers c ON c.id = p.customer_id
         WHERE p.route_session_id = :sid AND COALESCE(p.anulado, false) = false ORDER BY p.created_at""")
     devoluciones = await filas("""
-        SELECT r.id::text AS id, r.numero, r.total::bigint AS total, r.estado, s.numero AS factura, c.razon_social AS cliente
+        SELECT r.id::text AS id, r.sale_id::text AS sale_id, r.numero, r.total::bigint AS total, r.estado, COALESCE(s.factura_numero, s.numero) AS factura, c.razon_social AS cliente
         FROM returns r LEFT JOIN sales s ON s.id = r.sale_id LEFT JOIN customers c ON c.id = r.customer_id
         WHERE r.route_session_id = :sid AND r.estado NOT IN ('rechazado', 'anulado') ORDER BY r.created_at""")
     items = await filas("""

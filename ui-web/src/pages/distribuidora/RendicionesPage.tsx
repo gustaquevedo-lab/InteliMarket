@@ -5,11 +5,11 @@ import { hoyPy } from "../../api/distribuidoraB"
 import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
-import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, ServicioModal } from "./rendicion/Modales"
+import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, NotaOtraFacturaModal, ServicioModal } from "./rendicion/Modales"
 import { COMPONENTES, MOVIMIENTOS, TIPOS_LINEA, montosAutorizables, suma } from "./rendicion/tipos"
 
 type Factura = PlanillaCaja["facturas"][number]
-type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" } | { m: "firma" | "devolucion"; f: Factura } | null
+type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" | "nota" } | { m: "firma" | "devolucion"; f: Factura } | null
 
 const ESTADO: Record<string, string> = { abierta: "bg-blue-100 text-blue-800", cerrada: "bg-amber-100 text-amber-800" }
 const BOTON = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 print:hidden"
@@ -94,6 +94,7 @@ export default function RendicionesPage() {
   const abiertaAun = caja?.estado === "abierta"
   const cheques = lineas.filter((l) => l.tipo === "cheque")
   const movs = lineas.filter((l) => l.tipo !== "cheque")
+  const otrasNotas = (plan?.devoluciones || []).filter((d) => d.estado !== "pendiente" && !plan!.facturas.some((f) => f.sale_id === d.sale_id))
 
   const cuenta = useMemo(() => {
     const r: Record<string, number> = { ...(caja?.rendicion || {}) }
@@ -182,6 +183,12 @@ export default function RendicionesPage() {
 
               {plan.devoluciones.some((d) => d.estado === "pendiente") && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Falta aprobar en Devoluciones: {plan.devoluciones.filter((d) => d.estado === "pendiente").map((d) => `${d.numero} (${formatPYG(d.total)})`).join(", ")}. Mientras tanto no se descuenta de la caja.</div>}
 
+              <Seccion titulo="Notas de crédito de otras facturas" total={otrasNotas.reduce((a, d) => a + d.total, 0)} vacio={otrasNotas.length ? undefined : "Sin notas de facturas entregadas en otra carga."}
+                accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "nota" })}><Plus className="h-4 w-4" /> Nota de crédito</button>}>
+                <table className="w-full text-sm"><tbody>{otrasNotas.map((d) => (
+                  <tr key={d.id} data-nota={d.numero} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{d.cliente}<div className="text-xs text-slate-500">{d.numero} · factura {d.factura}</div></td><td className="px-4 py-2 text-right font-mono">{formatPYG(d.total)}</td></tr>))}</tbody></table>
+              </Seccion>
+
               <Seccion titulo="Cobros a clientes" total={plan.cobros.reduce((a, c) => a + c.monto, 0)} vacio={plan.cobros.length ? undefined : "Sin cobros de facturas anteriores."}
                 accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "cobro" })}><Plus className="h-4 w-4" /> Cobro</button>}>
                 <table className="w-full text-sm"><tbody>{plan.cobros.map((c) => (
@@ -235,6 +242,7 @@ export default function RendicionesPage() {
       {caja && abierto?.m === "cobro" && <CobroModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "firma" && <FirmaModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "devolucion" && <DevolucionModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && plan && abierto?.m === "nota" && <NotaOtraFacturaModal session={caja} propias={plan.facturas.map((f) => f.sale_id)} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "servicio" && <ServicioModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && (abierto?.m === "cheque" || abierto?.m === "mov") && <LineaModal cheque={abierto.m === "cheque"} session={caja} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, l], efectivo)} />}
       {abierto?.m === "abrir" && <AbrirCajaModal fecha={fecha} onClose={() => setAbierto(null)} onOpened={(id) => verCajas(id)} />}

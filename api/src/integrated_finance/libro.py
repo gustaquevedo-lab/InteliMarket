@@ -270,7 +270,8 @@ async def asentar_ajuste_inventario(db, adjustment_id):
 
 async def asentar_devolucion(db, return_id):
     r = await _fila(db, """SELECT r.company_id, r.numero, r.sale_id, r.total, r.iva_10, r.iva_5, r.es_descuento, r.estado,
-                                  r.fecha_aprobacion, s.condicion, s.route_session_id, s.trip_id
+                                  r.fecha_aprobacion, s.condicion, s.trip_id,
+                                  COALESCE(r.route_session_id, s.route_session_id) AS route_session_id
                            FROM returns r LEFT JOIN sales s ON s.id = r.sale_id WHERE r.id = :i""", i=return_id)
     if not r or es_migrado(return_id) or r.estado != "aprobado":
         return False
@@ -278,8 +279,11 @@ async def asentar_devolucion(db, return_id):
     async def construir():
         total = gs(r.total)
         iva = gs(r.iva_10) + gs(r.iva_5)
-        items = await _filas(db, """SELECT ri.cantidad, ri.total, ri.iva_tasa, si.costo_unitario FROM return_items ri
-                                    LEFT JOIN sale_items si ON si.id = ri.sale_item_id WHERE ri.return_id = :i""", i=return_id)
+        # La mercaderia vuelve al stock al costo promedio de hoy, como itemnotacredito.COSTOPROMEDIO
+        items = await _filas(db, """SELECT ri.cantidad, ri.total, ri.iva_tasa,
+                                           COALESCE(NULLIF(p.costo_promedio, 0), si.costo_unitario) AS costo_unitario
+                                    FROM return_items ri LEFT JOIN sale_items si ON si.id = ri.sale_item_id
+                                    LEFT JOIN products p ON p.id = ri.product_id WHERE ri.return_id = :i""", i=return_id)
         exenta = costo_g = costo_e = Decimal(0)
         for it in items:
             es_exento = Decimal(str(it.iva_tasa if it.iva_tasa is not None else 10)) == 0
@@ -287,7 +291,7 @@ async def asentar_devolucion(db, return_id):
                 exenta += gs(it.total)
             if r.es_descuento:  # descuento: no vuelve mercaderia
                 continue
-            c = gs(Decimal(str(it.cantidad or 0)) * Decimal(str(it.costo_unitario or 0)))
+            c = gs(Decimal(str(it.cantidad or 0)) * gs(it.costo_unitario or 0))
             if es_exento:
                 costo_e += c
             else:
@@ -471,8 +475,9 @@ async def firmadas_de_contado(db, session_id) -> Decimal:
 
 async def asentar_cierre_caja(db, liquidation_id):
     """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros y pagos
-    registrados en el sistema ya tienen su asiento; aca solo entra lo cargado unicamente en la liquidacion."""
-    liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, s.fecha, s.legacy_caja_id, l.cheques_declarado,
+    registrados en el sistema ya tienen su asiento; aca solo entra lo cargado unicamente en la liquidacion.
+    Va con la fecha en que se cerro la caja, como el legacy (FECCIERE), no con la de la salida."""
+    liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, COALESCE(s.closed_at, s.fecha) AS fecha, s.legacy_caja_id, l.cheques_declarado,
                                     l.efectivo_declarado, l.efectivo_esperado
                              FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
                              WHERE l.id = :i""", i=liquidation_id)
@@ -499,8 +504,9 @@ async def asentar_cierre_caja(db, liquidation_id):
             db, """SELECT e.doc_tipo, e.doc_id, e.tipo, e.monto, x.sale_id FROM general_ledger_entries e
                    JOIN general_ledger_accounts a ON a.id = e.account_id
                    JOIN (SELECT id, id AS sale_id FROM sales WHERE route_session_id = :s
-                         UNION ALL SELECT r.id, r.sale_id FROM returns r JOIN sales v ON v.id = r.sale_id
-                                   WHERE v.route_session_id = :s) x ON x.id = e.doc_id
+                         UNION ALL SELECT id, sale_id FROM returns WHERE route_session_id = :s
+                         UNION ALL SELECT r.id, r.sale_id FROM sales v JOIN returns r ON r.sale_id = v.id
+                                   WHERE v.route_session_id = :s AND r.route_session_id IS NULL) x ON x.id = e.doc_id
                    WHERE e.company_id = :c AND a.codigo_legacy = :k AND e.doc_tipo IN ('venta','devolucion')""",
             s=sid, c=cid, k=transito)
         asentadas = {str(d.doc_id) for d in docs if d.doc_tipo == "venta"}
@@ -564,7 +570,7 @@ async def asentar_cierre_caja(db, liquidation_id):
         efectivo = sum(m for _, m in haber) - sum(m for _, m in debe)
         debe.append(("efectivo", efectivo))  # negativo: asentar() lo pasa al haber
 
-        return await asentar(db, cid, "cierre_caja", liquidation_id, liq.fecha, f"Cierre de caja {liq.fecha}",
+        return await asentar(db, cid, "cierre_caja", liquidation_id, liq.fecha, f"Cierre de caja {_fecha(liq.fecha)}",
                              [(c, "debe", m) for c, m in debe] + [(c, "haber", m) for c, m in haber])
 
     return await contabilizar(db, cid, "cierre_caja", liquidation_id, construir)

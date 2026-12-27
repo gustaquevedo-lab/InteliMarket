@@ -374,6 +374,18 @@ def wh_uuid(id_dep):
     return DEFAULT_WH_ID if id_dep in (None, 0, "0") else uuid.uuid5(NS, f"wh:{id_dep}")
 
 
+def depositos_cargados(pg):
+    with pg.cursor() as cur:
+        cur.execute("SELECT id::text FROM warehouses WHERE company_id = %s", (COMPANY_ID,))
+        return {r[0] for r in cur.fetchall()}
+
+
+def deposito_venta(id_dep, cargados):
+    """De que deposito salio la factura: ahi vuelve la mercaderia si despues se hace una nota de credito."""
+    w = wh_uuid(id_dep)
+    return w if str(w) in cargados else None
+
+
 def sync_proveedores(pg, my):
     code_map = {}
     with my.cursor() as cur:
@@ -1001,15 +1013,16 @@ def sync_ventas(pg, my):
     last_id, _ = get_watermark(pg, "ventas")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, IDVENDEDOR, HORA "
+            "SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, IDVENDEDOR, HORA, IDDEPOSITO "
             "FROM fac_ventas WHERE IDFACVENTAS > %s ORDER BY IDFACVENTAS", (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
         log("  ventas: sin filas nuevas")
         return set(), last_id
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    depositos = depositos_cargados(pg)
     max_id, rows = last_id, []
-    for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora) in legacy_rows:
+    for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora, iddep) in legacy_rows:
         idc = txt_keep(idcli, 15)
         cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
         total = money(monto)
@@ -1020,12 +1033,12 @@ def sync_ventas(pg, my):
                      fecha_con_hora(fecha, hora) or datetime.now(), "factura",
                      condicion_venta(tipo_venta), "PYG", "completado",
                      total, total, total if rendido else 0, 0 if rendido else total, obs[:500],
-                     txt_keep(idvend, 10), str(nf_int) if nf_int > 0 else None, timb_txt))
+                     txt_keep(idvend, 10), str(nf_int) if nf_int > 0 else None, timb_txt, deposito_venta(iddep, depositos)))
         max_id = max(max_id, idfac)
     n = upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha",
                               "tipo_comprobante", "condicion", "moneda", "estado", "subtotal",
                               "total", "total_pagado", "saldo", "observaciones", "vendedor_codigo",
-                              "factura_numero", "timbrado"], rows)
+                              "factura_numero", "timbrado", "warehouse_id"], rows)
     log(f"  ventas: {n} filas nuevas (IDFACVENTAS {last_id} -> {max_id})")
     set_watermark(pg, "ventas", last_id=max_id)
     return {idfac for (idfac, *_r) in legacy_rows}, max_id
@@ -1179,18 +1192,19 @@ def reconciliar_ventas(pg, my, desde, hasta):
     respaldo = os.path.expanduser(f"~/casa-gonzalito/reconciliacion/ventas_{datetime.now():%Y%m%d_%H%M%S}.csv")
     os.makedirs(os.path.dirname(respaldo), exist_ok=True)
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    depositos = depositos_cargados(pg)
     for i in range(0, len(malas), 500):
         lote = malas[i:i + 500]
         marcas = ",".join(["%s"] * len(lote))
         with my.cursor() as cur:
             cur.execute("SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, "
-                        f"IDVENDEDOR, HORA FROM fac_ventas WHERE IDFACVENTAS IN ({marcas})", lote)
+                        f"IDVENDEDOR, HORA, IDDEPOSITO FROM fac_ventas WHERE IDFACVENTAS IN ({marcas})", lote)
             cabeceras = cur.fetchall()
             cur.execute("SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, SUBTOTAL, COSTOPROMEDIO, "
                         f"GRAV10, GRAV5, EXENTAS FROM item_ventas WHERE IDVENTAS IN ({marcas})", lote)
             lineas = cur.fetchall()
         ventas, items = [], []
-        for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora) in cabeceras:
+        for (idfac, idcli, numfac, monto, fecha, tipo_venta, timbrado, rendido, idvend, hora, iddep) in cabeceras:
             idc = txt_keep(idcli, 15)
             cust = uuid.uuid5(NS, f"cli:{idc}") if (idc and idc in clientes_validos) else None
             total = money(monto)
@@ -1201,7 +1215,7 @@ def reconciliar_ventas(pg, my, desde, hasta):
                            fecha_con_hora(fecha, hora) or datetime.now(), "factura", condicion_venta(tipo_venta),
                            "PYG", "completado", total, total, total if rendido else 0,
                            0 if rendido else total, obs[:500], txt_keep(idvend, 10),
-                           str(nf_int) if nf_int > 0 else None, timb_txt))
+                           str(nf_int) if nf_int > 0 else None, timb_txt, deposito_venta(iddep, depositos)))
         for (iid, idv, idprod, cant, precv, subt, costo, g10, g5, ex) in lineas:
             cod = txt_keep(idprod, 50)
             pid = uuid.uuid5(NS, f"prod:{cod}") if cod else PLACEHOLDER_PROD_ID
@@ -1216,7 +1230,7 @@ def reconciliar_ventas(pg, my, desde, hasta):
                 f.write("\t".join("" if c is None else str(c) for c in r) + "\n")
         upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha", "tipo_comprobante",
                              "condicion", "moneda", "estado", "subtotal", "total", "total_pagado",
-                             "saldo", "observaciones", "vendedor_codigo", "factura_numero", "timbrado"], ventas)
+                             "saldo", "observaciones", "vendedor_codigo", "factura_numero", "timbrado", "warehouse_id"], ventas)
         upsert(pg, "sale_items", ["id", "sale_id", "product_id", "cantidad", "precio_unitario",
                                   "descuento_monto", "iva_tasa", "iva_monto", "total", "costo_unitario"], items)
         with pg.cursor() as cur:

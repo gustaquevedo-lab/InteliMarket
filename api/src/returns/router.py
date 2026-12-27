@@ -81,7 +81,10 @@ async def approve_return(
         aprobado_por=uuid.UUID(str(user["sub"])),
         warehouse_id=body.warehouse_id if body else None,
     )
-    result = await service.approve_return(db, return_id, approve_data)
+    try:
+        result = await service.approve_return(db, return_id, approve_data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo aprobar la devolución")
     await db.commit()

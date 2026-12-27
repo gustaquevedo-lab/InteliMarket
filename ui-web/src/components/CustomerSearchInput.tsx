@@ -73,7 +73,11 @@ export default function CustomerSearchInput({
         .then((res: any) => {
           const list = Array.isArray(res) ? res : res?.data || []
           cachedCustomers = list
-          setInternalCustomers(list)
+          // La búsqueda en el servidor puede haber llegado antes: no pisar lo que encontró.
+          setInternalCustomers((prev) => {
+            const ids = new Set(list.map((c: CustomerOption) => c.id))
+            return [...list, ...prev.filter((c) => !ids.has(c.id))]
+          })
         })
         .catch(() => {})
         .finally(() => setLoading(false))

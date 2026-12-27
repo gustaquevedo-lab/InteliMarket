@@ -204,6 +204,40 @@ async def cargas(h, D):
 
 CONCEPTO = {"cobros facturas": "cobro", "cobros cheques a plazo": "cobro_cheque_plazo", "cobros cheques devueltos": "cobro_cheque_devuelto", "cobros pagares": "cobro_pagare", "otros ingresos": "otro_ingreso",
             "factura firmada": "credito", "devoluciones": "devolucion", "otros egresos": "gasto", "pagares": "pagare_entregado", "cheques devueltos": "cheque_devuelto", "pagosproveedores": "pago_proveedor", "anticipos/personales": "anticipo"}
+async def nota_de_credito(h, n, its, sid, s, iva):
+    """Una nota de credito real, por el mismo camino que la oficina: se crea, se aprueba y queda en la caja que la rinde."""
+    lin, usado = [], collections.Counter()
+    ven = await q("SELECT i.id::text,p.sku,i.cantidad FROM sale_items i JOIN products p ON p.id=i.product_id WHERE i.sale_id=:s", s=s)
+    for x in its:
+        si = next((v for v in ven if cod(v[1]) == cod(x["IDPRODUCTOS"]) and float(v[2]) - usado[v[0]] >= x["CANTIDAD"]), None)
+        if si: usado[si[0]] += x["CANTIDAD"]
+        pid = u5(f"prod:{cod(x['IDPRODUCTOS'])}"); lin.append(dict(sale_item_id=si and si[0], product_id=pid, cantidad=x["CANTIDAD"], precio_unitario=ent(x["SUBTOTAL"] / x["CANTIDAD"]), iva_tasa=iva.get(pid, 10)))
+    det = f"caja {n['ID_CAJA']} nota {n['IDNOTACREDITO']}"; como("adm"); total = ent(n["MONTO"])
+    c = dict(company_id=CID, sale_id=s, customer_id=u5(f"cli:{n['IDCLIENTE']}"), motivo="otro", route_session_id=sid, warehouse_id=u5(f"wh:{n['IDDEPOSITO']}"), user_id=U["adm"]["id"])
+    c.update(dict(es_descuento=True, tipo="descuento", monto_descuento=total) if n["DESCUENTO"] else dict(items=lin))
+    r = await h.post("/api/v1/returns", json=c)
+    if not cierto("nota de credito creada", r.status_code == 201, f"{det}: {r.status_code} {r.text[:200]}"): return
+    for x in its: await q("UPDATE products SET costo_promedio=:c WHERE id=:p AND CAST(:c AS numeric)>0", c=x["COSTOPROMEDIO"], p=u5(f"prod:{cod(x['IDPRODUCTOS'])}"))
+    como("ger"); a = await h.post(f"/api/v1/returns/{r.json()['id']}/approve", json={})
+    if cierto("nota de credito aprobada", a.status_code == 200, f"{det}: {a.text[:200]}"): cerca("total de la nota de credito", int(float(a.json()["total"])), total, 2 * len(its), det)
+
+
+async def comparar_asiento(D, i, sid, tol, tol_costo):
+    """09-04/06/08: lo que cada cuenta sube o baja por la caja entera (ventas, notas, cobros y cierre) contra el libro real."""
+    lg, im = collections.Counter(), collections.Counter()
+    for x in D["libro"]:
+        if x["ID_CAJAS"] == i: lg[{"152": "1152"}.get(str(x["IDCODICUENT"]), str(x["IDCODICUENT"]))] += x["MONTO"] * (-1 if x["DH"] else 1)   # 152: 1152 mal tipeada en el legacy
+    pend = await q("SELECT doc_tipo,motivo FROM accounting_pending WHERE doc_id IN (SELECT id FROM route_liquidations WHERE route_session_id=:s UNION SELECT id FROM sales WHERE route_session_id=:s UNION SELECT id FROM returns WHERE route_session_id=:s)", s=sid)
+    cierto("caja sin asientos pendientes", not pend, f"caja {i}: {[tuple(p) for p in pend][:3]}")
+    for k, tp, m in await q("""SELECT a.codigo_legacy,e.tipo,sum(e.monto) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id IN (
+            SELECT id FROM route_liquidations WHERE route_session_id=:s UNION SELECT id FROM sales WHERE route_session_id=:s UNION SELECT id FROM returns WHERE route_session_id=:s
+            UNION SELECT id FROM receivable_payments WHERE route_session_id=:s) GROUP BY 1,2""", s=sid): im[k] += int(m) * (1 if tp == "debe" else -1)
+    for k in sorted(set(lg) | set(im) - {"0"}):
+        if round(lg[k]) or im[k]:
+            cerca("asiento de la caja: costo y mercaderia" if k in ("4233", "1212") else "asiento de la caja por cuenta", im[k], round(lg[k]), tol_costo if k in ("4233", "1212") else tol, f"caja {i} cuenta {k}"); CTA[k] += im[k] - round(lg[k])
+CTA = collections.Counter()
+
+
 async def cajas(h, D):
     prep = os.getenv("ENSAYO_PREPARAR")   # deja UNA caja facturada y repartida, sin rendir, para cargarla por la pantalla (pantallas/flujo_caja.cjs)
     if prep: D["cajas_grupo"] = [c for c in D["cajas_grupo"] if c["IDCAJA"] == int(prep)]; D["cobros"] = []
@@ -223,6 +257,7 @@ async def cajas(h, D):
         await q("UPDATE accounts_receivable SET saldo_pendiente=saldo_pendiente+CAST(:m AS int),estado='pendiente' WHERE id=:k", m=ent(c["MONTO"]), k=k)
     tot_v, pactado, nf, notas = {}, {}, {f["NUMFAC"]: f for f in D["numfac"]}, collections.Counter()
     for x in D["notas_firmadas"]: notas[x["IDFACVENTA"]] += ent(x["MONTO"])
+    notas_de, inota = por("notas", "ID_CAJA"), grupo(D["items_notas"], lambda x: x["IDNOTACREDITO"])
     liqs, venta, cuentas = [], {}, collections.defaultdict(lambda: collections.Counter())
     primera = next((c["IDCAJA"] for c in G if cob.get(c["IDCAJA"])), None)
     for n, c in enumerate(sorted(G, key=lambda c: c["IDCAJA"] == primera)):   # la que prueba el bloqueo va ultima
@@ -237,6 +272,8 @@ async def cajas(h, D):
                       **(dict(chofer_nombre=cod(r0["IDCHOFER"]), ayudante_nombre=cod(r0["IDADJUDANTE"])) if r0 else {}))
             t = await viaje(h, cu, [o for o, _ in os_])
             if not t: continue
+            cst = {cod(x["IDPRODUCTOS"]): x["COSTOPROMEDIO"] for f in facs[i] for x in items[f["IDFACVENTAS"]]}   # el costo promedio que habia ese dia
+            await q("UPDATE products p SET costo_promedio=x.c FROM unnest(CAST(:i AS uuid[]),CAST(:c AS numeric[])) x(i,c) WHERE p.id=x.i", i=[u5(f"prod:{k}") for k in cst], c=[str(v) for v in cst.values()])
             r = await h.post(RUTA["facturar"].replace("{trip_id}", t["id"]), json=dict(punto_emision="001", emitir_sifen=False, abrir_caja=True))
             if not cierto("carga de la caja facturada", r.status_code == 200, f"caja {i}: {r.text[:300]}"): continue
             sid = r.json()["route_session_id"]
@@ -265,6 +302,10 @@ async def cajas(h, D):
                 devoluciones=[dict(factura=num[venta[f["NUMFAC"]]], motivo=l[0]["motivo"], items=[dict(sku=cod(x["sku"]), cantidad=x["cantidad"]) for x in l]) for f in facs[i] if (l := dev.get(f["IDFACVENTAS"]))],
                 movimientos=[dict(cuenta=str(x["IDCODICUENT"]), concepto=x["CONCEPTO"], monto=ent(x["MONTO"])) for x in D["asientos"] if x["ID_CAJAS"] == i], cheques=[dict(monto=ent(x["VALOR"]), vence=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i],
                 efectivo=cj("efectivo"), legacy=dict(facturas=cj("mercaderias en transito ventas"), firmadas=cj("factura firmada"), devoluciones=cj("devoluciones"))), open(os.environ["ENSAYO_PLAN"], "w")); return
+        for x in notas_de.get(i, []):   # 09-06: las 126 notas, 71 de facturas de otra caja
+            s = venta.get(x["NUMFAC"]) or u5(f"fac:{x['IDFACVENTA']}")
+            if cierto("nota con su factura", await q("SELECT 1 FROM sales WHERE id=:s", s=s), f"caja {i} nota {x['IDNOTACREDITO']}"): await nota_de_credito(h, x, inota[x["IDNOTACREDITO"]], sid, s, iva)
+        como("adm")
         for x in firm.get(i, []):   # 05-03
             s = venta.get(x["NUMERO"]); det = f"caja {i} factura {x['NUMERO']:.0f}"
             if not cierto("firmada con su factura", s, det): continue
@@ -285,7 +326,9 @@ async def cajas(h, D):
         its, tot, snap = [], collections.Counter(), collections.Counter()
         for m in movs.get(i, []):
             k = m["CONCEPTO"].strip().lower(); tot[(m["CONTROL"], k)] += ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])); cuentas["legacy"][(m["CONTROL"], m["CONCEPTO"].strip())] += int(round(m["MONTO"]))
-            if k in CONCEPTO and CONCEPTO[k] != "cobro": its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"]), **({"account_code": "4299"} if CONCEPTO[k] in ("gasto", "otro_ingreso") else {})))
+            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"]), **({"account_code": "21153"} if CONCEPTO[k] == "pago_proveedor" else {})))
+        its += [dict(tipo="otro_ingreso" if x["DH"] else "gasto", numero=str(x["NUMERDOC"] or i), concepto=x["CONCEPTO"], monto=ent(x["MONTO"]), account_code=str(x["IDCODICUENT"])) for x in D["asientos"] if x["ID_CAJAS"] == i]
+        its += [dict(tipo="cheque", numero=str(x["NOCHEQUE"]), monto=ent(x["VALOR"]), vencimiento=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i]
         for x in its: snap[x["tipo"]] += x["monto"]
         ef, ch = tot[(0, "efectivo")], tot[(0, "cheques al dia")] + tot[(0, "cheques a plazo")]
         if i == primera:   # 04-15 / 05-22: con una caja abierta con movimientos no se cierra
@@ -305,11 +348,15 @@ async def cajas(h, D):
             cerca("importe por concepto en cada caja", r[k], sum(b for (_, a), b in tot.items() if a == v.lower()), tol, f"caja {i} {v}"); cuentas["im"][v] += r[k]
         cuentas["im"]["Efectivo"] += int(float(L["efectivo_declarado"])); cuentas["im"]["Cheques"] += int(float(L["cheques_declarado"])); como("ger")
         r = await h.post(f"/api/v1/distribuidora/route-liquidations/{L['id']}/authorize")
-        if cierto("rendicion autorizada", r.status_code == 200, f"caja {i}: {r.text[:200]}"): liqs.append(L["id"])
+        if cierto("rendicion autorizada", r.status_code == 200, f"caja {i}: {r.text[:200]}"):
+            liqs.append(L["id"]); await comparar_asiento(D, i, sid, tol + len(facs.get(i, [])) + sum(len(items[f["IDFACVENTAS"]]) for f in facs.get(i, [])) + 2 * len(notas_de.get(i, [])),
+                # el legacy asienta el costo con decimales y en el renglon guarda el entero: hasta medio Gs. por unidad
+                ent(sum(abs(z["CANTIDAD"]) for f in facs.get(i, []) for z in items[f["IDFACVENTAS"]]) / 2 + sum(z["CANTIDAD"] for x in notas_de.get(i, []) for z in inota[x["IDNOTACREDITO"]])))
     hoy_s = {k: int((await q("SELECT saldo_pendiente FROM accounts_receivable WHERE id=:k", k=k))[0][0]) for k in antes}
     for k, v in antes.items(): igual("saldo de la cuenta despues del cobro", hoy_s[k], v, f"cuenta {k[:8]}")
     lf = sorted((-1 if x["DEBITOCREDITO"] == 0 else 1) * ent(x["MONTO"]) for x in D["funcionarios"] if (x["OBSERVACION"] or "").strip().lower() in ("faltante", "sobrante"))
     igual("faltantes y sobrantes al empleado (sin los de 1 a 5 Gs. del redondeo por peso)", sorted(int(r[0]) for r in await q("SELECT CASE WHEN tipo='faltante' THEN -monto ELSE monto END FROM employee_account_movements WHERE tipo IN ('faltante','sobrante') AND liquidation_id=ANY(CAST(:l AS uuid[])) AND monto>5", l=liqs)), [x for x in lf if abs(x) > 5], "grupo")
+    print("diferencia por cuenta, todas las cajas (Gs.):", {k: v for k, v in CTA.items() if v})
     como("adm"); ba = (await q("SELECT id FROM bank_accounts WHERE company_id=:c AND activo LIMIT 1", c=CID))[0][0]
     for n, x in enumerate(d for d in D["depositos"] if d["TOTALCHEQUES"] + d["TOTALEFECTIVO"] > 0):
         r = await h.post("/api/v1/distribuidora/treasury/bank-deposit", json=dict(company_id=CID, fecha=D["fecha"], bank_account_id=str(ba), bank_name="Interfisa", account_number=str(x["NUMCUENTA"]), monto_efectivo=ent(x["TOTALEFECTIVO"]), monto_cheques=ent(x["TOTALCHEQUES"]), referencia=str(x["NOBOLETA"]), route_liquidation_ids=liqs if n == 0 else [], created_by=U["ger"]["id"]))

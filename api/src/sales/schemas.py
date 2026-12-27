@@ -76,6 +76,7 @@ class SaleResponse(BaseModel):
     recibo_escpos_b64: Optional[str] = None
     numero: str
     numero_interno: Optional[str] = None
+    factura_numero: Optional[str] = None  # numero fiscal de las migradas
     fecha: datetime
     fecha_vencimiento: Optional[date] = None
     tipo_comprobante: str

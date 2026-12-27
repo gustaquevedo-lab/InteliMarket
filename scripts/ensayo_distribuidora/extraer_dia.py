@@ -39,5 +39,7 @@ D["productos"] = por("SELECT CODIGO,NOMBRE,CANT_CAJA,PESO_BRUTO,PESO_LIQUIDO,ID_
 D["precios"] = por("SELECT CODIGO,PRECIO1,PRECIO2,PRECIO3,PRECIO4,PRECIO5,PRECIO6,PRECIO7,FECMOD FROM precios_ventas WHERE CODIGO IN (?)", {i["IDPRODUCTOS"] for i in D["items"]})
 D["precioalt"] = q("SELECT * FROM precioalt")
 D["notas_firmadas"] = por("SELECT IDFACVENTA,MONTO FROM notacredito WHERE IDFACVENTA IN (?)", {f["IDFACVENTAS"] for f in D["numfac"]})
+D["items_notas"] = por("SELECT IDNOTACREDITO,IDPRODUCTOS,CANTIDAD,PRECVENTA,DESCUENTO,COSTOPROMEDIO,SUBTOTAL,TSIVA FROM itemnotacredito WHERE IDNOTACREDITO IN (?)", {n["IDNOTACREDITO"] for n in D["notas"]})
+D["libro"] = por("SELECT IDASIENTO,ID_CAJAS,GROUPO,IDCODICUENT,CONCEPTO,DH,MONTO,FECHADOC FROM assiento WHERE ID_CAJAS IN (?)", ig)
 json.dump(D, open(salida, "w"), default=lambda v: float(v) if isinstance(v, decimal.Decimal) else str(v), ensure_ascii=False)
 print({k: len(v) for k, v in D.items() if isinstance(v, list)})

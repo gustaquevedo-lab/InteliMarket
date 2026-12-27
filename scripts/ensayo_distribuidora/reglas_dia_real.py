@@ -12,6 +12,7 @@ CONOCIDAS = {
 CARGA = ["pedidos por carga", "pedido creado", "pedido aprobado", "viaje creado", "pedidos en la carga", "monto de la carga", "peso de la carga", "productos de la carga", "cantidad por producto"]
 HOJA = ["orden de carga responde", "productos de la carga", "cantidad por producto", "cajas y unidades por producto", "cortes por sector"]
 CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del grupo", "depositado del grupo", "deposito registrado", "total por concepto del grupo", "una caja no entra en dos cierres", "con caja abierta con movimientos no cierra"]
+ASIENTO = ["asiento de la caja por cuenta", "asiento de la caja: costo y mercaderia"]
 REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], ""),  # el disponible contra el legacy lo compara a diario comparar_valores.py (26-dic: 87.596, 0 difs)
     "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5", "precio especial por cliente"], ""),
@@ -28,6 +29,10 @@ REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "vencimiento de la firmada al plazo del cliente, factura contado", "vencimiento de la firmada al plazo pactado, factura a credito"], ""),
     "05-04": ("cajas", ["cobro registrado", "saldo de la cuenta despues del cobro", "importe por concepto en cada caja"], ""),
     "05-22": ("cajas", CIERRE, ""),
+    "09-03": ("cajas", ["caja sin asientos pendientes"] + ASIENTO, ""),
+    "09-04": ("cajas", ["rendicion autorizada", "caja sin asientos pendientes"] + ASIENTO, ""),
+    "09-06": ("cajas", ["nota con su factura", "nota de credito creada", "nota de credito aprobada", "total de la nota de credito", "caja sin asientos pendientes"] + ASIENTO, ""),
+    "09-08": ("cajas", ["caja sin asientos pendientes", "asiento de la caja por cuenta"], ""),
 }
 
 
