@@ -13,6 +13,7 @@ import {
   Modal,
   Alert,
   Keyboard,
+  KeyboardAvoidingView,
   Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
@@ -668,8 +669,129 @@ export default function VendedorDashboard() {
         visible={Boolean(selectedStop)}
         animationType="slide"
         transparent={true}
-        onRequestClose={() => setSelectedStop(null)}
+        onRequestClose={() => (isLocationModalOpen ? setIsLocationModalOpen(false) : setSelectedStop(null))}
       >
+        {/* Una sola ventana para la ficha y el GPS: iPhone no abre una segunda encima de la primera. */}
+        {isLocationModalOpen ? (
+        <KeyboardAvoidingView behavior="padding" style={styles.modalOverlay}>
+          <View style={[styles.locationModalBox, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            <View style={styles.locationModalHeader}>
+              <View>
+                <Text style={[styles.locationModalTitle, { color: theme.text }]}>
+                  Actualizar Coordenadas GPS
+                </Text>
+                <Text style={[styles.locationModalSub, { color: theme.textMuted }]}>
+                  {selectedStop?.razon_social || selectedStop?.nombre_fantasia}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setIsLocationModalOpen(false)}>
+                <Ionicons name="close" size={22} color={theme.textMuted} />
+              </TouchableOpacity>
+            </View>
+
+            {/* GPS Fix actual */}
+            <View style={[styles.gpsFixBox, { backgroundColor: isDark ? '#0F172A' : '#F1F5F9' }]}>
+              <Ionicons
+                name="pin"
+                size={18}
+                color={accuracy !== null && accuracy <= 50 ? '#10B981' : '#F59E0B'}
+              />
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.gpsFixTitle, { color: theme.text }]}>
+                  {location
+                    ? `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`
+                    : 'Obteniendo GPS...'}
+                </Text>
+                <Text style={[styles.gpsFixAccuracy, { color: theme.textMuted }]}>
+                  {accuracy !== null ? `Precisión satelital: ±${Math.round(accuracy)} metros` : 'Todavía sin señal de GPS'}
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => requestFix()} disabled={isLocating}>
+                {isLocating ? (
+                  <ActivityIndicator size="small" color={theme.primary} />
+                ) : (
+                  <Ionicons name="refresh" size={18} color={theme.primary} />
+                )}
+              </TouchableOpacity>
+            </View>
+
+            {/* Selector de Motivo */}
+            <Text style={[styles.motivoLabel, { color: theme.textSecondary }]}>
+              MOTIVO DE LA ACTUALIZACIÓN (REQUERIDO):
+            </Text>
+            <View style={styles.motivoOptionsContainer}>
+              {[
+                { id: 'precision_gps', label: 'Corrección de precisión GPS anterior' },
+                { id: 'cambio_local', label: 'Cliente cambió de local comercial' },
+                { id: 'deposito_alternativo', label: 'Nuevo punto de descarga / depósito' },
+                { id: 'sucursal', label: 'Nueva sucursal del cliente' },
+                { id: 'otro', label: 'Otro motivo operativo' },
+              ].map((m) => (
+                <TouchableOpacity
+                  key={m.id}
+                  style={[
+                    styles.motivoRow,
+                    updateMotivo === m.id && {
+                      backgroundColor: isDark ? '#064E3B' : '#D1FAE5',
+                      borderColor: '#10B981',
+                    },
+                  ]}
+                  onPress={() => setUpdateMotivo(m.id)}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons
+                    name={updateMotivo === m.id ? 'radio-button-on' : 'radio-button-off'}
+                    size={16}
+                    color={updateMotivo === m.id ? '#10B981' : theme.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.motivoText,
+                      { color: updateMotivo === m.id ? (isDark ? '#FFFFFF' : '#064E3B') : theme.text },
+                    ]}
+                  >
+                    {m.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+
+            {/* Campo de Notas */}
+            <Text style={[styles.motivoLabel, { color: theme.textSecondary, marginTop: 10 }]}>
+              OBSERVACIONES O JUSTIFICACIÓN:
+            </Text>
+            <TextInput
+              style={[
+                styles.motivoInput,
+                {
+                  backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
+                  color: theme.text,
+                  borderColor: theme.border,
+                },
+              ]}
+              placeholder="Ej: Local nuevo frente a la plaza principal..."
+              placeholderTextColor={theme.textMuted}
+              value={updateNotas}
+              onChangeText={setUpdateNotas}
+              multiline
+              numberOfLines={2}
+            />
+
+            {/* Botón Guardar */}
+            <Button
+              title="Guardar Coordenadas GPS"
+              size="lg"
+              variant="primary"
+              loading={updatingLocation}
+              onPress={handleSaveLocation}
+              icon={<Ionicons name="checkmark-done" size={20} color={isDark ? '#002109' : '#FFFFFF'} />}
+              style={{ marginTop: 14 }}
+            />
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+        ) : (
         <View style={styles.modalOverlay}>
           <View style={[styles.sheetContainer, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
             {/* Header del Sheet */}
@@ -908,131 +1030,7 @@ export default function VendedorDashboard() {
             </ScrollView>
           </View>
         </View>
-      </Modal>
-
-      {/* ── MODAL ACTUALIZAR COORDENADAS GPS CON JUSTIFICACIÓN ────────────── */}
-      <Modal
-        visible={isLocationModalOpen}
-        animationType="fade"
-        transparent={true}
-        onRequestClose={() => setIsLocationModalOpen(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={[styles.locationModalBox, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
-            <View style={styles.locationModalHeader}>
-              <View>
-                <Text style={[styles.locationModalTitle, { color: theme.text }]}>
-                  Actualizar Coordenadas GPS
-                </Text>
-                <Text style={[styles.locationModalSub, { color: theme.textMuted }]}>
-                  {selectedStop?.razon_social || selectedStop?.nombre_fantasia}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => setIsLocationModalOpen(false)}>
-                <Ionicons name="close" size={22} color={theme.textMuted} />
-              </TouchableOpacity>
-            </View>
-
-            {/* GPS Fix actual */}
-            <View style={[styles.gpsFixBox, { backgroundColor: isDark ? '#0F172A' : '#F1F5F9' }]}>
-              <Ionicons
-                name="pin"
-                size={18}
-                color={accuracy !== null && accuracy <= 50 ? '#10B981' : '#F59E0B'}
-              />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.gpsFixTitle, { color: theme.text }]}>
-                  {location
-                    ? `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`
-                    : 'Obteniendo GPS...'}
-                </Text>
-                <Text style={[styles.gpsFixAccuracy, { color: theme.textMuted }]}>
-                  {accuracy !== null ? `Precisión satelital: ±${Math.round(accuracy)} metros` : 'Todavía sin señal de GPS'}
-                </Text>
-              </View>
-              <TouchableOpacity onPress={() => requestFix()} disabled={isLocating}>
-                {isLocating ? (
-                  <ActivityIndicator size="small" color={theme.primary} />
-                ) : (
-                  <Ionicons name="refresh" size={18} color={theme.primary} />
-                )}
-              </TouchableOpacity>
-            </View>
-
-            {/* Selector de Motivo */}
-            <Text style={[styles.motivoLabel, { color: theme.textSecondary }]}>
-              MOTIVO DE LA ACTUALIZACIÓN (REQUERIDO):
-            </Text>
-            <View style={styles.motivoOptionsContainer}>
-              {[
-                { id: 'precision_gps', label: 'Corrección de precisión GPS anterior' },
-                { id: 'cambio_local', label: 'Cliente cambió de local comercial' },
-                { id: 'deposito_alternativo', label: 'Nuevo punto de descarga / depósito' },
-                { id: 'sucursal', label: 'Nueva sucursal del cliente' },
-                { id: 'otro', label: 'Otro motivo operativo' },
-              ].map((m) => (
-                <TouchableOpacity
-                  key={m.id}
-                  style={[
-                    styles.motivoRow,
-                    updateMotivo === m.id && {
-                      backgroundColor: isDark ? '#064E3B' : '#D1FAE5',
-                      borderColor: '#10B981',
-                    },
-                  ]}
-                  onPress={() => setUpdateMotivo(m.id)}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons
-                    name={updateMotivo === m.id ? 'radio-button-on' : 'radio-button-off'}
-                    size={16}
-                    color={updateMotivo === m.id ? '#10B981' : theme.textMuted}
-                  />
-                  <Text
-                    style={[
-                      styles.motivoText,
-                      { color: updateMotivo === m.id ? (isDark ? '#FFFFFF' : '#064E3B') : theme.text },
-                    ]}
-                  >
-                    {m.label}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-            </View>
-
-            {/* Campo de Notas */}
-            <Text style={[styles.motivoLabel, { color: theme.textSecondary, marginTop: 10 }]}>
-              OBSERVACIONES O JUSTIFICACIÓN:
-            </Text>
-            <TextInput
-              style={[
-                styles.motivoInput,
-                {
-                  backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
-                  color: theme.text,
-                  borderColor: theme.border,
-                },
-              ]}
-              placeholder="Ej: Local nuevo frente a la plaza principal..."
-              placeholderTextColor={theme.textMuted}
-              value={updateNotas}
-              onChangeText={setUpdateNotas}
-              multiline
-              numberOfLines={2}
-            />
-
-            {/* Botón Guardar */}
-            <Button
-              title="Guardar Coordenadas GPS"
-              size="lg"
-              variant="primary"
-              loading={updatingLocation}
-              onPress={handleSaveLocation}
-              icon={<Ionicons name="checkmark-done" size={20} color={isDark ? '#002109' : '#FFFFFF'} />}
-              style={{ marginTop: 14 }}
-            />
-          </View>
-        </View>
+        )}
       </Modal>
     </View>
   );
@@ -1667,6 +1665,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     locationModalBox: {
       marginHorizontal: 16,
       marginBottom: 30,
+      marginTop: 48,
+      flexShrink: 1, // en pantallas chicas o con el teclado abierto, se desplaza por dentro
       borderRadius: 20,
       padding: 20,
     },

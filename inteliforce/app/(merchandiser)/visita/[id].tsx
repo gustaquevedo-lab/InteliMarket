@@ -8,6 +8,7 @@ import {
   ScrollView,
   Alert,
   Modal,
+  KeyboardAvoidingView,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
@@ -350,8 +351,13 @@ export default function MerchandiserVisitaScreen() {
       )}
 
       {/* Modal Agregar Lote */}
-      <Modal visible={showAddLotModal} transparent animationType="slide">
-        <View style={styles.modalBackdrop}>
+      <Modal
+        visible={showAddLotModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowAddLotModal(false)}
+      >
+        <KeyboardAvoidingView behavior="padding" style={styles.modalBackdrop}>
           <View
             style={[
               styles.modalSheet,
@@ -362,6 +368,7 @@ export default function MerchandiserVisitaScreen() {
               },
             ]}
           >
+            <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
             <Text style={[styles.modalSheetTitle, { color: theme.text }]}>Registrar Lote de Producto</Text>
 
             <Input
@@ -402,8 +409,9 @@ export default function MerchandiserVisitaScreen() {
                 onPress={() => setShowAddLotModal(false)}
               />
             </View>
+            </ScrollView>
           </View>
-        </View>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   );
@@ -521,6 +529,8 @@ const styles = StyleSheet.create({
     borderTopLeftRadius: 24,
     borderTopRightRadius: 24,
     padding: 24,
+    marginTop: 48,
+    flexShrink: 1,
   },
   modalSheetTitle: {
     fontSize: 17,

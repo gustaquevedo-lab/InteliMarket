@@ -1,6 +1,6 @@
 // app/_layout.tsx
 import React, { useEffect, useState } from 'react';
-import { View, StyleSheet, ActivityIndicator } from 'react-native';
+import { View, StyleSheet, ActivityIndicator, KeyboardAvoidingView, Platform } from 'react-native';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -33,9 +33,10 @@ export default function RootLayout() {
   useEffect(() => {
     async function prepare() {
       await hydrate();
-      await initNotifications();
       await registerBackgroundSync();
       setAppReady(true);
+      // Sin esperar: usa la red, y sin señal dejaba la app hasta 30 s en la pantalla de carga.
+      initNotifications();
     }
     prepare();
   }, [hydrate]);
@@ -71,11 +72,15 @@ export default function RootLayout() {
         <SafeAreaView style={[styles.safeArea, { backgroundColor: activeColors.background }]} edges={['top']}>
           <StatusBar style={isDark ? 'light' : 'dark'} />
           <OfflineBanner />
+          {/* Android ya no achica la ventana al abrir el teclado: sin esto tapa los campos y botones de abajo.
+              En iPhone lo resuelve cada pantalla con automaticallyAdjustKeyboardInsets. */}
+          <KeyboardAvoidingView style={styles.contenido} behavior="padding" enabled={Platform.OS === 'android'}>
           <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: activeColors.background } }}>
             <Stack.Screen name="(auth)" />
             <Stack.Screen name="(vendedor)" />
             <Stack.Screen name="(merchandiser)" />
           </Stack>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </QueryClientProvider>
     </SafeAreaProvider>
@@ -86,6 +91,9 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
     backgroundColor: '#FFFFFF',
+  },
+  contenido: {
+    flex: 1,
   },
   loadingContainer: {
     flex: 1,

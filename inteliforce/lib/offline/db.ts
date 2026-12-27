@@ -221,7 +221,7 @@ export const offlineDb = {
   getPendingMedia: async (limit = 10): Promise<PendingMediaItem[]> => {
     const db = await getDb();
     return db.getAllAsync<PendingMediaItem>(
-      `SELECT * FROM pending_media WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?`,
+      `SELECT * FROM pending_media WHERE status = 'pending' ORDER BY attempts ASC, created_at ASC LIMIT ?`,
       [limit]
     );
   },

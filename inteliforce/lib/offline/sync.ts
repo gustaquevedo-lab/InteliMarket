@@ -45,6 +45,8 @@ async function syncPendingMedia() {
 
       if (uploadResult.status >= 200 && uploadResult.status < 300) {
         await offlineDb.setMediaStatus(media.id, 'done');
+        // Solo la copia propia; un original de la galería no se toca.
+        if (media.local_path.includes('/pendiente_')) await FileSystem.deleteAsync(media.local_path, { idempotent: true });
       } else {
         await offlineDb.incrementMediaAttempt(media.id);
         await offlineDb.setMediaStatus(media.id, 'pending');

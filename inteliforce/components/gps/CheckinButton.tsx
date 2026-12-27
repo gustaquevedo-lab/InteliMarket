@@ -93,7 +93,7 @@ export function CheckinButton({ customerId, customerName, onCheckinSuccess }: Ch
       />
 
       {/* Modal 422: Fuera de Rango */}
-      <Modal visible={!!outOfRangeData} transparent animationType="fade">
+      <Modal visible={!!outOfRangeData} transparent animationType="fade" onRequestClose={() => setOutOfRangeData(null)}>
         <View style={styles.modalOverlay}>
           <View
             style={[

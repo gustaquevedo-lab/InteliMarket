@@ -36,6 +36,14 @@ export async function initNotifications() {
   }
 
   try {
+    if (Platform.OS === 'android') {
+      // Desde Android 13 el teléfono no pregunta por los avisos hasta que exista un canal.
+      await Notifications.setNotificationChannelAsync('default', {
+        name: 'Avisos de Inteliforce',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+    }
+
     const { status: existingStatus } = await Notifications.getPermissionsAsync();
     let finalStatus = existingStatus;
     if (existingStatus !== 'granted') {

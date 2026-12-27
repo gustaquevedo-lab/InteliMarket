@@ -17,10 +17,7 @@
       "permissions": [
         "ACCESS_FINE_LOCATION",
         "ACCESS_COARSE_LOCATION",
-        "ACCESS_BACKGROUND_LOCATION",
         "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
         "RECEIVE_BOOT_COMPLETED",
         "VIBRATE"
       ],
@@ -57,13 +54,16 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Permite a Inteliforce tomar fotos y videos de evidencias en visitas."
+          "cameraPermission": "Permite a Inteliforce tomar fotos y videos de evidencias en visitas.",
+          "microphonePermission": false,
+          "recordAudioAndroid": false
         }
       ],
       [
         "expo-image-picker",
         {
-          "photosPermission": "Permite a Inteliforce seleccionar fotos de tu galería para adjuntarlas a la visita."
+          "photosPermission": "Permite a Inteliforce seleccionar fotos de tu galería para adjuntarlas a la visita.",
+          "microphonePermission": false
         }
       ]
     ],
