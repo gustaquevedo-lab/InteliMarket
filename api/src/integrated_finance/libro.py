@@ -380,6 +380,12 @@ async def asentar_pago_proveedor(db, payment_id):
 
 # ── Compra (09-07, 07-06) ───────────────────────────────────────────────────
 
+def _no_contra_si_misma(proveedor, gastos) -> None:
+    """Debe y haber en la misma cuenta se anulan: la factura quedaría sin deuda."""
+    if str(proveedor).strip() in {str(c).strip() for c in gastos}:
+        raise CuentaFaltante(f"El proveedor y el gasto tienen la misma cuenta ({proveedor}): corregir la del proveedor")
+
+
 async def asentar_compra(db, invoice_id):
     i = await _fila(db, """SELECT i.company_id, i.numero_factura, COALESCE(i.fecha_recepcion, i.fecha_emision) AS fecha, i.total, i.iva_10, i.iva_5, i.moneda,
                                   i.receipt_id, i.estado, i.asiento_lineas, s.cuenta_contable
@@ -394,6 +400,7 @@ async def asentar_compra(db, invoice_id):
             raise CuentaFaltante("El proveedor no tiene cuenta contable")
         if i.asiento_lineas:  # factura directa: la cuenta de cada linea la eligio quien la cargo
             directas = json.loads(i.asiento_lineas) if isinstance(i.asiento_lineas, str) else i.asiento_lineas
+            _no_contra_si_misma(i.cuenta_contable, [x["cuenta"] for x in directas])
             return await asentar(db, i.company_id, "compra", invoice_id, i.fecha, f"Compra {i.numero_factura}", [
                 *[(x["cuenta"], "debe", Decimal(str(x["monto"]))) for x in directas],
                 ("iva", "debe", gs(i.iva_10) + gs(i.iva_5)),
@@ -422,6 +429,7 @@ async def asentar_compra(db, invoice_id):
                 exentas += bruto
             else:
                 hay_gravadas = True
+        _no_contra_si_misma(i.cuenta_contable, servicios)
         resto = total - iva - exentas - sum(servicios.values())
         gravadas = resto if hay_gravadas else Decimal(0)
         if not hay_gravadas and resto:  # redondeo de la factura: va a la ultima linea existente

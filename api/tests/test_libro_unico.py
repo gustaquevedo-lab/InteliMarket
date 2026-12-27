@@ -330,6 +330,22 @@ def test_factura_directa_usa_la_cuenta_de_cada_linea_y_la_nota_de_credito_la_inv
     correr(p)
 
 
+def test_factura_no_se_anula_contra_la_cuenta_del_proveedor():
+    async def p(db):
+        for cuenta, asienta in (("2141", False), ("2116", True)):   # el IPS: la deuda nace en 2141 y su factura la pasa a la cuenta del proveedor
+            inv, prov = nuevo(), nuevo()
+            await _insert(db, "suppliers", id=prov, cuenta_contable=cuenta)
+            await _insert(db, "supplier_invoices", id=inv, company_id=EMPRESA, supplier_id=prov, numero_factura="IPS",
+                          fecha_emision="2026-12-04", total=78798705, iva_10=0, iva_5=0, moneda="PYG", estado="pendiente",
+                          asiento_lineas='[{"cuenta": "2141", "monto": 78798705}]')
+            assert await libro.asentar_compra(db, inv) is asienta
+        assert await saldos(db) == {"2141": 78798705, "2116": -78798705}
+        motivo = (await db.execute(text("SELECT motivo FROM accounting_pending"))).scalar_one()
+        assert "misma cuenta (2141)" in motivo
+
+    correr(p)
+
+
 def test_asiento_a_mano_entra_al_libro_y_se_reversa_una_vez():
     async def p(db):
         d = date(2026, 12, 20)

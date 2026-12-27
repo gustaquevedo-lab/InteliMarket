@@ -2957,7 +2957,8 @@ def sync_relacionglobal(pg, my):
                    SET descripcion = EXCLUDED.descripcion, account_code = EXCLUDED.account_code, legacy_id = EXCLUDED.legacy_id""",
                 (COMPANY_ID, rk, txt_keep(ref, 150), str(idcta), int(rid)),
             )
-        p_upd = [(str(cta), uuid.uuid5(NS, f"prov:{idp}")) for (idp, cta) in provs if idp is not None and cta]
+        # El IPS figura con 2141, que es la deuda que nace al cerrar sueldos; su factura el legacy la pasa a 21153
+        p_upd = [("21153" if str(cta) == "2141" else str(cta), uuid.uuid5(NS, f"prov:{idp}")) for (idp, cta) in provs if idp is not None and cta]
         if p_upd:
             cur.executemany("UPDATE suppliers SET cuenta_contable = %s WHERE id = %s", p_upd)
     pg.commit()
