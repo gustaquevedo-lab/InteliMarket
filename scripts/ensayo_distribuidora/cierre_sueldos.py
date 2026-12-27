@@ -25,6 +25,7 @@ async def main():
         c.execute("SELECT TRIM(LEADING '0' FROM IDFUNCIONARIOS) f, IDCONCEPTOS k, SUM(MONTO) m FROM cta_cte_funcionarios WHERE IDPERIODO=%s GROUP BY 1,2", (per[0],)); L = {(r["f"], r["k"]): int(r["m"]) for r in c}
         c.execute("SELECT TRIM(LEADING '0' FROM IDFUNCIONARIOS) f, SUM(MONTO) m FROM cta_cte_funcionarios WHERE IDPERIODO=%s AND OBSERVACION LIKE 'Saldo Negativo%%' GROUP BY 1", (per[0] + 1,)); arr = {r["f"]: int(r["m"]) for r in c}
         c.execute("SELECT IDCODICUENT k, DH, SUM(MONTO) m FROM assiento WHERE FECHADOC=%s AND GROUPO IN (SELECT GROUPO FROM assiento WHERE CONCEPTO=%s) AND MONTO>0 GROUP BY 1,2", (per[1], f"Reserva de Assiento Para Cierre de Sueldo #{per[0]}")); asi = {(str(r["k"]), "haber" if r["DH"] else "debe"): int(r["m"]) for r in c}
+        c.execute("SELECT IDCODICUENT k, DH, MONTO m FROM assiento WHERE FECHA=%s AND CONCEPTO LIKE 'Provision%%guinaldo%%' AND MONTO>0", (per[1],)); prov = {(str(r["k"]), "haber" if r["DH"] else "debe"): int(r["m"]) for r in c}
         # el mes como estaba antes de cerrarlo
         await q("DELETE FROM employee_account_movements WHERE company_id=:c AND ((periodo_ym=:ym AND tipo IN ('sueldo','bonificacion','ips','saldo_cobrar')) OR (periodo_ym=:s AND concepto LIKE 'Saldo Negativo%'))", s=sig)
         await q("UPDATE employee_account_movements SET cerrado=false WHERE company_id=:c AND periodo_ym=:ym"); await q("UPDATE payroll_periods SET estado='abierto' WHERE company_id=:c AND periodo_ym>=:ym")
@@ -54,7 +55,9 @@ async def main():
         cierre = pl["cierre"]; igual("arrastres propuestos por la planilla", {x["employee_codigo"]: x["monto"] for x in cierre["saldos_negativos_detalle"]}, neg)
         await db.commit(); r = await sk.receive_period_closing(db, CID, YM, cierre); await db.commit()
         igual("arrastre al mes siguiente", {x[0]: int(x[1]) for x in await q("SELECT employee_codigo, monto FROM employee_account_movements WHERE company_id=:c AND periodo_ym=:s AND tipo='saldo_negativo_anterior' AND NOT cerrado", s=sig)}, arr)
-        igual("asiento por cuenta en el libro unico", {(x[0], x[1]): int(x[2]) for x in await q("SELECT a.codigo_legacy, e.tipo, sum(e.monto) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_tipo='cierre_sueldos' AND e.doc_id=:d GROUP BY 1,2", d=str(per[2]))}, asi)
+        en_libro = {(x[0], x[1]): int(x[2]) for x in await q("SELECT a.codigo_legacy, e.tipo, sum(e.monto) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_tipo='cierre_sueldos' AND e.doc_id=:d GROUP BY 1,2", d=str(per[2]))}
+        nuestra = {k: en_libro.pop(k, 0) for k in prov}
+        igual("asiento por cuenta en el libro unico", en_libro, asi); igual("provision de aguinaldo (redondeada hacia arriba, hasta 1 Gs. mas)", {k: 1 for k in prov}, {k: 1 for k in prov if 0 <= nuestra[k] - prov[k] <= 1}); print("      ", nuestra, prov)
         igual("movimientos sin cerrar", {"n": (await q("SELECT count(*) FROM employee_account_movements WHERE company_id=:c AND periodo_ym=:ym AND NOT cerrado")).scalar()}, {"n": 0})
         for que, f in (("no se cierra dos veces", sk.receive_period_closing(db, CID, YM, cierre)), ("no se reenvia un mes cerrado", sk.send_period_novedades(db, CID, YM)), ("no se cierra antes de fin de mes", sk.receive_period_closing(db, CID, "2027-12", cierre))):
             try: await f; igual(que, {"pasó": 1}, {})

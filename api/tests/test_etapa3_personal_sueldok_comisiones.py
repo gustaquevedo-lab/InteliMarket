@@ -340,3 +340,28 @@ def test_aug17_simulation_blocked_from_approval_without_owner_flag():
         assert ok["estado"] == "aprobada"
 
     asyncio.run(_run())
+
+
+# ── Pagos (10-14, 10-21) ────────────────────────────────────────────────────
+
+def test_la_liquidacion_se_asienta_por_concepto_y_no_admite_diferencias():
+    from api.src.sueldok.pagos import lineas_liquidacion
+    liq = {"nombre": "P", "montoNeto": 353940, "proporcionalSalario": 2435200, "vacaciones": 710267, "preaviso": -1522000,
+           "aguinaldo": 1919008, "proporcionalIps": 301356, "descuentoAnticipos": 2887179}
+    assert {c: m for c, _, m, _ in lineas_liquidacion(liq)} == {"4222": 2435200, "4229": 710267, "4226": -1522000, "2147": 1919008, "2141": 301356, "1131": 2887179}
+    with pytest.raises(ValueError, match="sin concepto"):
+        lineas_liquidacion({**liq, "montoNeto": 353941})
+
+
+def test_sin_cuenta_bancaria_se_paga_en_efectivo():
+    from api.src.sueldok.pagos import _medio, _persona
+    medio = lambda **k: _medio(_persona({"nombre": "P", "ci": "1", **k}, 1))
+    assert medio(bank="X", bankAccount="1") == "transferencia"
+    assert medio(bank="X") == medio(bank="X", bankAccount="1", paymentMethod="efectivo") == "efectivo"
+    assert medio(paymentMethod="cheque") == "cheque"
+
+
+def test_un_anticipo_de_sueldok_no_bloquea_la_planilla():
+    nov = [_fila("10", "111", anticipos_gs=500, origen_sueldok_gs=300)]
+    r = _planilla([_item("111", 10000, 500, loanDeduction=300, totalNet=10000 - 900 - 800)], nov)
+    assert r["diferencias"] == [] and r["cierre"]["anticipos_descontados"] == 800

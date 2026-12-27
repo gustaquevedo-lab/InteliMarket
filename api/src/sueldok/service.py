@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs
 from api.src.config import settings
-from api.src.employee_accounts.service import add_months, date_to_ym, get_employee, hoy_py, _ensure_open_period
+from api.src.employee_accounts.service import add_months, date_to_ym, get_employee, hoy_py, _ensure_open_period, _VIGENTE
 from api.src.integrated_finance import libro
 from api.src.integrated_finance.auto_posting import PostingEngine, lineas_cierre_sueldos, post_payroll_closing_entry
 from api.src.sueldok.schemas import SYNC_EVENTS
@@ -235,6 +235,9 @@ async def sync_salary_advance_deduction(
     return res
 
 
+DE_SUELDOK = "SUELDOK-"  # referencia de un anticipo que aprobó SueldOK: lo descuenta solo
+
+
 class SueldokNoResponde(ValueError):
     pass
 
@@ -291,24 +294,26 @@ async def send_period_novedades(
     if period.estado == "cerrado":
         raise ValueError(f"Período {periodo_ym} ya está cerrado y no puede reenviarse.")
 
+    origen = f"COALESCE(referencia, '') LIKE '{DE_SUELDOK}%'"
     movs = (await db.execute(
-        text("""
+        text(f"""
             SELECT
                 COALESCE(NULLIF(trim(cedula), ''), COALESCE(employee_codigo, 'SIN_ID')) AS emp_key,
                 MAX(COALESCE(NULLIF(trim(cedula), ''), '')) AS cedula,
                 MAX(COALESCE(employee_codigo, '')) AS employee_codigo,
                 MAX(COALESCE(employee_nombre, '')) AS employee_nombre,
-                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND COALESCE(cuota_total, 1) <= 1 THEN monto ELSE 0 END), 0) AS anticipos_gs,
-                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND COALESCE(cuota_total, 1) > 1 THEN monto ELSE 0 END), 0) AS cuotas_gs,
+                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND NOT {origen} AND COALESCE(cuota_total, 1) <= 1 THEN monto ELSE 0 END), 0) AS anticipos_gs,
+                COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND NOT {origen} AND COALESCE(cuota_total, 1) > 1 THEN monto ELSE 0 END), 0) AS cuotas_gs,
                 COALESCE(SUM(CASE WHEN tipo='consumo' AND signo='debito' THEN monto ELSE 0 END), 0) AS consumos_gs,
                 COALESCE(SUM(CASE WHEN tipo='tercero' AND signo='debito' THEN monto ELSE 0 END), 0) AS terceros_gs,
                 COALESCE(SUM(CASE WHEN tipo='faltante' AND signo='debito' THEN monto ELSE 0 END), 0) AS faltantes_gs,
                 COALESCE(SUM(CASE WHEN tipo='sobrante' AND signo='credito' THEN monto ELSE 0 END), 0) AS sobrantes_gs,
-                COALESCE(SUM(CASE WHEN tipo='saldo_negativo_anterior' AND signo='debito' THEN monto ELSE 0 END), 0) AS saldo_negativo_anterior_gs
+                COALESCE(SUM(CASE WHEN tipo='saldo_negativo_anterior' AND signo='debito' THEN monto ELSE 0 END), 0) AS saldo_negativo_anterior_gs,
+                COALESCE(SUM(CASE WHEN {origen} AND signo='debito' THEN monto ELSE 0 END), 0) AS origen_sueldok_gs
             FROM employee_account_movements
             WHERE company_id = :cid
               AND periodo_ym = :ym
-              AND anulado = false
+              AND {_VIGENTE}
               AND cerrado = false
             GROUP BY 1
             ORDER BY 1
@@ -329,6 +334,7 @@ async def send_period_novedades(
             "faltantes_gs": int(r["faltantes_gs"] or 0),
             "sobrantes_gs": int(r["sobrantes_gs"] or 0),
             "saldo_negativo_anterior_gs": int(r["saldo_negativo_anterior_gs"] or 0),
+            "origen_sueldok_gs": int(r.get("origen_sueldok_gs") or 0),
         })
 
     batch_id = f"IM-{company_id[:8]}-{periodo_ym}"
@@ -420,9 +426,10 @@ async def traer_planilla(db: AsyncSession, company_id: str, periodo_ym: str) -> 
         debe = n["descuento_gs"] if n else 0
         a_favor = max(0, -debe)
         otros = ent("advances") + ent("loanDeduction") + ent("judicialDeduction") + ent("otherDeduction")
-        if ent("commercialDeduction") != max(0, debe) or otros or ent("bonus") < a_favor:
+        origen = n.get("origen_sueldok_gs", 0) if n else 0
+        if ent("commercialDeduction") != max(0, debe) or otros != origen or ent("bonus") < a_favor:
             diferencias.append({
-                "nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": debe,
+                "nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": debe + origen,
                 "sueldok": ent("commercialDeduction") + otros - (ent("bonus") if a_favor else 0),
             })
         neto = round(it.get("totalNet") or 0)
@@ -436,8 +443,11 @@ async def traer_planilla(db: AsyncSession, company_id: str, periodo_ym: str) -> 
             else:
                 diferencias.append({"nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": 0, "sueldok": -neto})
     # deudores que no entraron en la planilla: su anticipo se perdería al cerrar
-    diferencias += [{"nombre": n["employee_nombre"], "cedula": n["cedula"], "cuenta_personal": n["descuento_gs"], "sueldok": None} for n in nuestros.values() if n["descuento_gs"]]
-    cierre = {**t, "saldos_negativos_total": sum(x["monto"] for x in negativos), "anticipos_descontados": sum(n["descuento_gs"] for n in nov),
+    diferencias += [{"nombre": n["employee_nombre"], "cedula": n["cedula"], "cuenta_personal": n["descuento_gs"] + n.get("origen_sueldok_gs", 0), "sueldok": None}
+                    for n in nuestros.values() if n["descuento_gs"] or n.get("origen_sueldok_gs")]
+    cierre = {**t, "saldos_negativos_total": sum(x["monto"] for x in negativos), "anticipos_descontados": sum(n["descuento_gs"] + n.get("origen_sueldok_gs", 0) for n in nov),
+              # en diciembre no se provisiona: el pago del aguinaldo ajusta la diferencia
+              "aguinaldo_provision": 0 if periodo_ym.endswith("-12") else int(gs(Decimal(t["sueldos_jornales"]) / 12)),
               "saldos_negativos_detalle": negativos}
     return {"periodo_ym": periodo_ym, "funcionarios": len(planilla.get("items") or []), "cierre": cierre, "diferencias": diferencias}
 
@@ -493,9 +503,9 @@ async def receive_period_closing(
         raise ValueError(f"El asiento de cierre no balancea: debe={int(tot_debe)} vs haber={int(tot_haber)}.")
 
     pendiente = int((await db.execute(
-        text("""
+        text(f"""
             SELECT COALESCE(SUM(CASE WHEN signo = 'debito' THEN monto ELSE -monto END), 0) FROM employee_account_movements
-            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+            WHERE company_id = :cid AND periodo_ym = :ym AND {_VIGENTE} AND cerrado = false
               AND tipo NOT IN ('sueldo', 'bonificacion', 'ips', 'saldo_cobrar', 'descuento_sueldo')
         """),
         {"cid": company_id, "ym": periodo_ym},

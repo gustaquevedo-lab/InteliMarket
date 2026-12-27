@@ -6,8 +6,9 @@ import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG } from "../../utils/format"
 import { gs } from "../../utils/money"
+import PagosPersonal from "./PagosPersonal"
 
-const TABS = [["saldos", "Saldos por persona"], ["resumen", "Resumen del período"], ["extracto", "Extracto"], ["alta", "Cargar movimiento"], ["sueldok", "SueldOK"]] as const
+const TABS = [["saldos", "Saldos por persona"], ["resumen", "Resumen del período"], ["extracto", "Extracto"], ["alta", "Cargar movimiento"], ["sueldok", "SueldOK"], ["pagos", "Pagos"]] as const
 type Tab = (typeof TABS)[number][0]
 const TIPOS = [["anticipo", "Anticipo"], ["consumo", "Consumo"], ["tercero", "Descuento de tercero"], ["faltante", "Faltante"], ["sobrante", "Sobrante (a favor)"]]
 const CIERRE_DEBE = [["sueldos_jornales", "Sueldos y jornales"], ["personal_superior", "Personal superior"], ["comisiones", "Comisiones"], ["aporte_patronal", "Aporte patronal"], ["saldos_negativos_total", "Saldos negativos"]]
@@ -240,6 +241,8 @@ export default function CuentaPersonalPage() {
         </div>
       )}
 
+      {tab === "pagos" && <PagosPersonal />}
+
       {tab === "sueldok" && (
         <div className="space-y-4 max-w-5xl">
           <div className="card p-4 space-y-2">
@@ -285,7 +288,7 @@ export default function CuentaPersonalPage() {
             <p className={`text-sm ${debe === haber ? "" : "text-red-600"}`}>Debe {formatPYG(debe)} · Haber {formatPYG(haber)}</p>
             <button className="btn-primary" disabled={busy || debe === 0 || debe !== haber} onClick={cerrar}>Registrar cierre</button>
             {cierreRes && (cierreRes.estado === "cerrado"
-              ? <p className="text-sm text-emerald-700 font-bold">Período cerrado. {cierreRes.asiento_posteado ? "Asiento contable generado." : "El asiento contable NO se generó."}</p>
+              ? <p className="text-sm text-emerald-700 font-bold">Período cerrado, ya se puede pagar en la pestaña Pagos. {cierreRes.asiento_posteado ? "Asiento contable generado." : "El asiento contable NO se generó."}</p>
               : <p className="text-sm text-red-600 font-bold">No se cerró: {cierreRes.message}</p>)}
           </div>
         </div>

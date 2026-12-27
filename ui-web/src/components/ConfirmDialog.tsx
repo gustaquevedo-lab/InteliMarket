@@ -28,7 +28,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
 
   const confirm = useCallback((options: ConfirmOptions): Promise<boolean> => {
     return new Promise((resolve) => {
-      setState({ ...options, resolve, open: true })
+      setState({ confirmText: "Confirmar", cancelText: "Cancelar", ...options, resolve, open: true })
     })
   }, [])
 

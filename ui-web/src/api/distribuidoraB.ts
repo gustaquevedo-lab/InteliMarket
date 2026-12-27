@@ -1,5 +1,5 @@
 // Personal, SueldOK, metas, comisiones y visitas de Distribuidora.
-import { client, COMPANY_ID, type Funcionario } from "./index"
+import { client, COMPANY_ID, downloadAuthenticated, type Funcionario } from "./index"
 
 const C = `/v1/companies/${COMPANY_ID}`
 const EA = "/v1/employee-accounts"
@@ -27,6 +27,26 @@ export const personalApi = {
   planilla: (periodo_ym: string) => client.get<any>(`/v1/sueldok/periods/${periodo_ym}/planilla`),
   recibirCierre: (periodo_ym: string, cierre: Record<string, unknown>) =>
     client.post<any>(`/v1/sueldok/periods/${periodo_ym}/receive-closing`, cierre),
+}
+
+export interface OrdenPagoPersonal {
+  id: string; numero: string; tipo: string; clave: string; medio: string; concepto: string; monto: number; personas: unknown[]
+  estado: "registrada" | "pagada" | "anulada"; fecha_pago?: string | null; referencia?: string | null; banco?: string | null
+  sueldok_estado: string; sueldok_error?: string | null; motivo_anulacion?: string | null
+}
+export interface PagosPersonal {
+  por_pagar: { tipo: string; clave: string; concepto: string; monto: number }[]; ordenes: OrdenPagoPersonal[]
+  ips: { periodo_ym: string; monto: number; vence: string }[]; aviso?: string | null
+}
+const PP = "/v1/sueldok/pagos"
+export const pagosPersonalApi = {
+  listar: () => client.get<PagosPersonal>(PP),
+  bancos: () => client.get<any[]>("/v1/financial/banks", { company_id: COMPANY_ID }),
+  preparar: (tipo: string, clave: string) => client.post<any>(PP, { tipo, clave }),
+  pagar: (id: string, data: { bank_account_id?: string; fecha: string; referencia: string }) => client.post<any>(`${PP}/${id}/pagar`, data),
+  avisar: (id: string) => client.post<any>(`${PP}/${id}/avisar`, {}),
+  anular: (id: string, motivo: string) => client.post<any>(`${PP}/${id}/anular`, { motivo }),
+  excel: (o: OrdenPagoPersonal) => downloadAuthenticated(`${PP}/${o.id}/excel`, undefined, `${o.numero}.xlsx`),
 }
 
 // Los Decimal llegan como texto desde la API.

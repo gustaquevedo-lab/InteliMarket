@@ -1,13 +1,17 @@
 """SueldOK integration API router — sin credenciales ajenas ni éxitos falsos (Etapa 3.2)."""
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Body
+from datetime import date
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Body, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Dict, Any
+from uuid import UUID
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.config import settings
-from api.src.sueldok import service
+from api.src.sueldok import pagos, service
 
 router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"], dependencies=[Depends(require_auth)])
 
@@ -213,6 +217,66 @@ async def receive_closing(
     except ValueError as e:
         await db.rollback()
         raise HTTPException(status_code=400, detail=str(e))
+
+
+# ── Pagos: sueldos, aguinaldo, liquidaciones y anticipos ────────────────────
+
+class PrepararPago(BaseModel):
+    tipo: str
+    clave: str = Field(max_length=100)
+
+
+class RegistrarPago(BaseModel):
+    bank_account_id: Optional[str] = None
+    fecha: date
+    referencia: str = Field("", max_length=100)
+
+
+class AnularPago(BaseModel):
+    motivo: str = Field(min_length=3, max_length=300)
+
+
+async def _guardar(db: AsyncSession, tarea):
+    try:
+        r = await tarea
+        await db.commit()
+        return r
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/pagos", dependencies=[Depends(_exigir_rol_sueldos)])
+async def listar_pagos(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await pagos.listar(db, _cid(user))
+
+
+@router.post("/pagos", status_code=201, dependencies=[Depends(_exigir_rol_sueldos)])
+async def preparar_pago(body: PrepararPago, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await _guardar(db, pagos.preparar(db, _cid(user), body.tipo, body.clave, user.get("sub")))
+
+
+@router.post("/pagos/{orden_id}/pagar", dependencies=[Depends(_exigir_rol_sueldos)])
+async def registrar_pago(orden_id: UUID, body: RegistrarPago, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    r = await _guardar(db, pagos.pagar(db, _cid(user), str(orden_id), body.bank_account_id, body.fecha, body.referencia, user.get("sub")))
+    return {**r, **await _guardar(db, pagos.avisar(db, _cid(user), str(orden_id)))}
+
+
+@router.post("/pagos/{orden_id}/avisar", dependencies=[Depends(_exigir_rol_sueldos)])
+async def avisar_pago(orden_id: UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await _guardar(db, pagos.avisar(db, _cid(user), str(orden_id)))
+
+
+@router.post("/pagos/{orden_id}/anular", dependencies=[Depends(_exigir_rol_sueldos)])
+async def anular_pago(orden_id: UUID, body: AnularPago, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await _guardar(db, pagos.anular(db, _cid(user), str(orden_id), body.motivo, user.get("sub")))
+
+
+@router.get("/pagos/{orden_id}/excel", dependencies=[Depends(_exigir_rol_sueldos)])
+async def excel_pago(orden_id: UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    numero, datos = await _guardar(db, pagos.excel(db, _cid(user), str(orden_id)))
+    return Response(datos, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="{numero}.xlsx"'})
 
 
 @router.get("/events")
