@@ -14,3 +14,10 @@ ni de respuesta; este ensayo sí. El script corta toda conexión que no sea a la
 3. `preparar_copia.sh MIGRACION.py` aplica una migración nueva a la copia y recarga los productos.
 4. `dia_real.sh` repite el día con el código de esta carpeta (cargas y cajas en paralelo, un minuto) y actualiza el panel.
    `reglas_dia_real.py` dice qué control prueba cada proceso y qué diferencias ya están estudiadas; una nueva baja el proceso.
+
+## Recorrer todas las pantallas
+
+`pantallas/levantar.sh` sube el código y levanta el API sobre la copia `pantallas` (solo 127.0.0.1:8099, sin salir a la red; `apagar` lo detiene).
+Con la interfaz servida en 5199, `node pantallas/recorrer.cjs ROL SALIDA [ruta,ruta]` abre cada pantalla del menú, anota errores y saca una foto.
+Las fotos hay que mirarlas: una pantalla puede abrir bien y mostrar ceros o datos inventados. De a un rol por vez.
+`pantallas/rutas_faltantes.py` lista las direcciones que la interfaz pide y no existen; `pantallas/tiempos.py`, las consultas lentas.

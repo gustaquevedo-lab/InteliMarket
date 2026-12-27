@@ -14,7 +14,7 @@ CARGA = ["pedidos por carga", "pedido creado", "pedido aprobado", "viaje creado"
 HOJA = ["orden de carga responde", "productos de la carga", "cantidad por producto", "cajas y unidades por producto", "cortes por sector"]
 CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del grupo", "depositado del grupo", "deposito registrado", "total por concepto del grupo", "una caja no entra en dos cierres", "con caja abierta con movimientos no cierra"]
 REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
-    "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], "Comparar el disponible de cada producto con el del legacy el mismo día."),
+    "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], ""),  # el disponible contra el legacy lo compara a diario comparar_valores.py (26-dic: 87.596, 0 difs)
     "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5"], "Aplicar los precios especiales por cliente (01-05)."),
     "01-18": ("cargas", ["pedido creado", "pedido plazo", "plazo mayor al del cliente pide autorizacion", "total del pedido"], "Cargarlo una vez desde la pantalla de oficina: la prueba usa el precio del legacy y no pasa por la pantalla."),
     "03-01": ("cargas", CARGA, ""),
