@@ -1059,7 +1059,7 @@ async def get_map_routes(db: AsyncSession, company_id: str) -> list[dict]:
     from api.src.auth.models import User
     from api.src.distribuidora.tracking_models import RouteInstance, RouteStopVisit
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now().date()
 
     q_routes = (
         select(m.SalesRoute, User.nombre)
@@ -1143,7 +1143,7 @@ async def get_map_customers(db: AsyncSession, company_id: str) -> list[dict]:
     from api.src.customers.models import Customer
     from api.src.distribuidora.tracking_models import RouteInstance, RouteStopVisit
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now().date()
 
     q = (
         select(Customer, m.RouteCustomer)
@@ -1281,7 +1281,7 @@ async def get_seller_performance(
         if seller:
             stops_by_seller.setdefault(seller, []).append(stop)
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now().date()
     week_ranges = [
         (today - timedelta(days=(3 - i) * 7 + 7), today - timedelta(days=(3 - i) * 7))
         for i in range(4)

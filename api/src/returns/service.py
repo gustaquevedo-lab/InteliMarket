@@ -360,7 +360,7 @@ async def get_returns_kpi(db: AsyncSession, company_id: str) -> dict:
 
 
 async def generate_credit_note_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(Sale).where(Sale.company_id == company_id, Sale.numero.like("NC-%"))
         .order_by(Sale.created_at.desc()).limit(1)

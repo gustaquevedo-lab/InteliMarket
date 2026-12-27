@@ -18,7 +18,7 @@ def _calculate_taxes(item: dict) -> dict:
 
 
 async def generate_quote_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(Quote).where(Quote.company_id == company_id).order_by(Quote.created_at.desc()).limit(1)
     )

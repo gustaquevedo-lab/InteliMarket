@@ -123,7 +123,7 @@ async def delete_branch_price(db: AsyncSession, price_id: str) -> bool:
 # ── Branch Transfers ──────────────────────────────────────────
 
 async def _generate_transfer_numero(db: AsyncSession) -> str:
-    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    today = datetime.now().strftime("%Y%m%d")
     prefix = f"TR{today}-"
     result = await db.execute(
         select(func.coalesce(func.max(BranchTransfer.numero), text("''")))

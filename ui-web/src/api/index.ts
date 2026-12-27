@@ -1864,7 +1864,7 @@ export const api = {
       list: (params?: { warehouse_id?: string; estado?: string; limit?: number; offset?: number }) =>
         client.get<PhysicalSession[]>(`/v1/companies/${COMPANY_ID}/inventory/physical-sessions`, params as any),
       get: (id: string) => client.get<PhysicalSession>(`/v1/inventory/physical-sessions/${id}`),
-      create: (data: { warehouse_id: string; tipo: string; categoria_id?: string; pasillo?: string; descripcion_alcance?: string; notas?: string; contador_1_nombre?: string; contador_2_nombre?: string }) =>
+      create: (data: { warehouse_id: string; tipo: string; categoria_id?: string; supplier_id?: string; product_ids?: string[]; pasillo?: string; descripcion_alcance?: string; notas?: string; contador_1_nombre?: string; contador_2_nombre?: string }) =>
         client.post<any>(`/v1/inventory/physical-sessions`, { ...data, company_id: COMPANY_ID }),
       registerCount: (sessionId: string, itemId: string, data: { cantidad: number; numero_conteo: 1 | 2 }) =>
         client.put<PhysicalSessionItem>(`/v1/inventory/physical-sessions/${sessionId}/items/${itemId}/count`, data),

@@ -515,7 +515,7 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     ai = sum(1 for c in convs if c.resolved_by_ai == True)
     human = sum(1 for c in convs if c.status == "waiting_human" or c.resolved_by_ai == False)
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now().date()
     today_start = datetime(today.year, today.month, today.day, tzinfo=timezone.utc)
     messages_today = sum(c.message_count or 0 for c in convs)
 

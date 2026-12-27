@@ -4,6 +4,8 @@ audit trail inmutable, toma física con doble conteo ciego."""
 from sqlalchemy import select, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 import uuid
 
 from api.src.inventory.models import (
@@ -20,6 +22,7 @@ from api.src.inventory.schemas import (
     PhysicalSessionCreate, PhysicalSessionItemCountBody, PhysicalSessionItemReconcileBody,
 )
 from api.src.products.models import Product
+from api.src.common.money import gs
 
 
 async def create_warehouse(db: AsyncSession, data: WarehouseCreate, default_company_id: uuid.UUID | None = None) -> dict:
@@ -376,7 +379,7 @@ async def record_movement(db: AsyncSession, data: MovementCreate) -> InventoryMo
 
 
 async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.UUID | None = None) -> StockTransfer:
-    transfer_code = f"TRF-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    transfer_code = f"TRF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     transfer = StockTransfer(
         company_id=data.company_id,
         codigo=transfer_code,
@@ -481,6 +484,9 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
         raise ValueError("Stock insuficiente en el depósito de origen: " + ", ".join(
             f"{nombres.get(pid, pid)} (pide {pedido[pid]}, hay {origen[pid].cantidad if origen[pid] else 0})" for pid in faltan))
 
+    depositos = dict((await db.execute(select(Warehouse.id, Warehouse.nombre).where(
+        Warehouse.id.in_([transfer_obj.warehouse_origen_id, transfer_obj.warehouse_destino_id])))).all())
+    a, de = depositos.get(transfer_obj.warehouse_destino_id, "destino"), depositos.get(transfer_obj.warehouse_origen_id, "origen")
     for item in items:
         src_stock = origen[item.product_id]
         src_stock.cantidad -= item.cantidad_enviada
@@ -491,7 +497,7 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
                 company_id=transfer_obj.company_id, warehouse_id=wh, product_id=item.product_id,
                 variant_id=item.variant_id, tipo=tipo, cantidad=signo * item.cantidad_enviada,
                 costo_unitario=src_stock.costo_unitario, referencia_type="transfer",
-                referencia_id=transfer_obj.id, motivo=f"Traspaso {transfer_obj.codigo}", user_id=user_id,
+                referencia_id=transfer_obj.id, motivo=f"Transferencia {f'a {a}' if signo < 0 else f'de {de}'} ({transfer_obj.codigo})", user_id=user_id,
             ))
 
         dest_stock = await get_stock(db, str(transfer_obj.warehouse_destino_id), str(item.product_id))
@@ -594,6 +600,11 @@ async def _get_user_nombre(db: AsyncSession, user_id: uuid.UUID | None) -> str |
 # Crear ajuste — calcula riesgo e impacto automáticamente
 # ---------------------------------------------------------------------------
 
+def _codigo_ajuste(prefijo: str) -> str:
+    """inventory_adjustments.codigo es varchar(20): 3 + 1 + 10 + 1 + 5 = 20."""
+    return f"{prefijo}-{datetime.now(ZoneInfo('America/Asuncion')):%y%m%d%H%M}-{uuid.uuid4().hex[:5].upper()}"
+
+
 async def create_adjustment(
     db: AsyncSession,
     data: AdjustmentCreate,
@@ -622,20 +633,20 @@ async def create_adjustment(
     impacto_total = 0
     enriched_items = []
     for item_data in data.items:
-        diff = float(item_data.cantidad_fisica) - float(item_data.cantidad_sistema)
-        costo = float(item_data.costo_unitario or 0)
+        diff = Decimal(str(item_data.cantidad_fisica)) - Decimal(str(item_data.cantidad_sistema))
+        costo = gs(item_data.costo_unitario or 0)
 
         # Si no viene costo, intentar recuperar de la DB
         if costo == 0 and item_data.product_id:
             product = await db.get(Product, item_data.product_id)
             if product:
-                costo = float(product.costo_promedio or product.ultimo_costo or 0)
+                costo = gs(product.costo_promedio or product.ultimo_costo or 0)
 
-        impacto_item = abs(diff) * costo
-        impacto_total += impacto_item
+        impacto_item = _impacto(diff, costo)
+        impacto_total += abs(impacto_item)
         enriched_items.append((item_data, diff, costo, impacto_item))
 
-    adj_code = f"ADJ-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}-{uuid.uuid4().hex[:5].upper()}"
+    adj_code = _codigo_ajuste("ADJ")
     adjustment = InventoryAdjustment(
         company_id=data.company_id,
         warehouse_id=data.warehouse_id,
@@ -748,6 +759,38 @@ async def approve_adjustment_gerencia(
 # Aprobación paso 2: Administración — ejecuta el ajuste real de stock
 # ---------------------------------------------------------------------------
 
+async def _asentar_ajuste_motor(db: AsyncSession, adjustment: InventoryAdjustment, items) -> None:
+    from sqlalchemy import text
+    from datetime import date
+    try:
+        from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_GASTOS_VARIOS
+        neto = sum(Decimal(str(it.diferencia or 0)) * Decimal(str(it.costo_unitario or 0)) for it in items)
+        neto_abs = abs(neto).quantize(Decimal("1"))
+        if neto_abs > 0:
+            engine = PostingEngine(db, str(adjustment.company_id))
+            await engine.ensure_accounts()
+            acc_inv = ACC_INVENTARIO if ACC_INVENTARIO in engine._accounts else None
+            acc_aj = ACC_GASTOS_VARIOS if ACC_GASTOS_VARIOS in engine._accounts else None
+            if acc_inv and acc_aj:
+                lines = (
+                    [(acc_inv, "debe", neto_abs), (acc_aj, "haber", neto_abs)]
+                    if neto > 0
+                    else [(acc_aj, "debe", neto_abs), (acc_inv, "haber", neto_abs)]
+                )
+                posted = await engine.post(
+                    date.today(), f"Ajuste inventario {adjustment.codigo}", "inventory_adjustment", adjustment.id, lines
+                )
+                if posted:
+                    je_id = (await db.execute(
+                        text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'inventory_adjustment' AND referencia_id = :rid LIMIT 1"),
+                        {"rid": adjustment.id},
+                    )).scalar()
+                    if je_id:
+                        adjustment.journal_entry_id = je_id
+    except Exception:
+        pass
+
+
 async def approve_adjustment_administracion(
     db: AsyncSession,
     adjustment_id: str,
@@ -826,34 +869,12 @@ async def approve_adjustment_administracion(
 
     await db.flush()
 
-    # Reglas 06-07 / 06-13: contabilizar diferencia neta de ajuste (sobrante/faltante)
-    try:
-        from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_GASTOS_VARIOS
-        neto = sum(Decimal(str(it.diferencia or 0)) * Decimal(str(it.costo_unitario or 0)) for it in items)
-        neto_abs = abs(neto).quantize(Decimal("1"))
-        if neto_abs > 0:
-            engine = PostingEngine(db, str(adjustment.company_id))
-            await engine.ensure_accounts()
-            acc_inv = ACC_INVENTARIO if ACC_INVENTARIO in engine._accounts else None
-            acc_aj = ACC_GASTOS_VARIOS if ACC_GASTOS_VARIOS in engine._accounts else None
-            if acc_inv and acc_aj:
-                lines = (
-                    [(acc_inv, "debe", neto_abs), (acc_aj, "haber", neto_abs)]
-                    if neto > 0
-                    else [(acc_aj, "debe", neto_abs), (acc_inv, "haber", neto_abs)]
-                )
-                posted = await engine.post(
-                    date.today(), f"Ajuste inventario {adjustment.codigo}", "inventory_adjustment", adjustment.id, lines
-                )
-                if posted:
-                    je_id = (await db.execute(
-                        text("SELECT id FROM accounting_entries WHERE referencia_tipo = 'inventory_adjustment' AND referencia_id = :rid LIMIT 1"),
-                        {"rid": adjustment.id},
-                    )).scalar()
-                    if je_id:
-                        adjustment.journal_entry_id = je_id
-    except Exception:
-        pass
+    # Reglas 06-07 / 06-13: asiento de la diferencia neta (cuentas propias si la empresa usa el libro unico)
+    from api.src.integrated_finance import libro
+    if await libro.libro_activo(db, adjustment.company_id):
+        await libro.asentar_ajuste_inventario(db, adjustment.id)
+    else:
+        await _asentar_ajuste_motor(db, adjustment, items)
 
     await _write_audit_log(
         db,
@@ -1187,7 +1208,7 @@ async def record_quick_merma(
     costo = float(product.costo_promedio or product.ultimo_costo or 0)
     
     # 1. Crear ajuste tipo merma
-    adj_code = f"MRM-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
+    adj_code = f"MRM-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4].upper()}"
     adjustment = InventoryAdjustment(
         company_id=comp_uuid,
         warehouse_id=wh_uuid,
@@ -1527,6 +1548,13 @@ async def get_kardex_summary(
 # Toma Física de Inventario
 # ---------------------------------------------------------------------------
 
+def _impacto(diferencia, costo) -> Decimal:
+    """Con signo: faltante negativo, sobrante positivo. Entero hacia arriba en valor absoluto."""
+    d = Decimal(str(diferencia or 0))
+    m = gs(abs(d) * Decimal(str(costo or 0)))
+    return -m if d < 0 else m
+
+
 async def create_physical_session(
     db: AsyncSession,
     data: PhysicalSessionCreate,
@@ -1540,7 +1568,7 @@ async def create_physical_session(
     """
     from sqlalchemy import text as sqtext
 
-    session_code = f"TF-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}-{uuid.uuid4().hex[:4].upper()}"
+    session_code = f"TF-{datetime.now().strftime('%Y%m%d%H%M')}-{uuid.uuid4().hex[:4].upper()}"
     session = PhysicalInventorySession(
         company_id=data.company_id,
         warehouse_id=data.warehouse_id,
@@ -1571,7 +1599,7 @@ async def create_physical_session(
             p.sku as product_sku,
             COALESCE(p.codigo_barra, '') as product_codigo_barra,
             s.cantidad as cantidad_sistema,
-            COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) as costo_unitario
+            COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), s.costo_unitario, 0) as costo_unitario
         FROM stock s
         JOIN products p ON p.id = s.product_id
         WHERE s.warehouse_id = :wh_id AND p.activo = true
@@ -1579,10 +1607,13 @@ async def create_physical_session(
     if data.categoria_id:
         items_query += " AND (p.category_id = :cat_id OR p.categoria_id = :cat_id)"
         query_params["cat_id"] = data.categoria_id
-    if getattr(data, "supplier_id", None):
+    if data.product_ids:
+        items_query += " AND s.product_id = ANY(:pids)"
+        query_params["pids"] = list(set(data.product_ids))
+    if data.supplier_id:
         items_query += " AND p.supplier_id = :sup_id"
         query_params["sup_id"] = data.supplier_id
-    if getattr(data, "linea_id", None):
+    if data.linea_id:
         items_query += " AND p.linea_id = :lin_id"
         query_params["lin_id"] = data.linea_id
 
@@ -1590,6 +1621,8 @@ async def create_physical_session(
 
     items_result = await db.execute(sqtext(items_query), query_params)
     items_rows = items_result.fetchall()
+    if not items_rows:
+        raise ValueError("No hay productos con ese alcance en el depósito")
 
     for row in items_rows:
         item = PhysicalInventorySessionItem(
@@ -1599,7 +1632,7 @@ async def create_physical_session(
             product_sku=row.product_sku,
             product_codigo_barra=row.product_codigo_barra,
             cantidad_sistema=float(row.cantidad_sistema or 0),
-            costo_unitario=int(row.costo_unitario or 0) if row.costo_unitario else None,
+            costo_unitario=gs(row.costo_unitario) if row.costo_unitario else None,
             estado="pendiente",
         )
         db.add(item)
@@ -1705,7 +1738,7 @@ async def register_item_count(
         if abs(float(body.cantidad) - float(item.cantidad_conteo_1)) < 0.001:
             item.cantidad_final = float(body.cantidad)
             item.diferencia = float(body.cantidad) - float(item.cantidad_sistema)
-            item.impacto_gs = int(abs(item.diferencia) * float(item.costo_unitario or 0))
+            item.impacto_gs = _impacto(item.diferencia, item.costo_unitario)
             item.estado = "reconciliado"
         else:
             item.estado = "conteo_2"  # Discrepancia — requiere reconciliación manual
@@ -1740,7 +1773,7 @@ async def reconcile_item(
 
     item.cantidad_final = float(body.cantidad_final)
     item.diferencia = float(body.cantidad_final) - float(item.cantidad_sistema)
-    item.impacto_gs = int(abs(item.diferencia) * float(item.costo_unitario or 0))
+    item.impacto_gs = _impacto(item.diferencia, item.costo_unitario)
     item.reconciliado_by = user_id
     item.nota_reconciliacion = body.nota_reconciliacion
     item.estado = "reconciliado"
@@ -1792,7 +1825,7 @@ async def close_physical_session(
     # Calcular totales con signo neto (faltantes negativos, sobrantes positivos)
     items_con_diff = [i for i in items if i.diferencia and abs(float(i.diferencia)) > 0.001]
     diferencia_total_unidades = sum(float(i.diferencia or 0) for i in items_con_diff)
-    diferencia_total_gs = sum(float(i.diferencia or 0) * float(i.costo_unitario or 0) for i in items_con_diff)
+    diferencia_total_gs = sum(int(_impacto(i.diferencia, i.costo_unitario)) for i in items_con_diff)
 
     session.estado = "cerrada"
     session.items_con_diferencia = len(items_con_diff)
@@ -1805,7 +1838,7 @@ async def close_physical_session(
     adjustment = None
     if items_con_diff:
         # Crear ajuste automáticamente para las diferencias
-        adj_code = f"ADJ-TF-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M')}-{uuid.uuid4().hex[:4].upper()}"
+        adj_code = _codigo_ajuste("ATF")
         motivo_info = MOTIVOS_AJUSTE["conteo_fisico"]
 
         adjustment = InventoryAdjustment(
@@ -1836,7 +1869,7 @@ async def close_physical_session(
                 product_nombre=item.product_nombre,
                 product_sku=item.product_sku,
                 cantidad_sistema=float(item.cantidad_sistema),
-                cantidad_fisica=float(item.cantidad_final or item.cantidad_conteo_1 or 0),
+                cantidad_fisica=float(item.cantidad_final if item.cantidad_final is not None else item.cantidad_conteo_1 or 0),
                 diferencia=float(item.diferencia or 0),
                 costo_unitario=item.costo_unitario,
                 impacto_gs=int(item.impacto_gs or 0),

@@ -16,7 +16,7 @@ from api.src.commercial_agreements.schemas import (
 
 
 async def generate_agreement_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(CommercialAgreement)
         .where(CommercialAgreement.company_id == company_id)
@@ -422,7 +422,7 @@ async def update_volume_tracking(db: AsyncSession, purchase_order: Any) -> None:
     if not row:
         return
 
-    month_key = datetime.now(timezone.utc).strftime("%Y-%m")
+    month_key = datetime.now().strftime("%Y-%m")
 
     if row.volume_id:
         await db.execute(

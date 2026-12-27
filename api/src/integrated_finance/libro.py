@@ -245,6 +245,28 @@ async def asentar_venta(db, sale_id):
     return await contabilizar(db, s.company_id, "venta", sale_id, construir)
 
 
+# ── Ajuste y conteo de inventario (06-07, 06-13) ────────────────────────────
+
+async def asentar_ajuste_inventario(db, adjustment_id):
+    """Neto de faltantes menos sobrantes al costo promedio, contra Mercaderias en general. En relacionglobal el ajuste
+    positivo esta en 0: el legacy usa 3114 fijo."""
+    a = await _fila(db, "SELECT company_id, codigo FROM inventory_adjustments WHERE id = :i", i=adjustment_id)
+    if not a:
+        return False
+
+    async def construir():
+        neto = Decimal(0)
+        for it in await _filas(db, "SELECT diferencia, costo_unitario FROM inventory_adjustment_items WHERE adjustment_id = :i", i=adjustment_id):
+            neto += Decimal(str(it.diferencia or 0)) * Decimal(str(it.costo_unitario or 0))
+        cuenta = ("ajuste_positivo_por_inventario", "3114") if neto > 0 else ("ajuste_negativo_por_inventario", "4235")
+        lado, contra = ("haber", "debe") if neto > 0 else ("debe", "haber")
+        monto = gs(abs(neto))
+        return await asentar(db, a.company_id, "ajuste_inventario", adjustment_id, hoy(), f"Ajuste de inventario {a.codigo}", [
+            (cuenta, lado, monto), (("mercaderias_en_general", "1212"), contra, monto)], numero=a.codigo)
+
+    return await contabilizar(db, a.company_id, "ajuste_inventario", adjustment_id, construir)
+
+
 # ── Devolucion / nota de credito (09-06) ────────────────────────────────────
 
 async def asentar_devolucion(db, return_id):

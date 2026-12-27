@@ -287,6 +287,9 @@ class PhysicalSessionCreate(BaseModel):
     warehouse_id: UUID
     tipo: str = Field(default="total", description="total | parcial | ciclico")
     categoria_id: Optional[UUID] = None
+    supplier_id: Optional[UUID] = None
+    linea_id: Optional[UUID] = None
+    product_ids: Optional[List[UUID]] = Field(default=None, description="Contar solo estos productos")
     pasillo: Optional[str] = None
     descripcion_alcance: Optional[str] = None
     notas: Optional[str] = None
@@ -313,15 +316,15 @@ class PhysicalSessionItemResponse(BaseModel):
     product_nombre: Optional[str] = None
     product_sku: Optional[str] = None
     product_codigo_barra: Optional[str] = None
-    cantidad_sistema: Decimal
-    costo_unitario: Optional[Decimal] = None
-    cantidad_conteo_1: Optional[Decimal] = None
+    cantidad_sistema: float
+    costo_unitario: Optional[float] = None
+    cantidad_conteo_1: Optional[float] = None
     contado_1_at: Optional[datetime] = None
-    cantidad_conteo_2: Optional[Decimal] = None
+    cantidad_conteo_2: Optional[float] = None
     contado_2_at: Optional[datetime] = None
-    cantidad_final: Optional[Decimal] = None
-    diferencia: Optional[Decimal] = None
-    impacto_gs: Optional[Decimal] = None
+    cantidad_final: Optional[float] = None
+    diferencia: Optional[float] = None
+    impacto_gs: Optional[float] = None
     estado: str
     nota_reconciliacion: Optional[str] = None
     created_at: datetime
@@ -351,8 +354,8 @@ class PhysicalSessionResponse(BaseModel):
     cerrado_por_nombre: Optional[str] = None
     total_items: Optional[int] = None
     items_con_diferencia: Optional[int] = None
-    diferencia_total_unidades: Optional[Decimal] = None
-    diferencia_total_gs: Optional[Decimal] = None
+    diferencia_total_unidades: Optional[float] = None
+    diferencia_total_gs: Optional[float] = None
     adjustment_id: Optional[UUID] = None
     fecha_inicio: Optional[datetime] = None
     fecha_cierre: Optional[datetime] = None

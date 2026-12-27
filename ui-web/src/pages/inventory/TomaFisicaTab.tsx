@@ -79,6 +79,28 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
   const [newContador2, setNewContador2] = useState("")
   const [newNotas, setNewNotas] = useState("")
   const [submittingNew, setSubmittingNew] = useState(false)
+  // Alcance parcial: un proveedor o productos sueltos (así cuenta el sistema anterior)
+  const [newSupplierId, setNewSupplierId] = useState("")
+  const [suppliers, setSuppliers] = useState<{ id: string; razon_social?: string }[]>([])
+  const [newProducts, setNewProducts] = useState<Product[]>([])
+  const [scopeSearch, setScopeSearch] = useState("")
+  const [scopeResults, setScopeResults] = useState<Product[]>([])
+
+  useEffect(() => {
+    if (!showNewSessionModal || newTipo === "total" || suppliers.length) return
+    api.suppliers.list({ activo: true })
+      .then((l: any[]) => setSuppliers([...l].sort((a, b) => (a.razon_social || "").localeCompare(b.razon_social || ""))))
+      .catch((e: any) => toast.error("No se pudieron cargar los proveedores", e.message))
+  }, [showNewSessionModal, newTipo])
+
+  useEffect(() => {
+    const q = scopeSearch.trim()
+    if (q.length < 2) { setScopeResults([]); return }
+    const t = setTimeout(() => {
+      api.products.list({ search: q, activo: true, limit: 10 } as any).then(setScopeResults).catch(() => setScopeResults([]))
+    }, 300)
+    return () => clearTimeout(t)
+  }, [scopeSearch])
 
   // Modal Reconciliación de Ítem
   const [reconcileTarget, setReconcileTarget] = useState<PhysicalSessionItem | null>(null)
@@ -155,9 +177,16 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
       return
     }
 
+    if (newTipo !== "total" && !newSupplierId && newProducts.length === 0) {
+      toast.error("Elija un proveedor o los productos a contar")
+      return
+    }
+
     setSubmittingNew(true)
     try {
       const res = await api.inventory.physicalSessions.create({
+        supplier_id: newTipo !== "total" && newSupplierId ? newSupplierId : undefined,
+        product_ids: newTipo !== "total" && newProducts.length ? newProducts.map((p) => p.id) : undefined,
         warehouse_id: newWhId,
         tipo: newTipo,
         pasillo: newPasillo.trim() || undefined,
@@ -168,13 +197,16 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
       })
       toast.success(
         "Sesión de Toma Física Creada",
-        `Código: ${res.codigo}. Se precargaron los productos del depósito para el conteo.`
+        `Código: ${res.codigo}. Se precargaron ${res.total_items ?? "los"} productos para el conteo.`
       )
       setShowNewSessionModal(false)
       // reset
       setNewWhId("")
       setNewTipo("total")
       setNewPasillo("")
+      setNewSupplierId("")
+      setNewProducts([])
+      setScopeSearch("")
       setNewDescripcion("")
       setNewContador1("")
       setNewContador2("")
@@ -405,7 +437,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Depósito: <strong>{activeSession.warehouse_nombre || "Principal"}</strong> | Tipo:{" "}
+                Depósito: <strong>{activeSession.warehouse_nombre || warehouses.find((w) => w.id === activeSession.warehouse_id)?.nombre || "—"}</strong> | Tipo:{" "}
                 <span className="uppercase font-bold">{activeSession.tipo}</span>
               </p>
             </div>
@@ -711,12 +743,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                               }
                             }}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                const val = (e.target as HTMLInputElement).value
-                                if (val !== "") {
-                                  handleRegisterCount(item, 1, parseFloat(val))
-                                }
-                              }
+                              if (e.key === "Enter") (e.target as HTMLInputElement).blur()
                             }}
                             placeholder="Ingrese cant..."
                             className="input-field text-xs font-mono font-bold text-right py-1.5 px-2 w-32"
@@ -739,12 +766,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                               }
                             }}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                const val = (e.target as HTMLInputElement).value
-                                if (val !== "") {
-                                  handleRegisterCount(item, 2, parseFloat(val))
-                                }
-                              }
+                              if (e.key === "Enter") (e.target as HTMLInputElement).blur()
                             }}
                             placeholder="Ingrese cant..."
                             className="input-field text-xs font-mono font-bold text-right py-1.5 px-2 w-32"
@@ -1284,7 +1306,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                   <div className="grid grid-cols-3 gap-2">
                     {[
                       { id: "total", label: "Inventario Total" },
-                      { id: "parcial", label: "Parcial / Pasillo" },
+                      { id: "parcial", label: "Parcial" },
                       { id: "ciclico", label: "Cíclico Rotativo" },
                     ].map((t) => (
                       <button
@@ -1303,11 +1325,48 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                   </div>
                 </div>
 
+                {/* Qué se cuenta */}
+                {newTipo !== "total" && (
+                  <div className="space-y-2">
+                    <div>
+                      <label htmlFor="tf-prov" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Proveedor</label>
+                      <select id="tf-prov" value={newSupplierId} onChange={(e) => setNewSupplierId(e.target.value)} className="input-field text-xs py-2 w-full">
+                        <option value="">Sin filtrar por proveedor</option>
+                        {suppliers.map((p) => <option key={p.id} value={p.id}>{p.razon_social}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="tf-prod" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Productos sueltos</label>
+                      <input id="tf-prod" type="text" value={scopeSearch} onChange={(e) => setScopeSearch(e.target.value)} placeholder="Buscar por nombre o código" className="input-field text-xs py-2 w-full" />
+                      {scopeResults.length > 0 && (
+                        <div className="mt-1 max-h-40 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded-xl">
+                          {scopeResults.map((p) => (
+                            <button key={p.id} type="button" className="w-full text-left px-3 py-1.5 text-xs hover:bg-slate-100 dark:hover:bg-slate-800"
+                              onClick={() => { setNewProducts((l) => l.some((x) => x.id === p.id) ? l : [...l, p]); setScopeSearch("") }}>
+                              {p.sku} · {p.nombre}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {newProducts.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-2">
+                          {newProducts.map((p) => (
+                            <button key={p.id} type="button" title="Quitar" onClick={() => setNewProducts((l) => l.filter((x) => x.id !== p.id))}
+                              className="px-2 py-1 rounded-lg text-[11px] bg-slate-100 dark:bg-slate-800">
+                              {p.nombre} ✕
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Pasillo o Sector */}
                 {newTipo !== "total" && (
                   <div>
                     <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                      Pasillo, Sector o Góndola
+                      Pasillo o sector (opcional)
                     </label>
                     <input
                       type="text"

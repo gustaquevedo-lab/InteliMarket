@@ -571,7 +571,7 @@ async def get_effective_exchange_rates_for_session(db: AsyncSession, session_id:
     """Retorna (tasa_brl, tasa_usd) para la sesión basándose en las cotizaciones
     oficiales registradas en exchange_rates para la fecha de la sesión (o la vigente
     anterior más cercana). NUNCA inventa tasas dividiendo montos de ventas."""
-    f_ref = fecha_apertura.date() if fecha_apertura else datetime.now(timezone.utc).date()
+    f_ref = fecha_apertura.date() if fecha_apertura else datetime.now().date()
 
     # 1. Tasa BRL oficial de exchange_rates
     er_b = await db.execute(
@@ -2695,7 +2695,7 @@ async def create_treasury_remittance(
         raise ValueError("No se encontraron sobres válidos para incluir en el remito")
 
     # Generar correlativo REM-YYYYMMDD-XXXX
-    today_str = datetime.now(timezone.utc).strftime("%Y%m%d")
+    today_str = datetime.now().strftime("%Y%m%d")
     prefix = f"REM-{today_str}-"
     count_res = await db.execute(
         select(func.count()).select_from(TreasuryRemittance).where(
@@ -5896,7 +5896,7 @@ async def resolve_cash_shortage_request(
             req.periodo_nomina = periodo_nomina
 
         # Registrar en cuenta corriente del personal (10-03 / 10-04)
-        base_ym = req.periodo_nomina or datetime.now(timezone.utc).strftime("%Y-%m")
+        base_ym = req.periodo_nomina or datetime.now().strftime("%Y-%m")
         base_date = datetime(int(base_ym[:4]), int(base_ym[5:7]), 1).date()
         plan_uuid = str(uuid.uuid4()) if cuotas_validas > 1 else None
         for idx, m_cuota in enumerate(cuotas_plan, start=1):

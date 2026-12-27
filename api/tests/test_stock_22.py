@@ -61,7 +61,9 @@ async def test_complete_transfer_releases_reservation_and_writes_two_movements()
     r1.scalar_one_or_none.return_value = tr
     r2 = MagicMock()
     r2.scalars.return_value.all.return_value = [item]
-    db.execute.side_effect = [r1, r2]
+    r3 = MagicMock()
+    r3.all.return_value = [(wh_orig, "Central"), (wh_dest, "Capitán Bado")]
+    db.execute.side_effect = [r1, r2, r3]
 
     with patch.object(inv_service, "get_stock", new=AsyncMock(side_effect=[src, dest])):
         await inv_service.complete_transfer(db, str(tid))
@@ -69,6 +71,15 @@ async def test_complete_transfer_releases_reservation_and_writes_two_movements()
     assert src.cantidad_reservada == 0
     assert dest.cantidad == 6
     assert len(added) == 2  # origen (-) y destino (+)
+    assert [m.motivo for m in added] == ["Transferencia a Capitán Bado (TRF-1)", "Transferencia de Central (TRF-1)"]
+
+
+def test_codigo_y_monto_del_ajuste():
+    # inventory_adjustments.codigo es varchar(20): con 22 y 24 letras ningun ajuste ni conteo se podia guardar
+    assert all(len(inv_service._codigo_ajuste(p)) == 20 for p in ("ADJ", "ATF"))
+    # faltante negativo, sobrante positivo, entero hacia arriba
+    assert inv_service._impacto(-3, Decimal("1000.5")) == Decimal("-3002")
+    assert inv_service._impacto(2, 1500) == Decimal("3000")
 
 
 @pytest.mark.asyncio

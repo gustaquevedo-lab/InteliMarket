@@ -67,7 +67,7 @@ def calculate_taxes(precio: Decimal, cantidad: Decimal, descuento_pct: Decimal, 
 
 
 async def generate_po_number(db: AsyncSession) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     # Solo números propios "OC-...": el sync del legacy inserta compras con numero "C108858".
     # LIKE y no un rango: con la collation de la base la puntuación no cuenta al comparar texto.
     # shortcut: último+1 sin bloqueo (la UNIQUE evita duplicar), recorre ~100k filas.
@@ -82,7 +82,7 @@ async def generate_po_number(db: AsyncSession) -> str:
 
 
 async def generate_receipt_number(db: AsyncSession) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(PurchaseReceipt).order_by(PurchaseReceipt.created_at.desc()).limit(1)
     )
@@ -92,7 +92,7 @@ async def generate_receipt_number(db: AsyncSession) -> str:
 
 
 async def generate_requisition_number(db: AsyncSession) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(PurchaseRequisition).order_by(PurchaseRequisition.created_at.desc()).limit(1)
     )
@@ -102,7 +102,7 @@ async def generate_requisition_number(db: AsyncSession) -> str:
 
 
 async def generate_contract_number(db: AsyncSession) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(SupplierContract).order_by(SupplierContract.created_at.desc()).limit(1)
     )
@@ -2769,7 +2769,7 @@ async def get_purchase_kpis(db: AsyncSession, company_id: str) -> dict:
 # ── RFQ / Cotizacion comparativa ────────────────────────────────────────────────
 
 async def generate_rfq_number(db: AsyncSession) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(select(PurchaseRfq).order_by(PurchaseRfq.created_at.desc()).limit(1))
     last = result.scalar_one_or_none()
     seq = int(last.numero.split("-")[-1]) + 1 if last else 1

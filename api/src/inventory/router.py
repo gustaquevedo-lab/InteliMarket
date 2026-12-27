@@ -254,17 +254,17 @@ async def get_suggested_transfers(
 
 
 @router.post("/inventory/transfers", response_model=TransferResponse, status_code=status.HTTP_201_CREATED)
-async def create_transfer(body: TransferCreate, db: AsyncSession = Depends(get_db), _=Depends(require_permission("inventory:transfer"))):
+async def create_transfer(body: TransferCreate, db: AsyncSession = Depends(get_db), user=Depends(require_permission("inventory:transfer"))):
     try:
-        return await service.create_transfer(db, body)
+        return await service.create_transfer(db, body, user_id=UUID(user["id"]) if user.get("id") else None)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/inventory/transfers/{transfer_id}/complete", response_model=TransferResponse)
-async def complete_transfer(transfer_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_permission("inventory:transfer"))):
+async def complete_transfer(transfer_id: str, db: AsyncSession = Depends(get_db), user=Depends(require_permission("inventory:transfer"))):
     try:
-        result = await service.complete_transfer(db, transfer_id)
+        result = await service.complete_transfer(db, transfer_id, user_id=UUID(user["id"]) if user.get("id") else None)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if not result:

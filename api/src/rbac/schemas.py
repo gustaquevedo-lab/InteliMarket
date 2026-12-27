@@ -139,6 +139,19 @@ DEFAULT_PERMISSIONS = [
     # una merma era tener User.rol == "admin" -- ningún rol RBAC real podía
     # hacerlo sin ser Administrador completo.
     ("mermas:approve", "Aprobar o rechazar mermas antes de que descuenten stock", "salon"),
+    # Exigidos por rutas o pantallas y ausentes del catalogo (test_permisos_en_catalogo.py lo vigila)
+    ("companies:write", "Editar datos y configuración de la empresa", "companies"),
+    ("customers:write", "Crear y editar clientes", "customers"),
+    ("customers:credit_limit", "Cambiar límite y plazo de crédito", "customers"),
+    ("inventory:approve_gerencia", "Primera firma de ajustes y conteos de inventario", "inventory"),
+    ("inventory:approve_administracion", "Segunda firma de ajustes y conteos: mueve el stock y asienta", "inventory"),
+    ("products:write", "Crear y editar productos", "products"),
+    ("products:edit_cost", "Editar el costo de un producto", "products"),
+    ("products:edit_price", "Editar el precio de un producto", "products"),
+    ("ruta_caja:operate", "Operar la caja de reparto", "ruta_caja"),
+    ("ruta_caja:authorize", "Autorizar rendiciones y diferencias de caja", "ruta_caja"),
+    ("ruta_caja:deposit", "Registrar depósitos de caja", "ruta_caja"),
+    ("suppliers:delete", "Eliminar proveedores", "suppliers"),
 ]
 
 DEFAULT_ROLES = [

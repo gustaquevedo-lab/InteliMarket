@@ -314,12 +314,77 @@ async def cajas(h, D):
             if v in cuentas["im"] and v != "Efectivo": cerca("total por concepto del grupo", cuentas["im"][v], m, partidas(D["items"]), v)
 
 
+async def fijar_stock(w, p, n):
+    await q("DELETE FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p)
+    await q("INSERT INTO stock(id,warehouse_id,product_id,cantidad,cantidad_reservada) VALUES(gen_random_uuid(),:w,:p,:n,0)", w=w, p=p, n=n)
+async def hay(w, p):
+    r = await q("SELECT cantidad,cantidad_reservada FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p); return tuple(map(int, r[0])) if r else (0, 0)
+
+
+async def traslados(h, D):
+    """Traslados reales entre depositos (06-09): saldo de los dos lados y dos lineas de kardex por producto."""
+    for g, its in grupo(D["traslados"], lambda x: x["GRUPO"]).items():
+        o, d = u5(f"wh:{its[0]['DEPORIG']}"), u5(f"wh:{its[0]['DEPACT']}"); dem = collections.Counter()
+        for i in its: dem[u5(f"prod:{cod(i['CODIPROD'])}")] += int(i["TRANSFERIR"])
+        for p, n in dem.items(): await fijar_stock(o, p, n + 7); await fijar_stock(d, p, 3)
+        c = dict(company_id=CID, warehouse_origen_id=o, warehouse_destino_id=d, items=[dict(product_id=p, cantidad=n) for p, n in dem.items()])
+        como("adm"); r = await h.post("/api/v1/inventory/transfers", json=c)
+        if not cierto("traslado creado", r.status_code == 201, f"{g}: {r.status_code} {r.text[:250]}"): continue
+        t = r.json()["id"]
+        for p, n in dem.items(): igual("traslado pendiente reserva y no mueve", await hay(o, p), (n + 7, n), f"{g} {p}")
+        r = await h.post(f"/api/v1/inventory/transfers/{t}/complete")
+        if not cierto("traslado completado", r.status_code == 200, f"{g}: {r.status_code} {r.text[:250]}"): continue
+        k = collections.defaultdict(list)
+        for w, p, n in await q("SELECT warehouse_id,product_id,cantidad FROM inventory_movements WHERE referencia_id=:t", t=t): k[str(p)].append((str(w), int(n)))
+        for p, n in dem.items():
+            igual("saldo del origen", await hay(o, p), (7, 0), f"{g} {p}"); igual("saldo del destino", await hay(d, p), (n + 3, 0), f"{g} {p}")
+            igual("dos lineas de kardex", sorted(k[p]), sorted([(o, -n), (d, n)]), f"{g} {p}")
+        r = await h.post(f"/api/v1/inventory/transfers/{t}/complete"); cierto("un traslado no se completa dos veces", r.status_code == 400, r.text[:150])
+
+
+async def conteos(h, D):
+    """Conteos reales (06-07): diferencias, existencia final y asiento contra lo que grabo el legacy."""
+    await q("INSERT INTO rbac_permissions(name,description,module) VALUES('inventory:approve_gerencia','x','inventory') ON CONFLICT DO NOTHING")   # la firma del gerente la asigna el dueno: aca solo en la copia
+    await q("INSERT INTO rbac_role_permissions(tenant_id,role_id,permission_id) SELECT :t,r.id,p.id FROM rbac_roles r, rbac_permissions p WHERE r.name='Gerente Comercial' AND p.name='inventory:approve_gerencia' ON CONFLICT DO NOTHING", t=TID)
+    lg = {a["NUMERDOC"]: (str(a["IDCODICUENT"]), a["MONTO"]) for a in D["asientos"]}
+    c = D["conteos"][0]; w = u5(f"wh:{c['DEPOSITO']}"); p = u5(f"prod:{cod(c['CODIPROD'])}"); como("adm")
+    r = await h.post("/api/v1/inventory/adjustments", json=dict(company_id=CID, warehouse_id=w, motivo_codigo="conteo_fisico", motivo_detalle="Ajuste manual del ensayo, un producto", items=[dict(product_id=p, cantidad_sistema=5, cantidad_fisica=4)], evidencia_urls=["/static/ensayo.jpg"]))
+    cierto("ajuste manual creado", r.status_code == 201, f"{r.status_code} {r.text[:250]}")
+    for g, its in grupo(D["conteos"], lambda x: x["IDUNICO"]).items():
+        w = u5(f"wh:{its[0]['DEPOSITO']}"); por = {}
+        for i in its: por.setdefault(u5(f"prod:{cod(i['CODIPROD'])}"), i)
+        for p, i in por.items():
+            await fijar_stock(w, p, int(i["STPC"])); await q("UPDATE products SET costo_promedio=:c, activo=true WHERE id=:p", c=ent(i["PP"]), p=p)
+        como("adm"); r = await h.post("/api/v1/inventory/physical-sessions", json=dict(company_id=CID, warehouse_id=w, tipo="parcial", product_ids=list(por)))
+        if not cierto("conteo creado", r.status_code == 201, f"{g}: {r.status_code} {r.text[:250]}"): continue
+        s = r.json()["id"]; items = (await h.get(f"/api/v1/inventory/physical-sessions/{s}")).json()["items"]
+        if not igual("productos del conteo", len(items), len(por), g): continue
+        async def contar(x):
+            for n in (1, 2):
+                r = await h.put(f"/api/v1/inventory/physical-sessions/{s}/items/{x['id']}/count", json=dict(cantidad=por[x["product_id"]]["STDEP"], numero_conteo=n))
+                if r.status_code != 200: cierto("linea contada", False, f"{g}: {r.status_code} {r.text[:200]}")
+        r = await h.post(f"/api/v1/inventory/physical-sessions/{s}/close"); cierto("sin contar todo no cierra", r.status_code == 400, r.text[:150])
+        for k in range(0, len(items), 8): await asyncio.gather(*(contar(x) for x in items[k:k + 8]))
+        como("adm"); r = await h.post(f"/api/v1/inventory/physical-sessions/{s}/close")
+        if not cierto("conteo cerrado", r.status_code == 200, f"{g}: {r.status_code} {r.text[:250]}"): continue
+        j = r.json(); igual("productos con diferencia", j["items_con_diferencia"], sum(i["STPC"] != i["STDEP"] for i in por.values()), g)
+        if not j["adjustment_id"]: continue
+        for k, paso in (("ger", "approve-gerencia"), ("adm", "approve-administracion")):
+            como(k); r = await h.post(f"/api/v1/inventory/adjustments/{j['adjustment_id']}/{paso}", json={}); cierto("ajuste " + paso, r.status_code == 200, f"{g}: {r.status_code} {r.text[:250]}")
+        for p, i in por.items(): igual("existencia queda en lo contado", (await hay(w, p))[0], int(i["STDEP"]), f"{g} {i['CODIPROD']}")
+        a = {(x[0], x[1]): int(x[2]) for x in await q("SELECT a.codigo_legacy,e.tipo,e.monto FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i", i=j["adjustment_id"])}
+        cuenta, monto = lg.get(str(g), (None, 0)); mov = sum(abs(i["STPC"] - i["STDEP"]) for i in por.values())
+        exacto = sum((i["STPC"] - i["STDEP"]) * (i["PP"] or 0) for i in por.values())
+        igual("regla del legacy: faltante x promedio = asiento", round(exacto), round(monto), g)
+        cerca("asiento del conteo", a.get((cuenta, "debe"), 0), round(monto), mov, f"{g} {a}"); igual("contra mercaderias", a.get(("1212", "haber"), 0), a.get((cuenta, "debe"), 0), g)
+
+
 async def main():
     await base(); D = json.load(open(ENTRADA)); P = app.openapi()["paths"]; v = [p for p in P if "/trips" in p or "/viajes" in p]
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

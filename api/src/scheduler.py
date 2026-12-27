@@ -119,7 +119,7 @@ async def run_fixed_assets_depreciation():
     from api.src.companies.models import Company
     from api.src.fixed_assets.service import post_monthly_depreciation
 
-    hoy = datetime.now(timezone.utc).date()
+    hoy = datetime.now().date()
     mes_anterior = (hoy.replace(day=1) - timedelta(days=1))
     periodo = f"{mes_anterior.year}-{mes_anterior.month:02d}"
 

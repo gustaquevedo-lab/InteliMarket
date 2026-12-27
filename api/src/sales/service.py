@@ -108,7 +108,7 @@ def calculate_taxes(item: dict) -> dict:
 
 
 async def generate_sale_number(db: AsyncSession, company_id: str, branch_id: str | None) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     # Solo números propios: el sync horario del legacy inserta ventas con numero "NC291612" o "2291234".
     # shortcut: último+1 sin bloqueo (la UNIQUE de numero evita duplicar, no reintenta), rediseñar con secuencia por punto de emisión.
     result = await db.execute(

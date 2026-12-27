@@ -21,7 +21,7 @@ SUPPLIER_RETURN_CONDITIONS = ["vencido", "danado", "buen_estado", "incompleto"]
 
 
 async def generate_return_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(PurchaseReturn).where(PurchaseReturn.company_id == company_id)
         .order_by(PurchaseReturn.created_at.desc()).limit(1)
@@ -127,7 +127,7 @@ async def list_returns(
 
 
 async def generate_credit_note_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     result = await db.execute(
         select(SupplierInvoice).where(
             SupplierInvoice.company_id == company_id,
@@ -147,7 +147,7 @@ async def _create_supplier_credit_note(db: AsyncSession, return_obj: PurchaseRet
     antes del fix de esa sesion."""
     numero = await generate_credit_note_number(db, str(return_obj.company_id))
     total = -abs(return_obj.total or Decimal("0"))
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now().date()
     nc = SupplierInvoice(
         company_id=return_obj.company_id,
         supplier_id=return_obj.supplier_id,

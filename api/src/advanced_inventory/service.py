@@ -174,7 +174,7 @@ def _pl_to_dict(pl):
 # ═══════════════════════════════════════════════════════════════════
 
 async def create_cycle_count(db: AsyncSession, company_id: str, data: dict) -> dict:
-    num = f"CC-{datetime.now(timezone.utc).strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
+    num = f"CC-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     cc = CycleCount(
         company_id=UUID(company_id), warehouse_id=UUID(data["warehouse_id"]),
         numero=num, tipo=data.get("tipo", "rotativo"), notas=data.get("notas"),

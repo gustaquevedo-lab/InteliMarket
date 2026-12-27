@@ -135,7 +135,7 @@ async def _resolve_segment(db: AsyncSession, tenant_id: UUID, filters: dict) -> 
         ][:5000]
 
     results = []
-    ninety_days_ago = datetime.now(timezone.utc).date() - timedelta(days=90)
+    ninety_days_ago = datetime.now().date() - timedelta(days=90)
 
     for c in customers:
         if not c.telefono:
@@ -180,7 +180,7 @@ async def _resolve_segment(db: AsyncSession, tenant_id: UUID, filters: dict) -> 
             )
             last_date = r.scalar()
             if last_date:
-                days_since = (datetime.now(timezone.utc).date() - last_date).days
+                days_since = (datetime.now().date() - last_date).days
                 if days_since < dias_inactivo:
                     continue
             else:

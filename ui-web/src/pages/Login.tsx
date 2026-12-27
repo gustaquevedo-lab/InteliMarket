@@ -566,17 +566,6 @@ export default function Login() {
             </button>
           </form>
 
-          {/* Switch mode */}
-          <div className="mt-6 text-center">
-            <button
-              onClick={() => { setMode(mode === "login" ? "register" : "login"); setError("") }}
-              className="link-glass"
-            >
-              {mode === "login"
-                ? "¿No tenés cuenta? Registrate"
-                : "¿Ya tenés cuenta? Iniciar sesión"}
-            </button>
-          </div>
         </div>
 
         {/* Footer */}

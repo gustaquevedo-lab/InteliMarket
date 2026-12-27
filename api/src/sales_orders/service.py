@@ -40,7 +40,7 @@ def _calculate_taxes(item: dict) -> dict:
 
 async def generate_order_number(db: AsyncSession, company_id: str) -> str:
     """Regla 01-18: secuencia propia PV-YYYYMMDD-NNNNNN, ignorando 'F3018688' y 'P<hex>' migrados."""
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now().strftime("%Y%m%d")
     try:
         await db.execute(
             text("SELECT pg_advisory_xact_lock(hashtext('so_seq:' || :cid))"),

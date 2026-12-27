@@ -341,7 +341,7 @@ async def execute_command(
         )
 
     if command == "/ventas":
-        today = datetime.now(timezone.utc).date()
+        today = datetime.now().date()
         result = await db.execute(
             select(
                 func.count(Sale.id).label("count"),
