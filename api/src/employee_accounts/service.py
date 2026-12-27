@@ -132,11 +132,21 @@ async def list_employees(db: AsyncSession, company_id: str) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def get_employee(db: AsyncSession, company_id: str, codigo: str) -> Optional[dict]:
+async def get_employee(db: AsyncSession, company_id: str, codigo: str, solo_activo: bool = True) -> Optional[dict]:
     r = (await db.execute(
-        text("SELECT codigo, nombre, cedula FROM employees WHERE company_id = :cid AND codigo = :cod AND activo"),
-        {"cid": str(company_id), "cod": codigo})).mappings().first()
+        text("SELECT codigo, nombre, cedula FROM employees WHERE company_id = :cid AND codigo = :cod AND (activo OR NOT :solo)"),
+        {"cid": str(company_id), "cod": codigo, "solo": solo_activo})).mappings().first()
     return dict(r) if r else None
+
+
+async def completar_persona(db: AsyncSession, company_id: str, data: MovementCreate) -> None:
+    """Código, nombre y cédula salen del padrón: sin cédula, SueldOK recibiría a la misma persona dos veces."""
+    if not data.employee_codigo:
+        return
+    p = await get_employee(db, company_id, data.employee_codigo.strip())
+    if not p:
+        raise ValueError(f"No hay un funcionario activo con el código {data.employee_codigo.strip()}. Si es nuevo, agregalo primero.")
+    data.employee_codigo, data.employee_nombre, data.cedula = p["codigo"], p["nombre"], p["cedula"]
 
 
 async def get_employee_by_user(db: AsyncSession, company_id: str, user_id: str) -> Optional[dict]:
@@ -276,6 +286,7 @@ async def create_movements_batch(
 ) -> dict:
     results = []
     for item in batch.items:
+        await completar_persona(db, company_id, item)
         results.append(await create_movement(db, company_id, item, created_by=created_by))
     return {"creados": len(results), "items": results}
 

@@ -433,11 +433,7 @@ async def post_payroll_monthly(engine: PostingEngine, desde: date, hasta: date) 
     return 0, 0
 
 
-async def post_payroll_closing_entry(
-    engine: PostingEngine,
-    fecha_cierre: date,
-    periodo_ym: str,
-    ref_id: uuid.UUID,
+def lineas_cierre_sueldos(
     sueldos_jornales: Decimal = Decimal("0"),
     personal_superior: Decimal = Decimal("0"),
     comisiones: Decimal = Decimal("0"),
@@ -447,29 +443,30 @@ async def post_payroll_closing_entry(
     anticipos_descontados: Decimal = Decimal("0"),
     sueldos_a_pagar: Decimal = Decimal("0"),
     aguinaldo_provision: Decimal = Decimal("0"),
-) -> bool:
-    """Reglas 10-13 y 10-14: asiento contable oficial de cierre de sueldos (Casa Gonzalito).
+) -> list[tuple[str, str, Decimal]]:
+    """Reglas 10-13 y 10-14: líneas del cierre de sueldos (Casa Gonzalito).
     Debe: 4222 (sueldos+bonif), 4227 (personal sup), 42227 (comisiones), 4224 (aporte patronal),
           1131 (saldos negativos arrastrados), 42221 (provision aguinaldo).
     Haber: 2141 (IPS obrero+patronal), 1131 (anticipos descontados), 2142 (sueldos a pagar),
            2147 (aguinaldos a pagar).
     """
-    lines: list[tuple[str, str, Decimal]] = []
-    for code, lado, val in [
-        ("4222", "debe", _q(sueldos_jornales)),
-        ("4227", "debe", _q(personal_superior)),
-        ("42227", "debe", _q(comisiones)),
-        ("4224", "debe", _q(aporte_patronal)),
-        ("1131", "debe", _q(saldos_negativos_total)),
-        ("42221", "debe", _q(aguinaldo_provision)),
-        ("2141", "haber", _q(ips_total)),
-        ("1131", "haber", _q(anticipos_descontados)),
-        ("2142", "haber", _q(sueldos_a_pagar)),
-        ("2147", "haber", _q(aguinaldo_provision)),
-    ]:
-        if val > 0:
-            lines.append((code, lado, val))
+    return [(code, lado, _q(val)) for code, lado, val in [
+        ("4222", "debe", sueldos_jornales),
+        ("4227", "debe", personal_superior),
+        ("42227", "debe", comisiones),
+        ("4224", "debe", aporte_patronal),
+        ("1131", "debe", saldos_negativos_total),
+        ("42221", "debe", aguinaldo_provision),
+        ("2141", "haber", ips_total),
+        ("1131", "haber", anticipos_descontados),
+        ("2142", "haber", sueldos_a_pagar),
+        ("2147", "haber", aguinaldo_provision),
+    ] if _q(val) > 0]
 
+
+async def post_payroll_closing_entry(engine: PostingEngine, fecha_cierre: date, periodo_ym: str, ref_id: uuid.UUID, **montos) -> bool:
+    """Asiento de cierre de sueldos en el diario de las empresas que no usan el libro único."""
+    lines = lineas_cierre_sueldos(**montos)
     tot_debe = sum((m for _, l, m in lines if l == "debe"), Decimal("0"))
     tot_haber = sum((m for _, l, m in lines if l == "haber"), Decimal("0"))
     if tot_debe != tot_haber:

@@ -16,8 +16,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs
-from api.src.employee_accounts.service import add_months, date_to_ym, _ensure_open_period
-from api.src.integrated_finance.auto_posting import PostingEngine, post_payroll_closing_entry
+from api.src.employee_accounts.service import add_months, date_to_ym, get_employee, hoy_py, _ensure_open_period
+from api.src.integrated_finance import libro
+from api.src.integrated_finance.auto_posting import PostingEngine, lineas_cierre_sueldos, post_payroll_closing_entry
 from api.src.sueldok.schemas import SYNC_EVENTS
 
 SUELDOK_BASE_URL = os.environ.get("SUELDOK_URL", "")
@@ -369,11 +370,11 @@ async def receive_period_closing(
     periodo_ym: str,
     closing: dict,
     user_id: Optional[str] = None,
-    force_test: bool = False,
 ) -> dict:
     """Reglas 10-11, 10-12, 10-13, 10-14:
-    - Bloquea si el período ya está cerrado o si hoy < fecha_fin (salvo force_test=True).
-    - Valida balance del asiento (debe == haber).
+    - Bloquea si el período ya está cerrado si hoy < fecha_fin o si queda abierto un período anterior.
+    - Valida balance del asiento (debe == haber) y que se descuente exactamente lo pendiente en la cuenta del personal:
+      los movimientos se marcan cerrados, y uno que no se descontó se perdería.
     - Asienta en cuentas reales Casa Gonzalito (4222, 4227, 42227, 4224, 1131, 2141, 2142 + 42221/2147 aguinaldo).
     - Arrastra saldos negativos al mes siguiente como saldo_negativo_anterior (10-12).
     - Marca movimientos del período como cerrado=True.
@@ -386,10 +387,17 @@ async def receive_period_closing(
         raise ValueError(f"Período de nómina {periodo_ym} no existe.")
     if period.estado == "cerrado":
         raise ValueError(f"Período {periodo_ym} ya está cerrado.")
-    if not force_test and date.today() < period.fecha_fin:
+    if hoy_py() < period.fecha_fin:
         raise ValueError(
             f"No se puede cerrar el período {periodo_ym} antes de su fecha fin ({period.fecha_fin.isoformat()})."
         )
+
+    anterior = (await db.execute(
+        text("SELECT min(periodo_ym) FROM payroll_periods WHERE company_id = :cid AND periodo_ym < :ym AND estado <> 'cerrado'"),
+        {"cid": company_id, "ym": periodo_ym},
+    )).scalar()
+    if anterior:
+        raise ValueError(f"Primero hay que cerrar el período {anterior}.")
 
     sueldos_jornales = Decimal(str(gs(closing.get("sueldos_jornales", 0))))
     personal_superior = Decimal(str(gs(closing.get("personal_superior", 0))))
@@ -406,15 +414,26 @@ async def receive_period_closing(
     if tot_debe != tot_haber:
         raise ValueError(f"El asiento de cierre no balancea: debe={int(tot_debe)} vs haber={int(tot_haber)}.")
 
-    # Postear asiento via PostingEngine
+    pendiente = int((await db.execute(
+        text("""
+            SELECT COALESCE(SUM(CASE WHEN signo = 'debito' THEN monto ELSE -monto END), 0) FROM employee_account_movements
+            WHERE company_id = :cid AND periodo_ym = :ym AND anulado = false AND cerrado = false
+              AND tipo NOT IN ('sueldo', 'bonificacion', 'ips', 'saldo_cobrar', 'descuento_sueldo')
+        """),
+        {"cid": company_id, "ym": periodo_ym},
+    )).scalar() or 0)
+    if int(anticipos_desc) != pendiente:
+        raise ValueError(
+            f"Los anticipos descontados ({int(anticipos_desc)}) no coinciden con lo pendiente en la cuenta del personal ({pendiente}). "
+            "Volvé a enviar las novedades del mes."
+        )
+    neg_det = [n for n in closing.get("saldos_negativos_detalle") or [] if int(gs(n.get("monto", 0))) > 0]
+    if sum(int(gs(n["monto"])) for n in neg_det) != int(saldos_neg_total):
+        raise ValueError("El total de saldos negativos no coincide con el detalle por funcionario.")
+
     journal_entry_id = None
     ref_id = uuid.uuid5(uuid.NAMESPACE_URL, f"payroll_closing:{company_id}:{periodo_ym}")
-    engine = PostingEngine(db, company_id)
-    posted = await post_payroll_closing_entry(
-        engine,
-        fecha_cierre=period.fecha_fin,
-        periodo_ym=periodo_ym,
-        ref_id=ref_id,
+    montos = dict(
         sueldos_jornales=sueldos_jornales,
         personal_superior=personal_superior,
         comisiones=comisiones,
@@ -425,7 +444,16 @@ async def receive_period_closing(
         sueldos_a_pagar=sueldos_a_pagar,
         aguinaldo_provision=aguinaldo_prov,
     )
-    if posted:
+    en_libro = await libro.libro_activo(db, company_id)
+    if en_libro:
+        try:
+            posted = await libro.asentar(db, company_id, "cierre_sueldos", str(period.id), period.fecha_fin,
+                                         f"Cierre de Liquidación Sueldos {periodo_ym}", lineas_cierre_sueldos(**montos), numero=periodo_ym)
+        except (libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+            raise ValueError(str(e))
+    else:
+        posted = await post_payroll_closing_entry(PostingEngine(db, company_id), period.fecha_fin, periodo_ym, ref_id, **montos)
+    if posted and not en_libro:
         je_row = (await db.execute(
             text("SELECT id FROM accounting_entries WHERE company_id = :cid AND referencia_tipo = 'payroll_closing' AND referencia_id = :rid LIMIT 1"),
             {"cid": company_id, "rid": str(ref_id)},
@@ -437,13 +465,13 @@ async def receive_period_closing(
     next_start = add_months(period.fecha_inicio, 1)
     next_ym = date_to_ym(next_start)
     arrastrados = 0
-    neg_det = closing.get("saldos_negativos_detalle") or []
     if neg_det:
         next_pid = await _ensure_open_period(db, company_id, next_ym)
         for item in neg_det:
-            monto_neg = int(gs(item.get("monto", 0)))
-            if monto_neg <= 0:
-                continue
+            monto_neg = int(gs(item["monto"]))
+            persona = await get_employee(db, company_id, str(item.get("employee_codigo") or "").strip(), solo_activo=False)  # el que se fue también debe
+            if not persona:
+                raise ValueError(f"No hay un funcionario con el código {item.get('employee_codigo')}")
             await db.execute(
                 text("""
                     INSERT INTO employee_account_movements
@@ -459,9 +487,9 @@ async def receive_period_closing(
                 """),
                 {
                     "cid": company_id,
-                    "ecod": item.get("employee_codigo"),
-                    "enom": item.get("employee_nombre"),
-                    "ci": item.get("cedula"),
+                    "ecod": persona["codigo"],
+                    "enom": persona["nombre"],
+                    "ci": persona["cedula"],
                     "monto": monto_neg,
                     "pid": next_pid,
                     "ym": next_ym,

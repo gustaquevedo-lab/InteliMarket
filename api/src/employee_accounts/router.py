@@ -82,6 +82,7 @@ async def create_movement(
     user: dict = Depends(require_auth),
 ):
     try:
+        await service.completar_persona(db, _company_id_from_user(user, company_id), body)
         res = await service.create_movement(
             db, _company_id_from_user(user, company_id), body, created_by=user.get("sub"),
         )

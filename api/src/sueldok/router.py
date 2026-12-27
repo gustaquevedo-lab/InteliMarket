@@ -184,7 +184,6 @@ async def send_novedades(
 async def receive_closing(
     periodo_ym: str,
     body: Dict[str, Any] = Body(...),
-    force_test: bool = Query(False),
     company_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
@@ -193,7 +192,7 @@ async def receive_closing(
     try:
         uid = user.get("sub") if isinstance(user, dict) else None
         res = await service.receive_period_closing(
-            db, _cid(user, company_id), periodo_ym, body, user_id=uid, force_test=force_test,
+            db, _cid(user, company_id), periodo_ym, body, user_id=uid,
         )
         await db.commit()
         return res

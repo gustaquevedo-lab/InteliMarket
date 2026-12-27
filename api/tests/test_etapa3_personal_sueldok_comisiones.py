@@ -130,6 +130,7 @@ def test_receive_closing_blocks_unbalanced_and_pre_month_end_and_posts_accounts(
         p_past.first.return_value = SimpleNamespace(
             id="p1", estado="abierto", fecha_inicio=date(2026, 11, 1), fecha_fin=date(2026, 11, 30),
         )
+        p_past.scalar.return_value = None
         db2.execute.return_value = p_past
         with pytest.raises(ValueError, match="no balancea"):
             await sueldok_service.receive_period_closing(
@@ -147,7 +148,10 @@ def test_receive_closing_blocks_unbalanced_and_pre_month_end_and_posts_accounts(
         je_res.first.return_value = SimpleNamespace(id="je-1")
         next_p_res = MagicMock()
         next_p_res.first.return_value = SimpleNamespace(id="p-dec", estado="abierto")
-        db3.execute.side_effect = [p_nov, je_res, next_p_res, MagicMock(), MagicMock(), MagicMock()]
+        persona = MagicMock()
+        persona.mappings.return_value.first.return_value = {"codigo": "77", "nombre": "Pedro", "cedula": "999"}
+        sin_anterior, pend = MagicMock(scalar=MagicMock(return_value=None)), MagicMock(scalar=MagicMock(return_value=100_000_000))
+        db3.execute.side_effect = [p_nov, sin_anterior, pend, je_res, next_p_res, persona, MagicMock(), MagicMock(), MagicMock()]
 
         with patch.object(sueldok_service, "post_payroll_closing_entry", new=AsyncMock(return_value=True)) as mock_post:
             res = await sueldok_service.receive_period_closing(
@@ -175,6 +179,22 @@ def test_receive_closing_blocks_unbalanced_and_pre_month_end_and_posts_accounts(
             assert mock_post.await_count == 1
 
     asyncio.run(_run())
+
+
+@pytest.mark.parametrize("anterior,pendiente,cambio,error", [
+    ("2026-10", 100, {}, "Primero hay que cerrar el período 2026-10"),
+    (None, 150, {}, "no coinciden con lo pendiente"),          # un anticipo cargado después de enviar las novedades
+    (None, 100, {"saldos_negativos_detalle": []}, "no coincide con el detalle"),
+])
+def test_el_cierre_no_pierde_anticipos_ni_saldos(anterior, pendiente, cambio, error):
+    per, ant, pen = MagicMock(), MagicMock(), MagicMock()
+    per.first.return_value = SimpleNamespace(id="p", estado="abierto", fecha_inicio=date(2026, 11, 1), fecha_fin=date(2026, 11, 30))
+    ant.scalar.return_value, pen.scalar.return_value = anterior, pendiente
+    db = AsyncMock(execute=AsyncMock(side_effect=[per, ant, pen]))
+    cierre = {"sueldos_jornales": 80, "saldos_negativos_total": 20, "anticipos_descontados": 100,
+              "saldos_negativos_detalle": [{"employee_codigo": "77", "monto": 20}], **cambio}
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(sueldok_service.receive_period_closing(db, "00000000-0000-0000-0000-000000000010", "2026-11", cierre))
 
 
 def test_post_payroll_closing_entry_accounts():
