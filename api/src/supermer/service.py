@@ -1762,7 +1762,7 @@ async def get_tv_cuts(db: AsyncSession, company_id: str) -> dict:
     visible_set = set(config_data.get("visible_product_ids", []))
     order_map = {pid: idx for idx, pid in enumerate(config_data.get("order_ids", []))}
 
-    # Cortes de carnicería vinculados a plantillas o con PLU
+    # 1. Cortes de carnicería vinculados a plantillas activas
     cuts_query = (
         select(
             Product.id,
@@ -1787,17 +1787,75 @@ async def get_tv_cuts(db: AsyncSession, company_id: str) -> dict:
     r_cuts = await db.execute(cuts_query)
     rows = r_cuts.all()
 
-    # Si hay productos adicionales en visible_set que no estén en las plantillas
-    existing_ids = {str(row[0]) for row in rows}
+    # 2. Todos los productos del sector CARNICOS con movimiento en los últimos 7 días y foto
+    carnicos_7d_ids: set[str] = set()
+    carnicos_rows: list = []
+    try:
+        q_carnicos_7d = text("""
+            WITH mov_7d AS (
+                SELECT DISTINCT si.product_id
+                FROM sale_items si
+                JOIN sales v ON v.id = si.sale_id
+                WHERE v.company_id = CAST(:cid AS uuid)
+                  AND v.estado NOT IN ('cancelado', 'cancelada', 'anulado', 'anulada')
+                  AND (v.fecha AT TIME ZONE 'America/Asuncion')::date >= ((NOW() AT TIME ZONE 'America/Asuncion')::date - INTERVAL '7 days')
+                UNION
+                SELECT DISTINCT im.product_id
+                FROM inventory_movements im
+                WHERE im.company_id = CAST(:cid AS uuid)
+                  AND (im.created_at AT TIME ZONE 'America/Asuncion')::date >= ((NOW() AT TIME ZONE 'America/Asuncion')::date - INTERVAL '7 days')
+            )
+            SELECT
+                p.id,
+                p.nombre,
+                p.sku,
+                p.plu_balanza,
+                p.precio_venta,
+                p.precio_regular,
+                p.imagen_url,
+                COALESCE(pc.nombre, '') AS cat_nombre
+            FROM products p
+            JOIN product_categories pc ON pc.id = p.categoria_id
+            JOIN product_sections ps ON ps.id = pc.section_id
+            JOIN mov_7d m ON m.product_id = p.id
+            WHERE p.company_id = CAST(:cid AS uuid)
+              AND COALESCE(p.activo, true) = true
+              AND UPPER(ps.nombre) LIKE '%CARNIC%'
+              AND COALESCE(TRIM(p.imagen_url), '') != ''
+              AND COALESCE(p.precio_venta, 0) > 0
+            ORDER BY p.nombre ASC
+        """)
+        r_c7 = await db.execute(q_carnicos_7d, {"cid": company_id})
+        for cr in r_c7.fetchall():
+            pid_str = str(cr[0])
+            carnicos_7d_ids.add(pid_str)
+            carnicos_rows.append((cr[0], cr[1], cr[2], cr[3], cr[4], cr[5], cr[6], False, cr[7] or "Vacuno"))
+    except Exception as e:
+        logger.warning("Error querying carnicos 7d with photo in get_tv_cuts: %s", e)
+
+    # Unificar sin duplicados (priorizando metadata de plantilla si existe)
+    seen_ids: set[str] = set()
+    all_rows = []
+    for row in rows:
+        pid_str = str(row[0])
+        if pid_str not in seen_ids:
+            seen_ids.add(pid_str)
+            all_rows.append(row)
+    for row in carnicos_rows:
+        pid_str = str(row[0])
+        if pid_str not in seen_ids:
+            seen_ids.add(pid_str)
+            all_rows.append(row)
+
+    # Si hay productos adicionales en visible_set que no estén en las fuentes anteriores
     extra_ids = []
     for pid in visible_set:
-        if pid not in existing_ids:
+        if pid not in seen_ids:
             try:
                 extra_ids.append(UUID(pid))
             except Exception:
                 pass
 
-    extra_rows = []
     if extra_ids:
         r_extra = await db.execute(
             select(
@@ -1811,9 +1869,7 @@ async def get_tv_cuts(db: AsyncSession, company_id: str) -> dict:
             ).where(Product.id.in_(extra_ids), Product.company_id == company_id)
         )
         for p in r_extra.all():
-            extra_rows.append((p.id, p.nombre, p.sku, p.plu_balanza, p.precio_venta, p.precio_regular, p.imagen_url, False, "Bovino"))
-
-    all_rows = list(rows) + extra_rows
+            all_rows.append((p.id, p.nombre, p.sku, p.plu_balanza, p.precio_venta, p.precio_regular, p.imagen_url, False, "Bovino"))
 
     # Fallback si no hay plantillas asociadas
     if not all_rows:
@@ -1880,8 +1936,10 @@ async def get_tv_cuts(db: AsyncSession, company_id: str) -> dict:
         # Precio en Reales (BRL)
         precio_brl = ((pv / cot_brl).quantize(Decimal("0.01"))) if cot_brl > 0 and pv > 0 else None
 
-        # Visibilidad
-        if has_custom_visibility:
+        # Visibilidad: todo producto de CARNICOS con movimiento en 7 días y foto es visible automáticamente
+        if pid in carnicos_7d_ids:
+            is_visible = True
+        elif has_custom_visibility:
             is_visible = pid in visible_set
         else:
             is_visible = not es_subprod

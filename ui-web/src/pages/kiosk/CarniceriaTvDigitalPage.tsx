@@ -105,6 +105,28 @@ export default function CarniceriaTvDigitalPage() {
   const tvDataRef = useRef<TvCutsResponse | null>(null)
   tvDataRef.current = tvData
 
+  // Selección de pantalla (TV 1 o TV 2) para que nunca repitan productos entre ambas TVs
+  const [tvScreen, setTvScreen] = useState<1 | 2>(() => {
+    const p = searchParams.get("tv") || searchParams.get("screen")
+    if (p === "2") return 2
+    if (p === "1") return 1
+    try {
+      return localStorage.getItem("tv_carniceria_screen") === "2" ? 2 : 1
+    } catch {
+      return 1
+    }
+  })
+
+  const toggleTvScreen = () => {
+    setTvScreen((prev) => {
+      const next = prev === 1 ? 2 : 1
+      try { localStorage.setItem("tv_carniceria_screen", String(next)) } catch {}
+      return next
+    })
+    setCurrentPage(0)
+    setProgress(0)
+  }
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [time, setTime] = useState(new Date())
@@ -203,25 +225,41 @@ export default function CarniceriaTvDigitalPage() {
 
   const visibleCortes = useMemo(() => tvData?.cuts?.filter((c) => c.visible_en_tv) || [], [tvData])
 
-  // Emparejar exactamente 2 productos por pantalla: 1 precio normal + 1 promoción destacada
+  // Emparejar 2 productos por pantalla (1 normal + 1 promo) particionando entre TV 1 y TV 2
   const pages = useMemo(() => {
     const normals = visibleCortes.filter((c) => !c.en_promo)
     const promos = visibleCortes.filter((c) => c.en_promo)
+
+    const myNormals =
+      normals.length >= 2
+        ? normals.filter((_, idx) => idx % 2 === tvScreen - 1)
+        : normals
+
+    const myPromos =
+      promos.length >= 2
+        ? promos.filter((_, idx) => idx % 2 === tvScreen - 1)
+        : promos.length === 1
+          ? tvScreen === 1
+            ? [promos[0]]
+            : []
+          : []
+
     const chunks: TvCutItem[][] = []
 
-    if (normals.length > 0 && promos.length > 0) {
-      const totalSlides = Math.max(normals.length, promos.length)
+    if (myNormals.length > 0 && myPromos.length > 0) {
+      const totalSlides = Math.max(myNormals.length, myPromos.length)
       for (let i = 0; i < totalSlides; i++) {
-        chunks.push([normals[i % normals.length], promos[i % promos.length]])
+        chunks.push([myNormals[i % myNormals.length], myPromos[i % myPromos.length]])
       }
       return chunks
     }
 
-    for (let i = 0; i < visibleCortes.length; i += 2) {
-      chunks.push(visibleCortes.slice(i, i + 2))
+    const pool = myPromos.length > 0 ? myPromos : myNormals
+    for (let i = 0; i < pool.length; i += 2) {
+      chunks.push(pool.slice(i, i + 2))
     }
     return chunks
-  }, [visibleCortes])
+  }, [visibleCortes, tvScreen])
 
   const totalPages = pages.length || 1
 
@@ -365,6 +403,21 @@ export default function CarniceriaTvDigitalPage() {
               </div>
             </div>
           )}
+
+          {/* Selector TV 1 / TV 2 para pantallas sin productos repetidos */}
+          <button
+            onClick={toggleTvScreen}
+            className={`${isCompact ? "px-2.5 py-2 rounded-xl text-xs" : "px-3 py-3 rounded-2xl text-xs"} font-black font-mono border shadow-md transition whitespace-nowrap ${
+              tvScreen === 2
+                ? "bg-indigo-600 text-white border-indigo-500 hover:bg-indigo-700"
+                : isLight
+                  ? "bg-white border-slate-200 text-slate-700 hover:bg-slate-50"
+                  : "bg-slate-900 border-slate-800 text-slate-200 hover:bg-slate-800"
+            }`}
+            title="Alternar entre TV 1 y TV 2 para mostrar productos distintos en cada pantalla"
+          >
+            TV {tvScreen}
+          </button>
 
           {/* Toggle Modo Claro / Oscuro */}
           <button
