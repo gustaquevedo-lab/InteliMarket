@@ -14,6 +14,7 @@ from api.src.actividades.models import Actividad, ActividadTramo, ActividadRendi
 from api.src.actividades.rendicion import (
     obtener_previa_rendicion,
     cerrar_rendicion,
+    generar_excel_previa,
     generar_excel_rendicion,
 )
 from api.src.purchases.models import Supplier
@@ -174,6 +175,20 @@ async def previa_rendicion(
 ):
     cid = _get_cid(user)
     return await obtener_previa_rendicion(db, cid, supplier_id, ciclo)
+
+
+@router.get("/rendiciones/previa/excel")
+async def exportar_excel_previa(
+    supplier_id: uuid.UUID,
+    ciclo: str = Query(..., pattern=r"^\d{6}$"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return Response(
+        content=await generar_excel_previa(db, _get_cid(user), supplier_id, ciclo),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Actividades_{ciclo}.xlsx"'},
+    )
 
 
 @router.post("/rendiciones/cerrar")

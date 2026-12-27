@@ -56,6 +56,11 @@ interface RendicionItem {
   created_at?: string
 }
 
+const cicloActual = () => {
+  const d = new Date()
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`
+}
+
 export default function ActividadesPage() {
   const { user } = useAuth()
   const toast = useToast()
@@ -69,15 +74,12 @@ export default function ActividadesPage() {
   const [search, setSearch] = useState("")
   const [filterSupplier, setFilterSupplier] = useState("all")
   const [filterTipo, setFilterTipo] = useState("all")
-  const [filterCiclo, setFilterCiclo] = useState("")
+  const [filterCiclo, setFilterCiclo] = useState(cicloActual)
 
   // ── PESTAÑA 2: RENDICIONES ──
   const [rendiciones, setRendiciones] = useState<RendicionItem[]>([])
   const [selectedSupplier, setSelectedSupplier] = useState("")
-  const [selectedCiclo, setSelectedCiclo] = useState(() => {
-    const d = new Date()
-    return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}`
-  })
+  const [selectedCiclo, setSelectedCiclo] = useState(cicloActual)
   const [previaData, setPreviaData] = useState<any>(null)
   const [loadingPrevia, setLoadingPrevia] = useState(false)
   const [closingRendicion, setClosingRendicion] = useState(false)
@@ -190,12 +192,12 @@ export default function ActividadesPage() {
 
   // Totales de métricas
   const kpis = useMemo(() => {
-    const totalPresupuesto = actividades.reduce((acc, a) => acc + Number(a.presupuesto || 0), 0)
-    const totalConsumido = actividades.reduce((acc, a) => acc + Number(a.consumido || 0), 0)
+    const totalPresupuesto = filteredActividades.reduce((acc, a) => acc + Number(a.presupuesto || 0), 0)
+    const totalConsumido = filteredActividades.reduce((acc, a) => acc + Number(a.consumido || 0), 0)
     const totalSaldo = totalPresupuesto - totalConsumido
     const rendicionesAbiertas = rendiciones.filter((r) => r.estado === "cerrada").length
     return { totalPresupuesto, totalConsumido, totalSaldo, rendicionesAbiertas }
-  }, [actividades, rendiciones])
+  }, [filteredActividades, rendiciones])
 
   return (
     <div className="p-4 md:p-6 max-w-7xl mx-auto space-y-6">
@@ -233,7 +235,7 @@ export default function ActividadesPage() {
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="text-[11px] font-bold text-slate-500 uppercase flex items-center gap-1.5">
-            <DollarSign className="w-3.5 h-3.5 text-indigo-500" /> Presupuesto Ciclo
+            <DollarSign className="w-3.5 h-3.5 text-indigo-500" /> Presupuesto{filterCiclo ? ` ${filterCiclo}` : ""}
           </div>
           <div className="text-xl md:text-2xl font-black text-slate-900 dark:text-white mt-1">
             {formatPYG(kpis.totalPresupuesto)}
@@ -255,12 +257,12 @@ export default function ActividadesPage() {
 
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
           <div className="text-[11px] font-bold text-slate-500 uppercase flex items-center gap-1.5">
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Saldo a Rendir
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Saldo de Presupuesto
           </div>
           <div className="text-xl md:text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
             {formatPYG(kpis.totalSaldo)}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Disponible en ruta</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">Lo que queda por usar</div>
         </div>
 
         <div className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm">
@@ -284,7 +286,7 @@ export default function ActividadesPage() {
               : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300"
           }`}
         >
-          <Layers className="w-4 h-4" /> Actividades Vigentes ({actividades.length})
+          <Layers className="w-4 h-4" /> Actividades ({filteredActividades.length})
         </button>
         <button
           onClick={() => setActiveTab("rendicion")}
@@ -582,6 +584,17 @@ export default function ActividadesPage() {
                         <Download className="w-4 h-4" />
                       )}
                       Descargar Informe Excel (XLSX)
+                    </button>
+                  )}
+
+                  {previaData.puede_cerrar && (
+                    <button
+                      onClick={() => api.actividades.rendiciones
+                        .previaExcel(previaData.supplier_id, previaData.ciclo, `Actividades_${previaData.supplier_nombre}_${previaData.ciclo}.xlsx`)
+                        .catch((err: any) => toast.error("No se pudo descargar el Excel", err?.message))}
+                      className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-600 font-bold text-xs flex items-center gap-2 cursor-pointer transition hover:bg-slate-50 dark:hover:bg-slate-800"
+                    >
+                      <Download className="w-4 h-4" /> Descargar Excel para revisar
                     </button>
                   )}
 

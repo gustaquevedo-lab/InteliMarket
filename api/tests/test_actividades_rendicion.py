@@ -277,6 +277,8 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
     row_sum = MagicMock(
         nombre="Promo Oblea 10%",
         tipo="escala",
+        referencia_proveedor="202610NESOBL",
+        lineas=1,
         presupuesto=Decimal("200000"),
         consumido=Decimal("55000"),
         descuentos=Decimal("40000"),
@@ -293,7 +295,11 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
         producto_sku="WAFER-CHOCO-40",
         producto_nombre="Oblea Chocolate 40u",
         item_cantidad=Decimal("2.0"),
-        item_desc_monto=Decimal("40000"),
+        item_precio=Decimal("200000"),
+        costo_venta=None,
+        costo_producto=Decimal("150000.40"),
+        referencia="7891",
+        actividad_codigo="202610NESOBL",
         descuento_monto=Decimal("40000"),
         unidades_bonificadas=Decimal("0"),
         valor=Decimal("40000"),
@@ -328,7 +334,11 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
     assert "NESTLE PARAGUAY S.A." in str(ws_resumen["A2"].value)
 
     ws_detalle = wb["Detalle"]
-    assert ws_detalle["A1"].value == "Fecha"
-    assert ws_detalle["B1"].value == "Comprobante"
-    assert ws_detalle["B2"].value == "001-001-0001234"
-    assert ws_detalle["D2"].value == "Despensa San Cayetano"
+    fila = dict(zip([c.value for c in ws_detalle[1]], [c.value for c in ws_detalle[2]]))
+    assert fila["Factura Nro"] == "001-001-0001234"
+    assert fila["Cliente"] == "Despensa San Cayetano"
+    assert (fila["Fecha"], fila["Ciclo"], fila["Referencia Vendida"]) == ("20/10/2026", "202610", "7891")
+    # costo hacia arriba; total vendido = precio x cantidad, antes del descuento
+    assert (fila["Precio Lista Distribuidor"], fila["Total Vendido"], fila["Descuento"]) == (150001, 400000, 40000)
+    assert fila["Código de la Actividad"] == "202610NESOBL"
+    assert ws_detalle.cell(row=3, column=13).value == 40000

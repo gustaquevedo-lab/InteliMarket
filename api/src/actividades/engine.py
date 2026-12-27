@@ -144,7 +144,7 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
                                     "actividad_id": act["id"],
                                     "descuento_unitario": desc_u,
                                     "vigente_hasta": act.get("vigente_hasta", "9999-12-31"),
-                                    "valor": share,
+                                    "valor": gs(desc_u * cant_l),  # lo que de verdad se descuenta
                                 })
                         continue
                     bonificaciones_aplicadas.append({

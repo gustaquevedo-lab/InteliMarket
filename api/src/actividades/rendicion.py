@@ -8,13 +8,16 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 import io
 import uuid
+from zoneinfo import ZoneInfo
+
 import openpyxl
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, literal_column
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
+from api.src.common.money import gs
 from api.src.actividades.models import Actividad, ActividadAplicacion, ActividadRendicion
 from api.src.sales.models import Sale, SaleItem
 from api.src.products.models import Product
@@ -305,229 +308,138 @@ async def cerrar_rendicion(
 
 async def generar_excel_rendicion(db: AsyncSession, rendicion_id: uuid.UUID | str) -> bytes:
     rid = uuid.UUID(str(rendicion_id))
-
-    r_stmt = select(ActividadRendicion).where(ActividadRendicion.id == rid)
-    r_res = await db.execute(r_stmt)
-    rendicion = r_res.scalar_one_or_none()
+    rendicion = (await db.execute(select(ActividadRendicion).where(ActividadRendicion.id == rid))).scalar_one_or_none()
     if not rendicion:
         raise HTTPException(status_code=404, detail="Rendición no encontrada")
+    return await _excel(
+        db, rendicion.supplier_id, rendicion.ciclo, rendicion.estado, rendicion.cerrada_at,
+        [ActividadAplicacion.rendicion_id == rid],
+    )
 
-    sup_res = await db.execute(select(Supplier).where(Supplier.id == rendicion.supplier_id))
-    supplier = sup_res.scalar_one_or_none()
-    sup_nombre = supplier.razon_social if supplier else "Proveedor"
+
+async def generar_excel_previa(db: AsyncSession, company_id, supplier_id, ciclo: str) -> bytes:
+    """El mismo informe antes de cerrar, como ConAct en el legacy: se saca y se revisa sin tocar nada."""
+    sid = uuid.UUID(str(supplier_id))
+    return await _excel(db, sid, ciclo, "sin cerrar", None, [
+        ActividadAplicacion.company_id == uuid.UUID(str(company_id)),
+        ActividadAplicacion.rendicion_id.is_(None),
+        Actividad.supplier_id == sid,
+        Actividad.ciclo == ciclo,
+    ])
+
+
+COLUMNAS_DETALLE = [
+    "Factura Nro", "Ciclo", "Cliente", "RUC", "Fecha", "Referencia Vendida", "Código Producto", "Descripción", "Cantidad",
+    "Precio Lista Distribuidor", "Precio Venta", "Total Vendido", "Descuento", "Descuento %", "Unidades Bonificadas",
+    "Total Bonificado", "Código de la Actividad", "Actividad",
+]
+
+
+async def _excel(db: AsyncSession, supplier_id, ciclo: str, estado: str, cerrada_at, filtro: list) -> bytes:
+    """Resumen por actividad y detalle por línea vendida, con las columnas de ConAct (V_actividades de Actividades.mdb):
+    precio lista distribuidor = costo del producto; referencia = código SAP del proveedor."""
+    sup = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
 
     wb = openpyxl.Workbook()
+    encabezado = {"fill": PatternFill("solid", start_color="0F1F3D", end_color="0F1F3D"), "font": Font(bold=True, color="FFFFFF"),
+                  "alignment": Alignment(horizontal="center", vertical="center")}
 
-    # ── ESTILOS ──
-    header_fill = PatternFill(start_color="0F1F3D", end_color="0F1F3D", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    title_font = Font(name="Calibri", size=14, bold=True, color="0F1F3D")
-    subtitle_font = Font(name="Calibri", size=11, bold=False, color="475569")
-    bold_font = Font(name="Calibri", size=11, bold=True)
-    regular_font = Font(name="Calibri", size=11)
-    money_format = '#,##0'
-    thin_border = Border(
-        left=Side(style="thin", color="E2E8F0"),
-        right=Side(style="thin", color="E2E8F0"),
-        top=Side(style="thin", color="E2E8F0"),
-        bottom=Side(style="thin", color="E2E8F0"),
-    )
+    def cabecera(ws, fila: int, titulos: list[str]):
+        for i, t in enumerate(titulos, 1):
+            celda = ws.cell(row=fila, column=i, value=t)
+            for k, v in encabezado.items():
+                setattr(celda, k, v)
 
-    # ── HOJA 1: RESUMEN ──
-    ws_resumen = wb.active
-    ws_resumen.title = "Resumen"
+    def cerrar_hoja(ws, montos: set[int], total_fila: bool = True):
+        for i, col in enumerate(ws.columns, 1):
+            largo = max(len(str(c.value or "")) for c in col[4:] or col)
+            ws.column_dimensions[get_column_letter(i)].width = min(max(largo + 3, 13), 48)
+            if i in montos:
+                for c in col:
+                    c.number_format = "#,##0"
+        if total_fila:
+            for c in ws[ws.max_row]:
+                c.font = Font(bold=True)
+                c.fill = PatternFill("solid", start_color="F1F5F9", end_color="F1F5F9")
 
-    ws_resumen.cell(row=1, column=1, value=f"RENDICIÓN DE ACTIVIDADES DE PROVEEDOR").font = title_font
-    ws_resumen.cell(row=2, column=1, value=f"Proveedor: {sup_nombre} | Ciclo: {rendicion.ciclo} | Estado: {rendicion.estado.upper()}").font = subtitle_font
-    ws_resumen.cell(row=3, column=1, value=f"Fecha de cierre: {rendicion.cerrada_at.strftime('%Y-%m-%d %H:%M') if rendicion.cerrada_at else 'Pendiente'}").font = subtitle_font
+    resumen = (await db.execute(
+        select(
+            Actividad.nombre, Actividad.referencia_proveedor, Actividad.tipo, Actividad.presupuesto, Actividad.consumido,
+            func.count(ActividadAplicacion.id).label("lineas"),
+            func.sum(ActividadAplicacion.descuento_monto).label("descuentos"),
+            func.sum(ActividadAplicacion.valor).label("total_valor"),
+        ).join(ActividadAplicacion, ActividadAplicacion.actividad_id == Actividad.id)
+        .where(*filtro)
+        .group_by(Actividad.id, Actividad.nombre, Actividad.referencia_proveedor, Actividad.tipo, Actividad.presupuesto, Actividad.consumido)
+        .order_by(Actividad.nombre)
+    )).all()
 
-    headers_resumen = [
-        "Actividad",
-        "Tipo",
-        "Presupuesto (₲)",
-        "Consumido (₲)",
-        "Descuentos (₲)",
-        "Bonificaciones (₲)",
-        "Total Rendición (₲)"
-    ]
+    ws = wb.active
+    ws.title = "Resumen"
+    ws["A1"] = "RENDICIÓN DE ACTIVIDADES DE PROVEEDOR"
+    ws["A1"].font = Font(size=14, bold=True, color="0F1F3D")
+    ws["A2"] = f"Proveedor: {sup.razon_social if sup else 'Proveedor'} | Ciclo: {ciclo} | Estado: {estado.upper()}"
+    cierre = cerrada_at.astimezone(ZoneInfo("America/Asuncion")).strftime("%d/%m/%Y %H:%M") if cerrada_at else "Pendiente"
+    ws["A3"] = f"Fecha de cierre: {cierre}"
+    cabecera(ws, 5, ["Actividad", "Código", "Tipo", "Líneas", "Presupuesto", "Consumido", "Descuentos", "Bonificaciones", "Total Rendición"])
+    totales = [0] * 6
+    for r in resumen:
+        total = int(r.total_valor or 0)
+        boni = total if r.tipo == "bonificacion" else 0
+        nums = [int(r.lineas or 0), int(r.presupuesto or 0), int(r.consumido or 0), total - boni, boni, total]
+        totales = [t + n for t, n in zip(totales, nums)]
+        ws.append([r.nombre, r.referencia_proveedor, r.tipo.capitalize(), *nums])
+    ws.append(["TOTAL GENERAL", None, None, *totales])
+    cerrar_hoja(ws, {4, 5, 6, 7, 8, 9})
 
-    for col_idx, h in enumerate(headers_resumen, 1):
-        cell = ws_resumen.cell(row=5, column=col_idx, value=h)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
+    detalle = (await db.execute(
+        select(
+            func.timezone("America/Asuncion", Sale.fecha).label("fecha"),
+            func.coalesce(Sale.factura_numero, Sale.numero).label("numero_factura"),
+            Customer.ruc.label("cliente_ruc"),
+            Customer.razon_social.label("cliente_nombre"),
+            Actividad.nombre.label("actividad_nombre"),
+            Actividad.tipo.label("actividad_tipo"),
+            Actividad.referencia_proveedor.label("actividad_codigo"),
+            literal_column("products.codisap").label("referencia"),
+            Product.sku.label("producto_sku"),
+            Product.nombre.label("producto_nombre"),
+            Product.costo_promedio.label("costo_producto"),
+            SaleItem.costo_unitario.label("costo_venta"),
+            SaleItem.cantidad.label("item_cantidad"),
+            SaleItem.precio_unitario.label("item_precio"),
+            ActividadAplicacion.descuento_monto,
+            ActividadAplicacion.unidades_bonificadas,
+            ActividadAplicacion.valor,
+        ).select_from(ActividadAplicacion)
+        .join(Actividad, Actividad.id == ActividadAplicacion.actividad_id)
+        .join(Sale, Sale.id == ActividadAplicacion.sale_id)
+        .outerjoin(Customer, Customer.id == Sale.customer_id)
+        .outerjoin(SaleItem, SaleItem.id == ActividadAplicacion.sale_item_id)
+        .outerjoin(Product, Product.id == SaleItem.product_id)
+        .where(*filtro)
+        .order_by(Actividad.nombre, Sale.fecha, Sale.numero)
+    )).all()
 
-    # Obtener actividades y agregados para esta rendición
-    summary_stmt = select(
-        Actividad.nombre,
-        Actividad.tipo,
-        Actividad.presupuesto,
-        Actividad.consumido,
-        func.sum(ActividadAplicacion.descuento_monto).label("descuentos"),
-        func.sum(ActividadAplicacion.valor).label("total_valor"),
-    ).join(
-        ActividadAplicacion, ActividadAplicacion.actividad_id == Actividad.id
-    ).where(
-        ActividadAplicacion.rendicion_id == rid
-    ).group_by(
-        Actividad.id, Actividad.nombre, Actividad.tipo, Actividad.presupuesto, Actividad.consumido
-    ).order_by(Actividad.nombre)
-
-    summary_res = await db.execute(summary_stmt)
-    rows_summary = summary_res.all()
-
-    current_row = 6
-    tot_presup = Decimal(0)
-    tot_cons = Decimal(0)
-    tot_desc = Decimal(0)
-    tot_boni = Decimal(0)
-    tot_rend = Decimal(0)
-
-    for r in rows_summary:
-        nom = r.nombre
-        tipo = r.tipo
-        presup = Decimal(str(r.presupuesto or 0))
-        cons = Decimal(str(r.consumido or 0))
-        desc = Decimal(str(r.descuentos or 0))
-        boni = max(Decimal(0), Decimal(str(r.total_valor or 0)) - desc) if tipo == "bonificacion" else Decimal(0)
-        if tipo == "bonificacion":
-            desc = Decimal(0)
-            boni = Decimal(str(r.total_valor or 0))
-        rend = desc + boni
-
-        tot_presup += presup
-        tot_cons += cons
-        tot_desc += desc
-        tot_boni += boni
-        tot_rend += rend
-
-        ws_resumen.cell(row=current_row, column=1, value=nom).font = regular_font
-        ws_resumen.cell(row=current_row, column=2, value=tipo.capitalize()).font = regular_font
-        ws_resumen.cell(row=current_row, column=3, value=float(presup)).number_format = money_format
-        ws_resumen.cell(row=current_row, column=4, value=float(cons)).number_format = money_format
-        ws_resumen.cell(row=current_row, column=5, value=float(desc)).number_format = money_format
-        ws_resumen.cell(row=current_row, column=6, value=float(boni)).number_format = money_format
-        ws_resumen.cell(row=current_row, column=7, value=float(rend)).number_format = money_format
-
-        for c in range(1, 8):
-            ws_resumen.cell(row=current_row, column=c).border = thin_border
-        current_row += 1
-
-    # Fila de totales
-    ws_resumen.cell(row=current_row, column=1, value="TOTAL GENERAL").font = bold_font
-    ws_resumen.cell(row=current_row, column=2, value="").font = bold_font
-    ws_resumen.cell(row=current_row, column=3, value=float(tot_presup)).number_format = money_format
-    ws_resumen.cell(row=current_row, column=4, value=float(tot_cons)).number_format = money_format
-    ws_resumen.cell(row=current_row, column=5, value=float(tot_desc)).number_format = money_format
-    ws_resumen.cell(row=current_row, column=6, value=float(tot_boni)).number_format = money_format
-    ws_resumen.cell(row=current_row, column=7, value=float(tot_rend)).number_format = money_format
-
-    for c in range(1, 8):
-        cell = ws_resumen.cell(row=current_row, column=c)
-        cell.font = bold_font
-        cell.border = thin_border
-        cell.fill = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
-
-    for col in ws_resumen.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = get_column_letter(col[0].column)
-        ws_resumen.column_dimensions[col_letter].width = max(max_len + 3, 14)
-
-    # ── HOJA 2: DETALLE ──
-    ws_detalle = wb.create_sheet(title="Detalle")
-
-    headers_detalle = [
-        "Fecha",
-        "Comprobante",
-        "RUC Cliente",
-        "Cliente",
-        "Actividad",
-        "Tipo",
-        "SKU",
-        "Producto",
-        "Cantidad",
-        "Descuento Unit. (₲)",
-        "Descuento Total (₲)",
-        "Valor Bonificado (₲)",
-    ]
-
-    for col_idx, h in enumerate(headers_detalle, 1):
-        cell = ws_detalle.cell(row=1, column=col_idx, value=h)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-
-    detail_stmt = select(
-        Sale.created_at.label("fecha"),
-        Sale.numero.label("numero_factura"),
-        Customer.ruc.label("cliente_ruc"),
-        Customer.razon_social.label("cliente_nombre"),
-        Actividad.nombre.label("actividad_nombre"),
-        Actividad.tipo.label("actividad_tipo"),
-        Product.sku.label("producto_sku"),
-        Product.nombre.label("producto_nombre"),
-        SaleItem.cantidad.label("item_cantidad"),
-        SaleItem.descuento_monto.label("item_desc_monto"),
-        ActividadAplicacion.descuento_monto,
-        ActividadAplicacion.unidades_bonificadas,
-        ActividadAplicacion.valor,
-    ).select_from(
-        ActividadAplicacion
-    ).join(
-        Actividad, Actividad.id == ActividadAplicacion.actividad_id
-    ).join(
-        Sale, Sale.id == ActividadAplicacion.sale_id
-    ).outerjoin(
-        Customer, Customer.id == Sale.customer_id
-    ).outerjoin(
-        SaleItem, SaleItem.id == ActividadAplicacion.sale_item_id
-    ).outerjoin(
-        Product, Product.id == SaleItem.product_id
-    ).where(
-        ActividadAplicacion.rendicion_id == rid
-    ).order_by(
-        Sale.created_at, Sale.numero
-    )
-
-    detail_res = await db.execute(detail_stmt)
-    rows_detail = detail_res.all()
-
-    det_row = 2
-    for d in rows_detail:
-        fec_str = d.fecha.strftime("%Y-%m-%d") if d.fecha else ""
-        num_comp = d.numero_factura or "-"
-        ruc = d.cliente_ruc or ""
-        cli = d.cliente_nombre or "Cliente Final"
-        act_nom = d.actividad_nombre
-        tipo = d.actividad_tipo
-        sku = d.producto_sku or ""
-        prod = d.producto_nombre or ""
-        cant = float(d.item_cantidad or 0)
-        desc_tot = float(d.descuento_monto or 0)
-        desc_u = round(desc_tot / cant) if cant > 0 else 0.0
-        val_boni = float(d.valor or 0) if tipo == "bonificacion" else 0.0
-
-        ws_detalle.cell(row=det_row, column=1, value=fec_str).font = regular_font
-        ws_detalle.cell(row=det_row, column=2, value=num_comp).font = regular_font
-        ws_detalle.cell(row=det_row, column=3, value=ruc).font = regular_font
-        ws_detalle.cell(row=det_row, column=4, value=cli).font = regular_font
-        ws_detalle.cell(row=det_row, column=5, value=act_nom).font = regular_font
-        ws_detalle.cell(row=det_row, column=6, value=tipo.capitalize()).font = regular_font
-        ws_detalle.cell(row=det_row, column=7, value=sku).font = regular_font
-        ws_detalle.cell(row=det_row, column=8, value=prod).font = regular_font
-        ws_detalle.cell(row=det_row, column=9, value=cant).number_format = '#,##0.00'
-        ws_detalle.cell(row=det_row, column=10, value=desc_u).number_format = money_format
-        ws_detalle.cell(row=det_row, column=11, value=desc_tot).number_format = money_format
-        ws_detalle.cell(row=det_row, column=12, value=val_boni).number_format = money_format
-
-        for c in range(1, 13):
-            ws_detalle.cell(row=det_row, column=c).border = thin_border
-        det_row += 1
-
-    for col in ws_detalle.columns:
-        max_len = max(len(str(cell.value or '')) for cell in col)
-        col_letter = get_column_letter(col[0].column)
-        ws_detalle.column_dimensions[col_letter].width = max(max_len + 3, 12)
+    ws = wb.create_sheet("Detalle")
+    cabecera(ws, 1, COLUMNAS_DETALLE)
+    suma = [Decimal(0)] * 4
+    for d in detalle:
+        cant, precio = Decimal(str(d.item_cantidad or 0)), Decimal(str(d.item_precio or 0))
+        vendido, desc = gs(precio * cant), int(d.descuento_monto or 0)
+        boni = int(d.valor or 0) if d.actividad_tipo == "bonificacion" else 0
+        costo = gs(Decimal(str(d.costo_venta or 0)) or Decimal(str(d.costo_producto or 0)))
+        suma = [suma[0] + cant, suma[1] + vendido, suma[2] + desc, suma[3] + boni]
+        ws.append([
+            d.numero_factura, d.fecha.strftime("%Y%m") if d.fecha else ciclo, d.cliente_nombre or "Cliente Final", d.cliente_ruc,
+            d.fecha.strftime("%d/%m/%Y") if d.fecha else None, d.referencia, d.producto_sku, d.producto_nombre, float(cant),
+            int(costo), int(precio), int(vendido), desc, round(desc / float(vendido) * 100, 2) if vendido else 0,
+            float(d.unidades_bonificadas or 0), boni, d.actividad_codigo, d.actividad_nombre,
+        ])
+    ws.append(["TOTAL", *[None] * 7, float(suma[0]), None, None, int(suma[1]), int(suma[2]), None, None, int(suma[3])])
+    cerrar_hoja(ws, {10, 11, 12, 13, 16})
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNAS_DETALLE))}{max(ws.max_row - 1, 1)}"
 
     buf = io.BytesIO()
     wb.save(buf)

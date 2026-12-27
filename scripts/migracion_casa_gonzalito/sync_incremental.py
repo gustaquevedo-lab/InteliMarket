@@ -517,7 +517,7 @@ def sync_actividades(pg, my):
 
     with my.cursor() as cur:
         cur.execute(
-            "SELECT ID, IDUNICO, NOMBRE, TIPOACT, FECINI, FECFIN, CICLO, PRESUPUESTO, CODICUENT, ATTRIB, INACTIVO, SUPERADO "
+            "SELECT ID, IDUNICO, NOMBRE, TIPOACT, FECINI, FECFIN, CICLO, PRESUPUESTO, CODICUENT, ATTRIB, INACTIVO, SUPERADO, REFUNILEVER, PARTICIPACION "
             "FROM actividad WHERE CICLO >= %s ORDER BY ID",
             (ciclo_min,)
         )
@@ -532,7 +532,7 @@ def sync_actividades(pg, my):
     valid_acts = []
     idunicos = []
     for r in act_rows:
-        aid, idunico, nombre, tipoact, fecini, fecfin, ciclo, presupuesto, codicuent, attrib, inactivo, superado = r
+        aid, idunico, nombre, tipoact, fecini, fecfin, ciclo, presupuesto, codicuent, attrib, inactivo, superado, refprov, participacion = r
         if tipoact == 2:
             tipo = "escala"
         elif tipoact == 1:
@@ -590,7 +590,7 @@ def sync_actividades(pg, my):
     tramo_rows_to_upsert = []
 
     for r in valid_acts:
-        aid, idunico, nombre, tipoact, fecini, fecfin, ciclo, presupuesto, codicuent, attrib, inactivo, superado = r
+        aid, idunico, nombre, tipoact, fecini, fecfin, ciclo, presupuesto, codicuent, attrib, inactivo, superado, refprov, participacion = r
         tipo = "escala" if tipoact == 2 else "bonificacion"
         act_uuid = uuid.uuid5(NS, f"actividad:{aid}")
 
@@ -634,6 +634,9 @@ def sync_actividades(pg, my):
             "lista",
             txt_keep(codicuent, 50),
             activa,
+            txt(refprov) or None,
+            Decimal(str(participacion if participacion is not None else 100)),
+            int(attrib or 0),
         ))
 
         for t in tramos_raw:
@@ -675,14 +678,16 @@ def sync_actividades(pg, my):
         [
             "id", "company_id", "legacy_id", "nombre", "supplier_id", "ciclo",
             "vigente_desde", "vigente_hasta", "tipo", "alcance", "alcance_ids",
-            "presupuesto", "valoriza_bonificacion", "cuenta_contable", "activa"
+            "presupuesto", "valoriza_bonificacion", "cuenta_contable", "activa",
+            "referencia_proveedor", "participacion", "attrib"
         ],
         act_rows_to_upsert,
         conflict_col="id",
         update_cols=[
             "company_id", "legacy_id", "nombre", "supplier_id", "ciclo",
             "vigente_desde", "vigente_hasta", "tipo", "alcance", "alcance_ids",
-            "presupuesto", "valoriza_bonificacion", "cuenta_contable", "activa"
+            "presupuesto", "valoriza_bonificacion", "cuenta_contable", "activa",
+            "referencia_proveedor", "participacion", "attrib"
         ],
     )
 

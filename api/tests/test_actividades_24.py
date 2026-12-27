@@ -52,3 +52,15 @@ def test_la_meta_solo_suma_lineas_con_esa_actividad():
     ]
     assert evaluar(lineas, [_escala("a", 10, desde=10)])[0]["valor"] == 0
     assert evaluar(lineas, [_escala("a", 10, desde=6)])[0]["valor"] == 600
+
+
+def test_bonificacion_repartida_como_en_facturas_reales():
+    """MAESTRA 6+1 (factura 2994793): 711 por unidad. CAMPOBELO 35+1 (3002108): 479, acá 480 por redondear hacia arriba."""
+    def act(cada):
+        return {"id": "b", "tipo": "bonificacion", "producto_ids": ["p"], "vigente_hasta": "2026-12-31", "saldo": Decimal("9999999"),
+                "valoriza": "descuento_repartido",
+                "tramos": [{"desde": cada, "cada": cada, "bonifica": 1, "tope": None, "producto_bonificado_id": "p"}]}
+    for cada, cant, precio, unitario in ((6, 6, 4263, 711), (35, 105, 16781, 480)):
+        r = evaluar([{"product_id": "p", "cantidad": Decimal(cant), "precio": Decimal(precio), "costo": None}], [act(cada)])
+        assert len(r) == 1
+        assert (r[0]["descuento_unitario"], r[0]["valor"]) == (unitario, unitario * cant)

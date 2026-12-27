@@ -2288,6 +2288,8 @@ export const api = {
         client.get<any[]>("/v1/actividades/rendiciones", params),
       previa: (supplier_id: string, ciclo: string) =>
         client.get<any>("/v1/actividades/rendiciones/previa", { supplier_id, ciclo }),
+      previaExcel: (supplier_id: string, ciclo: string, filename: string) =>
+        downloadAuthenticated("/v1/actividades/rendiciones/previa/excel", { supplier_id, ciclo }, filename),
       cerrar: (supplier_id: string, ciclo: string) =>
         client.post<any>("/v1/actividades/rendiciones/cerrar", { supplier_id, ciclo }),
       descargarExcel: (id: string, filename?: string) =>
