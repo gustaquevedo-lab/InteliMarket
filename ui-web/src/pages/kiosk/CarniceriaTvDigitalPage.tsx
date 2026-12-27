@@ -10,45 +10,88 @@ import { api, type TvCutItem, type TvCutsResponse } from "../../api"
 
 const SLIDE_DURATION_SEC = 9
 
-function getGridLayout(width: number, height: number): { cols: number; rows: number; isCompact: boolean } {
-  if (width < 640) {
-    return { cols: 1, rows: 4, isCompact: true }
-  }
-  if (width < 900) {
-    return { cols: 2, rows: height < 650 ? 2 : 3, isCompact: height < 760 }
-  }
-  // Pantallas TV / Desktop (>= 900px, incluye 960x540, 1280x720, 1366x768, 1920x1080)
-  const rows = height < 820 ? 2 : 3
-  return { cols: 3, rows, isCompact: height < 760 }
-}
-
-// Fallback temático gourmet conciso
-function CutThumbnail({ corte, isLight, compact }: { corte: TvCutItem; isLight: boolean; compact?: boolean }) {
+// Foto protagonista de gran formato para pizarra de 2 productos
+function CutHeroImage({
+  corte,
+  isLight,
+  isPromo,
+}: {
+  corte: TvCutItem
+  isLight: boolean
+  isPromo: boolean
+}) {
   const [imgError, setImgError] = useState(false)
   const isCerdo = (corte.categoria || "").toLowerCase().includes("cerdo")
   const label = isCerdo ? "CERDO" : "BOVINO"
-  const sizeClass = compact ? "w-14 h-14 xl:w-20 xl:h-20 rounded-xl" : "w-16 h-16 xl:w-24 xl:h-24 rounded-2xl"
-
-  if (corte.imagen_url && !imgError) {
-    return (
-      <div className={`${sizeClass} overflow-hidden border shadow-md shrink-0 ${
-        isLight ? "border-slate-200 bg-slate-100" : "border-slate-700/80 bg-slate-950"
-      }`}>
-        <img src={corte.imagen_url} alt={corte.nombre} onError={() => setImgError(true)} className="w-full h-full object-cover" />
-      </div>
-    )
-  }
-
-  const bgGradient = isLight
-    ? isCerdo ? "from-amber-100 via-orange-50 to-amber-200 border-amber-300 text-amber-800" : "from-red-100 via-rose-50 to-red-200 border-red-300 text-red-800"
-    : isCerdo ? "from-amber-950/80 via-orange-950/50 to-slate-900 border-amber-800/60 text-amber-400" : "from-red-950/90 via-rose-950/50 to-slate-900 border-red-800/60 text-red-400"
 
   return (
-    <div className={`${sizeClass} flex flex-col items-center justify-center shrink-0 border shadow-md relative overflow-hidden bg-gradient-to-br ${bgGradient}`}>
-      <Beef className={`${compact ? "w-7 h-7" : "w-9 h-9"} drop-shadow-sm relative z-10`} />
-      <span className={`text-[9px] font-black uppercase tracking-wider relative z-10 mt-0.5 ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-        {label}
-      </span>
+    <div
+      className={`relative flex-1 min-h-[120px] w-full rounded-2xl overflow-hidden border shadow-inner flex items-center justify-center ${
+        isPromo
+          ? isLight
+            ? "border-red-300 bg-white"
+            : "border-amber-500/60 bg-white"
+          : isLight
+            ? "border-slate-200 bg-white"
+            : "border-slate-700/80 bg-white"
+      }`}
+    >
+      {corte.imagen_url && !imgError ? (
+        <img
+          src={corte.imagen_url}
+          alt={corte.nombre}
+          onError={() => setImgError(true)}
+          className="w-full h-full object-contain p-2 sm:p-3 transition-transform duration-700 hover:scale-105"
+        />
+      ) : (
+        <div
+          className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br ${
+            isLight
+              ? isCerdo
+                ? "from-amber-100 via-orange-50 to-amber-200 text-amber-800"
+                : "from-red-100 via-rose-50 to-red-200 text-red-800"
+              : isCerdo
+                ? "from-amber-950/90 via-orange-950/60 to-slate-900 text-amber-400"
+                : "from-red-950/90 via-rose-950/60 to-slate-900 text-red-400"
+          }`}
+        >
+          <Beef className="w-16 h-16 sm:w-24 sm:h-24 drop-shadow-md" />
+          <span className="text-xs sm:text-sm font-black uppercase tracking-widest mt-2 opacity-80">
+            {label}
+          </span>
+        </div>
+      )}
+
+      {/* Badges flotantes superiores */}
+      <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2 pointer-events-none">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {corte.plu ? (
+            <span className="font-mono text-xs sm:text-sm font-black px-2.5 py-1 rounded-lg bg-slate-900/90 text-amber-300 border border-slate-700 shadow-lg backdrop-blur-sm">
+              PLU {corte.plu}
+            </span>
+          ) : null}
+          {corte.categoria && (
+            <span className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-slate-900/80 text-white border border-slate-700/70 shadow-md backdrop-blur-sm">
+              {corte.categoria}
+            </span>
+          )}
+        </div>
+
+        {isPromo && (
+          <div className="flex items-center gap-1.5 shrink-0">
+            {corte.porcentaje_descuento && Number(corte.porcentaje_descuento) > 0 ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-400 text-slate-950 font-black text-xs sm:text-sm uppercase shadow-lg border border-amber-200">
+                <TrendingDown className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                -{Math.round(Number(corte.porcentaje_descuento))}%
+              </span>
+            ) : null}
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-gradient-to-r from-red-600 via-rose-600 to-amber-500 text-white font-black text-xs sm:text-sm tracking-wider uppercase shadow-xl shadow-red-600/50 border border-amber-300/70">
+              <Flame className="w-4 h-4 text-yellow-300 animate-bounce" />
+              {corte.badge_promo || "OFERTA IMPERDIBLE"}
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -82,20 +125,18 @@ export default function CarniceriaTvDigitalPage() {
   const [time, setTime] = useState(new Date())
   const [lastSync, setLastSync] = useState<Date>(new Date())
 
-  // Layout dinámico según resolución real de la TV
-  const [layout, setLayout] = useState(() =>
-    typeof window !== "undefined"
-      ? getGridLayout(window.innerWidth, window.innerHeight)
-      : { cols: 3, rows: 2, isCompact: true }
+  // Modo compacto para pantallas TV de menor altura (ej. 960x540 / 1280x720)
+  const [isCompact, setIsCompact] = useState(() =>
+    typeof window !== "undefined" ? window.innerHeight < 760 : true
   )
 
   useEffect(() => {
-    const onResize = () => setLayout(getGridLayout(window.innerWidth, window.innerHeight))
+    const onResize = () => setIsCompact(window.innerHeight < 760)
     window.addEventListener("resize", onResize)
     return () => window.removeEventListener("resize", onResize)
   }, [])
 
-  const itemsPerPage = layout.cols * layout.rows
+  const itemsPerPage = 2
 
   // Carrusel
   const [currentPage, setCurrentPage] = useState(0)
@@ -177,13 +218,25 @@ export default function CarniceriaTvDigitalPage() {
 
   const visibleCortes = useMemo(() => tvData?.cuts?.filter((c) => c.visible_en_tv) || [], [tvData])
 
+  // Emparejar exactamente 2 productos por pantalla: 1 precio normal + 1 promoción destacada
   const pages = useMemo(() => {
+    const normals = visibleCortes.filter((c) => !c.en_promo)
+    const promos = visibleCortes.filter((c) => c.en_promo)
     const chunks: TvCutItem[][] = []
-    for (let i = 0; i < visibleCortes.length; i += itemsPerPage) {
-      chunks.push(visibleCortes.slice(i, i + itemsPerPage))
+
+    if (normals.length > 0 && promos.length > 0) {
+      const totalSlides = Math.max(normals.length, promos.length)
+      for (let i = 0; i < totalSlides; i++) {
+        chunks.push([normals[i % normals.length], promos[i % promos.length]])
+      }
+      return chunks
+    }
+
+    for (let i = 0; i < visibleCortes.length; i += 2) {
+      chunks.push(visibleCortes.slice(i, i + 2))
     }
     return chunks
-  }, [visibleCortes, itemsPerPage])
+  }, [visibleCortes])
 
   const totalPages = pages.length || 1
 
@@ -229,17 +282,17 @@ export default function CarniceriaTvDigitalPage() {
     bg: isLight ? "bg-slate-100 text-slate-800" : "bg-[#070A0F] text-slate-100",
     border: isLight ? "border-slate-200" : "border-slate-800/90",
     headerTitle: isLight ? "text-slate-900" : "text-white",
-    cardNormal: isLight ? "bg-white border-slate-200 shadow-lg shadow-slate-200/50" : "bg-slate-900/80 border-slate-800/90 shadow-xl shadow-slate-950/60",
+    cardNormal: isLight
+      ? "bg-white border-slate-200 shadow-lg shadow-slate-200/50"
+      : "bg-slate-900/85 border-slate-800/90 shadow-xl shadow-slate-950/60",
     cardPromo: isLight
-      ? "bg-gradient-to-br from-red-50 via-white to-amber-50/80 border-2 border-red-500 shadow-xl ring-2 ring-red-400/40"
-      : "bg-gradient-to-br from-red-950/70 via-slate-900/95 to-amber-950/60 border-2 border-amber-500/90 shadow-[0_0_35px_rgba(245,158,11,0.35)] ring-2 ring-amber-500/60",
+      ? "bg-gradient-to-br from-red-50 via-amber-50/70 to-orange-100/80 border-2 border-red-500 shadow-[0_0_40px_rgba(239,68,68,0.28)] ring-2 ring-amber-400/70"
+      : "bg-gradient-to-br from-red-950/90 via-slate-900 to-amber-950/80 border-2 border-amber-400 shadow-[0_0_50px_rgba(245,158,11,0.45)] ring-2 ring-red-500/60",
     priceNormal: isLight ? "text-slate-950" : "text-white",
-    pricePromo: isLight ? "text-red-600 drop-shadow-sm" : "text-amber-400 drop-shadow-[0_4px_25px_rgba(251,191,36,0.5)]",
-    cutName: (isPromo: boolean) => isLight ? (isPromo ? "text-red-950" : "text-slate-900") : (isPromo ? "text-amber-100" : "text-white"),
+    pricePromo: isLight ? "text-red-600 drop-shadow-sm" : "text-amber-400 drop-shadow-[0_4px_25px_rgba(251,191,36,0.6)]",
+    cutName: (isPromo: boolean) => isLight ? (isPromo ? "text-red-950" : "text-slate-900") : (isPromo ? "text-amber-50" : "text-white"),
     brlBadge: isLight ? "text-emerald-800 bg-emerald-50 border-emerald-300" : "text-emerald-300 bg-emerald-950/60 border-emerald-800/60",
   }
-
-  const isCompact = layout.isCompact
 
   return (
     <div
@@ -375,11 +428,9 @@ export default function CarniceriaTvDigitalPage() {
           </div>
         ) : (
           <div
-            className={`grid h-full w-full min-h-0 ${isCompact ? "gap-2.5 sm:gap-3" : "gap-4 lg:gap-5"}`}
-            style={{
-              gridTemplateColumns: `repeat(${layout.cols}, minmax(0, 1fr))`,
-              gridTemplateRows: `repeat(${layout.rows}, minmax(0, 1fr))`,
-            }}
+            className={`grid grid-cols-1 sm:grid-cols-2 grid-rows-1 h-full w-full min-h-0 ${
+              isCompact ? "gap-3 sm:gap-4" : "gap-5 lg:gap-6"
+            }`}
           >
             {currentCortes.map((corte) => {
               const isPromo = corte.en_promo
@@ -388,105 +439,83 @@ export default function CarniceriaTvDigitalPage() {
               return (
                 <div
                   key={corte.producto_id}
-                  className={`min-h-0 rounded-2xl xl:rounded-3xl ${
-                    isCompact ? "p-3 sm:p-3.5" : "p-4 lg:p-5"
-                  } flex flex-col justify-between transition-all duration-300 border relative overflow-hidden ${
+                  className={`min-h-0 rounded-3xl ${
+                    isCompact ? "p-3.5 sm:p-4" : "p-5 lg:p-6"
+                  } flex flex-col justify-between gap-2.5 sm:gap-3 transition-all duration-300 border relative overflow-hidden ${
                     isPromo ? t.cardPromo : t.cardNormal
                   }`}
                 >
-                  {/* Fila Superior: Badges */}
-                  <div className="shrink-0 flex items-center justify-between gap-1.5 z-10">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {corte.plu ? (
-                        <span className={`font-mono text-[10px] sm:text-xs font-black px-2 py-0.5 rounded-md border whitespace-nowrap ${
-                          isLight ? "bg-slate-100 text-slate-800 border-slate-300" : "bg-slate-800 text-amber-300 border-slate-700 shadow-inner"
-                        }`}>
-                          PLU {corte.plu}
-                        </span>
-                      ) : null}
-                      {corte.categoria && (
-                        <span className={`text-[10px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded-md border truncate ${
-                          isLight ? "bg-slate-100 text-slate-600 border-slate-200" : "bg-slate-800/80 text-slate-300 border-slate-700/60"
-                        }`}>
-                          {corte.categoria}
-                        </span>
-                      )}
-                    </div>
+                  {/* Barra superior brillante para tarjeta en promoción */}
+                  {isPromo && (
+                    <div className="absolute top-0 inset-x-0 h-1.5 bg-gradient-to-r from-red-500 via-amber-400 to-red-500" />
+                  )}
 
-                    {isPromo && (
-                      <div className="flex items-center gap-1 shrink-0">
-                        {corte.porcentaje_descuento && Number(corte.porcentaje_descuento) > 0 ? (
-                          <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-black text-[10px] sm:text-xs uppercase shadow-sm whitespace-nowrap ${
-                            isLight ? "bg-red-600 text-white" : "bg-amber-500 text-slate-950"
-                          }`}>
-                            <TrendingDown className="w-3 h-3" />
-                            -{Math.round(Number(corte.porcentaje_descuento))}%
-                          </span>
-                        ) : null}
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-gradient-to-r from-red-600 via-rose-600 to-amber-600 text-white font-black text-[10px] sm:text-xs tracking-wider uppercase shadow-lg shadow-red-600/40 border border-amber-300/40 whitespace-nowrap">
-                          <Flame className="w-3 h-3 text-yellow-300" />
-                          {corte.badge_promo || "OFERTA"}
-                        </span>
-                      </div>
-                    )}
-                  </div>
+                  {/* Foto protagonista grande */}
+                  <CutHeroImage corte={corte} isLight={isLight} isPromo={isPromo} />
 
-                  {/* Fila Central: Thumbnail + Nombre */}
-                  <div className="flex-1 min-h-0 flex items-center gap-3 z-10 py-1">
-                    <CutThumbnail corte={corte} isLight={isLight} compact={isCompact} />
-                    <div className="flex-1 min-w-0">
+                  {/* Nombre y ahorro */}
+                  <div className="shrink-0 z-10 flex items-end justify-between gap-3">
+                    <div className="min-w-0 flex-1">
                       <h2 className={`font-black ${
-                        isCompact ? "text-base sm:text-lg xl:text-2xl" : "text-xl lg:text-2xl xl:text-3xl"
-                      } uppercase tracking-tight line-clamp-2 leading-tight ${t.cutName(isPromo)}`}>
+                        isCompact ? "text-xl sm:text-2xl lg:text-3xl" : "text-2xl lg:text-4xl xl:text-5xl"
+                      } uppercase tracking-tight line-clamp-1 leading-tight ${t.cutName(isPromo)}`}>
                         {corte.nombre}
                       </h2>
                       {isPromo && corte.ahorro_gs && Number(corte.ahorro_gs) > 0 ? (
-                        <p className={`text-[11px] font-black mt-0.5 flex items-center gap-1 truncate ${isLight ? "text-red-600" : "text-amber-300"}`}>
-                          <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
-                          <span className="truncate">Ahorrás ₲&nbsp;{formatPYG(Number(corte.ahorro_gs))}/kg</span>
+                        <p className={`text-xs sm:text-sm lg:text-base font-black mt-0.5 flex items-center gap-1.5 ${isLight ? "text-red-600" : "text-amber-300"}`}>
+                          <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+                          <span>AHORRÁS ₲&nbsp;{formatPYG(Number(corte.ahorro_gs))} POR KILO</span>
                         </p>
-                      ) : null}
+                      ) : (
+                        <p className={`text-[11px] sm:text-xs font-bold uppercase tracking-widest mt-0.5 flex items-center gap-1.5 ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          <Tag className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>Precio Vigente · Pesaje Balanza</span>
+                        </p>
+                      )}
                     </div>
                   </div>
 
-                  {/* Fila Inferior: Precios Gs. y R$ */}
-                  <div className={`shrink-0 pt-1.5 border-t flex items-end justify-between gap-2 z-10 ${t.border}`}>
+                  {/* Fila Inferior: Precios gigantes Gs. y R$ */}
+                  <div className={`shrink-0 pt-2 border-t flex items-end justify-between gap-3 z-10 ${t.border}`}>
                     <div className="min-w-0">
                       {isPromo && corte.precio_anterior ? (
                         <div>
-                          <p className={`text-[9px] sm:text-[10px] font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>Antes</p>
-                          <p className={`text-xs sm:text-sm xl:text-base font-mono font-bold line-through whitespace-nowrap ${isLight ? "text-slate-400" : "text-rose-300/80"}`}>
+                          <p className={`text-[10px] sm:text-xs font-black uppercase tracking-wider ${isLight ? "text-red-700/70" : "text-rose-300/90"}`}>
+                            Precio Normal
+                          </p>
+                          <p className={`text-lg sm:text-2xl lg:text-3xl font-mono font-bold line-through whitespace-nowrap ${isLight ? "text-slate-400" : "text-rose-300/80"}`}>
                             ₲&nbsp;{formatPYG(Number(corte.precio_anterior))}
                           </p>
                         </div>
                       ) : (
-                        <div className={`text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 whitespace-nowrap ${isLight ? "text-slate-500" : "text-slate-400"}`}>
-                          <Tag className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span className="hidden sm:inline">Pesaje Balanza</span>
+                        <div className={`text-xs sm:text-sm font-bold uppercase tracking-wider ${isLight ? "text-slate-500" : "text-slate-400"}`}>
+                          Corte Seleccionado
                         </div>
                       )}
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="flex items-baseline justify-end gap-1 whitespace-nowrap">
-                        <span className={`${isCompact ? "text-base sm:text-lg" : "text-xl lg:text-2xl"} font-black ${isPromo ? (isLight ? "text-red-600" : "text-amber-400") : (isLight ? "text-slate-700" : "text-slate-300")}`}>
+                      <div className="flex items-baseline justify-end gap-1.5 whitespace-nowrap">
+                        <span className={`${isCompact ? "text-xl sm:text-2xl" : "text-2xl lg:text-3xl"} font-black ${isPromo ? (isLight ? "text-red-600" : "text-amber-400") : (isLight ? "text-slate-700" : "text-slate-300")}`}>
                           ₲
                         </span>
                         <span className={`font-mono font-black ${
-                          isCompact ? "text-2xl sm:text-3xl xl:text-4xl" : "text-4xl lg:text-5xl xl:text-6xl"
+                          isPromo
+                            ? isCompact ? "text-4xl sm:text-5xl lg:text-6xl" : "text-5xl lg:text-6xl xl:text-7xl"
+                            : isCompact ? "text-3xl sm:text-4xl lg:text-5xl" : "text-4xl lg:text-5xl xl:text-6xl"
                         } tracking-tight leading-none ${isPromo ? t.pricePromo : t.priceNormal}`}>
                           {formatPYG(Number(corte.precio))}
                         </span>
-                        <span className={`text-xs sm:text-sm font-extrabold ${isLight ? "text-slate-500" : "text-slate-400"}`}>/kg</span>
+                        <span className={`text-sm sm:text-base lg:text-lg font-extrabold ${isLight ? "text-slate-500" : "text-slate-400"}`}>/kg</span>
                       </div>
 
                       {precioBrl && (
-                        <div className="flex items-center justify-end gap-1 mt-1 whitespace-nowrap">
-                          <span className="text-[10px] font-bold text-emerald-600">🇧🇷</span>
-                          <span className={`${isCompact ? "text-xs sm:text-sm" : "text-base lg:text-lg"} font-black font-mono tracking-tight px-1.5 py-0.5 rounded-md border shadow-inner ${t.brlBadge}`}>
+                        <div className="flex items-center justify-end gap-1.5 mt-1 whitespace-nowrap">
+                          <span className="text-xs font-bold text-emerald-600">🇧🇷</span>
+                          <span className={`${isCompact ? "text-sm sm:text-base" : "text-lg lg:text-xl"} font-black font-mono tracking-tight px-2.5 py-0.5 rounded-lg border shadow-inner ${t.brlBadge}`}>
                             R$&nbsp;{precioBrl}
                           </span>
-                          <span className={`text-[10px] font-semibold ${isLight ? "text-emerald-700" : "text-emerald-400/80"}`}>/kg</span>
+                          <span className={`text-xs font-semibold ${isLight ? "text-emerald-700" : "text-emerald-400/80"}`}>/kg</span>
                         </div>
                       )}
                     </div>
