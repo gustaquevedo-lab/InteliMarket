@@ -6,8 +6,7 @@ from zoneinfo import ZoneInfo
 
 # diferencias ya estudiadas: control -> (cuantas como maximo, por que). Una mas y el proceso falla.
 CONOCIDAS = {
-    "precio lista 5": (1, "1 venta de 2.400 unidades que el legacy cobró a precio de lista 1"),
-    "precio lista 0": (1, "1 precio 1 % menor sin regla encontrada en el legacy"),
+    "precio lista 0": (1, "1 precio 1 % menor, cambiado a mano en una linea (las otras 8 de esa factura van a precio de lista)"),
     "monto firmado de factura a credito": (2, "2 firmadas con nota de crédito hecha en otra caja"),
 }
 CARGA = ["pedidos por carga", "pedido creado", "pedido aprobado", "viaje creado", "pedidos en la carga", "monto de la carga", "peso de la carga", "productos de la carga", "cantidad por producto"]

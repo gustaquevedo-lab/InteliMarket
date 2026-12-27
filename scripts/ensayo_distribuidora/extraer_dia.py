@@ -36,7 +36,7 @@ D = dict(
 D["cuentas"] = por("SELECT IDCTA_A_COBRAR,IDCLIENTES,NUMERO,MONTO,COBRO,FECHA_VENCIMIENTO FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR IN (?)", {c["IDCTAACOBRAR"] for c in D["cobros"]})
 D["numfac"] = por("SELECT IDFACVENTAS,NUMFAC,FECHA,ID_CAJA,IDTIPO_VENTA,MONTO FROM fac_ventas WHERE NUMFAC IN (?)", {f["NUMERO"] for f in D["firmadas"]})
 D["productos"] = por("SELECT CODIGO,NOMBRE,CANT_CAJA,PESO_BRUTO,PESO_LIQUIDO,ID_CATEGORIA,SERVICIO,IMPUESTO FROM productos WHERE CODIGO IN (?)", {i["IDPRODUCTOS"] for i in D["items"]})
-D["precios"] = por("SELECT CODIGO,PRECIO1,PRECIO2,PRECIO3,PRECIO4,PRECIO5,PRECIO6,PRECIO7 FROM precios_ventas WHERE CODIGO IN (?)", {i["IDPRODUCTOS"] for i in D["items"]})
+D["precios"] = por("SELECT CODIGO,PRECIO1,PRECIO2,PRECIO3,PRECIO4,PRECIO5,PRECIO6,PRECIO7,FECMOD FROM precios_ventas WHERE CODIGO IN (?)", {i["IDPRODUCTOS"] for i in D["items"]})
 D["precioalt"] = q("SELECT * FROM precioalt")
 D["notas_firmadas"] = por("SELECT IDFACVENTA,MONTO FROM notacredito WHERE IDFACVENTA IN (?)", {f["IDFACVENTAS"] for f in D["numfac"]})
 json.dump(D, open(salida, "w"), default=lambda v: float(v) if isinstance(v, decimal.Decimal) else str(v), ensure_ascii=False)

@@ -144,8 +144,10 @@ async def cargas(h, D):
                 if par: porlista["mitad"] += 1   # el neto con IVA termina justo en ,5: el legacy redondea al par y la regla del dueno es hacia arriba
                 if (u5(f"cli:{f['IDCLIENTE']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}")) in esp:   # 01-05: el porcentaje va sobre el precio de lista ya entero, hacia arriba las dos veces: hasta 2 Gs. mas
                     cierto("precio especial por cliente", x - ent(i["PRECVENTA"]) in (0, 1, 2), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])}: InteliMarket {x}, legacy {i['PRECVENTA']:g}"); continue
+                if x - par != ent(i["PRECVENTA"]) and str(tabla.get(cod(i["IDPRODUCTOS"]), {}).get("FECMOD") or "")[:10] > str(f["FECHA"])[:10]: porlista["despues"] += 1; continue   # el legacy no guarda el precio que tenia ese dia
                 igual(f"precio lista {l}", x - par, ent(i["PRECVENTA"]), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])} x{i['CANTIDAD']:g}")
     C["precio con mitad exacta (+1 por la regla de redondeo)"]["n"] = porlista["mitad"]
+    if porlista["despues"]: C["precio cambiado en el legacy despues de la venta (no comparable)"]["n"] = porlista["despues"]
     malas = set()   # el propio legacy sumo mal: total distinto de la suma de sus lineas
     for f in F:
         s_ = sum((i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] for i in items[f["IDFACVENTAS"]])
