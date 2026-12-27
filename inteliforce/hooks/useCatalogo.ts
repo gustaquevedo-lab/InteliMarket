@@ -27,7 +27,7 @@ export interface ProductoCliente {
   precio_venta: number;
 }
 
-export type Sugerido = Habitual & { producto: ProductoCliente };
+export type Sugerido = Habitual & { producto: ProductoCliente; actividad?: string };
 
 /** Con señal baja lo último; sin señal usa lo guardado. Los totales salen siempre de acá, haya señal o no. */
 export function usePaquete() {
@@ -70,18 +70,26 @@ export function useCatalogo(customerId: string | null | undefined) {
     return out.sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0));
   }, [data, cliente]);
 
+  const usadas = useMemo(
+    () => (cliente?.actividades ?? []).flatMap((id) => data?.actividades.find((a) => a.id === id) ?? []),
+    [data, cliente]
+  );
+
   const sugeridos = useMemo(() => {
     const porId = new Map(productos.map((p) => [p.id, p]));
     return (cliente?.habituales ?? []).flatMap((r): Sugerido[] => {
       const producto = porId.get(r.product_id);
       if (!producto || producto.stock < 1) return [];
-      return [{ ...r, producto, cantidad: Math.min(Math.max(1, Math.round(r.cantidad)), Math.floor(producto.stock)) }];
+      const actividad = usadas.find((a) => a.producto_ids.includes(r.product_id))?.nombre;
+      return [{ ...r, producto, actividad, cantidad: Math.min(Math.max(1, Math.round(r.cantidad)), Math.floor(producto.stock)) }];
     });
-  }, [productos, cliente]);
+  }, [productos, cliente, usadas]);
 
   return {
     productos,
     sugeridos,
+    /** Actividades vigentes que este cliente ya usó. */
+    usadas,
     actividades: data?.actividades ?? SIN_ACTIVIDADES,
     generado: data?.generado,
     creditoHabilitado: !!cliente?.credito,

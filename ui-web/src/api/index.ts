@@ -292,7 +292,7 @@ export interface CotizacionPedido {
     descuento_unitario: number; iva_tasa: number; total: number; actividad_id: string | null; bonificada: boolean; disponible: number | null
   }[]
   subtotal: number; descuento: number; iva_10: number; iva_5: number; total: number; plazo_cliente: number; aviso: string | null; a_aprobacion: string[]
-  actividades: { id: string; nombre: string; tipo: string; product_ids: string[]; meta: number; lleva: number; alcanza: boolean; saldo: number }[]
+  actividades: { id: string; nombre: string; tipo: string; product_ids: string[]; meta: number; lleva: number; alcanza: boolean; saldo: number; usada: boolean }[]
 }
 
 export interface Warehouse {

@@ -24,6 +24,8 @@ export interface ClientePaquete {
   especiales: Record<string, number>;
   /** Datos del cliente y su crédito al bajar el paquete. Falta en paquetes guardados por una versión anterior. */
   ficha?: FichaCliente;
+  /** Ids de las actividades vigentes que ya usó en los últimos 60 días, la más usada primero. */
+  actividades?: string[];
   /** Lo que lleva casi siempre, lo más habitual primero. */
   habituales?: Habitual[];
   /** Orden de visita por día de la semana (0 = domingo). */

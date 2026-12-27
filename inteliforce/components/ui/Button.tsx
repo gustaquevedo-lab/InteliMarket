@@ -68,7 +68,7 @@ export function Button({
         // High contrast on primary in dark mode (black text on neon green), white on dark green
         return isDark ? '#002109' : '#FFFFFF';
       default:
-        return '#FFFFFF';
+        return variant === 'secondary' && isDark ? '#002109' : '#FFFFFF';
     }
   };
 

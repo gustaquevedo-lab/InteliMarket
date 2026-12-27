@@ -1425,6 +1425,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     filterPillsRow: {
       flexDirection: 'row',
+      paddingBottom: 12,
       flexWrap: 'wrap',
       gap: 6,
     },

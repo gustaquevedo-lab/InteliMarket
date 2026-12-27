@@ -294,6 +294,11 @@ async def cotizar(db: AsyncSession, company_id, customer_id, warehouse_id, items
             "actividad_id": str(i.actividad_id) if i.actividad_id else None, "bonificada": n >= len(items),
             "disponible": disponible.get(i.product_id, 0) if warehouse_id else None,
         })
+    from datetime import date
+
+    from api.src.actividades.service import usadas_por_clientes
+
+    usadas = (await usadas_por_clientes(db, company_id, [customer_id], acts, date.today())).get(str(customer_id), [])
     opciones = []
     for a in acts:
         alcance = [p for p in cant if str(p) in set(a["producto_ids"])]
@@ -302,12 +307,12 @@ async def cotizar(db: AsyncSession, company_id, customer_id, warehouse_id, items
             lleva = sum(cant[p] for p in alcance)
             opciones.append({
                 "id": a["id"], "nombre": a["nombre"], "tipo": a["tipo"], "product_ids": [str(p) for p in alcance],
-                "meta": float(min(metas)), "lleva": float(lleva), "alcanza": lleva >= min(metas), "saldo": int(a["saldo"]),
+                "meta": float(min(metas)), "lleva": float(lleva), "alcanza": lleva >= min(metas), "saldo": int(a["saldo"]), "usada": a["id"] in usadas,
             })
     return {
         "items": out, "subtotal": int(bruto), "descuento": int(bruto - total), "iva_10": int(iva_10), "iva_5": int(iva_5),
         "total": int(total), "plazo_cliente": await plazo_del_cliente(db, company_id, customer_id),
-        "actividades": sorted(opciones, key=lambda o: (not o["alcanza"], o["nombre"])), "aviso": aviso,
+        "actividades": sorted(opciones, key=lambda o: (not o["usada"], not o["alcanza"], o["nombre"])), "aviso": aviso,
         "a_aprobacion": [f"La actividad {e['actividad']} supera su presupuesto" for e in excedidas],
     }
 

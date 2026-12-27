@@ -18,7 +18,7 @@ fs.mkdirSync(out, { recursive: true })
     for (const c of prods.split(",")) { await p.locator("[name=producto]").fill(c); await p.locator("button", { hasText: `(${c})` }).first().click() }
     const q = p.getByLabel(/^Cantidad de/); for (let i = 0; i < await q.count(); i++) await q.nth(i).fill(cant)
     await p.waitForTimeout(1500); await foto("sin_actividad")
-    if (act) { await p.locator("label", { hasText: act }).first().click(); await p.waitForTimeout(1500); await foto("con_actividad") }
+    if (act) { if (!await p.locator("label", { hasText: act }).count()) await p.getByRole("button", { name: /^Ver las \d+ que alcanzan/ }).click(); await p.locator("label", { hasText: act }).first().click(); await p.waitForTimeout(1500); await foto("con_actividad") }
     await p.getByRole("button", { name: "Crear pedido" }).click(); await p.waitForTimeout(2500); await foto("creado")
   } catch (e) { console.log("FALLO despues de", paso, String(e).slice(0, 400)); await p.screenshot({ path: `${out}/fallo.png` }) }
   await b.close()

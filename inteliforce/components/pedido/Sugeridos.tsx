@@ -43,6 +43,9 @@ export function Sugeridos({ sugeridos, enPedido, onAgregar }: Props) {
               <Text style={[styles.detalle, { color: theme.textSecondary }]}>
                 {`En ${s.veces} de ${s.compras} compras · última hace ${dias(s.hace_dias)}`}
               </Text>
+              {s.actividad && (
+                <Text style={[styles.detalle, { color: isDark ? '#FBBF24' : '#92400E' }]}>Ya usó: {s.actividad}</Text>
+              )}
               <Text style={[styles.precio, { color: theme.primary }]}>
                 {formatGS(precioEn(s.producto.escala, s.cantidad))} c/u
               </Text>

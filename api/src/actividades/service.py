@@ -1,7 +1,7 @@
 from datetime import date
 from decimal import Decimal
 import uuid
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -295,3 +295,32 @@ async def vigentes(db: AsyncSession, company_id: str | uuid.UUID, hoy: date | No
 
     return resultado
 
+
+def emparejar_usadas(filas, acts: list[dict]) -> dict[str, list[str]]:
+    """(cliente, nombre de actividad usada), de la más a la menos usada -> ids vigentes con ese nombre. Va por nombre
+    porque cada mes la actividad se vuelve a cargar con otro número."""
+    clave = lambda n: " ".join(str(n or "").upper().split())
+    por_nombre: dict[str, list[str]] = {}
+    for a in acts:
+        por_nombre.setdefault(clave(a["nombre"]), []).append(a["id"])
+    out: dict[str, list[str]] = {}
+    for cliente, nombre in filas:
+        for aid in por_nombre.get(clave(nombre), []):
+            ids = out.setdefault(str(cliente), [])
+            if aid not in ids:
+                ids.append(aid)
+    return out
+
+
+async def usadas_por_clientes(db: AsyncSession, company_id, customer_ids: list, acts: list[dict], hoy: date) -> dict[str, list[str]]:
+    """Actividades vigentes que cada cliente ya usó en los últimos 60 días. En diciembre fueron el 84 % de las aplicadas."""
+    if not customer_ids or not acts:
+        return {}
+    filas = (await db.execute(text("""
+        SELECT s.customer_id, a.nombre
+        FROM sales s JOIN actividad_aplicaciones p ON p.sale_id = s.id JOIN actividades a ON a.id = p.actividad_id
+        WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado <> 'cancelado'
+          AND s.fecha >= CAST(:hoy AS date) - 60
+        GROUP BY 1, 2 ORDER BY COUNT(DISTINCT s.id) DESC, a.nombre"""),
+        {"cid": str(company_id), "clientes": [str(c) for c in customer_ids], "hoy": hoy})).fetchall()
+    return emparejar_usadas(filas, acts)

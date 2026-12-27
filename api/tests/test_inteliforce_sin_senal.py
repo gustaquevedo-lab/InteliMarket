@@ -85,3 +85,12 @@ def test_ordenar_visitas_una_sola_vez_por_cliente():
     assert service.ordenar_visitas(filas, 1) == {"a": 1, "b": 2, "d": 3}
     assert service.ordenar_visitas(filas, 3) == {"b": 1}
     assert service.ordenar_visitas(filas, 0) == {}
+
+
+def test_actividades_usadas_van_por_nombre_y_solo_las_vigentes():
+    from api.src.actividades.service import emparejar_usadas
+
+    # Cada mes se cargan de nuevo con otro número; «VIEJA» ya no está vigente y «B» está cargada dos veces.
+    acts = [{"id": "1", "nombre": "PETROBRAS COCA 8%"}, {"id": "2", "nombre": "B"}, {"id": "3", "nombre": "b "}]
+    filas = [("c1", "B"), ("c1", "Petrobras  coca 8%"), ("c1", "VIEJA"), ("c2", "VIEJA"), ("c1", "B ")]
+    assert emparejar_usadas(filas, acts) == {"c1": ["2", "3", "1"]}

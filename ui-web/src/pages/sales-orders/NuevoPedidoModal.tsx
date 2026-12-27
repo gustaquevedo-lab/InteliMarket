@@ -26,6 +26,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
   const [plazo, setPlazo] = useState("")
   const [fechaEntrega, setFechaEntrega] = useState("")
   const [observaciones, setObservaciones] = useState("")
+  const [verTodas, setVerTodas] = useState(false)
   const [lineas, setLineas] = useState<Linea[]>([])
   const [cot, setCot] = useState<CotizacionPedido | null>(null)
   const [cotizando, setCotizando] = useState(false)
@@ -232,9 +233,9 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
 
         {!cotizacion && !!cot?.actividades.length && (
           <div>
-            <span className={LABEL}>Actividades para este pedido (elegí la que corresponde al cliente)</span>
+            <span className={LABEL}>Actividades para este pedido (las que este cliente ya usó en 60 días)</span>
             <div className="grid md:grid-cols-2 gap-x-4 max-h-44 overflow-y-auto rounded-lg border border-gray-200 dark:border-gray-600 p-2">
-              {cot.actividades.map((a) => {
+              {cot.actividades.filter((a) => verTodas || a.usada || lineas.some((l) => l.actividad_id === a.id)).map((a) => {
                 const elegida = lineas.some((l) => l.actividad_id === a.id)
                 return (
                   <label key={a.id} className="flex items-start gap-2 py-1.5 text-sm cursor-pointer">
@@ -244,6 +245,9 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
                   </label>
                 )
               })}
+              <button type="button" className="text-left py-1.5 text-sm font-bold text-primary" onClick={() => setVerTodas(!verTodas)}>
+                {verTodas ? "Ver solo las de este cliente" : `Ver las ${cot.actividades.length} que alcanzan a estos productos`}
+              </button>
             </div>
           </div>
         )}

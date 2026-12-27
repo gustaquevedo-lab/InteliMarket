@@ -28,11 +28,12 @@ export default function ConfirmarPedidoScreen() {
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
   const { customerName, tipo, endVisit, updateCartQty, removeFromCart, setActividad, pedidoConfirmado } = useVisit();
-  const { cart, customerId, lineas, bonificadas, totales, actividades, creditoHabilitado } = usePedidoActual();
+  const { cart, customerId, lineas, bonificadas, totales, actividades, usadas, creditoHabilitado } = usePedidoActual();
   const simulacion = tipo === 'simulacion';
 
   const [condicion, setCondicion] = useState<'contado' | 'credito'>('contado');
   const [observaciones, setObservaciones] = useState('');
+  const [verTodas, setVerTodas] = useState(false);
   const [loading, setLoading] = useState(false);
 
   // Actividades vigentes que alcanzan a algún producto del pedido. Las elige el vendedor: son acuerdos
@@ -51,12 +52,14 @@ export default function ConfirmarPedidoScreen() {
             productIds: items.map((i) => i.productId),
             faltan: Math.max(0, meta - lleva),
             elegida: items.some((i) => i.actividad_id === a.id),
+            usada: usadas.some((u) => u.id === a.id),
           };
         })
         .filter((o) => o.productIds.length > 0)
         .sort((x, y) => Number(y.elegida) - Number(x.elegida) || x.faltan - y.faltan || x.nombre.localeCompare(y.nombre)),
-    [actividades, cart]
+    [actividades, usadas, cart]
   );
+  const visibles = verTodas ? opciones : opciones.filter((o) => o.usada || o.elegida);
 
   const renglones = [
     { nombre: 'Descuento por actividades', monto: -totales.descuento, color: '#10B981' },
@@ -263,7 +266,14 @@ export default function ConfirmarPedidoScreen() {
         {opciones.length > 0 && (
           <Card style={styles.sectionCard}>
             <Text style={[styles.sectionTitle, { color: theme.text }]}>Actividades para este pedido</Text>
-            {opciones.map((o) => (
+            <Text style={{ color: theme.textSecondary, fontSize: 13 }}>
+              {verTodas
+                ? 'Son acuerdos con clientes o canales puntuales: elegí solo la que corresponde.'
+                : visibles.length > 0
+                  ? 'Las que este cliente ya usó en los últimos 60 días.'
+                  : 'Este cliente no usó ninguna de las que alcanzan a estos productos.'}
+            </Text>
+            {visibles.map((o) => (
               <TouchableOpacity
                 key={o.id}
                 style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, minHeight: 48 }}
@@ -291,6 +301,17 @@ export default function ConfirmarPedidoScreen() {
                 </View>
               </TouchableOpacity>
             ))}
+            {(verTodas || visibles.length < opciones.length) && (
+              <TouchableOpacity
+                style={{ minHeight: 44, justifyContent: 'center' }}
+                onPress={() => setVerTodas(!verTodas)}
+                accessibilityRole="button"
+              >
+                <Text style={{ color: theme.primary, fontSize: 15, fontWeight: '700' }}>
+                  {verTodas ? 'Ver solo las de este cliente' : `Ver las ${opciones.length} que alcanzan a estos productos`}
+                </Text>
+              </TouchableOpacity>
+            )}
           </Card>
         )}
 

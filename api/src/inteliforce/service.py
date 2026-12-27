@@ -296,7 +296,7 @@ FICHA_CLIENTE = ("razon_social", "nombre_fantasia", "ruc", "ci", "codigo_interno
 async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
     """Todo lo que el celular necesita para tomar pedidos sin señal con los mismos totales que el servidor (01-27):
     productos con IVA, disponible y escala de precios por política; política y precios especiales de sus clientes."""
-    from api.src.actividades.service import vigentes
+    from api.src.actividades.service import usadas_por_clientes, vigentes
     from api.src.distribuidora.precios_especiales import porcentajes_de_clientes
     from api.src.distribuidora.pricing_policy import cargar_precios, escala_de_precios
 
@@ -332,6 +332,8 @@ async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
                 "linea_nombre": f.linea_nombre, "iva_tasa": f.iva_tasa, "stock": f.stock, "escalas": escalas,
             })
     habituales = await suele_llevar(db, rep.company_id, list(clientes), ids, hoy_paraguay())
+    actividades = await vigentes(db, rep.company_id, hoy=hoy_paraguay())
+    usadas = await usadas_por_clientes(db, rep.company_id, list(clientes), actividades, hoy_paraguay())
     especiales = await porcentajes_de_clientes(db, rep.company_id, list(clientes), ids) if clientes else {}
     return {
         "generado": datetime.now(timezone.utc).isoformat(),
@@ -339,10 +341,11 @@ async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
         "clientes": {str(cid): {
             "politica": int(c["politica"]), "credito": bool(c["credito"]), "especiales": especiales.get(str(cid), {}),
             "ficha": {k: c[k] for k in FICHA_CLIENTE},
+            "actividades": usadas.get(str(cid), []),
             "habituales": habituales.get(str(cid), []),
             "visitas": {str(d): v[cid] for d, v in visitas.items() if cid in v},
         } for cid, c in clientes.items()},
-        "actividades": await vigentes(db, rep.company_id, hoy=hoy_paraguay()),
+        "actividades": actividades,
         "motivos_no_venta": await get_motivos_no_venta(db, rep.company_id),
     }
 
