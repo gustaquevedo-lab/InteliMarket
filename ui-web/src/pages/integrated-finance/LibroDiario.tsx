@@ -1,0 +1,149 @@
+import { Fragment, useEffect, useMemo, useState } from "react"
+import { Loader2, Plus, Trash2 } from "lucide-react"
+import { api } from "../../api"
+import { Modal } from "../../components/Modal"
+import { useToast } from "../../context/ToastContext"
+import { formatDate, formatPYG } from "../../utils/format"
+
+type Cuenta = { id: string; codigo: string; nombre: string; acepta_asientos?: boolean }
+type Comprobante = { clave: string; numero: string; documento: string | null; origen: string; fecha: string; concepto: string; lineas: number; total_debe: number; total_haber: number; se_puede_reversar: boolean; reversado: boolean }
+type Linea = { cuenta: string; nombre: string; concepto: string; documento: string | null; debe: number; haber: number }
+
+const ORIGEN: Record<string, string> = { columbia: "Columbia", manual: "A mano", reversal: "Reverso", actividad_rendicion: "Actividades" }
+const POR_PAGINA = 100
+const hoy = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
+const entero = (s: string) => Number(s.replace(/\D/g, "")) || 0
+
+/** Asientos del período, uno por comprobante; al tocarlo se ven sus líneas. */
+export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string; hasta: string; version: number; onCambio: () => void }) {
+  const toast = useToast()
+  const [buscar, setBuscar] = useState("")
+  const [pagina, setPagina] = useState(0)
+  const [datos, setDatos] = useState<{ total: number; items: Comprobante[] } | null>(null)
+  const [error, setError] = useState("")
+  const [abierto, setAbierto] = useState("")
+  const [lineas, setLineas] = useState<Linea[] | null>(null)
+
+  useEffect(() => { setPagina(0) }, [desde, hasta, buscar])
+  useEffect(() => {
+    let vivo = true
+    setDatos(null); setError(""); setAbierto("")
+    const t = setTimeout(() => {
+      api.integratedFinance.listJournal({ fecha_desde: desde, fecha_hasta: hasta, search: buscar.trim(), limit: POR_PAGINA, offset: pagina * POR_PAGINA })
+        .then((d) => vivo && setDatos(d)).catch((e) => vivo && setError(e?.message || "No se pudo leer el libro diario"))
+    }, 250)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [desde, hasta, buscar, pagina, version])
+
+  const ver = (clave: string) => {
+    if (abierto === clave) return setAbierto("")
+    setAbierto(clave); setLineas(null)
+    api.integratedFinance.getJournalEntry(clave).then(setLineas).catch((e) => { setAbierto(""); toast.error("No se pudo abrir el asiento", e?.message) })
+  }
+  const reversar = async (c: Comprobante) => {
+    const motivo = window.prompt(`Se crea un asiento inverso con fecha de hoy. ¿Por qué se reversa ${c.numero}?`)?.trim()
+    if (!motivo) return
+    try {
+      const r = await api.integratedFinance.reverseAccountingEntry("00000000-0000-0000-0000-000000000010", c.numero, motivo)
+      toast.success(`Reversado con el asiento ${r.asiento_numero_reversa}`); onCambio()
+    } catch (e: any) { toast.error("No se pudo reversar", e?.message) }
+  }
+
+  const paginas = Math.ceil((datos?.total || 0) / POR_PAGINA)
+  return (
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-bold text-slate-900 dark:text-white">Libro diario {datos && <span className="font-normal text-slate-500">· {datos.total.toLocaleString("es-PY")} asientos</span>}</h3>
+        <input name="buscar-asiento" className="input-field text-sm w-72" placeholder="Concepto, número o cuenta" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+      </div>
+      {error && <p className="p-4 text-sm text-red-600">{error}</p>}
+      {!datos && !error && <Loader2 className="m-6 h-5 w-5 animate-spin text-slate-400" />}
+      {datos && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
+        <thead><tr className="text-xs text-slate-500 border-b border-slate-100 dark:border-slate-800"><th className="p-3">Asiento</th><th className="p-3">Fecha</th><th className="p-3">Concepto</th><th className="p-3">Origen</th><th className="p-3 text-right">Debe</th><th className="p-3 text-right">Haber</th></tr></thead>
+        <tbody>
+          {datos.items.map((c) => (
+            <Fragment key={c.clave}>
+              <tr data-asiento={c.numero} onClick={() => ver(c.clave)} className="cursor-pointer border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                <td className="p-3 font-mono font-semibold">{c.numero || "s/n"}</td><td className="p-3 whitespace-nowrap">{formatDate(c.fecha)}</td>
+                <td className="p-3 max-w-md truncate" title={c.concepto}>{c.concepto}</td><td className="p-3 text-slate-500">{ORIGEN[c.origen] || c.origen.replace(/_/g, " ")}{c.reversado && " · reversado"}</td>
+                <td className="p-3 text-right font-mono">{formatPYG(c.total_debe)}</td>
+                <td className={`p-3 text-right font-mono ${c.total_debe !== c.total_haber ? "text-red-600 font-bold" : ""}`}>{formatPYG(c.total_haber)}</td>
+              </tr>
+              {abierto === c.clave && <tr><td colSpan={6} className="bg-slate-50 dark:bg-slate-800/40 p-3">
+                {!lineas ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : <table className="w-full text-sm"><tbody>{lineas.map((l, i) => (
+                  <tr key={i}><td className="p-1.5 font-mono w-20">{l.cuenta}</td><td className="p-1.5">{l.nombre}</td><td className="p-1.5 text-slate-500">{l.concepto}</td>
+                    <td className="p-1.5 text-right font-mono w-36">{l.debe ? formatPYG(l.debe) : ""}</td><td className="p-1.5 text-right font-mono w-36">{l.haber ? formatPYG(l.haber) : ""}</td></tr>))}</tbody></table>}
+                {c.se_puede_reversar && <button type="button" onClick={() => reversar(c)} className="btn-outline mt-2 py-1.5 px-3 text-xs">Reversar este asiento</button>}
+              </td></tr>}
+            </Fragment>))}
+          {!datos.items.length && <tr><td colSpan={6} className="p-8 text-center text-slate-500">{buscar ? "Ningún asiento coincide con la búsqueda." : "No hay asientos en este período."}</td></tr>}
+        </tbody></table></div>}
+      {paginas > 1 && <div className="flex items-center justify-end gap-3 p-3 text-sm border-t border-slate-100 dark:border-slate-800">
+        <button type="button" className="btn-outline py-1 px-3 text-xs disabled:opacity-40" disabled={!pagina} onClick={() => setPagina(pagina - 1)}>Anterior</button>
+        Página {pagina + 1} de {paginas}
+        <button type="button" className="btn-outline py-1 px-3 text-xs disabled:opacity-40" disabled={pagina + 1 >= paginas} onClick={() => setPagina(pagina + 1)}>Siguiente</button></div>}
+    </div>
+  )
+}
+
+const VACIA = { cuenta: "", concepto: "", debe: "", haber: "" }
+
+/** Asiento cargado a mano: no se puede grabar si el debe no es igual al haber. */
+export function AsientoManualModal({ cuentas, onClose, onDone }: { cuentas: Cuenta[]; onClose: () => void; onDone: () => void }) {
+  const toast = useToast()
+  const [fecha, setFecha] = useState(hoy())
+  const [concepto, setConcepto] = useState("")
+  const [filas, setFilas] = useState([{ ...VACIA }, { ...VACIA }])
+  const [ocupado, setOcupado] = useState(false)
+  const [error, setError] = useState("")
+  const porCodigo = useMemo(() => new Map(cuentas.filter((c) => c.acepta_asientos !== false).map((c) => [c.codigo, c])), [cuentas])
+  const cuenta = (t: string) => porCodigo.get(t.trim().split(" ")[0])
+  const poner = (i: number, k: keyof typeof VACIA, v: string) => setFilas(filas.map((f, j) => {
+    if (j !== i) return f
+    if (k !== "debe" && k !== "haber") return { ...f, [k]: v }
+    const n = entero(v)
+    return { ...f, debe: "", haber: "", [k]: n ? n.toLocaleString("es-PY") : "" }   // una línea va de un solo lado
+  }))
+  const usadas = filas.filter((f) => f.cuenta.trim() || f.debe || f.haber)
+  const debe = usadas.reduce((a, f) => a + entero(f.debe), 0), haber = usadas.reduce((a, f) => a + entero(f.haber), 0)
+  const completas = usadas.length >= 2 && usadas.every((f) => cuenta(f.cuenta) && (entero(f.debe) || entero(f.haber)))
+  const guardar = async () => {
+    setOcupado(true); setError("")
+    try {
+      const r = await api.integratedFinance.createManualEntry("00000000-0000-0000-0000-000000000010", {
+        fecha, concepto: concepto.trim(),
+        lines: usadas.map((f) => ({ account_id: cuenta(f.cuenta)!.id, tipo: entero(f.debe) ? "debe" as const : "haber" as const, monto: entero(f.debe) || entero(f.haber), concepto: f.concepto.trim() || undefined })),
+      })
+      toast.success(`Asiento ${r.asiento_numero} grabado`); onDone(); onClose()
+    } catch (e: any) { setError(e?.message || "No se pudo grabar el asiento") } finally { setOcupado(false) }
+  }
+  return (
+    <Modal open onClose={onClose} size="xl" closeOnOverlay={false} title="Asiento a mano" subtitle="Entra al mismo libro que leen el balance y los resultados"
+      footer={<div className="flex flex-wrap items-center justify-between gap-3">
+        <span data-dato="cuadre" className={`text-sm font-semibold ${debe !== haber ? "text-red-600" : "text-slate-600 dark:text-slate-300"}`}>Debe {formatPYG(debe)} · Haber {formatPYG(haber)}{debe !== haber && ` · faltan ${formatPYG(Math.abs(debe - haber))} en el ${debe < haber ? "debe" : "haber"}`}</span>
+        <button type="button" onClick={guardar} disabled={ocupado || !completas || debe !== haber || !concepto.trim() || !fecha} className="btn-primary py-2 px-4 text-sm disabled:opacity-50">{ocupado ? "Grabando…" : "Grabar asiento"}</button>
+      </div>}>
+      <div className="space-y-4">
+        {error && <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-200">{error}</p>}
+        <div className="flex gap-3">
+          <label className="text-xs font-semibold">Fecha<input type="date" name="fecha-asiento" className="input-field mt-1 block" value={fecha} onChange={(e) => setFecha(e.target.value)} /></label>
+          <label className="flex-1 text-xs font-semibold">Concepto<input name="concepto-asiento" maxLength={300} className="input-field mt-1 block w-full" value={concepto} onChange={(e) => setConcepto(e.target.value)} /></label>
+        </div>
+        <datalist id="plan-cuentas">{[...porCodigo.values()].map((c) => <option key={c.id} value={`${c.codigo} ${c.nombre}`} />)}</datalist>
+        <div className="grid grid-cols-[minmax(0,2fr)_minmax(0,2fr)_8rem_8rem_2rem] gap-2 text-sm">
+          <span className="text-xs font-semibold">Cuenta</span><span className="text-xs font-semibold">Detalle (opcional)</span><span className="text-xs font-semibold text-right">Debe</span><span className="text-xs font-semibold text-right">Haber</span><span />
+          {filas.map((f, i) => (
+            <Fragment key={i}>
+              <div><input name={`cuenta-${i}`} list="plan-cuentas" className="input-field w-full" placeholder="Código o nombre" value={f.cuenta} onChange={(e) => poner(i, "cuenta", e.target.value)} />
+                {f.cuenta.trim() && !cuenta(f.cuenta) && <span className="text-xs text-red-600">Elegí una cuenta de la lista</span>}</div>
+              <input name={`detalle-${i}`} className="input-field w-full self-start" value={f.concepto} onChange={(e) => poner(i, "concepto", e.target.value)} />
+              <input name={`debe-${i}`} inputMode="numeric" className="input-field w-full self-start text-right font-mono" value={f.debe} onChange={(e) => poner(i, "debe", e.target.value)} />
+              <input name={`haber-${i}`} inputMode="numeric" className="input-field w-full self-start text-right font-mono" value={f.haber} onChange={(e) => poner(i, "haber", e.target.value)} />
+              <button type="button" aria-label="Quitar línea" disabled={filas.length <= 2} onClick={() => setFilas(filas.filter((_, j) => j !== i))} className="self-start p-2 text-slate-400 disabled:opacity-30"><Trash2 className="h-4 w-4" /></button>
+            </Fragment>))}
+        </div>
+        <button type="button" onClick={() => setFilas([...filas, { ...VACIA }])} className="btn-outline py-1.5 px-3 text-xs inline-flex items-center gap-1"><Plus className="h-4 w-4" /> Agregar línea</button>
+      </div>
+    </Modal>
+  )
+}

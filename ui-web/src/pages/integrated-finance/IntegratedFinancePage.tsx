@@ -8,6 +8,7 @@ import {
 import { api, downloadAuthenticated } from "../../api"
 import { formatDate, formatPYG } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
+import { AsientoManualModal, LibroDiario } from "./LibroDiario"
 
 const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
@@ -26,8 +27,7 @@ export default function IntegratedFinancePage() {
   const [periods, setPeriods] = useState<any[]>([])
   const [selectedPeriod, setSelectedPeriod] = useState<string>("")
   const [trialBalance, setTrialBalance] = useState<any>(null)
-  const [entries, setEntries] = useState<any[]>([])
-  const [loadingEntries, setLoadingEntries] = useState(false)
+  const [version, setVersion] = useState(0)   // sube cuando se graba o reversa un asiento
   const [showManualEntryModal, setShowManualEntryModal] = useState(false)
   const [reopenModal, setReopenModal] = useState<{ open: boolean; periodId: string; motivo: string }>({ open: false, periodId: "", motivo: "" })
 
@@ -82,26 +82,14 @@ export default function IntegratedFinancePage() {
     loadInitialData()
   }, [])
 
-  // Load Trial Balance & Entries when selectedPeriod changes
   useEffect(() => {
     if (!selectedPeriod) return
-    const fetchPeriodDetails = async () => {
-      setLoadingEntries(true)
-      try {
-        const [tb, entList] = await Promise.all([
-          api.integratedFinance.getTrialBalance(COMPANY_ID, selectedPeriod).catch(() => null),
-          api.integratedFinance.listAccountingEntries(COMPANY_ID, selectedPeriod).catch(() => []),
-        ])
-        setTrialBalance(tb)
-        setEntries(entList)
-      } catch (err: any) {
-        console.error(err)
-      } finally {
-        setLoadingEntries(false)
-      }
-    }
-    fetchPeriodDetails()
-  }, [selectedPeriod])
+    let vivo = true
+    api.integratedFinance.getTrialBalance(COMPANY_ID, selectedPeriod).catch(() => null).then((tb) => vivo && setTrialBalance(tb))
+    return () => { vivo = false }
+  }, [selectedPeriod, version])
+
+  const recargarLibro = () => setVersion((v) => v + 1)
 
   const handleDownloadPdf = async (endpoint: string) => {
     try {
@@ -268,7 +256,7 @@ export default function IntegratedFinancePage() {
               </span>
             </div>
             <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-              {entries.length} asientos generados
+              {accountPlan.length} cuentas en el plan
             </div>
           </div>
         </div>
@@ -424,7 +412,7 @@ export default function IntegratedFinancePage() {
                   >
                     {periods.map(p => (
                       <option key={p.id} value={p.id}>
-                        {p.nombre || p.codigo} — {p.estado.toUpperCase()} ({p.fecha_inicio} a {p.fecha_fin})
+                        {String(p.mes).padStart(2, "0")}/{p.anio} · {p.estado}
                       </option>
                     ))}
                   </select>
@@ -463,11 +451,11 @@ export default function IntegratedFinancePage() {
                       <Scale className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       <h3 className="text-sm font-bold text-slate-900 dark:text-white">Balance de Comprobación de Sumas y Saldos</h3>
                     </div>
-                    {trialBalance.cuadrado !== false && (
-                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" /> Partida Doble Cuadrada
-                      </span>
-                    )}
+                    <span data-dato="cuadre" className={`text-xs font-semibold flex items-center gap-1 ${trialBalance.asientos_sin_cuadrar ? "text-red-600" : "text-emerald-700 dark:text-emerald-300"}`}>
+                      {trialBalance.asientos_sin_cuadrar
+                        ? <><AlertTriangle className="w-3.5 h-3.5" /> {trialBalance.asientos_sin_cuadrar} asientos no cuadran</>
+                        : <><CheckCircle2 className="w-3.5 h-3.5" /> Todos los asientos cuadran</>}
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3 font-mono text-xs mb-4">
@@ -488,72 +476,13 @@ export default function IntegratedFinancePage() {
                       <span className="font-bold text-sm text-blue-700 dark:text-blue-300">{formatPYG(trialBalance.total_saldo_acreedor || 0)}</span>
                     </div>
                   </div>
+                  {!!trialBalance.diferencia && !trialBalance.asientos_sin_cuadrar && (
+                    <p className="text-xs text-slate-500">El debe y el haber del mes difieren en {formatPYG(Math.abs(trialBalance.diferencia))} porque algunos asientos tienen líneas con fecha de documento de otro mes, igual que en Columbia.</p>
+                  )}
                 </div>
               )}
 
-              {/* Asientos Contables Table */}
-              <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
-                <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                    <FileText className="w-4 h-4 text-indigo-500" />
-                    Asientos Registrados en el Período ({entries.length})
-                  </h3>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="bg-slate-50 dark:bg-slate-800/80 text-[11px] font-bold text-slate-500 uppercase tracking-wider border-b border-slate-100 dark:border-slate-800">
-                        <th className="p-3.5">N° Asiento</th>
-                        <th className="p-3.5">Fecha</th>
-                        <th className="p-3.5">Concepto / Glosa</th>
-                        <th className="p-3.5">Tipo Origen</th>
-                        <th className="p-3.5 text-right">Debe (₲)</th>
-                        <th className="p-3.5 text-right">Haber (₲)</th>
-                        <th className="p-3.5 text-center">Estado</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono">
-                      {entries.map((entry: any) => (
-                        <tr key={entry.id || entry.asiento_numero} className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
-                          <td className="p-3.5 font-bold text-indigo-600 dark:text-indigo-400">
-                            #{entry.asiento_numero || entry.numero || "—"}
-                          </td>
-                          <td className="p-3.5 text-slate-500">
-                            {entry.fecha ? formatDate(entry.fecha) : "—"}
-                          </td>
-                          <td className="p-3.5 font-sans font-medium text-slate-900 dark:text-white max-w-sm truncate" title={entry.concepto}>
-                            {entry.concepto || "Asiento contable automático"}
-                          </td>
-                          <td className="p-3.5 font-sans">
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                              {entry.tipo_origen || "AUTOMATICO"}
-                            </span>
-                          </td>
-                          <td className="p-3.5 text-right font-bold text-slate-900 dark:text-slate-100">
-                            {formatPYG(entry.total_debe || 0)}
-                          </td>
-                          <td className="p-3.5 text-right font-bold text-slate-900 dark:text-slate-100">
-                            {formatPYG(entry.total_haber || 0)}
-                          </td>
-                          <td className="p-3.5 text-center font-sans">
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
-                              Posteado
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                      {entries.length === 0 && (
-                        <tr>
-                          <td colSpan={7} className="p-8 text-center text-slate-400 font-sans">
-                            No hay asientos registrados en este período contable.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+              {currentPeriodObj && <LibroDiario desde={currentPeriodObj.fecha_inicio} hasta={currentPeriodObj.fecha_fin} version={version} onCambio={recargarLibro} />}
             </div>
           )}
 
@@ -843,6 +772,8 @@ export default function IntegratedFinancePage() {
           )}
         </>
       )}
+
+      {showManualEntryModal && <AsientoManualModal cuentas={accountPlan} onClose={() => setShowManualEntryModal(false)} onDone={recargarLibro} />}
 
       {/* Modal Reabrir Período */}
       {reopenModal.open && (

@@ -4,6 +4,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import uuid
 
+from api.src.integrated_finance import libro
 from api.src.integrated_finance.models import (
     WithholdingConfig, WithholdingDocument,
     AccountingPeriod, AccountingEntry, AccountPlan,
@@ -294,15 +295,30 @@ async def get_trial_balance(db: AsyncSession, company_id: str, period_id: str) -
     res = await db.execute(q, {"cid": cid, "inicio": period.fecha_inicio, "fin": period.fecha_fin})
     rows = res.fetchall()
 
+    # Un asiento no cuadra si sumadas TODAS sus lineas (tambien las fechadas en otro mes) difiere en mas de 10 Gs. de redondeo
+    sin_cuadrar = (await db.execute(text("""
+        SELECT COUNT(*) FROM (
+            SELECT 1 FROM general_ledger_entries e
+            WHERE e.company_id = :cid AND e.grupo_comprobante IN (
+                SELECT x.grupo_comprobante FROM general_ledger_entries x
+                WHERE x.company_id = :cid AND x.grupo_comprobante > 0 AND COALESCE(x.fecha_doc, x.fecha) BETWEEN :inicio AND :fin)
+            GROUP BY e.grupo_comprobante
+            HAVING ABS(SUM(CASE WHEN e.tipo ILIKE '%debe%' OR e.tipo ILIKE '%ingreso%' THEN e.monto ELSE -e.monto END)) > 10) t
+    """), {"cid": cid, "inicio": period.fecha_inicio, "fin": period.fecha_fin})).scalar() or 0
+
     items = []
     total_debe = 0.0
     total_haber = 0.0
+    deudor = acreedor = 0.0
     for r in rows:
         debe = float(r.debe or 0)
         haber = float(r.haber or 0)
         sal_ant = float(r.saldo_anterior or 0)
         if debe == 0 and haber == 0 and sal_ant == 0:
             continue
+        final = sal_ant + debe - haber
+        deudor += max(final, 0)
+        acreedor += max(-final, 0)
         is_deudora = "ACTIVO" in r.tipo.upper() or "EGRESO" in r.tipo.upper() or "COSTO" in r.tipo.upper() or "GASTO" in r.tipo.upper()
         saldo = (sal_ant + debe - haber) if is_deudora else (-sal_ant + haber - debe)
         items.append({
@@ -324,6 +340,10 @@ async def get_trial_balance(db: AsyncSession, company_id: str, period_id: str) -
         "items": items,
         "total_debe": round(total_debe, 2),
         "total_haber": round(total_haber, 2),
+        "total_saldo_deudor": round(deudor, 2),
+        "total_saldo_acreedor": round(acreedor, 2),
+        "diferencia": round(total_debe - total_haber, 2),
+        "asientos_sin_cuadrar": sin_cuadrar,
     }
 
 
@@ -693,6 +713,8 @@ async def create_manual_entry(db: AsyncSession, company_id: str, data: ManualEnt
         if line.tipo not in ("debe", "haber"):
             return {"error": f"Tipo de línea inválido: '{line.tipo}' (debe ser 'debe' o 'haber')"}
         monto = Decimal(str(line.monto))
+        if monto != monto.to_integral_value() and await libro.libro_activo(db, company_id):
+            return {"error": "Los montos van en guaraníes enteros"}
         if monto <= 0:
             return {"error": "Cada línea debe tener un monto mayor a cero"}
         lines.append((line.account_id, line.tipo, monto, line.concepto))
@@ -720,6 +742,21 @@ async def create_manual_entry(db: AsyncSession, company_id: str, data: ManualEnt
     period = await _resolve_period_for_manual(db, company_id, data.fecha)
     if period.estado == "cerrado":
         return {"error": f"El período {period.mes:02d}/{period.anio} está cerrado. No se pueden cargar asientos en un período cerrado."}
+
+    if await libro.libro_activo(db, company_id):  # un solo libro: el que leen balance, resultados y mayor
+        doc_id = uuid.uuid4()
+        asiento_numero = await libro.numero_a_mano(db, company_id, _MANUAL_ASIENTO_PREFIX, data.fecha)
+        try:
+            await libro.asentar(db, company_id, "manual", doc_id, data.fecha, data.concepto,
+                                [(accounts[uuid.UUID(a)].codigo, t, m, c) for a, t, m, c in lines], asiento_numero)
+        except (ValueError, libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+            return {"error": str(e)}
+        return {
+            "success": True, "asiento_numero": asiento_numero, "fecha": data.fecha, "concepto": data.concepto,
+            "total_debe": float(total_debe), "total_haber": float(total_haber),
+            "lines": [AccountingEntry(id=uuid.uuid4(), company_id=cid, period_id=period.id, account_id=uuid.UUID(a), fecha=data.fecha, tipo=t,
+                                      monto=m, concepto=c or data.concepto, asiento_numero=asiento_numero) for a, t, m, c in lines],
+        }
 
     count_r = await db.execute(
         select(func.count(func.distinct(AccountingEntry.asiento_numero))).select_from(AccountingEntry).where(
@@ -779,6 +816,12 @@ _REVERSA_ASIENTO_PREFIX = "R"
 
 async def reverse_accounting_entry(db: AsyncSession, company_id: str, asiento_numero: str, user_id: str, motivo: str) -> dict:
     cid = uuid.UUID(company_id)
+    if await libro.libro_activo(db, company_id):
+        try:
+            reverso = await libro.revertir_a_mano(db, company_id, asiento_numero, motivo)
+        except (ValueError, libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+            return {"error": str(e)}
+        return {"success": True, "asiento_numero_original": asiento_numero, "asiento_numero_reversa": reverso, "fecha": _today(), "motivo": motivo, "lines": []}
     r = await db.execute(
         select(AccountingEntry).where(
             AccountingEntry.company_id == cid,

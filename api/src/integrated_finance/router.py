@@ -395,6 +395,27 @@ async def list_accounting_entries(
     return list(r.scalars().all())
 
 
+@router.get("/accounting/journal")
+async def list_journal(
+    fecha_desde: date = Query(), fecha_hasta: date = Query(), search: str = Query("", max_length=60),
+    limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0),
+    db: AsyncSession = Depends(get_db), user=Depends(require_auth),
+):
+    """Libro diario (09-01): un renglón por comprobante, del libro que leen los informes."""
+    return await libro.diario(db, user["company_id"], fecha_desde, fecha_hasta, search, limit, offset)
+
+
+@router.get("/accounting/journal/{clave}")
+async def get_journal_entry(clave: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    try:
+        lineas = await libro.comprobante(db, user["company_id"], clave)
+    except ValueError:
+        lineas = []
+    if not lineas:
+        raise HTTPException(status_code=404, detail="Comprobante no encontrado")
+    return lineas
+
+
 @router.post("/accounting/entries", response_model=AccountingEntryResponse, status_code=status.HTTP_201_CREATED)
 async def post_accounting_entry(body: AccountingEntryCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     """Regla 09-05: no se permite grabar una línea contable suelta sin balancear."""

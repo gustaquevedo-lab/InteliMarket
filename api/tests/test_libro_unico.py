@@ -31,6 +31,7 @@ general_ledger_entries(id, company_id, account_id, numero_documento, fecha, fech
     origen_legacy, grupo_comprobante, doc_tipo, doc_id, doc_linea, created_at)
 accounting_pending(company_id, doc_tipo, doc_id, motivo, PRIMARY KEY (company_id, doc_tipo, doc_id))
 accounting_periods(company_id, anio, mes, estado)
+account_plans(company_id, codigo, nombre)
 sales(id, company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, base_exenta, route_session_id,
     trip_id, estado, tipo_comprobante)
 sale_items(id, sale_id, cantidad, costo_unitario, iva_tasa)
@@ -305,5 +306,50 @@ def test_factura_directa_usa_la_cuenta_de_cada_linea_y_la_nota_de_credito_la_inv
             if signo == 1:
                 assert await saldos(db) == {"4301": 100000, "1213": 10000, "2116": -110000}
         assert not any((await saldos(db)).values())
+
+    correr(p)
+
+
+def test_asiento_a_mano_entra_al_libro_y_se_reversa_una_vez():
+    async def p(db):
+        d = date(2026, 12, 20)
+        num = await libro.numero_a_mano(db, EMPRESA, "M", d)
+        assert num == "M26122000001"
+        doc = uuid.uuid4()
+        assert await libro.asentar(db, EMPRESA, "manual", doc, d, "Alquiler", [("4101", "debe", 500000, "Depósito"), ("1115", "haber", 500000, None)], num)
+        assert await saldos(db) == {"4101": 500000, "1115": -500000}
+        assert await libro.numero_a_mano(db, EMPRESA, "M", d) == "M26122000002"
+        j = await libro.diario(db, EMPRESA, d, d)
+        assert j["total"] == 1 and j["items"][0]["total_debe"] == j["items"][0]["total_haber"] == 500000 and j["items"][0]["se_puede_reversar"]
+        assert [x["concepto"] for x in await libro.comprobante(db, EMPRESA, j["items"][0]["clave"])] == ["Depósito", "Alquiler"]
+        assert (await libro.diario(db, EMPRESA, d, d, "alquil"))["total"] == 1 and (await libro.diario(db, EMPRESA, d, d, "nada"))["total"] == 0
+        assert (await libro.revertir_a_mano(db, EMPRESA, num, "error")).startswith("R")
+        assert await saldos(db) == {}
+        x = (await libro.diario(db, EMPRESA, d, d))["items"][0]
+        assert x["reversado"] and not x["se_puede_reversar"]
+        try:
+            await libro.revertir_a_mano(db, EMPRESA, num, "otra vez")
+            raise AssertionError("se reversó dos veces")
+        except ValueError as e:
+            assert "ya fue reversado" in str(e)
+
+    correr(p)
+
+
+def test_debe_sin_haber_se_rechaza_y_lo_de_un_documento_no_se_reversa_a_mano():
+    async def p(db):
+        try:
+            await libro.asentar(db, EMPRESA, "manual", uuid.uuid4(), date(2026, 12, 20), "x", [("4101", "debe", 100)])
+            raise AssertionError("grabó un debe sin haber")
+        except ValueError as e:
+            assert "desbalanceado" in str(e)
+        assert await saldos(db) == {}
+        await libro.asentar_venta(db, await venta(db))
+        n = (await db.execute(text("SELECT numero_documento FROM general_ledger_entries LIMIT 1"))).scalar()
+        try:
+            await libro.revertir_a_mano(db, EMPRESA, n, "x")
+            raise AssertionError("reversó un asiento de factura")
+        except ValueError as e:
+            assert "anulando el documento" in str(e)
 
     correr(p)

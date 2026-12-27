@@ -26,6 +26,7 @@ from api.src.purchases.models import Supplier
 from api.src.customers.models import Customer
 from api.src.integrated_finance.models import AccountPlan, AccountingPeriod
 from api.src.integrated_finance.schemas import AccountingEntryCreate
+from api.src.integrated_finance import libro
 from api.src.integrated_finance.service import post_accounting_entry, _resolve_period_for_manual
 
 
@@ -337,7 +338,15 @@ async def cerrar_rendicion(
     concepto = f"Rendición actividades {ciclo} - Proveedor {sup_nombre}"
 
     entry_debe_id = None
-    for codigo, monto in a_recuperar.items():
+    un_libro = await libro.libro_activo(db, cid)
+    if un_libro and a_recuperar:
+        try:
+            await libro.asentar(db, cid, "actividad_rendicion", rendicion.id, fecha, concepto,
+                                [(cuenta.codigo, tipo, monto) for codigo, monto in a_recuperar.items()
+                                 for tipo, cuenta in zip(("debe", "haber"), cuentas[codigo])], asiento_num)
+        except (ValueError, libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+            raise HTTPException(status_code=409, detail=str(e))
+    for codigo, monto in {} if un_libro else a_recuperar.items():
         for tipo, cuenta in zip(("debe", "haber"), cuentas[codigo]):
             res = await post_accounting_entry(
                 db,

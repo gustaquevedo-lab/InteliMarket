@@ -127,14 +127,14 @@ async def _codigo(db, company_id, cuenta) -> str:
 
 
 async def asentar(db, company_id, doc_tipo: str, doc_id, fecha, concepto: str, lineas, numero=None) -> bool:
-    """lineas: [(cuenta | rol, 'debe'|'haber', monto)]. Devuelve False si el documento ya tiene asiento."""
-    lineas = [(c, t, int(gs(m))) for c, t, m in lineas if m]
+    """lineas: [(cuenta | rol, 'debe'|'haber', monto[, concepto])]. Devuelve False si el documento ya tiene asiento."""
+    lineas = [(c, t, int(gs(m)), (r[0] if r else None) or concepto) for c, t, m, *r in lineas if m]
     if not lineas:
         return False
-    if any(m < 0 for _, _, m in lineas):
-        lineas = [(c, t if m > 0 else ("haber" if t == "debe" else "debe"), abs(m)) for c, t, m in lineas]
-    debe = sum(m for _, t, m in lineas if t == "debe")
-    haber = sum(m for _, t, m in lineas if t == "haber")
+    if any(m < 0 for _, _, m, _ in lineas):
+        lineas = [(c, t if m > 0 else ("haber" if t == "debe" else "debe"), abs(m), k) for c, t, m, k in lineas]
+    debe = sum(m for _, t, m, _ in lineas if t == "debe")
+    haber = sum(m for _, t, m, _ in lineas if t == "haber")
     if debe != haber:
         raise ValueError(f"Asiento desbalanceado ({doc_tipo}): debe={debe} haber={haber}")
     if await existe(db, company_id, doc_tipo, doc_id):
@@ -146,22 +146,22 @@ async def asentar(db, company_id, doc_tipo: str, doc_id, fecha, concepto: str, l
         raise PeriodoCerrado(f"El período {fecha.month:02d}/{fecha.year} está cerrado")
 
     filas = []
-    for cuenta, tipo, monto in lineas:
+    for cuenta, tipo, monto, detalle in lineas:
         codigo = await _codigo(db, company_id, cuenta)
         acc = await _fila(db, "SELECT id FROM general_ledger_accounts WHERE company_id = :c AND codigo_legacy = :k",
                           c=company_id, k=codigo)
         if not acc:
             raise CuentaFaltante(f"La cuenta {codigo} no existe en el plan de cuentas")
-        filas.append((acc[0], tipo, monto))
+        filas.append((acc[0], tipo, monto, detalle))
 
-    for i, (account_id, tipo, monto) in enumerate(filas):
+    for i, (account_id, tipo, monto, detalle) in enumerate(filas):
         await _filas_sin_retorno(
             db,
             """INSERT INTO general_ledger_entries (id, company_id, account_id, numero_documento, fecha, fecha_doc,
                    concepto, monto, tipo, origen_legacy, doc_tipo, doc_id, doc_linea)
                VALUES (:id, :c, :a, :n, :f, :f, :con, :m, :t, :o, :dt, :di, :l)""",
             id=uuid.uuid4(), c=company_id, a=account_id, n=(str(numero)[:20] if numero else None), f=fecha,
-            con=concepto[:300], m=monto, t=tipo, o=ORIGEN, dt=doc_tipo, di=doc_id, l=i,
+            con=detalle[:300], m=monto, t=tipo, o=ORIGEN, dt=doc_tipo, di=doc_id, l=i,
         )
     return True
 
@@ -683,6 +683,77 @@ async def listar_pendientes(db, company_id) -> list[dict]:
 
 
 # ── Diario a Excel (09-17) ──────────────────────────────────────────────────
+
+# ── Asientos a mano y libro diario en pantalla (09-01, 09-05) ────────────────
+A_MANO = ("manual", "actividad_rendicion")  # los demas se corrigen anulando su documento
+
+
+async def numero_a_mano(db, company_id, prefijo: str, fecha: date) -> str:
+    """Correlativo del dia: M26122700001. El candado evita que dos personas saquen el mismo."""
+    if db.bind.dialect.name == "postgresql":
+        await _filas_sin_retorno(db, "SELECT pg_advisory_xact_lock(hashtext(:k))", k=f"asiento:{company_id}")
+    base = f"{prefijo}{fecha:%y%m%d}"
+    n = await _fila(db, "SELECT COUNT(DISTINCT doc_id) FROM general_ledger_entries WHERE company_id = :c AND origen_legacy = :o AND numero_documento LIKE :b",
+                    c=company_id, o=ORIGEN, b=base + "%")
+    return f"{base}{(n[0] or 0) + 1:05d}"
+
+
+async def revertir_a_mano(db, company_id, numero: str, motivo: str) -> str:
+    """Asiento inverso con fecha de hoy de uno cargado a mano. Devuelve su numero."""
+    rows = await _filas(
+        db, """SELECT a.codigo_legacy, e.tipo, e.monto, e.doc_tipo, e.doc_id FROM general_ledger_entries e
+               JOIN general_ledger_accounts a ON a.id = e.account_id
+               WHERE e.company_id = :c AND e.origen_legacy = :o AND e.numero_documento = :n ORDER BY e.doc_linea""",
+        c=company_id, o=ORIGEN, n=numero)
+    if not rows:
+        raise ValueError(f"No se encontró el asiento '{numero}'")
+    if rows[0].doc_tipo not in A_MANO:
+        raise ValueError("Ese asiento lo generó un documento: se corrige anulando el documento, no el asiento")
+    reverso = await numero_a_mano(db, company_id, "R", hoy())
+    if not await asentar(db, company_id, "reversal", rows[0].doc_id, hoy(), f"Reverso de {numero}: {motivo}",
+                         [(r.codigo_legacy, "haber" if r.tipo == "debe" else "debe", r.monto) for r in rows], reverso):
+        raise ValueError(f"El asiento '{numero}' ya fue reversado")
+    return reverso
+
+
+_CLAVE = "COALESCE(CAST(e.grupo_comprobante AS VARCHAR), e.doc_tipo || ':' || CAST(e.doc_id AS VARCHAR), CAST(e.id AS VARCHAR))"
+
+
+async def diario(db, company_id, desde: date, hasta: date, buscar: str = "", limite: int = 100, salto: int = 0) -> dict:
+    """Un renglon por comprobante, del mas nuevo al mas viejo; `buscar` mira concepto, numero y cuenta."""
+    filtro = "" if not buscar else f"""AND {_CLAVE} IN (SELECT {_CLAVE} FROM general_ledger_entries e
+        LEFT JOIN general_ledger_accounts a ON a.id = e.account_id WHERE e.company_id = :c AND COALESCE(e.fecha_doc, e.fecha) BETWEEN :d AND :h
+        AND (LOWER(e.concepto) LIKE :b OR e.numero_documento LIKE :b OR CAST(e.grupo_comprobante AS VARCHAR) LIKE :b OR a.codigo_legacy LIKE :b))"""
+    p = {"c": company_id, "d": desde, "h": hasta, **({"b": f"%{buscar.strip().lower()}%"} if buscar else {})}
+    base = f"""FROM general_ledger_entries e WHERE e.company_id = :c AND COALESCE(e.fecha_doc, e.fecha) BETWEEN :d AND :h {filtro}"""
+    total = await _fila(db, f"SELECT COUNT(DISTINCT {_CLAVE}) {base}", **p)
+    rows = await _filas(
+        db, f"""SELECT {_CLAVE} AS clave, MAX(e.grupo_comprobante) AS grupo, MAX(e.numero_documento) AS numero, MAX(e.doc_tipo) AS doc_tipo,
+                       MAX(COALESCE(e.fecha_doc, e.fecha)) AS fecha, MIN(e.concepto) AS concepto, COUNT(*) AS lineas,
+                       SUM(CASE WHEN LOWER(e.tipo) LIKE '%debe%' THEN e.monto ELSE 0 END) AS debe,
+                       SUM(CASE WHEN LOWER(e.tipo) LIKE '%debe%' THEN 0 ELSE e.monto END) AS haber
+                {base} GROUP BY 1 ORDER BY fecha DESC, grupo DESC, numero DESC, clave LIMIT :l OFFSET :s""", **p, l=limite, s=salto)
+    reversados = {str(r[0]) for r in await _filas(
+        db, "SELECT DISTINCT doc_id FROM general_ledger_entries WHERE company_id = :c AND doc_tipo = 'reversal'", c=company_id)}
+    return {"total": total[0], "items": [
+        {"clave": r.clave, "numero": str(r.grupo or r.numero or ""), "documento": r.numero, "origen": r.doc_tipo or "columbia", "fecha": str(_fecha(r.fecha)),
+         "concepto": r.concepto, "lineas": r.lineas, "total_debe": int(r.debe or 0), "total_haber": int(r.haber or 0),
+         "se_puede_reversar": r.doc_tipo in A_MANO and r.clave.split(":")[-1] not in reversados,
+         "reversado": r.doc_tipo in A_MANO and r.clave.split(":")[-1] in reversados} for r in rows]}
+
+
+async def comprobante(db, company_id, clave: str) -> list[dict]:
+    rows = await _filas(
+        db, f"""SELECT a.codigo_legacy, COALESCE(p.nombre, NULLIF(a.subrubro, ''), a.sector) AS nombre, e.concepto, e.tipo, e.monto,
+                       COALESCE(e.fecha_doc, e.fecha) AS fecha, e.numero_documento
+                FROM general_ledger_entries e LEFT JOIN general_ledger_accounts a ON a.id = e.account_id
+                LEFT JOIN account_plans p ON p.company_id = a.company_id AND p.codigo = a.codigo_legacy
+                WHERE e.company_id = :c AND {'e.grupo_comprobante = :k' if clave.isdigit() else 'e.doc_tipo = :t AND e.doc_id = :k' if ':' in clave else 'e.id = :k'}
+                ORDER BY e.doc_linea, e.created_at, e.tipo""",
+        c=company_id, **({"k": int(clave)} if clave.isdigit() else {"t": clave.split(":")[0], "k": uuid.UUID(clave.split(":")[1])} if ":" in clave else {"k": uuid.UUID(clave)}))
+    return [{"cuenta": r.codigo_legacy, "nombre": r.nombre, "concepto": r.concepto, "documento": r.numero_documento, "fecha": str(_fecha(r.fecha)),
+             "debe": int(r.monto) if "debe" in r.tipo.lower() else 0, "haber": 0 if "debe" in r.tipo.lower() else int(r.monto)} for r in rows]
+
 
 async def diario_xlsx(db, company_id, desde: date, hasta: date) -> bytes:
     from io import BytesIO
