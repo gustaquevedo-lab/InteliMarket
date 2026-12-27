@@ -248,8 +248,7 @@ async def asentar_venta(db, sale_id):
 # ── Ajuste y conteo de inventario (06-07, 06-13) ────────────────────────────
 
 async def asentar_ajuste_inventario(db, adjustment_id):
-    """Neto de faltantes menos sobrantes al costo promedio, contra Mercaderias en general. En relacionglobal el ajuste
-    positivo esta en 0: el legacy usa 3114 fijo."""
+    """Neto de faltantes menos sobrantes al costo promedio, contra Mercaderias en general."""
     a = await _fila(db, "SELECT company_id, codigo FROM inventory_adjustments WHERE id = :i", i=adjustment_id)
     if not a:
         return False

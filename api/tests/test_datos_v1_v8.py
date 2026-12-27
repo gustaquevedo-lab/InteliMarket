@@ -98,7 +98,7 @@ def test_ventana_contable_actualiza_lo_refechado_y_no_borra_sin_lectura(monkeypa
     sync.sync_contabilidad_ventana(pg, my)
     assert leg[1][1][0] == 3293682 - sync.CONTAB_MARGEN_IDS  # lee por PK desde antes de la ventana
     borrado = next(s for s in sqls if s[0].startswith("DELETE"))
-    assert "id = ANY(%s)" in borrado[0] and "origen_legacy = 'assiento'" in borrado[0]
+    assert "id = ANY(%s)" in borrado[0] and "IN ('assiento', 'assiento1')" in borrado[0]
     insertada = next(s for s in sqls if s[0].startswith("INSERT"))[1][0]
     assert insertada[4] == date(2026, 9, 30) and insertada[9] == "legacy:3294003"
 
@@ -107,14 +107,25 @@ def test_ventana_contable_actualiza_lo_refechado_y_no_borra_sin_lectura(monkeypa
     assert sqls2 == []
 
 
-def test_incremental_no_escribe_assiento_dentro_de_la_ventana(monkeypatch):
+def test_libro_archivado_con_fecha_de_documento_y_sin_el_respaldo_assiento1(monkeypatch):
     monkeypatch.setattr(sync, "get_watermark", lambda pg, e: (0, None))
     monkeypatch.setattr(sync, "set_watermark", lambda *a, **k: None)
     escritas = []
     monkeypatch.setattr(sync, "upsert", lambda pg, t, cols, rows, *a, **k: escritas.extend(rows) or len(rows))
-    my, _ = _db([[(1, None, "1", date(2026, 9, 30), "a", 1, 0), (2, None, "1", date(2026, 10, 1), "b", 0, 0)]])
-    sync._sync_asiento_table(MagicMock(), my, "assiento", set(), date(2026, 10, 1))
-    assert [r[4] for r in escritas] == [date(2026, 9, 30)]
+    fila = (7, 11117, 3, "1", date(2023, 12, 30), "a", 100, date(2024, 1, 2), 1, 55)
+    my, leidas = _db([[fila]])
+    sync.sync_asientos(_db([[("11117", "acc")]])[0], my)
+    assert all("FROM assientohist " in s[0] for s in leidas)
+    f = dict(zip(sync.ASIENTO_COLS, escritas[0]))
+    assert (f["fecha"], f["fecha_doc"], f["tipo"]) == (date(2024, 1, 2), date(2023, 12, 30), "haber")
+    assert (f["account_id"], f["grupo_comprobante"], f["legacy_id"]) == ("acc", 55, 7)
+
+
+def test_rol_contable_repetido_se_queda_con_el_que_tiene_cuenta():
+    my, _ = _db([[(1, "Anticipos/Personales", 1131), (33, "Anticipos/Personales", 0)], []])
+    pg, sqls = _db([])
+    sync.sync_relacionglobal(pg, my)
+    assert [s[1][1:4:2] for s in sqls if "accounting_role_mappings" in s[0]][-1] == ("anticipos_personales", "1131")
 
 
 def test_puntos_de_emision_solo_en_uso_y_solo_avanzan():

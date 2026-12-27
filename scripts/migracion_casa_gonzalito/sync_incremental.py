@@ -2154,11 +2154,9 @@ def sync_rescamion(pg, my):
 # dado el volumen ~3.26M lineas y que es un modulo nuevo, no una pantalla
 # existente esperando datos).
 #
-# assiento/assiento1/assientohist tienen rangos de IDASIENTO solapados
-# (parecen tablas rotativas/de respaldo del legacy, no particiones
-# limpias) — se sincronizan las 3 por separado con upsert keyed por
-# IDASIENTO (uuid5 determinista), que deduplica solo sin necesidad de
-# entender la relacion exacta entre las 3.
+# El libro del legacy es assiento (vivo) + assientohist (años archivados), sin IDASIENTO en comun.
+# assiento1 es un respaldo manual de abril-2026 que ningun programa lee: NO se copia (pisaba lineas
+# corregidas despues). El mayor, el diario y los resultados del legacy usan FECHADOC, no FECHA.
 # ----------------------------------------------------------------------------
 def sync_plan_de_cuentas(pg, my):
     with my.cursor() as cur:
@@ -2193,49 +2191,52 @@ CONTAB_MARGEN_IDS = 20000  # IDASIENTO hacia atras (~1 mes): alcanza lo que el l
 
 
 def contab_desde() -> date:
-    """Inicio de la ventana contable: CONTAB_DESDE o el dia 1 de hace ~2 meses."""
+    """Inicio de la ventana contable: CONTAB_DESDE o el dia 1 de hace ~2 meses. Los domingos, el libro vivo
+    completo: el legacy tambien corrige asientos de años anteriores."""
     if os.getenv("CONTAB_DESDE"):
         return date.fromisoformat(os.environ["CONTAB_DESDE"])
-    return (date.today() - timedelta(days=75)).replace(day=1)
+    hoy = datetime.now(ZoneInfo("America/Asuncion"))
+    if hoy.weekday() == 6 and hoy.hour == 5:
+        return date(1900, 1, 1)
+    return (hoy.date() - timedelta(days=75)).replace(day=1)
 
 
-def _sync_asiento_table(pg, my, table, cuentas_validas, hasta=None):
-    watermark_key = table  # "assiento" | "assiento1" | "assientohist"
-    last_id, _ = get_watermark(pg, watermark_key)
-    with my.cursor() as cur:
-        cur.execute(
-            f"SELECT IDASIENTO, IDCODICUENT, NUMERDOC, FECHA, CONCEPTO, MONTO, DH "
-            f"FROM {table} WHERE IDASIENTO > %s ORDER BY IDASIENTO", (last_id,))
-        legacy_rows = cur.fetchall()
-    if not legacy_rows:
-        log(f"  {table}: sin filas nuevas")
-        return last_id
-    max_id, rows = last_id, []
-    for (iid, idcuenta, numerdoc, fecha, concepto, monto, dh) in legacy_rows:
-        max_id = max(max_id, iid)
-        fc = safe_dt(fecha)
-        if not fc or (hasta and fc.date() >= hasta):
-            continue
-        cod = str(idcuenta) if idcuenta else None
-        account_id = uuid.uuid5(NS, f"cuenta:{cod}") if cod and cod in cuentas_validas else None
-        rows.append((
-            uuid.uuid5(NS, f"asiento:{iid}"), COMPANY_ID, account_id,
-            txt_keep(numerdoc, 20), fc.date(), txt(concepto), money(monto),
-            "debe" if dh == 0 else "haber", table,
-        ))
-    n = upsert(pg, "general_ledger_entries", ["id", "company_id", "account_id",
-                                               "numero_documento", "fecha", "concepto",
-                                               "monto", "tipo", "origen_legacy"], rows)
-    log(f"  {table}: {n} filas nuevas (ID {last_id} -> {max_id})")
-    set_watermark(pg, watermark_key, last_id=max_id)
-    return max_id
+ASIENTO_SELECT = "SELECT IDASIENTO, IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, GROUPO "
+ASIENTO_COLS = ["id", "company_id", "account_id", "numero_documento", "fecha", "fecha_doc", "concepto", "monto",
+                "tipo", "origen_legacy", "grupo_comprobante", "legacy_caja_id", "legacy_id"]
+
+
+def _cuentas_por_codigo(pg):
+    with pg.cursor() as cur:
+        cur.execute("SELECT codigo_legacy, id FROM general_ledger_accounts WHERE company_id = %s", (COMPANY_ID,))
+        return {str(k).strip(): v for (k, v) in cur.fetchall() if k is not None}
+
+
+def _fila_asiento(r, acc_map, origen=None):
+    """Linea del legacy -> general_ledger_entries. None si no tiene fecha."""
+    (ida, idcta, idcaja, ndoc, fdoc, conc, monto, fecha, dh, grupo) = r
+    fe = safe_dt(fecha)
+    if not fe:
+        return None
+    fd, lid = safe_dt(fdoc), int(ida)
+    return (uuid.uuid5(NS, f"asiento:{lid}"), COMPANY_ID, acc_map.get(str(idcta).strip()),
+            txt_keep(ndoc, 20), fe.date(), fd.date() if fd else fe.date(),
+            txt_keep(conc, 255), money(monto), "debe" if not dh else "haber",
+            origen or f"legacy:{lid}", int(grupo) if grupo is not None else None,
+            int(idcaja) if idcaja is not None else None, lid)
 
 
 def sync_asientos(pg, my):
-    cuentas_validas = {txt_keep(c, 20) for c in legacy_id_set(my, "plan_de_cuentas", "CODICUENT")}
-    for table in ("assientohist", "assiento", "assiento1"):
-        # assiento desde la ventana lo escribe solo sync_contabilidad_ventana (dos escritores = filas viejas)
-        _sync_asiento_table(pg, my, table, cuentas_validas, contab_desde() if table == "assiento" else None)
+    """Años archivados. El libro vivo (assiento) lo escribe solo sync_contabilidad_ventana."""
+    last_id, _ = get_watermark(pg, "assientohist")
+    acc_map, n = None, 0
+    sql = ASIENTO_SELECT + "FROM assientohist WHERE IDASIENTO > %s ORDER BY IDASIENTO LIMIT %s"
+    for lote in _fetch_chunked_by_pk(my, sql, 0, start_pk=last_id):
+        acc_map = acc_map if acc_map is not None else _cuentas_por_codigo(pg)
+        filas = [f for f in (_fila_asiento(r, acc_map, "assientohist") for r in lote) if f]
+        n += upsert(pg, "general_ledger_entries", ASIENTO_COLS, filas)
+        set_watermark(pg, "assientohist", last_id=int(lote[-1][0]))
+    log(f"  assientohist: {n} filas nuevas")
 
 
 # ----------------------------------------------------------------------------
@@ -2925,7 +2926,8 @@ def sync_relacionglobal(pg, my):
     """Regla 09-13: relacionglobal -> accounting_role_mappings y proveedor.IDCUENTA -> suppliers.cuenta_contable."""
     with my.cursor() as cur:
         cur.execute("SELECT ID, REFERENCIA, IDCUENTA FROM relacionglobal")
-        rg = cur.fetchall()
+        # dos nombres estan repetidos, uno con cuenta y otro en 0: gana el que tiene cuenta
+        rg = sorted(cur.fetchall(), key=lambda r: bool(r[2]))
         cur.execute("SELECT IDPROVEEDOR, IDCUENTA FROM proveedor WHERE IDCUENTA IS NOT NULL")
         provs = cur.fetchall()
     if DRY_RUN:
@@ -3112,41 +3114,23 @@ def sync_contabilidad_ventana(pg, my):
     if primero is None:
         log(f"  contab_ventana: sin lineas desde {desde}, no se toca nada")
         return
-    sql = ("SELECT IDASIENTO, IDCODICUENT, ID_CAJAS, NUMERDOC, FECHADOC, CONCEPTO, MONTO, FECHA, DH, GROUPO "
-           "FROM assiento WHERE IDASIENTO > %s ORDER BY IDASIENTO LIMIT %s")
+    sql = ASIENTO_SELECT + "FROM assiento WHERE IDASIENTO > %s ORDER BY IDASIENTO LIMIT %s"
     leg_rows = [r for lote in _fetch_chunked_by_pk(my, sql, 0, start_pk=max(0, int(primero) - CONTAB_MARGEN_IDS))
                 for r in lote]
     if DRY_RUN:
         log(f"  contab_ventana (DRY_RUN): {len(leg_rows)} lineas desde {desde}")
         return
-    with pg.cursor() as cur:
-        cur.execute("SELECT codigo_legacy, id FROM general_ledger_accounts WHERE company_id = %s", (COMPANY_ID,))
-        acc_map = {str(k).strip(): v for (k, v) in cur.fetchall() if k is not None}
-    rows = []
-    for (ida, idcta, idcaja, ndoc, fdoc, conc, monto, fecha, dh, grupo) in leg_rows:
-        fe = safe_dt(fecha)
-        if not fe:
-            continue
-        fd = safe_dt(fdoc)
-        lid = int(ida)
-        rows.append((
-            uuid.uuid5(NS, f"asiento:{lid}"), COMPANY_ID, acc_map.get(str(idcta).strip()),
-            txt_keep(ndoc, 20), fe.date(), fd.date() if fd else fe.date(),
-            txt_keep(conc, 255), money(monto), "debe" if not dh else "haber",
-            f"legacy:{lid}", int(grupo) if grupo is not None else None,
-            int(idcaja) if idcaja is not None else None, lid,
-        ))
+    acc_map = _cuentas_por_codigo(pg)
+    rows = [f for f in (_fila_asiento(r, acc_map) for r in leg_rows) if f]
     with pg.cursor() as cur:
         cur.execute(
             "DELETE FROM general_ledger_entries WHERE company_id = %s AND (id = ANY(%s) OR "
-            "(fecha >= %s AND (origen_legacy LIKE 'legacy:%%' OR origen_legacy = 'assiento')))",
+            "(fecha >= %s AND (origen_legacy LIKE 'legacy:%%' OR origen_legacy IN ('assiento', 'assiento1'))))",
             (COMPANY_ID, [r[0] for r in rows], desde),
         )
         deleted = cur.rowcount
     n = upsert(  # el commit de upsert confirma tambien el borrado
-        pg, "general_ledger_entries",
-        ["id", "company_id", "account_id", "numero_documento", "fecha", "fecha_doc",
-         "concepto", "monto", "tipo", "origen_legacy", "grupo_comprobante", "legacy_caja_id", "legacy_id"],
+        pg, "general_ledger_entries", ASIENTO_COLS,
         rows,
     )
     log(f"  contab_ventana: {n} lineas sincronizadas, ventana desde {desde} ({deleted} previas reemplazadas)")
