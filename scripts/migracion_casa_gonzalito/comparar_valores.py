@@ -150,15 +150,21 @@ def main():
             avg_cost_diffs.append((cod, leg_avg, im_avg))
 
     # 3. Comparar stock depósitos 1..11
-    pg_stock = {}
+    pg_stock, pg_disp = {}, {}
     with pg.cursor() as cur:
         cur.execute(
-            "SELECT warehouse_id, product_id, cantidad FROM stock WHERE warehouse_id = ANY(%s)",
+            "SELECT warehouse_id, product_id, cantidad, cantidad_reservada FROM stock WHERE warehouse_id = ANY(%s)",
             (list(valid_wh_by_id.keys()),),
         )
-        for wid, pid, qty in cur.fetchall():
+        for wid, pid, qty, res in cur.fetchall():
             dep = valid_wh_by_id[wid]
             pg_stock[(dep, pid)] = int(qty or 0)
+            pg_disp[(dep, pid)] = max(0, int(qty or 0) - int(res or 0))
+    # Regla 01-02: disponible = existencia - reservas, piso 0
+    with my.cursor() as cur:
+        cur.execute("SELECT ID_DEPOSITO, IDPRODUCTO, SUM(CANTIDAD) FROM reservas GROUP BY 1, 2")
+        reservas = {(int(d or 0), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}")): int(c or 0) for d, p, c in cur.fetchall() if txt_keep(p, 50)}
+    disp_checked, disp_con_reserva, disp_diffs = 0, 0, []
 
     stock_diffs_by_dep = defaultdict(int)
     stock_missing_by_dep = defaultdict(int)
@@ -188,6 +194,11 @@ def main():
                     stock_samples.append((int(id_dep), cod, leg_qty, "MISSING"))
             continue
         im_qty = pg_stock[key]
+        disp_checked += 1
+        disp_con_reserva += bool(reservas.get(key))
+        leg_disp = max(0, leg_qty - reservas.get(key, 0))
+        if leg_disp != pg_disp[key]:
+            disp_diffs.append((int(id_dep), cod, leg_disp, pg_disp[key]))
         if leg_qty != im_qty:
             stock_diffs_by_dep[int(id_dep)] += 1
             if len(stock_samples) < 10:
@@ -244,6 +255,10 @@ def main():
         print("  Por deposito:", {d: (stock_diffs_by_dep[d], stock_missing_by_dep[d]) for d in sorted(set(stock_diffs_by_dep) | set(stock_missing_by_dep))})
         print("  Ejemplos stock:", stock_samples)
 
+    print(f"Disponible (existencia - reservas): revisados={disp_checked}, con reserva={disp_con_reserva} | difs={len(disp_diffs)}")
+    if disp_diffs:
+        print("  Ejemplos disponible:", disp_diffs[:10])
+
     print(f"Precios revisados (8 listas): {price_checked} | difs>1Gs={total_price_diff}")
     if total_price_diff:
         print("  Por lista:", dict(sorted(price_diffs_by_list.items())))
@@ -260,7 +275,7 @@ def main():
     my.close()
     pg.close()
 
-    if total_stock_diff == 0 and total_price_diff == 0 and total_cost_diff == 0 and total_avg_diff == 0:
+    if total_stock_diff == 0 and not disp_diffs and total_price_diff == 0 and total_cost_diff == 0 and total_avg_diff == 0:
         print("RESULTADO: OK (0 diferencias en stock, precios, ultimo_costo y costo_promedio)")
         return 0
     print("RESULTADO: CON DIFERENCIAS")

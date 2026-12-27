@@ -27,7 +27,7 @@ async def entrar(rol: str = "admin"):
     async with S() as db:
         u = (await db.execute(text("SELECT u.id,u.email,u.nombre,u.rol,u.is_superadmin,t.id,t.slug FROM users u LEFT JOIN user_tenants ut ON ut.user_id=u.id LEFT JOIN tenants t ON t.id=ut.tenant_id WHERE u.rol=:r AND u.activo ORDER BY (t.id IS NULL),u.id LIMIT 1"), {"r": rol})).first()
         if not u: raise HTTPException(404, f"no hay usuario activo con rol {rol}")
-        await db.execute(text("UPDATE users SET current_session_id='ensayo' WHERE id=:i"), {"i": u[0]}); await db.commit()
+        await db.execute(text("UPDATE users SET current_session_id='ensayo', must_change_password=false WHERE id=:i"), {"i": u[0]}); await db.commit()
     return dict(access_token=create_access_token(dict(sub=str(u[0]), sid="ensayo", user_email=u[1], user_nombre=u[2], rol=u[3], is_superadmin=bool(u[4]), tenant_id=str(u[5]) if u[5] else None, tenant_slug=u[6])),
                 refresh_token=create_refresh_token({"sub": str(u[0])}))
 uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("ENSAYO_PUERTO", "8099")), log_level="warning")

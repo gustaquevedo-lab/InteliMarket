@@ -926,6 +926,35 @@ def sync_stock(pg, my, valid_wh, full=FULL_RELOAD):
     set_watermark(pg, "stock", last_synced_at=max_ts)
 
 
+def sync_reservas(pg, my):
+    """Regla 01-02: lo reservado por los pedidos abiertos del legacy (`reservas`, ~250 filas) mas lo que reservan los pedidos
+    propios (PV-) sin facturar. Se recalcula entero cada vez; el que ya no tiene reserva vuelve a 0."""
+    with my.cursor() as cur:
+        cur.execute("SELECT ID_DEPOSITO, IDPRODUCTO, SUM(CANTIDAD) FROM reservas GROUP BY 1, 2 HAVING SUM(CANTIDAD) > 0")
+        filas = [(wh_uuid(d), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}"), int(c)) for d, p, c in cur.fetchall() if txt_keep(p, 50)]
+    with pg.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE tmp_reservas (w uuid, p uuid, c int) ON COMMIT DROP")
+        cur.executemany("INSERT INTO tmp_reservas VALUES (%s, %s, %s)", filas)
+        cur.execute("""
+            WITH r AS (
+                SELECT w, p, sum(c)::int c FROM (
+                    SELECT w, p, c FROM tmp_reservas
+                    UNION ALL
+                    SELECT o.warehouse_id, i.product_id, ceil(i.cantidad)::int
+                    FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id
+                    WHERE o.company_id = %(c)s AND o.numero LIKE 'PV-%%' AND o.warehouse_id IS NOT NULL
+                      AND o.estado IN ('borrador', 'pendiente_aprobacion', 'aprobado', 'en_preparacion', 'listo')) x
+                GROUP BY 1, 2)
+            UPDATE stock s SET cantidad_reservada = COALESCE(r.c, 0)
+            FROM stock s2 JOIN warehouses w ON w.id = s2.warehouse_id AND w.company_id = %(c)s
+                 LEFT JOIN r ON r.w = s2.warehouse_id AND r.p = s2.product_id
+            WHERE s.id = s2.id AND s.cantidad_reservada IS DISTINCT FROM COALESCE(r.c, 0)
+        """, {"c": COMPANY_ID})
+        n = cur.rowcount
+    (pg.rollback if DRY_RUN else pg.commit)()
+    log(f"  reservas: {len(filas)} productos con reserva en el legacy, {n} filas de stock cambiadas")
+
+
 # ----------------------------------------------------------------------------
 # Documentos inmutables -> incremental por ID autoincrement
 # ----------------------------------------------------------------------------
@@ -3808,6 +3837,7 @@ def main():
         "puntos_emision": lambda: sync_puntos_emision(pg, my),
         "cta_cte_personal": lambda: sync_cta_cte_personal(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
+        "reservas": lambda: sync_reservas(pg, my),
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
         "notas": None,
@@ -3865,6 +3895,8 @@ def main():
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":
         sync_stock(pg, my, valid_wh)
+    if not ONLY or ONLY in ("stock", "reservas"):
+        sync_reservas(pg, my)
 
     log("\n[3] Documentos (incremental por ID autoincrement)")
     sale_ids, notas_ids, purchase_ids = set(), set(), set()

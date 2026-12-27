@@ -18,7 +18,7 @@ fs.mkdirSync(out, { recursive: true })
   await Promise.all(Array.from({ length: 6 }, async () => {
     for (let it; (it = cola.shift());) {
       const pg = await ctx.newPage(), e = { ...it, http: [], js: [], lento: [] }, t0 = Date.now(), veces = {}, vivos = new Set()
-      pg.on("request", r => { if (r.url().includes("/api/")) vivos.add(r) }); for (const f of ["requestfinished", "requestfailed"]) pg.on(f, r => vivos.delete(r))
+      pg.on("request", r => { if (r.url().includes("/api/") && !/monitor|heartbeat/.test(r.url())) vivos.add(r) }); for (const f of ["requestfinished", "requestfailed"]) pg.on(f, r => vivos.delete(r))
       pg.on("request", r => { const u = r.method() + " " + r.url().replace(UI, ""); if (u.includes(" /api") && !/monitor|heartbeat/.test(u)) veces[u] = (veces[u] || 0) + 1 })
       pg.on("response", async r => { const u = r.url().replace(UI, ""); if (u.startsWith("/api") && r.status() >= 400) e.http.push(`${r.status()} ${r.request().method()} ${u.slice(0, 150)} ${(await r.text().catch(() => "")).slice(0, 160)}`)
         const ms = r.request().timing().responseEnd; if (u.startsWith("/api") && ms > 2500) e.lento.push(`${Math.round(ms)}ms ${u.slice(0, 110)}`) })
