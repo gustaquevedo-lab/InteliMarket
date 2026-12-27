@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.auth.rbac import require_role
+from api.src.actividades import abm
 from api.src.actividades.models import Actividad, ActividadTramo, ActividadRendicion, ActividadAplicacion
 from api.src.actividades.rendicion import (
     obtener_previa_rendicion,
@@ -18,10 +20,15 @@ from api.src.actividades.rendicion import (
     generar_excel_previa,
     generar_excel_rendicion,
 )
+from api.src.products.models import Product
 from api.src.purchases.models import Supplier
 
 
 router = APIRouter(prefix="/api/v1/actividades", tags=["actividades"], dependencies=[Depends(require_auth)])
+
+
+PUEDE_EDITAR = require_role("admin", "owner", "gerente", "gerente_comercial", "supervisor", "compras")
+PUEDE_RENDIR = require_role("admin", "owner", "gerente", "gerente_comercial", "contador", "tesoreria", "compras")
 
 
 class CerrarRendicionRequest(BaseModel):
@@ -38,7 +45,7 @@ def _get_cid(user: dict) -> uuid.UUID:
 
 def _get_uid(user: dict) -> Optional[uuid.UUID]:
     if isinstance(user, dict):
-        uid_str = user.get("id") or user.get("user_id")
+        uid_str = user.get("sub") or user.get("id") or user.get("user_id")
         if uid_str:
             try:
                 return uuid.UUID(str(uid_str))
@@ -101,6 +108,8 @@ async def list_actividades(
             "pacing_pct": round(float(act.consumido / act.presupuesto * 100), 1) if act.presupuesto and act.presupuesto > 0 else 0.0,
             "valoriza_bonificacion": act.valoriza_bonificacion,
             "cuenta_contable": act.cuenta_contable,
+            "referencia_proveedor": act.referencia_proveedor,
+            "participacion": float(act.participacion),
             "activa": act.activa,
             "tramos": [
                 {
@@ -195,7 +204,7 @@ async def exportar_excel_previa(
     )
 
 
-@router.post("/rendiciones/cerrar")
+@router.post("/rendiciones/cerrar", dependencies=[Depends(PUEDE_RENDIR)])
 async def cerrar_rendicion_endpoint(
     data: CerrarRendicionRequest,
     db: AsyncSession = Depends(get_db),
@@ -222,7 +231,7 @@ async def exportar_excel_rendicion(
     )
 
 
-@router.post("/rendiciones/{rendicion_id}/cobrar")
+@router.post("/rendiciones/{rendicion_id}/cobrar", dependencies=[Depends(PUEDE_RENDIR)])
 async def cobrar_rendicion_endpoint(
     rendicion_id: str,
     body: dict,
@@ -252,147 +261,31 @@ async def cobrar_rendicion_endpoint(
     return dict(row._mapping)
 
 
-@router.post("")
-async def create_actividad_endpoint(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    user=Depends(require_auth),
-):
-    """Regla 08-15: alta de actividad comercial con tramos."""
-    from datetime import date, datetime
-    from api.src.actividades.models import ActividadTramo
-    cid = _get_cid(user)
-    ciclo = str(body.get("ciclo") or "").strip()
-    if len(ciclo) != 6 or not ciclo.isdigit():
-        raise HTTPException(status_code=400, detail="El ciclo debe tener formato AAAAMM")
-    if ciclo < datetime.now().strftime("%Y%m"):
-        raise HTTPException(status_code=400, detail="No se puede crear una actividad en un ciclo pasado")
-    ref = (body.get("referencia_proveedor") or "").strip() or None
-    if ref:
-        dup = (await db.execute(
-            select(Actividad.id).where(Actividad.company_id == cid, Actividad.referencia_proveedor == ref)
-        )).scalar_one_or_none()
-        if dup:
-            raise HTTPException(status_code=409, detail=f"La referencia de proveedor '{ref}' ya existe")
-    act = Actividad(
-        company_id=cid,
-        nombre=(body.get("nombre") or "").strip(),
-        supplier_id=uuid.UUID(str(body["supplier_id"])),
-        ciclo=ciclo,
-        vigente_desde=date.fromisoformat(str(body["vigente_desde"])),
-        vigente_hasta=date.fromisoformat(str(body["vigente_hasta"])),
-        tipo=body.get("tipo", "escala"),
-        alcance=body.get("alcance", "productos"),
-        alcance_ids=[uuid.UUID(str(x)) for x in (body.get("alcance_ids") or [])],
-        presupuesto=Decimal(str(body.get("presupuesto") or 0)),
-        valoriza_bonificacion=body.get("valoriza_bonificacion", "lista"),
-        participacion=Decimal(str(body.get("participacion", 100))),
-        attrib=int(body.get("attrib") or 0),
-        referencia_proveedor=ref,
-        cuenta_contable=body.get("cuenta_contable"),
-        activa=bool(body.get("activa", True)),
-    )
-    db.add(act)
-    await db.flush()
-    for t in (body.get("tramos") or []):
-        db.add(ActividadTramo(
-            actividad_id=act.id,
-            desde_cantidad=Decimal(str(t.get("desde_cantidad", 1))),
-            porcentaje=Decimal(str(t["porcentaje"])) if t.get("porcentaje") is not None else None,
-            cada=Decimal(str(t["cada"])) if t.get("cada") is not None else None,
-            bonifica=Decimal(str(t["bonifica"])) if t.get("bonifica") is not None else None,
-            producto_bonificado_id=uuid.UUID(str(t["producto_bonificado_id"])) if t.get("producto_bonificado_id") else None,
-            tope=Decimal(str(t["tope"])) if t.get("tope") is not None else None,
-        ))
-    await db.commit()
-    return {"id": str(act.id), "nombre": act.nombre, "ciclo": act.ciclo}
-
-
-@router.put("/{actividad_id}")
-async def update_actividad_endpoint(
-    actividad_id: str,
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    user=Depends(require_auth),
-):
-    """Regla 08-15: edición de actividad comercial."""
-    from datetime import date
-    cid = _get_cid(user)
-    res = await db.execute(select(Actividad).where(Actividad.id == uuid.UUID(actividad_id), Actividad.company_id == cid))
-    act = res.scalar_one_or_none()
-    if not act:
+async def _guardar(db: AsyncSession, accion):
+    try:
+        res = await accion
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    if res is None:
         raise HTTPException(status_code=404, detail="Actividad no encontrada")
-    for field in ("nombre", "tipo", "alcance", "valoriza_bonificacion", "cuenta_contable", "referencia_proveedor"):
-        if field in body:
-            setattr(act, field, body[field])
-    for df in ("vigente_desde", "vigente_hasta"):
-        if field_val := body.get(df):
-            setattr(act, df, date.fromisoformat(str(field_val)))
-    for nf in ("presupuesto", "participacion"):
-        if nf in body and body[nf] is not None:
-            setattr(act, nf, Decimal(str(body[nf])))
-    if "attrib" in body:
-        act.attrib = int(body["attrib"] or 0)
-    if "activa" in body:
-        act.activa = bool(body["activa"])
     await db.commit()
-    return {"id": str(act.id), "ok": True}
+    return res
 
 
-@router.post("/copy-cycle")
-async def copy_cycle_endpoint(
-    body: dict,
-    db: AsyncSession = Depends(get_db),
-    user=Depends(require_auth),
-):
-    """Regla 08-15: copia actividades activas y sus tramos al ciclo siguiente."""
-    from datetime import date
-    from api.src.actividades.models import ActividadTramo
-    cid = _get_cid(user)
-    origen = str(body["ciclo_origen"])
-    destino = str(body["ciclo_destino"])
-    v_desde = date.fromisoformat(str(body["vigente_desde"]))
-    v_hasta = date.fromisoformat(str(body["vigente_hasta"]))
-    res = await db.execute(
-        select(Actividad)
-        .options(selectinload(Actividad.tramos))
-        .where(Actividad.company_id == cid, Actividad.ciclo == origen, Actividad.activa == True)
-    )
-    copied = 0
-    for src in res.scalars().all():
-        n_act = Actividad(
-            company_id=cid,
-            nombre=src.nombre,
-            supplier_id=src.supplier_id,
-            ciclo=destino,
-            vigente_desde=v_desde,
-            vigente_hasta=v_hasta,
-            tipo=src.tipo,
-            alcance=src.alcance,
-            alcance_ids=list(src.alcance_ids or []),
-            presupuesto=src.presupuesto,
-            consumido=0,
-            valoriza_bonificacion=src.valoriza_bonificacion,
-            participacion=src.participacion,
-            attrib=src.attrib,
-            cuenta_contable=src.cuenta_contable,
-            activa=True,
-        )
-        db.add(n_act)
-        await db.flush()
-        for t in (src.tramos or []):
-            db.add(ActividadTramo(
-                actividad_id=n_act.id,
-                desde_cantidad=t.desde_cantidad,
-                porcentaje=t.porcentaje,
-                cada=t.cada,
-                bonifica=t.bonifica,
-                producto_bonificado_id=t.producto_bonificado_id,
-                tope=t.tope,
-            ))
-        copied += 1
-    await db.commit()
-    return {"ciclo_origen": origen, "ciclo_destino": destino, "copied": copied}
+@router.post("", dependencies=[Depends(PUEDE_EDITAR)])
+async def create_actividad_endpoint(body: abm.ActividadIn, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await _guardar(db, abm.crear(db, _get_cid(user), body))
+
+
+@router.post("/copy-cycle", dependencies=[Depends(PUEDE_EDITAR)])
+async def copy_cycle_endpoint(body: abm.CopiarCiclo, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await _guardar(db, abm.copiar_ciclo(db, _get_cid(user), body))
+
+
+@router.put("/{actividad_id}", dependencies=[Depends(PUEDE_EDITAR)])
+async def update_actividad_endpoint(actividad_id: uuid.UUID, body: abm.ActividadEdit, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await _guardar(db, abm.editar(db, _get_cid(user), actividad_id, body))
 
 
 @router.get("/{actividad_id}")
@@ -437,6 +330,10 @@ async def get_actividad(
         "saldo": float((act.presupuesto or 0) - (act.consumido or 0)),
         "valoriza_bonificacion": act.valoriza_bonificacion,
         "cuenta_contable": act.cuenta_contable,
+        "referencia_proveedor": act.referencia_proveedor,
+        "participacion": float(act.participacion),
+        "productos": [dict(p._mapping) for p in await db.execute(
+            select(Product.id, Product.sku, Product.nombre).where(Product.id.in_(act.alcance_ids or [])).order_by(Product.nombre))],
         "activa": act.activa,
         "tramos": [
             {

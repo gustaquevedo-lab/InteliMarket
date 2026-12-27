@@ -18,10 +18,10 @@ export const paresaApi = {
 }
 
 export const actividadesAbmApi = {
-  create: (data: Record<string, unknown>) => client.post<{ id: string }>("/v1/actividades", data),
-  update: (id: string, data: Record<string, unknown>) => client.put<{ ok: boolean }>(`/v1/actividades/${id}`, data),
-  copyCycle: (data: { ciclo_origen: string; ciclo_destino: string; vigente_desde: string; vigente_hasta: string }) =>
-    client.post<{ copied: number }>("/v1/actividades/copy-cycle", data),
+  create: (data: Record<string, unknown>) => client.post<{ id: string; inactivos_sin_stock: string[] }>("/v1/actividades", data),
+  update: (id: string, data: Record<string, unknown>) => client.put<{ ok: boolean; inactivos_sin_stock: string[] }>(`/v1/actividades/${id}`, data),
+  copyCycle: (data: { ciclo_origen: string; ciclo_destino: string }) =>
+    client.post<{ copied: number; omitidas: string[]; sin_referencia: string[]; inactivos_sin_stock: string[] }>("/v1/actividades/copy-cycle", data),
   cobrar: (rendicionId: string, monto_cobrado: number) =>
     client.post<{ estado: string }>(`/v1/actividades/rendiciones/${rendicionId}/cobrar`, { monto_cobrado }),
 }

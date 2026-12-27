@@ -116,6 +116,8 @@ export default function ActividadesPage() {
     loadInitialData()
   }, [loadInitialData])
 
+  const alGuardar = (ciclo: string) => { cerrarModales(); setFilterCiclo(ciclo); loadInitialData() }
+
   // Cargar previa de rendición cuando cambia proveedor o ciclo
   const loadPrevia = useCallback(async (supId: string, ciclo: string) => {
     if (!supId || !ciclo) {
@@ -782,9 +784,9 @@ export default function ActividadesPage() {
         </div>
       )}
       {editando && (
-        <ActividadForm actividad={editando === "nueva" ? null : editando} suppliers={suppliers} onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />
+        <ActividadForm actividad={editando === "nueva" ? null : editando} suppliers={suppliers} onClose={cerrarModales} onDone={alGuardar} />
       )}
-      {copiando && <CopiarCicloForm onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />}
+      {copiando && <CopiarCicloForm onClose={cerrarModales} onDone={alGuardar} />}
       {cobrando && <CobrarRendicionForm rendicion={cobrando} onClose={cerrarModales} onDone={() => { cerrarModales(); loadInitialData() }} />}
     </div>
   )
