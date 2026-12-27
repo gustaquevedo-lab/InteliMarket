@@ -158,7 +158,7 @@ async def generate_venta_txt(
           AND COALESCE(p.unidades_por_caja, 0) > 0
           AND COALESCE(p.tipo, 'producto') <> 'servicio'
           AND {PROVEEDOR_PARESA}
-        ORDER BY 1, p.sku
+        ORDER BY 1, p.sku, si.id
     """)
 
     sale_rows = (await db.execute(_docs_sql(False), params)).fetchall()
