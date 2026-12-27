@@ -1221,6 +1221,7 @@ export interface RouteCobranzaClient { customer_id: string; customer_name: strin
 
 export interface LiquidationItem { id: string; concepto?: string; account_code?: string; tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }
 export interface RouteLiquidation { id: string; route_session_id: string; efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; efectivo_esperado: number; total_cobrado_ar: number; diferencia: number; estado: 'pendiente' | 'autorizada' | 'observada' | 'rechazada'; supervisor_id?: string; observaciones?: string; fecha_autorizacion?: string; created_at: string; items?: LiquidationItem[] }
+export interface PrecioEspecial { id: string; customer_id: string; cliente: string; cliente_codigo?: string; porcentaje: number; alcance: "producto" | "linea" | "proveedor"; nombre: string; sku?: string }
 export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null }
 export interface PlanillaCaja {
   facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
@@ -3973,6 +3974,12 @@ export const api = {
       calculateLanded: (id: string) => client.post<any[]>(`/v1/distribuidora/containers/${id}/calculate-landed`),
       addItem: (containerId: string, data: any) => client.post<any>(`/v1/distribuidora/containers/${containerId}/items`, data),
       removeItem: (itemId: string) => client.delete(`/v1/distribuidora/containers/items/${itemId}`),
+    },
+    preciosEspeciales: {
+      lineas: () => client.get<{ id: string; nombre: string }[]>(`/v1/companies/${COMPANY_ID}/product-lines`),
+      list: () => client.get<PrecioEspecial[]>("/v1/distribuidora/precios-especiales"),
+      create: (data: { customer_id: string; alcance: PrecioEspecial["alcance"]; referencia_id: string; porcentaje: number }) => client.post<{ id: string }>("/v1/distribuidora/precios-especiales", data),
+      remove: (id: string) => client.delete<void>(`/v1/distribuidora/precios-especiales/${id}`),
     },
     customerAgreements: {
       list: (companyId: string, params?: { customer_id?: string; estado?: string }) => client.get<CustomerAgreement[]>(`/v1/distribuidora/customer-agreements/${companyId}`, params as any),

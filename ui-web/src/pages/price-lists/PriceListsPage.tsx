@@ -9,6 +9,7 @@ import {
 import { api, COMPANY_ID, type PriceList, type PriceListItem, type Product, type Customer } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { usePermissions } from "../../context/PermissionsContext"
+import PreciosEspeciales from "./PreciosEspeciales"
 import CurrencyInput from "../../components/CurrencyInput"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { formatDate, formatPYG } from "../../utils/format"
@@ -21,7 +22,7 @@ export type TiersSummary = {
   breakdown: { min_qty: number; count: number }[]
 }
 
-type TabKey = "dashboard" | "lists" | "items" | "assignments" | "tiers" | "margen"
+type TabKey = "dashboard" | "lists" | "items" | "assignments" | "tiers" | "margen" | "especiales"
 
 const TABS: { key: TabKey; label: string; icon: LucideIcon }[] = [
   { key: "dashboard",   label: "Dashboard Ejecutivo", icon: LayoutDashboard },
@@ -37,6 +38,10 @@ export default function PriceListsPage() {
   const [lists, setLists] = useState<PriceList[]>([])
   const [summary, setSummary] = useState<TiersSummary | null>(null)
   const [refreshing, setRefreshing] = useState(false)
+  const [conEspeciales, setConEspeciales] = useState(false) // solo empresas con control estricto de ventas (Distribuidora)
+  useEffect(() => {
+    api.companies.get(COMPANY_ID).then((c: any) => setConEspeciales(String(c?.config?.ventas_control_estricto) === "true")).catch(() => {})
+  }, [])
 
   const loadData = useCallback(async () => {
     try {
@@ -179,7 +184,7 @@ export default function PriceListsPage() {
 
       {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
-        {TABS.map((t) => {
+        {[...TABS, ...(conEspeciales ? [{ key: "especiales" as TabKey, label: "Precios especiales por cliente", icon: Users }] : [])].map((t) => {
           const Icon = t.icon
           const active = tab === t.key
           return (
@@ -216,6 +221,7 @@ export default function PriceListsPage() {
       {tab === "assignments"  && <AssignmentsTab lists={lists} />}
       {tab === "tiers"        && <TieredPricesTab lists={lists} />}
       {tab === "margen"       && <MargenEditorTab />}
+      {tab === "especiales"   && <PreciosEspeciales />}
     </div>
   )
 }

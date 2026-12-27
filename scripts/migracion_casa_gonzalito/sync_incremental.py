@@ -2623,6 +2623,43 @@ def sync_facfirmclie(pg, my):
     log(f"  facfirmclie: {n} clientes autorizados para factura firmada ({len(auth_ids)} en legacy)")
 
 
+def sync_precios_especiales(pg, my):
+    """Regla 01-05: precioalt -> customer_price_rules. ATTRIBUTO 1 suma el porcentaje, 0 lo resta (comprobado con facturas).
+
+    Reemplazo completo de lo que vino del legacy; lo cargado en InteliMarket (created_by) no se toca.
+    """
+    with my.cursor() as cur:
+        cur.execute("SELECT CODIGO, IDPROVEEDOR FROM proveedor")
+        prov = {txt_keep(c, 20): i for c, i in cur.fetchall() if txt_keep(c, 20)}
+        cur.execute("SELECT ID, CODICLIE, CODPROD, IDLINEA, CODIPROV, DESCUENTO, ATTRIBUTO FROM precioalt WHERE COALESCE(INACTIVO, 0) = 0 ORDER BY ID DESC")
+        leg = cur.fetchall()
+    rows = []
+    for (iid, cli, prod, linea, cprov, pct, attr) in leg:
+        if not pct or not txt(cli):
+            continue
+        p, l, v = txt(prod), txt(linea), prov.get(txt(cprov))
+        ref = (uuid.uuid5(NS, f"prod:{p}") if p else None, uuid.uuid5(NS, f"linea:{l}") if l and not p else None,
+               uuid.uuid5(NS, f"prov:{v}") if v and not p and not l else None)
+        if any(ref):
+            rows.append((uuid.uuid5(NS, f"precioalt:{iid}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{txt(cli)}"), *ref, pct if attr == 1 else -pct))
+    if DRY_RUN:
+        return log(f"  precios especiales (DRY_RUN): {len(rows)}")
+    with pg.cursor() as cur:
+        cur.execute("DELETE FROM customer_price_rules WHERE company_id = %s AND created_by IS NULL", (COMPANY_ID,))
+        n = 0
+        for r in rows:
+            cur.execute("""INSERT INTO customer_price_rules (id, company_id, customer_id, product_id, linea_id, supplier_id, porcentaje)
+                           SELECT v.* FROM (VALUES (%s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::uuid, %s::numeric)) v(id, c, cli, p, l, s, pct)
+                           WHERE EXISTS (SELECT 1 FROM customers WHERE id = v.cli)
+                             AND (v.p IS NULL OR EXISTS (SELECT 1 FROM products WHERE id = v.p))
+                             AND (v.l IS NULL OR EXISTS (SELECT 1 FROM product_lines WHERE id = v.l))
+                             AND (v.s IS NULL OR EXISTS (SELECT 1 FROM suppliers WHERE id = v.s))
+                           ON CONFLICT DO NOTHING""", r)
+            n += cur.rowcount
+    pg.commit()
+    log(f"  precios especiales por cliente: {n} de {len(leg)}")
+
+
 def sync_timbrados_prov(pg, my):
     """Regla 07-03: timbrados de proveedores con vigencia desde timbprov (IDPROVEEDOR = proveedor.CODIGO)."""
     hoy = date.today()
@@ -3918,6 +3955,7 @@ def main():
         "clientes": lambda: sync_clientes(pg, my),
         "facfirmclie": lambda: sync_facfirmclie(pg, my),
         "timbrados_prov": lambda: sync_timbrados_prov(pg, my),
+        "precios_especiales": None,
         "stock_minmax": None,
         "kardex": None,
         "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
@@ -3969,6 +4007,8 @@ def main():
         sync_facfirmclie(pg, my)
     if ONLY == "facfirmclie":
         sync_facfirmclie(pg, my)
+    if not ONLY or ONLY == "precios_especiales":
+        sync_precios_especiales(pg, my)
     if not ONLY or ONLY == "timbrados_prov":
         sync_timbrados_prov(pg, my)
     if ONLY == "stock_minmax":

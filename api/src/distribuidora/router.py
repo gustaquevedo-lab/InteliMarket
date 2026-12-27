@@ -1,6 +1,7 @@
 """Distribuidora — API router for import, agreements (supplier/customer), routes, credit, approvals, margins."""
 
 from decimal import Decimal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,7 +10,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.distribuidora import schemas as sc
-from api.src.distribuidora import service
+from api.src.distribuidora import precios_especiales, service
 
 router = APIRouter(prefix="/api/v1/distribuidora", tags=["distribuidora"])
 
@@ -286,6 +287,31 @@ async def update_customer_agreement(
     _=Depends(require_auth),
 ):
     return await service.update_customer_agreement(db, agreement_id, body.model_dump())
+
+
+# ═══════════════════════════════════════════════════════════════
+# PRECIOS ESPECIALES POR CLIENTE (01-05)
+# ═══════════════════════════════════════════════════════════════
+
+@router.get("/precios-especiales")
+async def listar_precios_especiales(
+    customer_id: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:view")),
+):
+    return await precios_especiales.listar(db, str(user["company_id"]), str(customer_id) if customer_id else None)
+
+
+@router.post("/precios-especiales", status_code=201)
+async def crear_precio_especial(
+    body: sc.PrecioEspecialCreate, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:manage")),
+):
+    return await precios_especiales.crear(db, str(user["company_id"]), body, str(user["id"]))
+
+
+@router.delete("/precios-especiales/{regla_id}", status_code=204)
+async def quitar_precio_especial(
+    regla_id: UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:manage")),
+):
+    await precios_especiales.quitar(db, str(user["company_id"]), str(regla_id))
 
 
 # ═══════════════════════════════════════════════════════════════

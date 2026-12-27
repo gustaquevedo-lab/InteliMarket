@@ -131,7 +131,7 @@ async def cargas(h, D):
     items = grupo([i for i in D["items"] if i["IDVENTAS"] in fid], lambda i: i["IDVENTAS"])
     # 01-03 precio de lista por cliente
     from api.src.distribuidora.pricing_policy import resolve_customer_product_prices as precios
-    pol = {str(r[0]): r[1] for r in await q("SELECT id,precio_politica FROM customers")}; porlista = collections.Counter(); alt = collections.defaultdict(set); [alt[str(a[k])].add(d) for a in D["precioalt"] for k in a if "CLI" in k.upper() for d in [v for n_, v in a.items() if "DESCUENTO" in n_.upper() and v]]; tabla = {cod(p["CODIGO"]): p for p in D["precios"]}
+    pol = {str(r[0]): r[1] for r in await q("SELECT id,precio_politica FROM customers")}; porlista = collections.Counter(); esp = {(str(r[0]), str(r[1])) for r in await q("SELECT r.customer_id, p.id FROM customer_price_rules r JOIN products p ON p.id=r.product_id OR p.linea_id=r.linea_id OR p.supplier_id=r.supplier_id")}; tabla = {cod(p["CODIGO"]): p for p in D["precios"]}
     def medio(p, x):
         t = tabla.get(p, {}); return any(abs(float(t.get(f"PRECIO{n}") or 0) * (100 + float(prod[p]["IMPUESTO"])) / 100 - (x - .5)) < 1e-3 for n in range(1, 8))
     async with S() as db:
@@ -142,11 +142,10 @@ async def cargas(h, D):
             for i in items[f["IDFACVENTAS"]]:
                 l = pol.get(u5(f"cli:{f['IDCLIENTE']}")); x = int(res.get(uuid.UUID(u5(f"prod:{cod(i['IDPRODUCTOS'])}")), 0)); par = x - ent(i["PRECVENTA"]) == 1 and medio(cod(i["IDPRODUCTOS"]), x)
                 if par: porlista["mitad"] += 1   # el neto con IVA termina justo en ,5: el legacy redondea al par y la regla del dueno es hacia arriba
-                if not par and x != ent(i["PRECVENTA"]) and any(abs(x * (1 + sg * float(a) / 100) - i["PRECVENTA"]) <= 1 for a in alt.get(str(f["IDCLIENTE"]), ()) for sg in (1, -1)):
-                    porlista["alt"] += 1; continue
+                if (u5(f"cli:{f['IDCLIENTE']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}")) in esp:   # 01-05: el porcentaje va sobre el precio de lista ya entero, hacia arriba las dos veces: hasta 2 Gs. mas
+                    cierto("precio especial por cliente", x - ent(i["PRECVENTA"]) in (0, 1, 2), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])}: InteliMarket {x}, legacy {i['PRECVENTA']:g}"); continue
                 igual(f"precio lista {l}", x - par, ent(i["PRECVENTA"]), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])} x{i['CANTIDAD']:g}")
     C["precio con mitad exacta (+1 por la regla de redondeo)"]["n"] = porlista["mitad"]
-    if porlista["alt"]: C["precio especial por cliente (regla 01-05, falta programar)"]["n"] = porlista["alt"]
     malas = set()   # el propio legacy sumo mal: total distinto de la suma de sus lineas
     for f in F:
         s_ = sum((i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] for i in items[f["IDFACVENTAS"]])

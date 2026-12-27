@@ -15,7 +15,8 @@ HOJA = ["orden de carga responde", "productos de la carga", "cantidad por produc
 CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del grupo", "depositado del grupo", "deposito registrado", "total por concepto del grupo", "una caja no entra en dos cierres", "con caja abierta con movimientos no cierra"]
 REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], ""),  # el disponible contra el legacy lo compara a diario comparar_valores.py (26-dic: 87.596, 0 difs)
-    "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5"], "Aplicar los precios especiales por cliente (01-05)."),
+    "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5", "precio especial por cliente"], ""),
+    "01-05": ("cargas", ["precio especial por cliente"], ""),  # mas lineas de jun-dic: comparar_especiales.py
     "01-18": ("cargas", ["pedido creado", "pedido plazo", "plazo mayor al del cliente pide autorizacion", "total del pedido"], ""),
     "03-01": ("cargas", CARGA, ""),
     "03-04": ("cargas", HOJA, "Que una persona imprima la hoja y la compare con la del legacy."),

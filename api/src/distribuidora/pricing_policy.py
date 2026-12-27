@@ -252,6 +252,9 @@ async def resolve_customer_product_prices(
     )).all()
     prod_info = {pid: (costo, pv) for pid, costo, pv in prod_rows}
 
+    from api.src.distribuidora.precios_especiales import aplicar, porcentajes
+    especiales = await porcentajes(db, c_uuid, customer_id, product_ids) if customer_id is not None else {}
+
     resolved: dict[UUID, Decimal] = {}
     for pid, qty in qty_by_product.items():
         costo, pv = prod_info.get(pid, (None, None))
@@ -265,5 +268,5 @@ async def resolve_customer_product_prices(
         if price is None and pv is not None and Decimal(str(pv)) > 0:
             price = Decimal(str(pv))
         if price is not None and price > 0:
-            resolved[pid] = gs(price)
+            resolved[pid] = aplicar(gs(price), especiales.get(pid))
     return resolved

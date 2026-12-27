@@ -2,10 +2,10 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Optional
+from typing import Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 # ─── Supplier Agreements ─────────────────────────────────────
@@ -329,3 +329,17 @@ class DistribuidoraDashboard(BaseModel):
     visitas_completadas_hoy: int
     costo_landed_pendiente: int
     po_pendientes_aprobacion: int
+
+
+class PrecioEspecialCreate(BaseModel):
+    customer_id: UUID
+    alcance: Literal["producto", "linea", "proveedor"]
+    referencia_id: UUID
+    porcentaje: Decimal = Field(gt=-100, le=100, decimal_places=2)  # positivo recarga, negativo descuenta
+
+    @field_validator("porcentaje")
+    @classmethod
+    def distinto_de_cero(cls, v: Decimal) -> Decimal:
+        if v == 0:
+            raise ValueError("El porcentaje no puede ser 0")
+        return v
