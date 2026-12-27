@@ -5,7 +5,7 @@ import {
   PiggyBank, ArrowRightLeft, ShieldCheck, RefreshCw, UserCheck, Phone, CheckCircle2,
   Clock, ArrowUpRight, ChevronRight, Eye, Building2
 } from "lucide-react"
-import { api, type CreditAccount, type CreditMovement, type MoraConfig, type MoraPreviewResponse, type WriteoffRequest, type DunningConfig, type DunningPreviewResponse, type CustomerAdvance } from "../../api"
+import { api, type CreditAccount, type CreditAccountChange, type CreditMovement, type MoraConfig, type MoraPreviewResponse, type WriteoffRequest, type DunningConfig, type DunningPreviewResponse, type CustomerAdvance } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { formatPYG } from "../../utils/format"
@@ -13,6 +13,17 @@ import { formatPYG } from "../../utils/format"
 type TabType = "cuentas" | "mora" | "dunning" | "anticipos" | "aprobaciones"
 
 import ControlesCredito from "./ControlesCredito"
+
+const ESTADOS: Record<string, [string, string, string]> = {
+  L: ["Libre", "Compra a crédito sin control de límite.", "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"],
+  S: ["Según límite", "Se controlan límite, mora y facturas pendientes en cada pedido.", "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300"],
+  N: ["No habilitado", "Un pedido a crédito va a aprobación.", "bg-gray-100 text-gray-600 dark:bg-slate-800 dark:text-gray-300"],
+  D: ["No establecido", "Un pedido a crédito va a aprobación; al contado compra sin control.", "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"],
+  C: ["Cancelado", "Todo pedido va a aprobación, también al contado.", "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300"],
+}
+const CAMPOS: Record<string, string> = { tipo_credito: "Estado", dias_plazo: "Plazo", limite_credito: "Límite", facturas_permitidas: "Facturas permitidas", activo: "Cuenta activa" }
+const valorCambio = (campo: string, v?: string | null) =>
+  v == null ? "—" : campo === "tipo_credito" ? `${v} ${ESTADOS[v]?.[0] || ""}`.trim() : campo === "limite_credito" ? formatPYG(Number(v)) : campo === "dias_plazo" ? `${v} días` : campo === "activo" ? (v === "True" ? "Sí" : "No") : v
 
 export default function CreditAccountsPage() {
   const [activeTab, setActiveTab] = useState<TabType>("cuentas")
@@ -34,7 +45,8 @@ export default function CreditAccountsPage() {
   const [form, setForm] = useState({ customer_id: "", limite_credito: "", dias_plazo: "15" })
   const [editingAccount, setEditingAccount] = useState<CreditAccount | null>(null)
   const [showEditModal, setShowEditModal] = useState(false)
-  const [editForm, setEditForm] = useState({ limite_credito: "", dias_plazo: "", activo: true })
+  const [editForm, setEditForm] = useState({ limite_credito: "", dias_plazo: "", tipo_credito: "N", motivo: "", activo: true })
+  const [cambios, setCambios] = useState<CreditAccountChange[] | null>(null)
   const [paymentForm, setPaymentForm] = useState({ monto: "", observaciones: "" })
   const [submitting, setSubmitting] = useState(false)
 
@@ -350,8 +362,12 @@ export default function CreditAccountsPage() {
     setEditForm({
       limite_credito: String(Number(account.limite_credito || 0)),
       dias_plazo: String(account.dias_plazo || 15),
+      tipo_credito: account.tipo_credito || "N",
+      motivo: "",
       activo: account.activo !== false,
     })
+    setCambios(null)
+    api.creditAccounts.history(account.id).then(setCambios).catch(e => toast.error("No se pudo traer el historial", e?.message))
     setShowEditModal(true)
   }
 
@@ -365,6 +381,8 @@ export default function CreditAccountsPage() {
       await api.creditAccounts.update(editingAccount.id, {
         limite_credito: parseFloat(editForm.limite_credito),
         dias_plazo: Number(editForm.dias_plazo),
+        tipo_credito: editForm.tipo_credito,
+        motivo: editForm.motivo.trim() || undefined,
         activo: editForm.activo,
       })
       toast.success("Actualizado", "Línea de crédito modificada correctamente")
@@ -579,6 +597,7 @@ export default function CreditAccountsPage() {
                           <tr key={a.id} className="hover:bg-gray-50 dark:hover:bg-slate-800/50 transition-colors">
                             <td className="p-3.5 font-bold text-gray-900 dark:text-white">
                               <div>{a.customer_nombre || "Cliente"}</div>
+                              {a.tipo_credito && ESTADOS[a.tipo_credito] && <span title={ESTADOS[a.tipo_credito][1]} className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${ESTADOS[a.tipo_credito][2]}`}>{a.tipo_credito} · {ESTADOS[a.tipo_credito][0]}</span>}
                               {a.empresa_vinculada_nombre && (
                                 <div className="mt-1">
                                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 max-w-[200px] truncate" title={`Convenio: ${a.empresa_vinculada_nombre}`}>
@@ -925,7 +944,7 @@ export default function CreditAccountsPage() {
       {/* MODAL: Editar Línea de Crédito */}
       {showEditModal && editingAccount && (
         <div className="modal-overlay" onClick={() => setShowEditModal(false)}>
-          <div className="modal-content max-w-md" onClick={e => e.stopPropagation()}>
+          <div className="modal-content max-w-md max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
             <div className="p-6 border-b">
               <h3 className="text-lg font-bold text-gray-900 dark:text-white">Editar Línea de Crédito</h3>
               <p className="text-xs text-gray-500 mt-1">
@@ -934,6 +953,13 @@ export default function CreditAccountsPage() {
               </p>
             </div>
             <div className="p-6 space-y-4 text-xs">
+              <div>
+                <label className="label-field">Estado del crédito *</label>
+                <select className="input-field" name="estado" value={editForm.tipo_credito} onChange={e => setEditForm({ ...editForm, tipo_credito: e.target.value })}>
+                  {Object.entries(ESTADOS).map(([k, [n]]) => <option key={k} value={k}>{k} · {n}</option>)}
+                </select>
+                <p className="text-[11px] text-gray-500 mt-1">{ESTADOS[editForm.tipo_credito]?.[1]}</p>
+              </div>
               <div>
                 <label className="label-field">Límite de Crédito (₲) *</label>
                 <input
@@ -954,7 +980,7 @@ export default function CreditAccountsPage() {
               </div>
               <div className="flex items-center justify-between p-3 rounded-xl border border-gray-200 dark:border-gray-700">
                 <div>
-                  <div className="font-semibold text-gray-900 dark:text-white">Estado de la cuenta</div>
+                  <div className="font-semibold text-gray-900 dark:text-white">Cuenta activa</div>
                   <div className="text-[11px] text-gray-400 mt-0.5">Desactivar bloquea nuevas compras a crédito</div>
                 </div>
                 <button
@@ -968,6 +994,21 @@ export default function CreditAccountsPage() {
                     editForm.activo ? "translate-x-6" : "translate-x-0"
                   }`} />
                 </button>
+              </div>
+              <div>
+                <label className="label-field">Motivo del cambio</label>
+                <input className="input-field" name="motivo" maxLength={200} value={editForm.motivo} onChange={e => setEditForm({ ...editForm, motivo: e.target.value })} />
+              </div>
+              <div>
+                <p className="font-semibold text-gray-900 dark:text-white mb-1">Historial de cambios</p>
+                {!cambios ? <p className="text-gray-500">Cargando…</p> : !cambios.length ? <p className="text-gray-500">Sin cambios hechos en InteliMarket.</p> : (
+                  <ul className="max-h-40 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-800">
+                    {cambios.map(c => <li key={c.id} className="py-1.5">
+                      <span className="font-semibold">{CAMPOS[c.campo] || c.campo}:</span> {valorCambio(c.campo, c.valor_anterior)} → {valorCambio(c.campo, c.valor_nuevo)}
+                      <span className="block text-gray-500">{new Date(c.created_at).toLocaleString("es-PY", { timeZone: "America/Asuncion", dateStyle: "short", timeStyle: "short" })}{c.changed_by_nombre ? ` · ${c.changed_by_nombre}` : ""}{c.motivo ? ` · ${c.motivo}` : ""}</span>
+                    </li>)}
+                  </ul>
+                )}
               </div>
             </div>
             <div className="p-6 border-t flex justify-end gap-3">

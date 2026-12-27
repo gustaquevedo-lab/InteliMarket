@@ -36,6 +36,7 @@ class CreditAccountHistoryResponse(BaseModel):
     valor_nuevo: Optional[str] = None
     motivo: Optional[str] = None
     changed_by: Optional[uuid.UUID] = None
+    changed_by_nombre: Optional[str] = None
     created_at: datetime
 
     class Config:

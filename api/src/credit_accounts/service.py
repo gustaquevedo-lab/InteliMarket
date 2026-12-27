@@ -247,8 +247,13 @@ async def list_credit_account_history(
     if account_id:
         q = q.where(CreditAccountHistory.credit_account_id == uuid.UUID(str(account_id)))
     q = q.order_by(CreditAccountHistory.created_at.desc()).limit(limit)
-    res = await db.execute(q)
-    return list(res.scalars().all())
+    filas = list((await db.execute(q)).scalars().all())
+    from api.src.auth.models import User
+    quienes = {f.changed_by for f in filas if f.changed_by}
+    nombres = dict((await db.execute(select(User.id, User.nombre).where(User.id.in_(quienes)))).all()) if quienes else {}
+    for f in filas:
+        f.changed_by_nombre = nombres.get(f.changed_by)
+    return filas
 
 
 async def bulk_suspend_credit(
