@@ -43,7 +43,7 @@ export default function VendedorClientesListScreen() {
         <Ionicons name="search" size={18} color={theme.textMuted} style={styles.searchIcon} />
         <TextInput
           style={[styles.searchInput, { color: theme.text }]}
-          placeholder="Buscar por nombre, código, RUC o dirección..."
+          placeholder="Nombre, código, RUC o dirección"
           placeholderTextColor={theme.textMuted}
           value={search}
           onChangeText={setSearch}
@@ -124,13 +124,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 10,
     borderWidth: 1,
-    height: 44,
+    minHeight: 44,
   },
   searchIcon: {
     marginRight: 8,
   },
   searchInput: {
     flex: 1,
+    paddingVertical: 0, // el relleno propio de Android lo dejaba más alto que su casillero y trababa el desplazamiento
     fontSize: 15,
   },
   centerLoading: {

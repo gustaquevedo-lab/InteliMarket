@@ -404,7 +404,7 @@ export default function VendedorDashboard() {
               <View style={[styles.ringContainer, metaGs <= 0 && { borderColor: theme.border }]}>
                 <View style={styles.ringCenter}>
                   <Text style={styles.ringPct}>{metaGs > 0 ? `${pct}%` : '—'}</Text>
-                  <Text style={styles.ringLabel}>AVANCE</Text>
+                  <Text style={[styles.ringLabel, { textAlign: 'center' }]} allowFontScaling={false}>AVANCE</Text>
                 </View>
               </View>
 
@@ -501,7 +501,7 @@ export default function VendedorDashboard() {
             <Ionicons name="search-outline" size={18} color={theme.textMuted} style={styles.searchIcon} />
             <TextInput
               style={styles.searchInput}
-              placeholder="Buscar cliente, fantasía, RUC, CI o código..."
+              placeholder="Cliente, RUC, CI o código"
               placeholderTextColor={theme.textMuted}
               onFocus={() => setEnBuscador(true)}
               onBlur={() => setEnBuscador(false)}
@@ -569,7 +569,7 @@ export default function VendedorDashboard() {
                 <Text style={styles.routeSectionTitle}>Mapa de Ruta</Text>
                 <View style={styles.clientCountChip}>
                   <Text style={styles.clientCountText}>
-                    {filteredRoutes.length} clientes
+                    {filteredRoutes.length === 1 ? '1 cliente' : `${filteredRoutes.length} clientes`}
                   </Text>
                 </View>
               </View>
@@ -640,6 +640,16 @@ export default function VendedorDashboard() {
                 </Text>
               </TouchableOpacity>
             </View>
+            {searchQuery.trim() !== '' && (
+              <TouchableOpacity
+                style={[styles.filterPill, { alignSelf: 'flex-start', marginTop: -4 }]}
+                onPress={() => setSearchQuery('')}
+                accessibilityLabel="Quitar la búsqueda"
+                activeOpacity={0.8}
+              >
+                <Text style={styles.filterPillText}>Buscando «{searchQuery.trim()}»  ✕</Text>
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* El componente MapView interactivo sin interferencia de ScrollView */}
@@ -912,7 +922,7 @@ export default function VendedorDashboard() {
                       activeOpacity={0.8}
                     >
                       <Ionicons name="map" size={15} color="#0F172A" />
-                      <Text style={styles.mapOpenBtnText}>Ver en Google Maps</Text>
+                      <Text style={styles.mapOpenBtnText}>Ver en mapa</Text>
                     </TouchableOpacity>
                   ) : null}
 
@@ -933,7 +943,7 @@ export default function VendedorDashboard() {
               <View style={styles.sheetActionsContainer}>
                 {/* Botón Visita Oficial */}
                 <Button
-                  title="Iniciar Visita en Local"
+                  title={selectedStop?.estado === 'abierta' ? 'Continuar Visita' : 'Iniciar Visita en Local'}
                   size="lg"
                   variant="primary"
                   icon={<Ionicons name="location" size={20} color={isDark ? '#002109' : '#FFFFFF'} />}
@@ -1329,6 +1339,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     routeHeaderRow: {
       flexDirection: 'row',
+      flexWrap: 'wrap', // con la letra del teléfono agrandada, Lista/Mapa pasa abajo en vez de salirse
+      rowGap: 8,
       justifyContent: 'space-between',
       alignItems: 'center',
       marginBottom: 10,
@@ -1403,7 +1415,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       flexDirection: 'row',
       alignItems: 'center',
       paddingHorizontal: 12,
-      height: 42,
+      minHeight: 42,
       borderRadius: 10,
       backgroundColor: theme.card,
       borderWidth: 1,
@@ -1415,6 +1427,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     searchInput: {
       flex: 1,
+      paddingVertical: 0, // el relleno propio de Android lo dejaba más alto que su casillero y trababa el desplazamiento
       fontSize: 14,
       color: theme.text,
     },

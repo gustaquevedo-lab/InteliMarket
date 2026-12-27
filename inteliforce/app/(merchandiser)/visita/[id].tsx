@@ -10,6 +10,7 @@ import {
   Modal,
   KeyboardAvoidingView,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
@@ -33,6 +34,8 @@ export default function MerchandiserVisitaScreen() {
   }>();
   const router = useRouter();
   const { theme, isDark } = useTheme();
+  // Sin barra de solapas abajo: deja libre la de Android (gestos o tres botones).
+  const insets = useSafeAreaInsets();
 
   const {
     visitId,
@@ -143,7 +146,7 @@ export default function MerchandiserVisitaScreen() {
   const clientTitle = razon_social || customerName || 'Punto de Venta';
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <View style={[styles.container, { backgroundColor: theme.background, paddingBottom: insets.bottom }]}>
       {/* Top Header */}
       <View style={[styles.headerBar, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} activeOpacity={0.7}>

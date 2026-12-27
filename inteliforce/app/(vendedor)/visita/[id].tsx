@@ -10,6 +10,7 @@ import {
   ActivityIndicator,
   TextInput,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
@@ -42,6 +43,8 @@ export default function VendedorVisitaScreen() {
   }>();
   const router = useRouter();
   const { theme, isDark } = useTheme();
+  // Sin barra de solapas abajo: deja libre la de Android (gestos o tres botones).
+  const insets = useSafeAreaInsets();
   const { lista, subir } = useSubirAlEscribir<ProductoCliente>();
 
   const {
@@ -161,7 +164,7 @@ export default function VendedorVisitaScreen() {
   }, [cart]);
 
   return (
-    <View style={[styles.container, { backgroundColor: theme.background }]}>
+    <View style={[styles.container, { backgroundColor: theme.background, paddingBottom: insets.bottom }]}>
       {/* Top Header */}
       <View style={[styles.headerBar, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <TouchableOpacity onPress={() => router.back()} style={styles.backBtn} activeOpacity={0.7}>
@@ -688,13 +691,14 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     borderRadius: 10,
     borderWidth: 1,
-    height: 44,
+    minHeight: 44,
   },
   searchIcon: {
     marginRight: 8,
   },
   searchInput: {
     flex: 1,
+    paddingVertical: 0, // el relleno propio de Android lo dejaba más alto que su casillero y trababa el desplazamiento
     fontSize: 15,
   },
   centerLoading: {

@@ -267,13 +267,14 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       borderRadius: 10,
       borderWidth: 1,
       borderColor: theme.border,
-      height: 44,
+      minHeight: 44,
     },
     searchIcon: {
       marginRight: 8,
     },
     searchInput: {
       flex: 1,
+      paddingVertical: 0, // el relleno propio de Android lo dejaba más alto que su casillero y trababa el desplazamiento
       fontSize: 15,
       color: theme.text,
     },

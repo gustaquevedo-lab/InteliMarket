@@ -1,5 +1,5 @@
 import React from 'react';
-import { Platform } from 'react-native';
+import { Platform, useWindowDimensions } from 'react-native';
 import { Tabs } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,6 +8,8 @@ import { useTheme } from '@/hooks/useTheme';
 export default function MerchandiserLayout() {
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
+  // La barra crece con el tamaño de letra del teléfono; con alto fijo cortaba los nombres.
+  const { fontScale } = useWindowDimensions();
 
   return (
     <Tabs
@@ -20,7 +22,7 @@ export default function MerchandiserLayout() {
           backgroundColor: theme.card,
           borderTopColor: theme.border,
           borderTopWidth: 1,
-          height: 58 + Math.max(insets.bottom, 12),
+          height: 42 + 16 * Math.max(fontScale, 1) + Math.max(insets.bottom, 12),
           paddingBottom: Math.max(insets.bottom, 10),
           paddingTop: 6,
           elevation: 8,

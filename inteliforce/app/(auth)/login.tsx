@@ -139,6 +139,8 @@ export default function LoginScreen() {
 
       <ScrollView
         ref={formulario}
+        // Android achica el formulario un instante después de abrir el teclado: se vuelve a bajar ahí.
+        onLayout={() => Keyboard.isVisible() && formulario.current?.scrollToEnd({ animated: true })}
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode="on-drag"
