@@ -6,7 +6,7 @@ from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
-from sqlalchemy import select, func, text, and_, or_
+from sqlalchemy import select, func, text, and_, or_, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
@@ -375,6 +375,10 @@ async def list_products(
                     single_conds.append(Product.plu_balanza == scale_match.plu)
                     single_conds.append(Product.codigo_barra == f"2000{scale_match.plu:03d}")
             query = query.where(or_(*single_conds))
+            # Codigo exacto primero: "118" quedaba tapado por los que contienen 118 en su codigo de barras
+            from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+            if updated_since is None and await regla_empresa(db, company_id, CONTROL_ESTRICTO):
+                query = query.order_by(case((or_(Product.sku == t, Product.codigo_barra == t), 0), else_=1))
 
     if updated_since is not None:
         query = query.where(Product.updated_at >= updated_since)

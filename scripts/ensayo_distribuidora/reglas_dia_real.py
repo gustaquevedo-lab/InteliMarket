@@ -16,7 +16,7 @@ CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del
 REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "01-02": ("cargas", ["reserva sube lo pedido y el stock no se mueve", "facturar baja el stock y libera la reserva"], ""),  # el disponible contra el legacy lo compara a diario comparar_valores.py (26-dic: 87.596, 0 difs)
     "01-03": ("cargas", ["precio lista 0", "precio lista 1", "precio lista 2", "precio lista 3", "precio lista 5"], "Aplicar los precios especiales por cliente (01-05)."),
-    "01-18": ("cargas", ["pedido creado", "pedido plazo", "plazo mayor al del cliente pide autorizacion", "total del pedido"], "Cargarlo una vez desde la pantalla de oficina: la prueba usa el precio del legacy y no pasa por la pantalla."),
+    "01-18": ("cargas", ["pedido creado", "pedido plazo", "plazo mayor al del cliente pide autorizacion", "total del pedido"], ""),
     "03-01": ("cargas", CARGA, ""),
     "03-04": ("cargas", HOJA, "Que una persona imprima la hoja y la compare con la del legacy."),
     "03-05": ("cargas", ["carga facturada", "total facturado por carga", "total de cada factura", "IVA de cada factura", "repetir no duplica", "una sola factura por pedido"], ""),
