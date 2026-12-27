@@ -143,7 +143,8 @@ async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
         AND sr.estado = 'activo'
         AND (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(CAST(:dow AS integer)))
         AND (rc.dia_semana IS NULL OR rc.dia_semana = :dow)
-        ORDER BY rc.orden_visita ASC
+        AND c.activo
+        ORDER BY rc.orden_visita, c.razon_social
     """)
     result = await db.execute(query, {"company_id": company_id, "user_id": str(rep.user_id) if rep.user_id else None,
                                       "codigo": rep.funcionario_codigo, "dow": dow})
@@ -276,7 +277,7 @@ async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
     clientes = (await db.execute(text("""
         SELECT DISTINCT c.id, COALESCE(c.precio_politica, 0) AS politica, c.credito_preventa_habilitado AS credito
         FROM sales_routes sr JOIN route_customers rc ON rc.route_id = sr.id JOIN customers c ON c.id = rc.customer_id
-        WHERE sr.company_id = :cid AND sr.estado = 'activo'
+        WHERE sr.company_id = :cid AND sr.estado = 'activo' AND c.activo
           AND (sr.user_id = CAST(:uid AS uuid) OR (sr.user_id IS NULL AND sr.funcionario_codigo = :cod))"""),
         {"cid": str(rep.company_id), "uid": str(rep.user_id) if rep.user_id else None, "cod": rep.funcionario_codigo})).fetchall()
     politicas = sorted({0} | {int(c.politica) for c in clientes})
