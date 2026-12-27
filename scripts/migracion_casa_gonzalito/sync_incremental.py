@@ -1052,6 +1052,71 @@ def sync_items_ventas(pg, my):
     return max_id
 
 
+def actividad_de_activ(activ, por_idunico):
+    """item_ventas.ACTIV = fecha y hora del pedido + IDUNICO de la actividad en los últimos 5 caracteres."""
+    a = str(activ or "").strip()
+    return por_idunico.get(a[-5:].lstrip("0")) if len(a) >= 5 else None
+
+
+def sync_descuentos_actividad(pg, my, desde_id=None, ventana=60000):
+    """Descuento y actividad de cada línea vendida (reglas 08-16 y 08-14): sale_items.descuento_monto / actividad_id,
+    la aplicación que alimenta la rendición al proveedor y lo consumido del presupuesto. Repasa las últimas `ventana`
+    líneas por clave primaria, así se repone solo lo que la reconciliación haya vuelto a traer."""
+    hasta, _ = get_watermark(pg, "item_ventas")
+    desde = desde_id if desde_id is not None else max(0, hasta - ventana)
+    with my.cursor() as cur:
+        cur.execute("SELECT IDUNICO, ID FROM actividad")
+        por_idunico = {str(u).strip(): uuid.uuid5(NS, f"actividad:{i}") for u, i in cur.fetchall()}
+    with pg.cursor() as cur:
+        cur.execute("SELECT id FROM actividades WHERE company_id = %s", (COMPANY_ID,))
+        conocidas = {uuid.UUID(str(r[0])) for r in cur.fetchall()}
+    total = 0
+    for a in range(desde, hasta, 50000):
+        with my.cursor() as cur:
+            cur.execute("SELECT ID, IDVENTAS, CANTIDAD, DESCUENTO, ACTIV FROM item_ventas "
+                        "WHERE ID > %s AND ID <= %s AND DESCUENTO > 0", (a, min(a + 50000, hasta)))
+            filas = []
+            for iid, idv, cant, desc, activ in cur.fetchall():
+                act = actividad_de_activ(activ, por_idunico)
+                filas.append((uuid.uuid5(NS, f"item:{iid}"), uuid.uuid5(NS, f"fac:{idv}"), act if act in conocidas else None,
+                              money(Decimal(str(desc)) * Decimal(str(cant or 0))), uuid.uuid5(NS, f"aplic:{iid}")))
+        if not filas:
+            continue
+        with pg.cursor() as cur:
+            cur.execute("CREATE TEMP TABLE IF NOT EXISTS _desc (item uuid, sale uuid, act uuid, monto numeric, aplic uuid) ON COMMIT DROP")
+            cur.execute("TRUNCATE _desc")
+            with cur.copy("COPY _desc FROM STDIN") as cp:
+                for f in filas:
+                    cp.write_row(f)
+            cur.execute("""UPDATE sale_items si SET descuento_monto = d.monto, actividad_id = d.act FROM _desc d
+                           WHERE si.id = d.item AND (si.descuento_monto IS DISTINCT FROM d.monto
+                                                     OR si.actividad_id IS DISTINCT FROM d.act)""")
+            total += cur.rowcount
+            cur.execute("""INSERT INTO actividad_aplicaciones (id, company_id, actividad_id, sale_id, sale_item_id,
+                                                               descuento_monto, valor, created_at)
+                           SELECT d.aplic, s.company_id, d.act, s.id, si.id, d.monto, d.monto, s.fecha
+                           FROM _desc d JOIN sale_items si ON si.id = d.item JOIN sales s ON s.id = si.sale_id
+                           WHERE d.act IS NOT NULL
+                           ON CONFLICT (id) DO UPDATE SET actividad_id = excluded.actividad_id,
+                               descuento_monto = excluded.descuento_monto, valor = excluded.valor
+                           WHERE actividad_aplicaciones.rendicion_id IS NULL
+                             AND (actividad_aplicaciones.valor, actividad_aplicaciones.actividad_id)
+                                 IS DISTINCT FROM (excluded.valor, excluded.actividad_id)""")
+        (pg.rollback if DRY_RUN else pg.commit)()
+    with pg.cursor() as cur:
+        cur.execute("""DELETE FROM actividad_aplicaciones a WHERE a.company_id = %s AND a.rendicion_id IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM sale_items si WHERE si.id = a.sale_item_id)
+                       AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.id = a.sale_id)""", (COMPANY_ID,))
+        cur.execute("""UPDATE actividades a SET consumido = x.v FROM (
+                           SELECT c.id, COALESCE(SUM(p.valor), 0) AS v FROM actividades c
+                           LEFT JOIN actividad_aplicaciones p ON p.actividad_id = c.id
+                           WHERE c.company_id = %s GROUP BY c.id) x
+                       WHERE a.id = x.id AND a.consumido IS DISTINCT FROM x.v""", (COMPANY_ID,))
+    (pg.rollback if DRY_RUN else pg.commit)()
+    log(f"  descuentos por actividad: {total} líneas actualizadas (ID {desde} -> {hasta})")
+    return total
+
+
 def ventas_a_reparar(legacy, im):
     """legacy / im: {IDFACVENTAS: (lineas, importe, costo, total_factura)}.
     Devuelve las facturas del legacy que en InteliMarket faltan o no coinciden. Tolerancia de
@@ -3830,6 +3895,7 @@ def main():
         "proveedores": lambda: sync_proveedores(pg, my),
         "productos": None,   # necesita cat_map, se arma abajo
         "actividades": lambda: sync_actividades(pg, my),
+        "descuentos": None,  # descuento y actividad por linea; a mano desde un ID: --once=descuentos --desde-id=N
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
         "facfirmclie": lambda: sync_facfirmclie(pg, my),
@@ -3912,6 +3978,9 @@ def main():
         # lineas salteadas o facturas editadas despues de sincronizadas: ultimos 7 dias
         hoy = date.today()
         reconciliar_ventas(pg, my, hoy - timedelta(days=7), hoy)
+    if not ONLY or ONLY in ("ventas", "descuentos"):
+        desde_id = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--desde-id=")), None)
+        sync_descuentos_actividad(pg, my, desde_id)
     if ONLY == "reconciliar":  # a mano: --once=reconciliar --desde=AAAA-MM-DD --hasta=AAAA-MM-DD
         arg = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in sys.argv if a.startswith("--") and "=" in a}
         reconciliar_ventas(pg, my, arg["--desde"], arg["--hasta"])

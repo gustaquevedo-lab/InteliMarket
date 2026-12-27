@@ -36,6 +36,7 @@ export default function ConfirmarPedidoScreen() {
     visitId,
     updateCartQty,
     removeFromCart,
+    setActividad,
     clearCart,
   } = useVisit();
 
@@ -63,6 +64,7 @@ export default function ConfirmarPedidoScreen() {
       product_id: i.productId,
       cantidad: i.cantidad,
       precio: i.precio_unitario,
+      actividad_elegida: i.actividad_id ?? null,
     }));
     return evaluar(lineas, actividades);
   }, [cart, actividades]);
@@ -106,6 +108,29 @@ export default function ConfirmarPedidoScreen() {
       bonificadas: bonis,
     };
   }, [cart, evaluated]);
+
+  // Actividades vigentes que alcanzan a algún producto del pedido. Las elige el vendedor: son acuerdos
+  // con clientes o canales puntuales y no corresponden a cualquiera.
+  const opciones = useMemo(
+    () =>
+      actividades
+        .map((a) => {
+          const items = cart.filter((i) => a.producto_ids.includes(i.productId));
+          const lleva = items.reduce((s, i) => s + i.cantidad, 0);
+          const metas = a.tramos.filter((t) => t.desde != null).map((t) => Number(t.desde));
+          const meta = metas.length ? Math.min(...metas) : 0;
+          return {
+            id: a.id,
+            nombre: a.nombre || 'Actividad',
+            productIds: items.map((i) => i.productId),
+            faltan: Math.max(0, meta - lleva),
+            elegida: items.some((i) => i.actividad_id === a.id),
+          };
+        })
+        .filter((o) => o.productIds.length > 0)
+        .sort((x, y) => Number(y.elegida) - Number(x.elegida) || x.faltan - y.faltan || x.nombre.localeCompare(y.nombre)),
+    [actividades, cart]
+  );
 
   // Modal de autorización requerida (Error 409)
   const [authRequiredData, setAuthRequiredData] = useState<{
@@ -323,6 +348,41 @@ export default function ConfirmarPedidoScreen() {
             actividadNombre="Bonificación"
           />
         ))}
+
+        {/* Actividades: las elige el vendedor */}
+        {opciones.length > 0 && (
+          <Card style={styles.sectionCard}>
+            <Text style={[styles.sectionTitle, { color: theme.text }]}>Actividades para este pedido</Text>
+            {opciones.map((o) => (
+              <TouchableOpacity
+                key={o.id}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, minHeight: 48 }}
+                onPress={() => {
+                  haptic.light();
+                  const propias = cart.filter((i) => i.actividad_id === o.id).map((i) => i.productId);
+                  setActividad(o.elegida ? propias : o.productIds, o.elegida ? null : o.id);
+                }}
+                activeOpacity={0.7}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: o.elegida }}
+              >
+                <Ionicons
+                  name={o.elegida ? 'checkbox' : 'square-outline'}
+                  size={22}
+                  color={o.elegida ? theme.primary : theme.textSecondary}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: theme.text, fontWeight: o.elegida ? '800' : '600' }}>{o.nombre}</Text>
+                  {o.faltan > 0 && (
+                    <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                      Faltan {o.faltan} unidades para alcanzarla
+                    </Text>
+                  )}
+                </View>
+              </TouchableOpacity>
+            ))}
+          </Card>
+        )}
 
         {/* Observaciones */}
         <Card style={styles.sectionCard}>

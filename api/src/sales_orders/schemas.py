@@ -79,6 +79,13 @@ class SalesOrderCreate(BaseModel):
     user_id: Optional[UUID] = None
 
 
+class CotizacionPedido(BaseModel):
+    company_id: UUID
+    customer_id: UUID
+    warehouse_id: Optional[UUID] = None
+    items: list[OrderItemInput]
+
+
 class SalesOrderUpdate(BaseModel):
     customer_id: Optional[UUID] = None
     fecha_entrega_solicitada: Optional[date] = None

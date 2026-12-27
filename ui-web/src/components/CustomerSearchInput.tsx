@@ -4,6 +4,7 @@ import { api } from "../api"
 
 export interface CustomerOption {
   id: string
+  codigo_legacy?: string | null
   razon_social?: string
   nombre?: string
   nombre_fantasia?: string
@@ -54,6 +55,7 @@ export default function CustomerSearchInput({
   const [loading, setLoading] = useState(false)
   const [query, setQuery] = useState("")
   const [isOpen, setIsOpen] = useState(false)
+  const [delServidor, setDelServidor] = useState<string[]>([])
   const wrapperRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
@@ -79,6 +81,23 @@ export default function CustomerSearchInput({
       setInternalCustomers(cachedCustomers)
     }
   }, [propCustomers])
+
+  // La lista precargada es solo una parte de la cartera: lo que se escribe también se busca en el servidor.
+  useEffect(() => {
+    const q = query.trim()
+    if (q.length < 2) return
+    const t = setTimeout(() => {
+      api.customers.list({ search: q, activo: true, limit: 30 }).then((res: any) => {
+        const nuevos: CustomerOption[] = Array.isArray(res) ? res : res?.data || []
+        setDelServidor(nuevos.map((c) => c.id))
+        setInternalCustomers((prev) => {
+          const ids = new Set(prev.map((c) => c.id))
+          return [...prev, ...nuevos.filter((c) => !ids.has(c.id))]
+        })
+      }).catch(() => {})
+    }, 250)
+    return () => clearTimeout(t)
+  }, [query])
 
   // Cerrar dropdown al hacer click fuera
   useEffect(() => {
@@ -123,10 +142,11 @@ export default function CustomerSearchInput({
 
         const matchText = razon.includes(q) || nombre.includes(q) || fantasia.includes(q) || dir.includes(q)
         const matchRuc = rucRaw.includes(q) || (qClean.length >= 2 && rucClean.includes(qClean))
-        return matchText || matchRuc
+        return matchText || matchRuc || delServidor.includes(c.id)
       })
+      .sort((a, b) => Number(b.codigo_legacy === q) - Number(a.codigo_legacy === q))
       .slice(0, 30)
-  }, [query, internalCustomers])
+  }, [query, internalCustomers, delServidor])
 
   const handleSelect = (customer: CustomerOption) => {
     onSelectCustomer(customer)
@@ -258,6 +278,7 @@ export default function CustomerSearchInput({
                       )}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
+                      {cust.codigo_legacy && <span className="font-mono">Cód. {cust.codigo_legacy}</span>}
                       {cust.ruc && <span className="font-mono">RUC: {cust.ruc}</span>}
                       {cust.direccion && <span className="truncate max-w-[200px]">{cust.direccion}</span>}
                     </div>

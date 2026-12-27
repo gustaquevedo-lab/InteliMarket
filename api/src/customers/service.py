@@ -51,6 +51,8 @@ async def list_customers(
             term_sin_guiones = term.replace("-", "")
             condiciones = (
                 (Customer.razon_social.ilike(f"%{term}%")) |
+                (Customer.nombre_fantasia.ilike(f"%{term}%")) |
+                (Customer.codigo_legacy == term) |
                 (Customer.ruc.ilike(f"%{term}%")) |
                 (Customer.ci.ilike(f"%{term}%")) |
                 (Customer.telefono.ilike(f"%{term}%")) |

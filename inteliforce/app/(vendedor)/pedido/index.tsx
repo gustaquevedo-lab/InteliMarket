@@ -106,6 +106,7 @@ export default function PedidoCatalogScreen() {
       product_id: i.productId,
       cantidad: i.cantidad,
       precio: i.precio_unitario,
+      actividad_elegida: i.actividad_id ?? null,
     }));
     const evaluated = evaluar(lineas, actividades);
     let subtotal = 0;

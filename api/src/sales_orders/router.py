@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
-from api.src.sales_orders.schemas import SalesOrderCreate, SalesOrderUpdate, SalesOrderResponse, SalesOrderWithItems
+from api.src.sales_orders.schemas import CotizacionPedido, SalesOrderCreate, SalesOrderUpdate, SalesOrderResponse, SalesOrderWithItems
 from api.src.sales_orders import permisos, service
 
 router = APIRouter(prefix="/api/v1", tags=["sales-orders"], dependencies=[Depends(require_auth)])
@@ -26,6 +26,14 @@ async def create_order(body: SalesOrderCreate, db: AsyncSession = Depends(get_db
         body.evaluar_credito = True
     try:
         return await service.create_order(db, body, plazo_libre=await _plazo_libre(db, user, body))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/sales-orders/cotizar")
+async def cotizar_pedido(body: CotizacionPedido, db: AsyncSession = Depends(get_db)):
+    try:
+        return await service.cotizar(db, body.company_id, body.customer_id, body.warehouse_id, body.items)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

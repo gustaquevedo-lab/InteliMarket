@@ -8,7 +8,7 @@ from sqlalchemy import select, text, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.sales_orders.models import SalesOrder, SalesOrderItem
-from api.src.sales_orders.schemas import SalesOrderCreate, SalesOrderUpdate
+from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate, SalesOrderUpdate
 from api.src.customers.models import Customer
 from api.src.products.models import Product
 from api.src.inventory.models import Stock
@@ -71,18 +71,18 @@ async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, ite
         .with_for_update()
     )
     stock_by_prod = {s.product_id: s for s in res.scalars().all()}
+    cortos = []
     for pid, qty in items_qty.items():
         qty_int = int(math.ceil(float(qty)))
-        if qty_int <= 0:
-            continue
         st = stock_by_prod.get(pid)
-        if not st:
-            raise ValueError(f"Stock disponible insuficiente para producto {pid}: disponible=0, solicitado={qty_int}")
-        disponible = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0))
-        if disponible < qty_int:
-            raise ValueError(
-                f"Stock disponible insuficiente para producto {pid}: disponible={disponible}, solicitado={qty_int}"
-            )
+        disponible = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0)) if st else 0
+        if qty_int > 0 and (not st or disponible < qty_int):
+            cortos.append((pid, disponible, qty_int))
+    if cortos:
+        nombres = {p: n for p, n in (await db.execute(
+            select(Product.id, Product.nombre).where(Product.id.in_([c[0] for c in cortos])))).all()}
+        raise ValueError("Stock disponible insuficiente: " + "; ".join(
+            f"{nombres.get(p) or p}: disponible={d}, solicitado={q}" for p, d, q in cortos))
     for pid, qty in items_qty.items():
         qty_int = int(math.ceil(float(qty)))
         if qty_int <= 0:
@@ -201,6 +201,117 @@ async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: st
         raise ValueError("Plazo no permitido: usar 8, 15, 30 o los días del cliente")
 
 
+async def aplicar_actividades(db: AsyncSession, company_id, items: list[OrderItemInput],
+                              precios: dict[uuid.UUID, Decimal]) -> tuple[list[OrderItemInput], list[dict], list[dict]]:
+    """Descuento de la actividad que se eligió en cada línea (nunca se aplica una que nadie eligió: son acuerdos con
+    clientes o canales puntuales). Devuelve las líneas con su descuento más las bonificadas, las actividades vigentes, y
+    las que se pasan de su presupuesto (el pedido queda retenido, no se rechaza: el legacy las seguía vendiendo)."""
+    from datetime import date
+
+    from api.src.actividades.engine import evaluar
+    from api.src.actividades.service import vigentes
+
+    acts = await vigentes(db, company_id, hoy=date.today())
+    por_id = {a["id"]: a for a in acts}
+    for i in items:
+        if i.actividad_id and str(i.actividad_id) not in por_id:
+            raise ValueError("La actividad elegida ya no está vigente; volvé a elegirla")
+    res = evaluar([{
+        "product_id": str(i.product_id), "cantidad": i.cantidad,
+        "precio": precios.get(i.product_id, i.precio_unitario), "costo": i.costo_unitario,
+        "actividad_elegida": str(i.actividad_id) if i.actividad_id else None,
+    } for i in items], acts)
+    consumo: dict[str, Decimal] = {}
+    for r in res:
+        if r["actividad_id"]:
+            consumo[r["actividad_id"]] = consumo.get(r["actividad_id"], Decimal("0")) + r["valor"]
+    excedidas = [
+        {"motivo": "presupuesto_insuficiente", "actividad_id": aid, "actividad": por_id[aid]["nombre"],
+         "descuento": int(valor), "saldo": int(por_id[aid]["saldo"])}
+        for aid, valor in consumo.items() if valor > por_id[aid]["saldo"]
+    ]
+    salida = [
+        i.model_copy(update={"descuento_unitario": r["descuento_unitario"], "descuento_pct": Decimal("0")}) if i.actividad_id else i
+        for i, r in zip(items, res)
+    ]
+    for b in res[len(items):]:
+        pid = uuid.UUID(b["product_id"])
+        base = next((i for i in items if i.product_id == pid), None)
+        if base is None:
+            raise ValueError(f"Agregá al pedido el producto que regala la actividad {por_id[b['actividad_id']]['nombre']}")
+        precio = precios.get(pid, base.precio_unitario)
+        salida.append(base.model_copy(update={
+            "cantidad": b["cantidad"], "descuento_unitario": precio, "descuento_pct": Decimal("0"),
+            "actividad_id": uuid.UUID(b["actividad_id"]),
+        }))
+    return salida, acts, excedidas
+
+
+def _cantidades(items: list[OrderItemInput]) -> dict[uuid.UUID, Decimal]:
+    q: dict[uuid.UUID, Decimal] = {}
+    for i in items:
+        q[i.product_id] = q.get(i.product_id, Decimal("0")) + Decimal(str(i.cantidad))
+    return q
+
+
+async def cotizar(db: AsyncSession, company_id, customer_id, warehouse_id, items: list[OrderItemInput]) -> dict:
+    """Lo mismo que grabaría `create_order`, sin grabar ni reservar: precio del cliente, descuento, IVA incluido y disponible."""
+    cant = _cantidades(items)
+    prods = {p.id: p for p in (await db.execute(
+        select(Product).where(Product.company_id == company_id, Product.id.in_(list(cant))))).scalars()}
+    faltan = [str(p) for p in cant if p not in prods]
+    if faltan:
+        raise ValueError("Producto inexistente en el pedido")
+    precios = await resolve_customer_product_prices(db, company_id, customer_id, cant)
+    items = [i.model_copy(update={
+        "iva_tasa": Decimal(str(prods[i.product_id].iva_tasa if prods[i.product_id].iva_tasa is not None else 10)),
+        "costo_unitario": prods[i.product_id].costo_promedio,
+        "precio_unitario": precios.get(i.product_id) or Decimal("0"),
+    }) for i in items]
+    aviso = None
+    try:
+        lineas, acts, excedidas = await aplicar_actividades(db, company_id, items, precios)
+    except ValueError as e:
+        aviso = str(e)
+        lineas, acts, excedidas = await aplicar_actividades(
+            db, company_id, [i.model_copy(update={"actividad_id": None}) for i in items], precios)
+    disponible: dict[uuid.UUID, int] = {}
+    if warehouse_id:
+        for st in (await db.execute(select(Stock).where(
+                Stock.warehouse_id == warehouse_id, Stock.product_id.in_(list(cant))))).scalars():
+            disponible[st.product_id] = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0))
+    out, iva_10, iva_5, total, bruto = [], Decimal(0), Decimal(0), Decimal(0), Decimal(0)
+    for n, i in enumerate(lineas):
+        t, p = _calculate_taxes(i.model_dump()), prods[i.product_id]
+        iva_10 += t["iva_monto"] if i.iva_tasa == 10 else 0
+        iva_5 += t["iva_monto"] if i.iva_tasa == 5 else 0
+        total += t["total"]
+        bruto += t["subtotal_bruto"]
+        out.append({
+            "product_id": str(i.product_id), "nombre": p.nombre, "sku": p.sku, "unidades_por_caja": p.unidades_por_caja,
+            "cantidad": float(i.cantidad), "precio_unitario": int(t["precio_unitario"]),
+            "descuento_unitario": int(i.descuento_unitario or 0), "iva_tasa": float(i.iva_tasa), "total": int(t["total"]),
+            "actividad_id": str(i.actividad_id) if i.actividad_id else None, "bonificada": n >= len(items),
+            "disponible": disponible.get(i.product_id, 0) if warehouse_id else None,
+        })
+    opciones = []
+    for a in acts:
+        alcance = [p for p in cant if str(p) in set(a["producto_ids"])]
+        metas = [t["desde"] for t in a["tramos"] if t.get("desde") is not None]
+        if alcance and metas:
+            lleva = sum(cant[p] for p in alcance)
+            opciones.append({
+                "id": a["id"], "nombre": a["nombre"], "tipo": a["tipo"], "product_ids": [str(p) for p in alcance],
+                "meta": float(min(metas)), "lleva": float(lleva), "alcanza": lleva >= min(metas), "saldo": int(a["saldo"]),
+            })
+    return {
+        "items": out, "subtotal": int(bruto), "descuento": int(bruto - total), "iva_10": int(iva_10), "iva_5": int(iva_5),
+        "total": int(total), "plazo_cliente": await plazo_del_cliente(db, company_id, customer_id),
+        "actividades": sorted(opciones, key=lambda o: (not o["alcanza"], o["nombre"])), "aviso": aviso,
+        "a_aprobacion": [f"La actividad {e['actividad']} supera su presupuesto" for e in excedidas],
+    }
+
+
 async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bool = False) -> SalesOrder:
     # Idempotencia por id determinístico (client_op_id) — regla 01-26
     if data.id is not None:
@@ -216,14 +327,17 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias, plazo_libre)
 
     # Agregar cantidades por producto para reserva y escalas por cantidad (01-02, 01-04)
-    qty_by_product: dict[uuid.UUID, Decimal] = {}
-    for item_data in data.items:
-        qty_by_product[item_data.product_id] = qty_by_product.get(item_data.product_id, Decimal("0")) + Decimal(str(item_data.cantidad))
+    qty_by_product = _cantidades(data.items)
 
     # Precio de servidor por política y escala (01-03, 01-04)
     server_prices: dict[uuid.UUID, Decimal] = {}
     if data.usar_precios_servidor and data.customer_id and qty_by_product:
         server_prices = await resolve_customer_product_prices(db, data.company_id, data.customer_id, qty_by_product)
+    if data.usar_precios_servidor and any(i.actividad_id for i in data.items):
+        data.items, _, excedidas = await aplicar_actividades(db, data.company_id, data.items, server_prices)
+        if excedidas:
+            data.estado, data.retencion_motivo, data.retencion_detalle = "pendiente_aprobacion", "actividades", excedidas
+        qty_by_product = _cantidades(data.items)
 
     # Reservar stock antes de grabar (no toca `stock.cantidad`)
     if data.warehouse_id and qty_by_product:
@@ -417,6 +531,11 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
         order.direccion_entrega = data.direccion_entrega
 
     if data.items is not None:
+        if any(i.actividad_id for i in data.items):
+            data.items, _, _ = await aplicar_actividades(db, order.company_id, data.items, {})
+        await release_stock_for_order(db, order)
+        if order.warehouse_id:
+            await reserve_stock_for_order(db, order.warehouse_id, _cantidades(data.items))
         existing = await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))
         for item in existing.scalars().all():
             await db.delete(item)
@@ -428,6 +547,8 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
                 order_id=order.id, product_id=item_data.product_id, variant_id=item_data.variant_id,
                 descripcion=item_data.descripcion, cantidad=item_data.cantidad, cantidad_pendiente=item_data.cantidad,
                 precio_unitario=taxes["precio_unitario"], descuento_pct=item_data.descuento_pct,
+                descuento_unitario=item_data.descuento_unitario or Decimal("0"), actividad_id=item_data.actividad_id,
+                costo_unitario=item_data.costo_unitario,
                 iva_tasa=item_data.iva_tasa, iva_monto=taxes["iva_monto"], total=taxes["total"],
             )
             db.add(item)

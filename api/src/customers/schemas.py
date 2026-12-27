@@ -85,6 +85,7 @@ class CustomerResponse(BaseModel):
     empresa_vinculada_ruc: Optional[str] = None
     ci: Optional[str] = None
     razon_social: str
+    codigo_legacy: Optional[str] = None
     nombre_fantasia: Optional[str] = None
     condicion_iva: Optional[str] = None
     direccion: Optional[str] = None

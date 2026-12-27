@@ -12,6 +12,8 @@ export interface LineaInput {
   cantidad: number;
   precio: number;
   costo?: number | null;
+  /** Actividad que eligió el vendedor para esta línea; null = ninguna. Sin la clave, compite entre todas. */
+  actividad_elegida?: string | null;
 }
 
 export interface TramoInput {
@@ -63,10 +65,12 @@ export function evaluar(
 
   for (const act of actividades) {
     const prodSet = new Set(act.producto_ids || []);
+    const alcanza = (l: LineaInput) =>
+      prodSet.has(l.product_id) && (l.actividad_elegida === undefined || l.actividad_elegida === act.id);
     // Sumar cantidades de productos en el alcance
     let base = 0;
     for (const l of lineas) {
-      if (prodSet.has(l.product_id)) {
+      if (alcanza(l)) {
         base += Number(l.cantidad);
       }
     }
@@ -90,7 +94,7 @@ export function evaluar(
 
       for (let idx = 0; idx < lineas.length; idx++) {
         const l = lineas[idx];
-        if (prodSet.has(l.product_id)) {
+        if (alcanza(l)) {
           const precio = Number(l.precio);
           const cant = Number(l.cantidad);
           const descUnit = gs((precio * pct) / 100);
@@ -129,7 +133,7 @@ export function evaluar(
       if (unidades > 0) {
         let prodBoni = tramo.producto_bonificado_id;
         if (!prodBoni) {
-          const matching = lineas.filter((l) => prodSet.has(l.product_id));
+          const matching = lineas.filter(alcanza);
           prodBoni = matching.length > 0 ? matching[0].product_id : null;
         }
 

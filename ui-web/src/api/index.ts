@@ -286,6 +286,15 @@ export interface SmartReplenishmentResponse {
   items: SmartReplenishmentItem[]
 }
 
+export interface CotizacionPedido {
+  items: {
+    product_id: string; nombre: string; sku?: string; unidades_por_caja?: number; cantidad: number; precio_unitario: number
+    descuento_unitario: number; iva_tasa: number; total: number; actividad_id: string | null; bonificada: boolean; disponible: number | null
+  }[]
+  subtotal: number; descuento: number; iva_10: number; iva_5: number; total: number; plazo_cliente: number; aviso: string | null; a_aprobacion: string[]
+  actividades: { id: string; nombre: string; tipo: string; product_ids: string[]; meta: number; lleva: number; alcanza: boolean; saldo: number }[]
+}
+
 export interface Warehouse {
   id: string
   codigo?: string
@@ -3036,7 +3045,9 @@ export const api = {
     list: (params?: { estado?: string }) => client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),
     kpi: () => client.get<Record<string, number>>(`/v1/companies/${COMPANY_ID}/sales-orders/kpi`),
     get: (id: string) => client.get<SalesOrder>(`/v1/sales-orders/${id}`),
-    create: (data: Partial<SalesOrder>) => client.post<SalesOrder>("/v1/sales-orders", data),
+    create: (data: Record<string, unknown>) => client.post<SalesOrder>("/v1/sales-orders", { company_id: COMPANY_ID, ...data }),
+    cotizar: (data: { customer_id: string; warehouse_id?: string; items: { product_id: string; cantidad: number; actividad_id?: string | null }[] }) =>
+      client.post<CotizacionPedido>("/v1/sales-orders/cotizar", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<SalesOrder>) => client.put<SalesOrder>(`/v1/sales-orders/${id}`, data),
     changeStatus: (id: string, estado: string, motivo?: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/status?estado=${encodeURIComponent(estado)}${motivo ? `&motivo=${encodeURIComponent(motivo)}` : ""}`),
     approve: (id: string, aprobado_por: string) => client.post<SalesOrder>(`/v1/sales-orders/${id}/approve?aprobado_por=${encodeURIComponent(aprobado_por)}`),

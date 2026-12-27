@@ -13,6 +13,7 @@ import { useToast } from "../../context/ToastContext"
 import { useAuth } from "../../context/AuthContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
+import NuevoPedidoModal from "./NuevoPedidoModal"
 
 /* ═══════════════════════════════════════════════════════════════════════
    METADATOS DE ESTADOS (ESTILO FACTURACIÓN)
@@ -169,8 +170,8 @@ export default function PedidosCotizacionesPage() {
       await api.salesOrders.changeStatus(order.id, target)
       toast.success("Estado actualizado", `Pedido ${order.numero} → ${ORDER_STATUS_META[target]?.label || target}`)
       fetchOrders()
-    } catch {
-      toast.error("Error", "No se pudo actualizar el estado")
+    } catch (e: any) {
+      toast.error("No se pudo actualizar el estado", e?.message)
     } finally {
       setSubmitting(false)
     }
@@ -189,8 +190,8 @@ export default function PedidosCotizacionesPage() {
       await api.salesOrders.approve(order.id, user?.id || user?.email || "admin")
       toast.success("Pedido Aprobado", `El pedido ${order.numero} fue aprobado para preparación`)
       fetchOrders()
-    } catch {
-      toast.error("Error", "No se pudo aprobar el pedido")
+    } catch (e: any) {
+      toast.error("No se pudo aprobar el pedido", e?.message)
     } finally {
       setSubmitting(false)
     }
@@ -201,8 +202,8 @@ export default function PedidosCotizacionesPage() {
       const updated = await api.quotes.changeStatus(id, estado)
       setQuotes(prev => prev.map(q => q.id === id ? updated : q))
       toast.success("Estado actualizado", `Cotización marcada como ${QUOTE_STATUS_META[estado]?.label || estado}`)
-    } catch {
-      toast.error("Error", "No se pudo actualizar el estado")
+    } catch (e: any) {
+      toast.error("No se pudo actualizar el estado", e?.message)
     }
   }
 
@@ -656,24 +657,8 @@ export default function PedidosCotizacionesPage() {
         </div>
       )}
 
-      {/* ── MODAL CREAR PEDIDO ── */}
-      {showCreateOrder && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
-              <div>
-                <h3 className="font-extrabold text-base text-slate-900 dark:text-white">Nuevo Pedido de Venta</h3>
-                <p className="text-xs text-slate-400">Emisión de orden comercial y reserva de mercadería</p>
-              </div>
-              <button onClick={() => setShowCreateOrder(false)} className="text-slate-400 hover:text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            {/* Formulario de pedido */}
-            <OrderForm customers={customers} products={products} onClose={() => setShowCreateOrder(false)} onCreated={fetchOrders} />
-          </div>
-        </div>
-      )}
+      <NuevoPedidoModal open={showCreateOrder} onClose={() => setShowCreateOrder(false)}
+        onCreated={() => { setShowCreateOrder(false); fetchOrders() }} />
 
       {/* ── MODAL CREAR COTIZACIÓN ── */}
       {showCreateQuote && (
@@ -744,210 +729,6 @@ export default function PedidosCotizacionesPage() {
           </div>
         </div>
       )}
-    </div>
-  )
-}
-
-function OrderForm({ customers, products, onClose, onCreated }: any) {
-  const toast = useToast()
-  const [selectedCust, setSelectedCust] = useState<Customer | null>(null)
-  const [custSearch, setCustSearch] = useState("")
-  const [prioridad, setPrioridad] = useState("normal")
-  const [condicion, setCondicion] = useState("contado")
-  const [plazo, setPlazo] = useState("15")
-  const [plazoCliente, setPlazoCliente] = useState(15)
-  const [fechaEntrega, setFechaEntrega] = useState("")
-  const [observaciones, setObservaciones] = useState("")
-  const [items, setItems] = useState<Array<{ product_id: string; nombre: string; cantidad: number; precio_unitario: number; iva_tasa: number }>>([])
-  const [prodSearch, setProdSearch] = useState("")
-  const [saving, setSaving] = useState(false)
-
-  const filtCusts = customers.filter((c: any) => !custSearch || (c.razon_social || "").toLowerCase().includes(custSearch.toLowerCase()) || (c.ruc || "").includes(custSearch)).slice(0, 5)
-  const filtProds = products.filter((p: any) => !prodSearch || (p.nombre || "").toLowerCase().includes(prodSearch.toLowerCase()) || (p.codigo_barra || (p as any).codigo || "").includes(prodSearch)).slice(0, 6)
-
-  const subtotal = items.reduce((acc, i) => acc + i.cantidad * i.precio_unitario, 0)
-
-  // El plazo arranca en el registrado del cliente; uno mayor necesita autorización.
-  useEffect(() => {
-    let vigente = true
-    const usar = (dias: number) => { if (vigente) { setPlazoCliente(dias); setPlazo(String(dias)) } }
-    usar(15)
-    if (selectedCust) api.creditAccounts.getByCustomer(selectedCust.id).then(c => usar(c?.dias_plazo || 15)).catch(() => {})
-    return () => { vigente = false }
-  }, [selectedCust?.id])
-
-  const handleSubmit = async () => {
-    if (!selectedCust) { toast.error("Error", "Seleccioná un cliente comercial"); return }
-    if (items.length === 0) { toast.error("Error", "Agregá al menos un producto"); return }
-    setSaving(true)
-    try {
-      const pedido = await api.salesOrders.create({
-        customer_id: selectedCust.id,
-        prioridad,
-        condicion,
-        plazo_dias: condicion === "credito" ? Number(plazo) : undefined,
-        fecha_entrega_estimada: fechaEntrega || undefined,
-        observaciones,
-        items: items.map(i => ({
-          product_id: i.product_id,
-          cantidad: i.cantidad,
-          precio_unitario: i.precio_unitario,
-          iva_tasa: i.iva_tasa,
-        })),
-      })
-      if (pedido?.estado === "pendiente_aprobacion") toast.warning("Pedido pendiente", "Quedó registrado y espera autorización")
-      else toast.success("Pedido emitido", "El pedido de venta fue registrado con éxito")
-      onClose()
-      onCreated()
-    } catch (err: any) {
-      toast.error("Error", err?.message || "No se pudo crear el pedido")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <div className="space-y-3 text-xs">
-      <div>
-        <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Cliente *</label>
-        {selectedCust ? (
-          <div className="flex items-center gap-3 p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-            <div className="flex-1">
-              <p className="font-bold text-slate-900 dark:text-white">{selectedCust.razon_social}</p>
-              <p className="text-[11px] text-slate-400 font-mono">RUC: {selectedCust.ruc}</p>
-            </div>
-            <button onClick={() => setSelectedCust(null)} className="text-rose-500 hover:text-rose-700">
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        ) : (
-          <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-            <input
-              value={custSearch}
-              onChange={e => setCustSearch(e.target.value)}
-              placeholder="Buscar cliente por Razón Social o RUC..."
-              className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-slate-900 dark:text-white"
-            />
-            {custSearch && (
-              <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-20 max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                {filtCusts.map((c: any) => (
-                  <button
-                    key={c.id}
-                    onClick={() => { setSelectedCust(c); setCustSearch("") }}
-                    className="w-full p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex justify-between"
-                  >
-                    <span className="font-bold text-xs">{c.razon_social}</span>
-                    <span className="font-mono text-slate-400 text-[11px]">{c.ruc}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div className="grid grid-cols-3 gap-3">
-        <div>
-          <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Prioridad</label>
-          <select value={prioridad} onChange={e => setPrioridad(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-bold">
-            <option value="normal">Normal</option>
-            <option value="alta">Alta</option>
-            <option value="urgente">Urgente</option>
-          </select>
-        </div>
-        <div>
-          <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Condición</label>
-          <select value={condicion} onChange={e => setCondicion(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-bold">
-            <option value="contado">Contado</option>
-            <option value="credito">Crédito</option>
-          </select>
-          {condicion === "credito" && (
-            <>
-              <input type="number" min={1} max={90} value={plazo} onChange={e => setPlazo(e.target.value)} aria-label="Plazo en días" title="Plazo en días" className="mt-1 w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
-              <p className={`mt-1 text-[10px] ${Number(plazo) > plazoCliente ? "text-amber-600 font-bold" : "text-slate-400"}`}>
-                {Number(plazo) > plazoCliente ? `El cliente tiene ${plazoCliente} días: va a pedir autorización` : `Días. Plazo del cliente: ${plazoCliente}`}
-              </p>
-            </>
-          )}
-        </div>
-        <div>
-          <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Fecha Entrega</label>
-          <input type="date" value={fechaEntrega} onChange={e => setFechaEntrega(e.target.value)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-mono" />
-        </div>
-      </div>
-
-      <div>
-        <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Productos *</label>
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-          <input
-            value={prodSearch}
-            onChange={e => setProdSearch(e.target.value)}
-            placeholder="Buscar producto por nombre o código..."
-            className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl pl-9 pr-4 py-2.5 text-xs text-slate-900 dark:text-white"
-          />
-          {prodSearch && (
-            <div className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-xl z-20 max-h-40 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {filtProds.map((p: any) => (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    setItems(prev => {
-                      const ex = prev.find(i => i.product_id === p.id)
-                      if (ex) return prev.map(i => i.product_id === p.id ? { ...i, cantidad: i.cantidad + 1 } : i)
-                      return [...prev, { product_id: p.id, nombre: p.nombre, cantidad: 1, precio_unitario: p.precio || 0, iva_tasa: (p as any).iva_tasa || 10 }]
-                    })
-                    setProdSearch("")
-                  }}
-                  className="w-full p-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800 flex justify-between"
-                >
-                  <span className="font-bold text-xs">{p.nombre}</span>
-                  <span className="font-mono font-bold text-emerald-600 text-xs">{formatPYG(p.precio || 0)}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {items.length > 0 && (
-          <div className="mt-3 space-y-2 max-h-40 overflow-y-auto">
-            {items.map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2 p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
-                <div className="flex-1">
-                  <p className="font-bold text-xs">{item.nombre}</p>
-                  <p className="text-[10px] text-slate-400 font-mono">{formatPYG(item.precio_unitario)} c/u</p>
-                </div>
-                <input
-                  type="number"
-                  min={1}
-                  value={item.cantidad}
-                  onChange={e => setItems(prev => prev.map((i, k) => k === idx ? { ...i, cantidad: parseInt(e.target.value) || 1 } : i))}
-                  className="w-16 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl p-1.5 text-center font-mono font-bold text-xs"
-                />
-                <span className="font-mono font-bold text-xs min-w-[80px] text-right">{formatPYG(item.cantidad * item.precio_unitario)}</span>
-                <button onClick={() => setItems(prev => prev.filter((_, k) => k !== idx))} className="text-rose-400 hover:text-rose-600 p-1">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-            <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-slate-800 font-bold">
-              <span>Total Estimado:</span>
-              <span className="font-mono text-amber-500 font-black text-sm">{formatPYG(subtotal)}</span>
-            </div>
-          </div>
-        )}
-      </div>
-
-      <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
-        <button onClick={onClose} className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 font-bold text-xs">
-          Cancelar
-        </button>
-        <button onClick={handleSubmit} disabled={saving} className="px-5 py-2.5 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-md shadow-amber-500/20">
-          {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-          <span>{saving ? "Emitiendo..." : "Emitir Pedido"}</span>
-        </button>
-      </div>
     </div>
   )
 }

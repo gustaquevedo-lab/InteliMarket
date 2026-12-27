@@ -16,6 +16,9 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
             - cantidad: Decimal
             - precio: Decimal
             - costo: Decimal | None
+            - actividad_elegida: str | None (opcional). Las actividades son acuerdos con clientes o canales puntuales:
+              como en el legacy, las elige quien toma el pedido. Si la clave viene, la línea solo suma y recibe esa
+              actividad (None = ninguna). Sin la clave, compite entre todas.
         actividades: lista de dicts con:
             - id: str
             - tipo: "escala" | "bonificacion"
@@ -38,12 +41,12 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
 
     for act in actividades:
         prod_set = set(act.get("producto_ids", []))
+        alcanzadas = [
+            idx for idx, l in enumerate(lineas)
+            if l["product_id"] in prod_set and l.get("actividad_elegida", act["id"]) == act["id"]
+        ]
         # Sumar cantidades de productos en el alcance
-        base = sum(
-            Decimal(str(l["cantidad"]))
-            for l in lineas
-            if l["product_id"] in prod_set
-        )
+        base = sum(Decimal(str(lineas[idx]["cantidad"])) for idx in alcanzadas)
         if base <= Decimal(0):
             continue
 
@@ -65,18 +68,16 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
             if pct <= Decimal(0):
                 continue
 
-            for idx, l in enumerate(lineas):
-                if l["product_id"] in prod_set:
-                    precio = Decimal(str(l["precio"]))
-                    cant = Decimal(str(l["cantidad"]))
-                    desc_unit = gs(precio * pct / Decimal(100))
-                    valor = gs(desc_unit * cant)
-                    ofertas_por_linea[idx].append({
-                        "actividad_id": act["id"],
-                        "descuento_unitario": desc_unit,
-                        "vigente_hasta": act.get("vigente_hasta", "9999-12-31"),
-                        "valor": valor,
-                    })
+            for idx in alcanzadas:
+                precio = Decimal(str(lineas[idx]["precio"]))
+                cant = Decimal(str(lineas[idx]["cantidad"]))
+                desc_unit = gs(precio * pct / Decimal(100))
+                ofertas_por_linea[idx].append({
+                    "actividad_id": act["id"],
+                    "descuento_unitario": desc_unit,
+                    "vigente_hasta": act.get("vigente_hasta", "9999-12-31"),
+                    "valor": gs(desc_unit * cant),
+                })
 
         elif tipo == "bonificacion":
             # Tramos cumplidos
@@ -104,8 +105,7 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
                 prod_boni = tramo.get("producto_bonificado_id")
                 if not prod_boni:
                     # Producto por defecto: primer producto de la orden que esté en el alcance
-                    matching = [l for l in lineas if l["product_id"] in prod_set]
-                    prod_boni = matching[0]["product_id"] if matching else None
+                    prod_boni = lineas[alcanzadas[0]]["product_id"]
 
                 if prod_boni:
                     # Valorización
@@ -128,7 +128,7 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
                     valor_total = gs(unidades * val_unit)
                     if valoriza_modo == "descuento_repartido" and valor_total > 0:
                         # Regla 08-13: bonificación prorrateada como descuento entre las líneas enfocadas
-                        matching_idxs = [idx for idx, l in enumerate(lineas) if l["product_id"] in prod_set]
+                        matching_idxs = alcanzadas
                         total_base_imp = sum(
                             Decimal(str(lineas[idx]["precio"])) * Decimal(str(lineas[idx]["cantidad"]))
                             for idx in matching_idxs

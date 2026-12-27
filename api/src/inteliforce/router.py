@@ -215,6 +215,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
                 "cantidad": item.cantidad,
                 "precio": pr,
                 "costo": product.costo_promedio,
+                "actividad_elegida": str(item.actividad_id) if item.actividad_id else None,
             })
 
     servidor_eval = evaluar(lineas_eval, act_list)

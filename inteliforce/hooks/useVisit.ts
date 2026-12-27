@@ -10,6 +10,8 @@ export interface CartItem {
   stock?: number;
   iva_tasa: number;
   descuento_pct: number;
+  /** Actividad elegida por el vendedor para esta línea. */
+  actividad_id?: string | null;
 }
 
 interface ActiveVisitState {
@@ -33,6 +35,7 @@ interface ActiveVisitState {
   }, cantidad?: number) => void;
   updateCartQty: (productId: string, cantidad: number) => void;
   removeFromCart: (productId: string) => void;
+  setActividad: (productIds: string[], actividadId: string | null) => void;
   clearCart: () => void;
   hydrateCartFromSuggestions: (
     items: Array<{
@@ -117,6 +120,12 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
 
   removeFromCart: (productId) => {
     set({ cart: get().cart.filter((i) => i.productId !== productId) });
+  },
+
+  setActividad: (productIds, actividadId) => {
+    set({
+      cart: get().cart.map((i) => (productIds.includes(i.productId) ? { ...i, actividad_id: actividadId } : i)),
+    });
   },
 
   clearCart: () => {
