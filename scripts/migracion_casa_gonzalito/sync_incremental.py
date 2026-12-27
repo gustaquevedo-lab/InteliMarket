@@ -586,6 +586,11 @@ def sync_actividades(pg, my):
                     if cod and prov:
                         prod_to_prov[cod] = prov
 
+    # productos.ID_PROVEEDOR es proveedor.CODIGO, no IDPROVEEDOR: tomarlo como id mandaba las actividades de PARESA a otro proveedor
+    with my.cursor() as cur:
+        cur.execute("SELECT CODIGO, IDPROVEEDOR FROM proveedor ORDER BY IDPROVEEDOR DESC")
+        prov_por_codigo = {txt_keep(c, 50): i for c, i in cur.fetchall()}
+
     act_rows_to_upsert = []
     tramo_rows_to_upsert = []
 
@@ -609,7 +614,7 @@ def sync_actividades(pg, my):
         alcance_ids = [uuid.uuid5(NS, f"prod:{c}") for c in prod_cods]
 
         anchor_cod = txt_keep(tramos_raw[0][2], 50)
-        id_prov = prod_to_prov.get(anchor_cod)
+        id_prov = prov_por_codigo.get(prod_to_prov.get(anchor_cod))
         supplier_id = uuid.uuid5(NS, f"prov:{id_prov}") if id_prov else PLACEHOLDER_SUP_ID
 
         nom = (txt(nombre) or f"Actividad {aid}")[:255]
