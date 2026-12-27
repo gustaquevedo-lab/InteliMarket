@@ -1,7 +1,7 @@
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import {
@@ -69,7 +69,7 @@ export default function DistribuidoraPage() {
   }, [])
 
   const { user } = useAuth()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
   const toast = useToast()
   const [tab, setTab] = useState<Tab>("dashboard")
   const [loading, setLoading] = useState(true)
@@ -713,7 +713,7 @@ export default function DistribuidoraPage() {
                   setCreditForm({
                     customer_id: searchedCreditCustomer?.id || "",
                     limite_credito: creditDetails?.limite_credito || 0,
-                    dias_credito: creditDetails?.dias_credito || 30,
+                    dias_credito: creditDetails?.dias_credito || 15,
                   })
                   setShowCreditForm(true)
                 }}
@@ -786,7 +786,7 @@ export default function DistribuidoraPage() {
                         setCreditForm({
                           customer_id: searchedCreditCustomer.id,
                           limite_credito: creditDetails.limite_credito || 0,
-                          dias_credito: creditDetails.dias_credito || 30,
+                          dias_credito: creditDetails.dias_credito || 15,
                         })
                         setShowCreditForm(true)
                       }}

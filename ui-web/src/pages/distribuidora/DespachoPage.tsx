@@ -14,7 +14,7 @@ import { useDroppable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
 import { Truck, Check, AlertTriangle, Plus, FileText, Receipt, X, Printer } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import type { Trip, TripVehicle, TripRomaneo, PendingOrderForDispatch } from "../../api"
 
 const formatPYG = (n?: number | null) =>
@@ -174,7 +174,7 @@ function PendingPanel({ orders }: { orders: PendingOrderForDispatch[] }) {
 export default function DespachoPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
 
   const today = new Date().toISOString().split("T")[0]
   const [fecha, setFecha] = useState(today)

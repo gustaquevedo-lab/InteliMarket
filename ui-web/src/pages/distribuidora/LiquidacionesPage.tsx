@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { RouteLiquidation } from "../../api"
@@ -29,7 +29,7 @@ const estadoBadge = (estado: string) => {
 export default function LiquidacionesPage() {
   const { user } = useAuth()
   const toast = useToast()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
 
   const [liquidations, setLiquidations] = useState<Array<RouteLiquidation & { cobrador_nombre?: string }>>([])
   const [preAuths, setPreAuths] = useState<any[]>([])

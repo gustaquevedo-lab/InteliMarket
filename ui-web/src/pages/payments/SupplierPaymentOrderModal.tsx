@@ -262,15 +262,22 @@ export default function SupplierPaymentOrderModal({
     }))
   }
 
-  // Cotización sugerida para BRL (desde facturas o 1.450 Gs./R$)
+  // Cotización sugerida para BRL (la de las facturas; si no, la de Configuración; sin ninguna hay que cargarla)
+  const [cotizacionBRL, setCotizacionBRL] = useState(0)
+  useEffect(() => {
+    api.companies.list().then((cs: any) => {
+      const c = (Array.isArray(cs) ? cs[0] : null)?.config?.currencies?.BRL
+      setCotizacionBRL(Number(c?.venta || c) || 0)
+    }).catch(() => {})
+  }, [])
   const defaultExchangeRateBRL = useMemo(() => {
     for (const item of Object.values(selectedInvoicesMap)) {
       if ((item.inv as any).tipo_cambio && Number((item.inv as any).tipo_cambio) > 1) {
         return Number((item.inv as any).tipo_cambio)
       }
     }
-    return 1450
-  }, [selectedInvoicesMap])
+    return cotizacionBRL
+  }, [selectedInvoicesMap, cotizacionBRL])
 
   // Detección de proveedor BR o facturas con Reales
   const isSupplierBR = useMemo(() => {
@@ -284,7 +291,7 @@ export default function SupplierPaymentOrderModal({
     let total = 0
     disbursements.forEach(d => {
       if (d.forma_pago === "boveda" && d.moneda === "BRL") {
-        const tc = Number(d.tipo_cambio || defaultExchangeRateBRL || 1450)
+        const tc = Number(d.tipo_cambio || defaultExchangeRateBRL)
         total += Math.ceil(Number(d.monto || 0) * tc)
       } else {
         total += Number(d.monto || 0)
@@ -309,7 +316,7 @@ export default function SupplierPaymentOrderModal({
     if (disbursements.length === 0) {
       if (isSupplierBR) {
         const tc = defaultExchangeRateBRL
-        const montoReales = Math.round((summaryFacturas.neto / tc) * 100) / 100
+        const montoReales = tc ? Math.round((summaryFacturas.neto / tc) * 100) / 100 : 0
         setDisbursements([
           {
             forma_pago: "boveda",
@@ -427,7 +434,7 @@ export default function SupplierPaymentOrderModal({
         forma_pago: d.forma_pago,
         monto: d.monto,
         moneda: d.moneda || "PYG",
-        tipo_cambio: d.tipo_cambio || 1,
+        tipo_cambio: d.tipo_cambio || (d.moneda === "BRL" ? defaultExchangeRateBRL : 1),
         bank_account_id: d.bank_account_id || undefined,
         referencia_transferencia: d.referencia_transferencia || undefined,
         cheque_id: d.is_shared_cheque ? d.cheque_id : undefined,

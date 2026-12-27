@@ -160,7 +160,7 @@ export default function FinanceAgentPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    Cobertura: {towerData?.dias_cobertura_operativa || 138} Días
+                    Cobertura: {towerData?.dias_cobertura_operativa ?? "—"} Días
                   </span>
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">

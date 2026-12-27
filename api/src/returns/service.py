@@ -3,8 +3,9 @@ from decimal import Decimal
 from datetime import datetime, timezone
 import math
 import uuid
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, func, text
+from sqlalchemy import select, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import re
@@ -67,9 +68,11 @@ def _extract_punto_emision_from_sale(sale) -> str | None:
 
 
 async def generate_return_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
+    date_part = datetime.now(ZoneInfo("America/Asuncion")).strftime("%Y%m%d")
+    # Solo las propias: las del sistema anterior son "NC288268" y no tienen correlativo.
     result = await db.execute(
-        select(Return).where(Return.company_id == company_id).order_by(Return.created_at.desc()).limit(1)
+        select(Return).where(Return.company_id == company_id, Return.numero.like("DEV-%"))
+        .order_by(Return.created_at.desc()).limit(1)
     )
     last = result.scalar_one_or_none()
     seq = int(last.numero.split("-")[-1]) + 1 if last else 1
@@ -298,6 +301,7 @@ async def get_return_with_items(db: AsyncSession, return_id: str) -> dict | None
 
 async def list_returns(
     db: AsyncSession, company_id: str, estado: str | None = None, limit: int = 200, offset: int = 0,
+    search: str | None = None,
 ) -> list[dict]:
     query = (
         select(Return, Customer.razon_social, Customer.ruc, Sale.numero, NotaCreditoDebito.numero)
@@ -317,6 +321,11 @@ async def list_returns(
         else:
             query = query.where(Return.estado == estado)
 
+    if search and len(search.strip()) >= 3:
+        like = f"%{search.strip()}%"
+        query = query.where(or_(Return.numero.ilike(like), Sale.numero.ilike(like), Return.observaciones.ilike(like),
+                                Customer.razon_social.ilike(like), Customer.ruc.ilike(like)))
+
     query = query.order_by(Return.fecha.desc()).limit(limit).offset(offset)
     result = await db.execute(query)
 
@@ -330,6 +339,24 @@ async def list_returns(
         records.append(d)
 
     return records
+
+
+async def get_returns_kpi(db: AsyncSession, company_id: str) -> dict:
+    """Totales del mes en curso; las pendientes se cuentan sin limite de fecha. Solo cuenta como mercaderia reingresada
+    la que vuelve al deposito disponible (no lo faltante, lo averiado ni los descuentos)."""
+    desde = datetime.now(ZoneInfo("America/Asuncion")).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    r = (await db.execute(text("""
+        SELECT count(*) FILTER (WHERE fecha >= :d) AS total,
+               count(*) FILTER (WHERE estado = 'pendiente') AS pendientes,
+               count(*) FILTER (WHERE fecha >= :d AND estado = 'aprobado') AS aprobadas,
+               count(*) FILTER (WHERE fecha >= :d AND estado = 'rechazado') AS rechazadas,
+               COALESCE(sum(total) FILTER (WHERE fecha >= :d AND estado <> 'rechazado'), 0) AS monto_total,
+               count(*) FILTER (WHERE fecha >= :d AND estado = 'aprobado' AND impacto_stock = 'reingreso_disponible') AS reingresadas,
+               COALESCE(sum(total) FILTER (WHERE fecha >= :d AND estado = 'aprobado'
+                                           AND impacto_stock = 'reingreso_disponible'), 0) AS monto_reingresado
+        FROM returns WHERE company_id = :c AND (fecha >= :d OR estado = 'pendiente')
+    """), {"c": company_id, "d": desde})).mappings().one()
+    return {k: int(v or 0) for k, v in r.items()}
 
 
 async def generate_credit_note_number(db: AsyncSession, company_id: str) -> str:

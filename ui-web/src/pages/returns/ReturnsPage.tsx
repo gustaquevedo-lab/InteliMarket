@@ -1,12 +1,12 @@
 import { getEmpresa } from "../../utils/company"
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import {
   Search, RotateCcw, Eye, Loader2, CheckCircle, XCircle, X,
   DollarSign, Clock, Undo2, Check, RefreshCw, PackageCheck, AlertCircle,
   FileText, Plus, Building2, Tag, Truck, ArrowUpRight, ShieldCheck,
   AlertTriangle, Filter, ChevronRight, Printer
 } from "lucide-react"
-import { api, type ReturnType, type ReturnItemType, type Sale, type Warehouse } from "../../api"
+import { api, type ReturnType, type ReturnItemType, type Sale, type Warehouse, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
@@ -64,7 +64,7 @@ const CONDICION_LABELS: Record<string, string> = {
 
 const STATUS_META: Record<string, { label: string; class: string }> = {
   pendiente: { label: "Pendiente RMA", class: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20" },
-  aprobado:  { label: "Aprobada (Stock Rest.)", class: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" },
+  aprobado:  { label: "Aprobada", class: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" },
   rechazado: { label: "Rechazada", class: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" },
 }
 
@@ -72,7 +72,7 @@ export default function ReturnsPage() {
   const toast = useToast()
   const confirm = useConfirm()
   const { user } = useAuth()
-  const companyId = user?.tenant_id || undefined
+  const companyId = COMPANY_ID
 
   // Pestaña Principal
   const [mainTab, setMainTab] = useState<"customer_returns" | "supplier_credit_notes" | "supplier_returns">("customer_returns")
@@ -119,6 +119,7 @@ export default function ReturnsPage() {
   const [montoDescuento, setMontoDescuento] = useState("")
   const [ivaTasaDescuento, setIvaTasaDescuento] = useState(10)
   const [creating, setCreating] = useState(false)
+  const [kpi, setKpi] = useState<Record<string, number>>({})
   const [processing, setProcessing] = useState<string | null>(null)
   const [rejectModal, setRejectModal] = useState<ReturnType | null>(null)
   const [rejectReason, setRejectReason] = useState("")
@@ -127,14 +128,16 @@ export default function ReturnsPage() {
   const fetchCustomerReturns = async () => {
     setLoadingReturns(true)
     try {
-      const [returnsData, warehousesData, motivosData] = await Promise.allSettled([
-        api.returns.list({ estado: filterStatus !== "todos" ? filterStatus : undefined }),
+      const [returnsData, warehousesData, motivosData, kpiData] = await Promise.allSettled([
+        api.returns.list({ estado: filterStatus !== "todos" ? filterStatus : undefined, search: search.trim().length >= 3 ? search.trim() : undefined, limit: 200 }),
         api.warehouses.list(),
         api.returns.motivos(),
+        api.returns.kpi(),
       ])
       if (returnsData.status === "fulfilled") setReturns(returnsData.value)
       if (warehousesData.status === "fulfilled") setWarehouses(warehousesData.value)
       if (motivosData.status === "fulfilled") setMotivos(motivosData.value)
+      if (kpiData.status === "fulfilled") setKpi(kpiData.value)
     } catch {
       setReturns([])
     } finally {
@@ -212,6 +215,15 @@ export default function ReturnsPage() {
     fetchSupplierReturns()
   }, [filterStatus])
 
+  // con 3 letras o mas busca en todo el historial, no solo en lo cargado
+  const busco = useRef(false)
+  useEffect(() => {
+    if (search.trim().length < 3 && !busco.current) return
+    busco.current = search.trim().length >= 3
+    const t = setTimeout(fetchCustomerReturns, 400)
+    return () => clearTimeout(t)
+  }, [search])
+
   // Búsqueda en servidor de comprobantes para el modal de devolución (cualquier fecha)
   useEffect(() => {
     if (!showCreate) {
@@ -268,15 +280,10 @@ export default function ReturnsPage() {
     })
   }, [returns, search, filterStatus])
 
-  const returnKpis = useMemo(() => {
-    const total = returns.length
-    const pendientes = returns.filter(r => r.estado === "pendiente").length
-    const aprobadas = returns.filter(r => r.estado === "aprobado").length
-    const rechazadas = returns.filter(r => r.estado === "rechazado").length
-    const montoTotal = returns.reduce((a, b) => a + Number(b.total || 0), 0)
-    const montoAprobado = returns.filter(r => r.estado === "aprobado").reduce((a, b) => a + Number(b.total || 0), 0)
-    return { total, pendientes, aprobadas, rechazadas, montoTotal, montoAprobado }
-  }, [returns])
+  const returnKpis = {
+    total: kpi.total || 0, pendientes: kpi.pendientes || 0, aprobadas: kpi.aprobadas || 0, rechazadas: kpi.rechazadas || 0,
+    montoTotal: kpi.monto_total || 0, reingresadas: kpi.reingresadas || 0, montoReingresado: kpi.monto_reingresado || 0,
+  }
 
   /* ── FILTRADO Y KPIS: NOTAS DE CRÉDITO PROVEEDORES ───────────────────── */
   const filteredCreditNotes = useMemo(() => {
@@ -520,14 +527,14 @@ export default function ReturnsPage() {
                   </span>
                   <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-pink-500/20 text-pink-300 border border-pink-500/30">
                     <span className="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse" />
-                    RMA Clientes & NC Nemuha ERP
+                    Clientes y Proveedores
                   </span>
                 </div>
                 <h1 className="text-2xl lg:text-3xl font-extrabold tracking-tight text-white mt-1">
                   Devoluciones & Notas de Crédito
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Auditoría de mercadería devuelta, control de RMA, reposición a góndola y notas de crédito a favor
+                  Auditoría de mercadería devuelta, control de RMA, reposición al depósito y notas de crédito a favor
                 </p>
               </div>
             </div>
@@ -538,7 +545,7 @@ export default function ReturnsPage() {
                 🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-rose-400">
-                🔄 {returns.length} devoluciones registradas
+                🔄 {returnKpis.total} devoluciones este mes
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-300">
                 💰 {creditNotes.length} NC a favor proveedores
@@ -573,7 +580,7 @@ export default function ReturnsPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Total Devuelto Clientes" : "Crédito a Favor Total"}
+                {mainTab === "customer_returns" ? "Devuelto por Clientes (mes)" : "Crédito a Favor Total"}
               </span>
               <span className="text-[10px] font-bold text-rose-400">Total</span>
             </div>
@@ -581,7 +588,7 @@ export default function ReturnsPage() {
               {formatPYG(mainTab === "customer_returns" ? returnKpis.montoTotal : ncKpis.montoTotal)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {mainTab === "customer_returns" ? `${returnKpis.total} solicitudes en cartera` : `${ncKpis.total} notas registradas`}
+              {mainTab === "customer_returns" ? `${returnKpis.total} devoluciones este mes` : `${ncKpis.total} notas registradas`}
             </p>
           </div>
 
@@ -601,27 +608,27 @@ export default function ReturnsPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Stock Restaurado" : "Promedio por Nota"}
+                {mainTab === "customer_returns" ? "Volvió al Stock (mes)" : "Promedio por Nota"}
               </span>
               <span className="text-[10px] font-bold text-emerald-400">Repuesto</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {mainTab === "customer_returns" ? returnKpis.aprobadas : formatPYG(ncKpis.avgMonto)}
+              {mainTab === "customer_returns" ? returnKpis.reingresadas : formatPYG(ncKpis.avgMonto)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {mainTab === "customer_returns" ? `${formatPYG(returnKpis.montoAprobado)} reingresado` : "Ticket promedio NC"}
+              {mainTab === "customer_returns" ? `${formatPYG(returnKpis.montoReingresado)} reingresado` : "Ticket promedio NC"}
             </p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Rechazadas" : "Sincronización Nemuha"}
+                {mainTab === "customer_returns" ? "Rechazadas (mes)" : "Notas Registradas"}
               </span>
               <span className="text-[10px] font-mono text-cyan-400">Auditado</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-cyan-300">
-              {mainTab === "customer_returns" ? returnKpis.rechazadas : "100% OK"}
+              {mainTab === "customer_returns" ? returnKpis.rechazadas : ncKpis.total}
             </p>
             <p className="text-[11px] text-slate-400">Sin impacto contable negativo</p>
           </div>
@@ -678,10 +685,10 @@ export default function ReturnsPage() {
 
             <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
               {[
-                { id: "todos", label: "Todas", count: returns.length },
+                { id: "todos", label: "Todas", count: undefined },
                 { id: "pendiente", label: "Pendientes", count: returnKpis.pendientes },
-                { id: "aprobado", label: "Aprobadas", count: returnKpis.aprobadas },
-                { id: "rechazado", label: "Rechazadas", count: returnKpis.rechazadas },
+                { id: "aprobado", label: "Aprobadas", count: undefined },
+                { id: "rechazado", label: "Rechazadas", count: undefined },
               ].map(st => (
                 <button
                   key={st.id}
@@ -692,7 +699,7 @@ export default function ReturnsPage() {
                       : "bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-400 hover:bg-slate-100"
                   }`}
                 >
-                  {st.label} ({st.count})
+                  {st.label}{st.count !== undefined ? ` (${st.count})` : ""}
                 </button>
               ))}
             </div>
@@ -729,7 +736,7 @@ export default function ReturnsPage() {
                     </tr>
                   ) : (
                     filteredReturns.map((r: any) => {
-                      const saleNum = r.sale?.numero || r.sale_id?.slice(0, 8) || "—"
+                      const saleNum = r.sale?.numero || r.sale_numero || r.sale_id?.slice(0, 8) || "—"
                       const custName = r.customer?.razon_social || r.customer_name || "Cliente General"
 
                       return (
@@ -1291,7 +1298,7 @@ export default function ReturnsPage() {
             <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
               <div>
                 <h3 className="font-extrabold text-base text-slate-900 dark:text-white">Devolución Nº {viewingReturn.numero}</h3>
-                <p className="text-xs text-slate-400 font-mono">Venta Origen: #{(viewingReturn as any).sale?.numero || viewingReturn.sale_id?.slice(0, 8)}</p>
+                <p className="text-xs text-slate-400 font-mono">Venta Origen: #{(viewingReturn as any).sale?.numero || (viewingReturn as any).sale_numero || viewingReturn.sale_id?.slice(0, 8)}</p>
               </div>
               <button onClick={() => setViewingReturn(null)} className="text-slate-400 hover:text-slate-600">
                 <X className="w-5 h-5" />

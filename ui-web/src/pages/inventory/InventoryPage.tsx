@@ -584,7 +584,7 @@ export default function InventoryPage() {
                   Control de Depósitos & Existencias
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Gestión física y valorizada del stock por depósito, salón de ventas, cámaras frigoríficas y kardex oficial
+                  Gestión física y valorizada del stock por depósito y kardex oficial
                 </p>
               </div>
             </div>
@@ -598,7 +598,7 @@ export default function InventoryPage() {
                 📦 {stock.length} registros de stock
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                💰 {formatPYG(stats?.total_valor_costo || stats?.total_value_cost || 0)} en existencias
+                💰 {formatPYG(stats?.valor_total_costo || 0)} en existencias
               </span>
             </div>
           </div>
@@ -633,7 +633,7 @@ export default function InventoryPage() {
             <p className="text-2xl font-black font-mono tracking-tight text-blue-300">
               {warehouses.length || 3}
             </p>
-            <p className="text-[11px] text-slate-400">Salón, cámaras y reserva</p>
+            <p className="text-[11px] text-slate-400">Depósitos de la empresa</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
@@ -642,7 +642,7 @@ export default function InventoryPage() {
               <DollarSign className="w-4 h-4 text-emerald-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {formatPYG(stats?.total_valor_costo || stats?.total_value_cost || 0)}
+              {formatPYG(stats?.valor_total_costo || 0)}
             </p>
             <p className="text-[11px] text-slate-400">Patrimonio en inventario</p>
           </div>
@@ -653,9 +653,9 @@ export default function InventoryPage() {
               <AlertTriangle className="w-4 h-4 text-rose-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
-              {stats?.sin_stock || stock.filter(s => (s.cantidad ?? 0) <= 0).length || 0}
+              {stats?.total_quiebres ?? 0}
             </p>
-            <p className="text-[11px] text-slate-400">SKUs sin disponibilidad</p>
+            <p className="text-[11px] text-slate-400">Vendidos en 90 días y sin stock</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
@@ -664,7 +664,7 @@ export default function InventoryPage() {
               <ShieldAlert className="w-4 h-4 text-amber-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
-              {stats?.stock_bajo || 12}
+              {stats?.total_bajos ?? 0}
             </p>
             <p className="text-[11px] text-slate-400">Alerta de punto de pedido</p>
           </div>
@@ -715,7 +715,7 @@ export default function InventoryPage() {
             {activeTab === "warehouses" && "Pestaña 6: Catálogo de Depósitos, Filiales & Cámaras"}
           </p>
           <p className="text-gray-600 dark:text-slate-300 text-[11px] leading-relaxed">
-            {activeTab === "stock" && "Muestra el inventario exacto por cada depósito del supermercado (Salón Central, Depósito 1, Cámara Frigorífica). Podés filtrar por estado de quiebre, stock bajo o buscar por código de barra o descripción."}
+            {activeTab === "stock" && "Muestra el inventario exacto por cada depósito. Podés filtrar por estado de quiebre, stock bajo o buscar por código de barra o descripción."}
             {activeTab === "stock_valorizado" && "Valorización oficial del inventario a costo promedio ponderado. Permite filtrar por proveedor asignado y fijar fecha de corte histórica reconstruida retrospectivamente mediante los movimientos del Kardex."}
             {activeTab === "vencimientos" && "Monitoreo integral de lotes recibidos en muelle con fecha de caducidad. Permite priorizar la rotación FEFO (primero en vencer, primero en salir), prevenir mermas y activar rescates dinámicos en góndola."}
             {activeTab === "kardex" && "Historial oficial de cada transacción que alteró el inventario: compras recibidas, ventas de facturación/POS, mermas registradas, ajustes y transferencias entre depósitos con fecha, usuario y motivo."}

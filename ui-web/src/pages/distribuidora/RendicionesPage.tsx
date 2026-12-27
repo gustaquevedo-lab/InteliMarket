@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { RouteSession, RouteLiquidation } from "../../api"
@@ -50,7 +50,7 @@ const ITEM_TIPOS = [
 export default function RendicionesPage() {
   const { user } = useAuth()
   const toast = useToast()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
   const cobradorId = user?.id || ""
 
   const [sessionsList, setSessionsList] = useState<RouteSession[]>([])

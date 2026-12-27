@@ -1175,6 +1175,9 @@ def purgar_borrados(pg, my, dias=30, tope=20):
                     f.write("\t".join(cols) + "\n")
                     for r in cur.fetchall():
                         f.write("\t".join("" if v is None else str(v) for v in r) + "\n")
+            if tipo == "notacredito":
+                cur.execute("DELETE FROM return_items WHERE return_id = ANY(%s)", (sale_ids,))
+                cur.execute("DELETE FROM returns WHERE id = ANY(%s)", (sale_ids,))
             cur.execute("DELETE FROM sale_items WHERE sale_id = ANY(%s)", (sale_ids,))
             cur.execute("DELETE FROM sales WHERE id = ANY(%s)", (sale_ids,))
         pg.commit()
@@ -1214,6 +1217,65 @@ def sync_notas(pg, my):
     log(f"  notas de crédito: {n} filas nuevas (IDNOTACREDITO {last_id} -> {max_id})")
     set_watermark(pg, "notas", last_id=max_id)
     return ids, max_id
+
+
+# concepto de la nota en el legacy -> (tipo, motivo, que pasa con la mercaderia)
+_CONCEPTOS_NC = {
+    "no es su pedido": ("devolucion_fisica", "no_es_su_pedido", "reingreso_disponible"),
+    "faltante en deposito": ("devolucion_fisica", "faltante_deposito", "sin_movimiento"),
+    "sin dinero": ("devolucion_fisica", "sin_dinero_pvd", "reingreso_disponible"),
+    "corto vencimiento y|o averiado": ("devolucion_fisica", "averiado_danado", "merma_cuarentena"),
+    "averiados": ("devolucion_fisica", "averiado_danado", "merma_cuarentena"),
+    "pvd cerrado": ("devolucion_fisica", "pvd_cerrado", "reingreso_disponible"),
+    "vencidos o por vencer": ("devolucion_fisica", "vencido_corto_vencimiento", "merma_cuarentena"),
+    "reconocimiento vencidos": ("devolucion_fisica", "vencido_corto_vencimiento", "merma_cuarentena"),
+    "error al procesar el pedido": ("devolucion_fisica", "error_facturacion", "reingreso_disponible"),
+    "error de logistica": ("devolucion_fisica", "error_facturacion", "reingreso_disponible"),
+    "cambio de factura": ("anulacion_factura", "error_facturacion", "reingreso_disponible"),
+    "acciones 2x1": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
+    "acuerdo commercial": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
+    "descuentos absorvido gonzalito": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
+    "descuentos a recuperar": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
+}
+
+
+def sync_devoluciones(pg):
+    """Cada nota de credito del legacy tambien va a `returns` (pantalla Devoluciones). Sale de lo ya sincronizado en
+    `sales`: se corto el 15-ago-2026 y completa sola lo que falte. No lleva fecha_aprobacion: asi no se vuelve a asentar."""
+    with pg.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE tmp_conceptos (c text PRIMARY KEY, tipo text, motivo text, impacto text) ON COMMIT DROP")
+        cur.executemany("INSERT INTO tmp_conceptos VALUES (%s, %s, %s, %s)", [(c, *v) for c, v in _CONCEPTOS_NC.items()])
+        cur.execute(r"""
+            INSERT INTO returns (id, company_id, sale_id, customer_id, numero, fecha, tipo, motivo, motivo_detalle, estado, moneda,
+                                 subtotal, iva_10, iva_5, total, nota_credito_id, observaciones, impacto_stock, sifen_estado,
+                                 vendedor_codigo)
+            SELECT n.id, n.company_id, f.id, n.customer_id, n.numero, n.fecha,
+                   COALESCE(t.tipo, 'devolucion_fisica'), COALESCE(t.motivo, 'otro'), n.concepto, 'aprobado', n.moneda,
+                   abs(n.total) - i.i10 - i.i5, i.i10, i.i5, abs(n.total), NULL, n.observaciones,
+                   COALESCE(t.impacto, 'reingreso_disponible'), COALESCE(n.sifen_estado, 'pendiente'), n.vendedor_codigo
+            FROM (SELECT s.*, substring(s.observaciones from 'IDFAC=([0-9]+)') AS idfac,
+                         trim(regexp_replace(s.observaciones, '^NC [0-9]+ REF_FAC=[0-9-]+ IDFAC=[0-9]+ ?', '')) AS concepto
+                  FROM sales s
+                  WHERE s.company_id = %(c)s AND s.tipo_comprobante = 'notacredito' AND s.numero ~ '^NC[0-9]+$'
+                    AND NOT EXISTS (SELECT 1 FROM returns r WHERE r.id = s.id)) n
+            LEFT JOIN sales f ON f.company_id = n.company_id AND f.numero = n.idfac AND f.tipo_comprobante = 'factura'
+            LEFT JOIN tmp_conceptos t ON t.c = lower(n.concepto)
+            CROSS JOIN LATERAL (SELECT COALESCE(sum(abs(iva_monto)) FILTER (WHERE iva_tasa = 10), 0) i10,
+                                       COALESCE(sum(abs(iva_monto)) FILTER (WHERE iva_tasa = 5), 0) i5
+                                FROM sale_items WHERE sale_id = n.id) i
+        """, {"c": COMPANY_ID})
+        cab = cur.rowcount
+        cur.execute(r"""
+            INSERT INTO return_items (id, return_id, product_id, cantidad, precio_unitario, iva_tasa, iva_monto, total, condicion)
+            SELECT si.id, si.sale_id, si.product_id, abs(si.cantidad), abs(si.precio_unitario), si.iva_tasa, abs(si.iva_monto),
+                   abs(si.total), CASE WHEN r.impacto_stock = 'merma_cuarentena' THEN 'averiado' ELSE 'buen_estado' END
+            FROM returns r JOIN sale_items si ON si.sale_id = r.id
+            WHERE r.company_id = %(c)s AND r.numero ~ '^NC[0-9]+$' AND r.fecha >= '2026-08-01'
+              AND NOT EXISTS (SELECT 1 FROM return_items x WHERE x.id = si.id)
+        """, {"c": COMPANY_ID})
+        items = cur.rowcount
+    (pg.rollback if DRY_RUN else pg.commit)()
+    log(f"  devoluciones: {cab} notas y {items} items agregados a returns{' [DRY RUN]' if DRY_RUN else ''}")
 
 
 def sync_items_notas(pg, my):
@@ -3820,6 +3882,7 @@ def main():
         n_ids, _max_id = sync_notas(pg, my)
         notas_ids |= n_ids
         sync_items_notas(pg, my)
+        sync_devoluciones(pg)
     if not ONLY or ONLY == "sifen":
         sync_sifen_datos(pg, my)
     if not ONLY or ONLY == "borrados":

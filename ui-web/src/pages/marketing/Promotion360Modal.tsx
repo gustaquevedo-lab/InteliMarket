@@ -669,7 +669,7 @@ export const Promotion360Modal: React.FC<Promotion360ModalProps> = ({
                     <div className="text-right">
                       <span className="text-xs text-slate-500 dark:text-slate-400 block font-medium">Índice de Eficiencia</span>
                       <span className="text-3xl font-black text-purple-700 dark:text-purple-300">
-                        {data.trade_intelligence?.score_eficiencia || 85}
+                        {data.trade_intelligence?.score_eficiencia ?? "—"}
                         <span className="text-base font-normal text-slate-400 dark:text-slate-500">/100</span>
                       </span>
                     </div>

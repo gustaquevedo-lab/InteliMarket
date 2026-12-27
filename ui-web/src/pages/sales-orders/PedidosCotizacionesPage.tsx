@@ -53,6 +53,7 @@ export default function PedidosCotizacionesPage() {
 
   // ── PEDIDOS ──────────────────────────────────────────────────────────
   const [orders, setOrders] = useState<SalesOrder[]>([])
+  const [kpi, setKpi] = useState<Record<string, number>>({})
   const [ordersLoading, setOrdersLoading] = useState(true)
   const [orderSearch, setOrderSearch] = useState("")
   const [orderFilterEstado, setOrderFilterEstado] = useState("todos")
@@ -79,6 +80,7 @@ export default function PedidosCotizacionesPage() {
     try {
       const data = await api.salesOrders.list({ estado: orderFilterEstado !== "todos" ? orderFilterEstado : undefined })
       setOrders(data)
+      setKpi(await api.salesOrders.kpi())
     } catch {
       setOrders([])
     } finally {
@@ -122,15 +124,10 @@ export default function PedidosCotizacionesPage() {
   }
 
   /* ── KPIS COMPUTADOS ─────────────────────────────────── */
-  const orderKpi = useMemo(() => {
-    const total = orders.length
-    const pendientes = orders.filter(o => o.estado === "pendiente_aprobacion" || o.estado === "borrador").length
-    const en_curso = orders.filter(o => o.estado === "aprobado" || o.estado === "en_preparacion" || o.estado === "listo").length
-    const completados = orders.filter(o => o.estado === "completado" || o.estado === "facturado").length
-    const cancelados = orders.filter(o => o.estado === "cancelado" || o.estado === "rechazado").length
-    const monto = orders.filter(o => o.estado !== "cancelado" && o.estado !== "rechazado").reduce((acc, o) => acc + Number(o.total || 0), 0)
-    return { total, pendientes, en_curso, completados, cancelados, monto }
-  }, [orders])
+  const orderKpi = {
+    total: kpi.total || 0, pendientes: kpi.pendientes || 0, en_curso: kpi.en_curso || 0,
+    completados: kpi.completados || 0, cancelados: kpi.cancelados || 0, monto: kpi.total_monto || 0,
+  }
 
   const quoteKpi = useMemo(() => {
     const total = quotes.length
@@ -263,7 +260,7 @@ export default function PedidosCotizacionesPage() {
                 🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-amber-400">
-                📦 {orders.length} pedidos totales
+                📦 {orderKpi.total} pedidos este mes
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-orange-300">
                 📋 {quotes.length} cotizaciones registradas
@@ -314,7 +311,7 @@ export default function PedidosCotizacionesPage() {
               {formatPYG(tab === "orders" ? orderKpi.monto : quoteKpi.monto)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {tab === "orders" ? `${orderKpi.total} pedidos registrados` : `${quoteKpi.total} presupuestos`}
+              {tab === "orders" ? `${orderKpi.total} pedidos este mes` : `${quoteKpi.total} presupuestos`}
             </p>
           </div>
 

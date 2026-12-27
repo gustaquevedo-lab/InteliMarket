@@ -9,7 +9,7 @@ import {
   ShoppingBag, Layers, Repeat, Edit, Trash2, Save, X, Building2,
   KanbanSquare, ArrowUpRight, Target, History, Sparkles, Check
 } from "lucide-react"
-import { api, type CommercialAgreement } from "../../api"
+import { api, type CommercialAgreement, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, formatCurrency } from "../../utils/format"
@@ -80,7 +80,7 @@ interface AgreementFormData {
 
 export default function SupplierContractsPage() {
   const { user } = useAuth()
-  const companyId = (user as any)?.company_id || (user as any)?.tenant_id || "00000000-0000-0000-0000-000000000010"
+  const companyId = COMPANY_ID
   const toast = useToast()
 
   const [tab, setTab] = useState<Tab>("dashboard")

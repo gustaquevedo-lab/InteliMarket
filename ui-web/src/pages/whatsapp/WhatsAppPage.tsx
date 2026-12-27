@@ -1759,7 +1759,7 @@ export default function WhatsAppPage() {
                         {aiAgentStatus?.online ? (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-emerald-500/25 text-emerald-300 border border-emerald-400/30">
                             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                            ONLINE ({aiAgentStatus.latency_ms || 45} ms)
+                            ONLINE{aiAgentStatus.latency_ms ? ` (${aiAgentStatus.latency_ms} ms)` : ""}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-black bg-rose-500/25 text-rose-300 border border-rose-400/30">

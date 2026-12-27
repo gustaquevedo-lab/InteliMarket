@@ -41,9 +41,15 @@ async def list_returns(
     estado: str | None = Query(None),
     limit: int = Query(50, le=500),
     offset: int = Query(0, ge=0),
+    search: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
 ):
-    return await service.list_returns(db, company_id, estado, limit=limit, offset=offset)
+    return await service.list_returns(db, company_id, estado, limit=limit, offset=offset, search=search)
+
+
+@router.get("/companies/{company_id}/returns/kpi")
+async def returns_kpi(company_id: str, db: AsyncSession = Depends(get_db)):
+    return await service.get_returns_kpi(db, company_id)
 
 
 @router.get("/returns/motivos")

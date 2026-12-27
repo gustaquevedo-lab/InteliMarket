@@ -8,7 +8,8 @@ credito ya quedan netas porque sale_items.total es negativo en esas filas.
 """
 
 import uuid
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 
 from sqlalchemy import select, delete, text, or_
@@ -427,22 +428,17 @@ async def get_summary(db: AsyncSession, period: SupplierKpiPeriod) -> schemas.Pe
 
 
 async def get_supplier_kpis_dashboard(db: AsyncSession, company_id: uuid.UUID, mes: str | None = None, branch_id: str | None = None) -> dict:
-    from datetime import date
     import calendar
     import json
 
-    # Parse period date (default 2026-08-01 or current month)
-    if mes:
-        try:
-            parts = [int(p) for p in mes.split("-")]
-            periodo_date = date(parts[0], parts[1], 1)
-        except Exception:
-            periodo_date = date(2026, 8, 1)
-    else:
-        periodo_date = date(2026, 8, 1)
+    today = datetime.now(ZoneInfo("America/Asuncion")).date()
+    try:
+        anio, nro_mes = (int(p) for p in (mes or "").split("-")[:2])
+        periodo_date = date(anio, nro_mes, 1)
+    except ValueError:
+        periodo_date = today.replace(day=1)
 
     start_date, end_date = _month_range(periodo_date)
-    today = date.today()
     if today.year == periodo_date.year and today.month == periodo_date.month:
         dias_transcurridos = today.day
     else:
@@ -601,7 +597,7 @@ async def get_supplier_kpis_dashboard(db: AsyncSession, company_id: uuid.UUID, m
             "supplier_ruc": r.supplier_ruc,
             "branch_id": str(r.branch_id) if r.branch_id else None,
             "branch_nombre": r.branch_nombre,
-            "periodo": mes or "2026-08",
+            "periodo": periodo_date.strftime("%Y-%m"),
             "nombre_acuerdo": r.nombre_acuerdo or f"Acuerdo {r.supplier_razon_social}",
             "meta_monto_gs": meta_monto,
             "tipo_meta": r.tipo_meta,
@@ -633,7 +629,7 @@ async def get_supplier_kpis_dashboard(db: AsyncSession, company_id: uuid.UUID, m
     cumplimiento_proy_global_pct = round((tendencia_global_gs / meta_total_general_gs * 100), 2) if meta_total_general_gs > 0 else 0.0
 
     return {
-        "periodo": mes or "2026-08",
+        "periodo": periodo_date.strftime("%Y-%m"),
         "dias_transcurridos": dias_transcurridos,
         "dias_totales_mes": dias_totales_mes,
         "meta_total_general_gs": meta_total_general_gs,

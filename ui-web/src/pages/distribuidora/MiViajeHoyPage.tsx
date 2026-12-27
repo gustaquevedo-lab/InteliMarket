@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { MapPin, CheckCircle, XCircle, AlertCircle, Clock, ChevronDown, ChevronUp } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import type { Trip, TripStop, TripStopItem } from "../../api"
 
 const formatPYG = (n?: number | null) =>
@@ -215,7 +215,7 @@ function StopModal({
 export default function MiViajeHoyPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
 
   const [trip, setTrip] = useState<Trip | null>(null)
   const [loading, setLoading] = useState(true)

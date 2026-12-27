@@ -8,14 +8,13 @@ import {
   Printer, QrCode, ExternalLink, CheckSquare, Square, Building2, Building,
   Users, Send, Landmark, ArrowRight, DownloadCloud, FileCheck, Layers, Filter
 } from "lucide-react"
-import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount, type Pagare, type DeliveryNote, type RouteCobranzaClient } from "../../api"
+import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount, type Pagare, type DeliveryNote, type RouteCobranzaClient, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, formatPercentage, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 
-const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
 type TabType = "documentos" | "aging" | "scoring" | "recibos" | "empresas_vinculadas" | "reportes" | "pagares" | "notas_credito" | "por_ruta"
 
@@ -104,7 +103,7 @@ interface CollectionAction {
 
 export default function AccountsReceivablePage() {
   const { user } = useAuth()
-  const companyId = user?.tenant_id || (user as any)?.company_id || COMPANY_ID
+  const companyId = COMPANY_ID
 
   const [tab, setTab] = useState<TabType>("documentos")
 

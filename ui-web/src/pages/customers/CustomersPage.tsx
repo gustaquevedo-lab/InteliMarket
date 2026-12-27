@@ -205,7 +205,6 @@ export default function CustomersPage() {
   const segmentData = useMemo(() => [
     { name: "Personas Físicas (C.I.)", value: kpis.personasFisicas, color: "#3B82F6", key: "fisica" },
     { name: "Empresas / RUC", value: kpis.personasJuridicas, color: "#6366F1", key: "juridica" },
-    { name: "Socios ExtraClub", value: kpis.sociosExtraClub, color: "#F59E0B", key: "socios_extra_club" },
     { name: "Convenios Corporativos", value: kpis.conConvenio, color: "#8B5CF6", key: "convenios" },
   ], [kpis])
 
@@ -613,7 +612,7 @@ export default function CustomersPage() {
                   Padrón de Clientes & Cuentas Corrientes
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Registro fiscal DNIT/SET, convenios con empresas, socios ExtraClub y líneas de crédito auditadas
+                  Registro fiscal DNIT/SET, convenios con empresas y líneas de crédito auditadas
                 </p>
               </div>
             </div>
@@ -625,9 +624,6 @@ export default function CustomersPage() {
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-purple-300">
                 🏢 {kpis.conConvenio} en Convenios Empresas
-              </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-indigo-300">
-                ⭐ {kpis.sociosExtraClub} Socios ExtraClub
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
                 💳 Línea Otorgada: {formatPYG(kpis.totalCreditoOtorgado)}
@@ -666,7 +662,7 @@ export default function CustomersPage() {
         </div>
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS */}
-        <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5 mt-6 pt-6 border-t border-slate-800/80">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5 mt-6 pt-6 border-t border-slate-800/80">
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Total Padrón</span>
@@ -689,16 +685,6 @@ export default function CustomersPage() {
             <p className="text-[10px] text-slate-400">Funcionarios vinculados</p>
           </div>
 
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Socios ExtraClub</span>
-              <span className="text-[10px] font-bold text-amber-400">Club</span>
-            </div>
-            <p className="text-xl font-black font-mono tracking-tight text-amber-300">
-              {kpis.sociosExtraClub.toLocaleString()}
-            </p>
-            <p className="text-[10px] text-slate-400">Con tarjeta / ID activa</p>
-          </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
@@ -790,7 +776,7 @@ export default function CustomersPage() {
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
                   <CreditCard className="w-4 h-4 text-emerald-500" />
-                  Líneas de Crédito ExtraClub
+                  Líneas de Crédito
                 </h3>
                 <p className="text-[11px] text-slate-400">Cupo asignado por cliente</p>
               </div>
@@ -941,7 +927,6 @@ export default function CustomersPage() {
           </span>
           {[
             { id: "todos", label: "Todos", count: kpis.total },
-            { id: "socios_extra_club", label: "⭐ ExtraClub", count: kpis.sociosExtraClub },
             { id: "convenios", label: "🏢 Convenios", count: kpis.conConvenio },
             { id: "con_credito", label: "💳 Con Crédito", count: kpis.conCredito },
             { id: "fisica", label: "👤 Físicas", count: kpis.personasFisicas },
@@ -979,7 +964,7 @@ export default function CustomersPage() {
               <tr>
                 <th className="p-4">Cliente / Razón Social</th>
                 <th className="p-4">RUC / C.I.</th>
-                <th className="p-4">Convenio / ExtraClub</th>
+                <th className="p-4">Convenio</th>
                 <th className="p-4">Tipo</th>
                 <th className="p-4">Contacto</th>
                 <th className="p-4">Ubicación</th>
@@ -1180,7 +1165,7 @@ export default function CustomersPage() {
                       </span>
                     )}
                   </h3>
-                  <p className="text-xs text-slate-400">Padrón fiscal DNIT, convenios corporativos, ExtraClub y crédito</p>
+                  <p className="text-xs text-slate-400">Padrón fiscal DNIT, convenios corporativos y crédito</p>
                 </div>
               </div>
               <button onClick={() => setShowForm(false)} className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition">
@@ -1212,7 +1197,7 @@ export default function CustomersPage() {
                 }`}
               >
                 <Building2 className="w-3.5 h-3.5" />
-                <span>2. Convenio & ExtraClub</span>
+                <span>2. Convenio</span>
                 {form.es_convenio && <span className="w-1.5 h-1.5 rounded-full bg-purple-500" />}
               </button>
               <button
@@ -1559,151 +1544,10 @@ export default function CustomersPage() {
                   )}
                 </div>
 
-                {/* 🌟 CARD PRINCIPAL TOGGLE EXTRA CLUB */}
-                <div className={`p-4 rounded-2xl border transition-all ${
-                  form.es_extra_club
-                    ? "bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-slate-900/30 border-amber-500/40 shadow-lg shadow-amber-500/5"
-                    : "bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800"
-                }`}>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold transition-all ${
-                        form.es_extra_club
-                          ? "bg-amber-500 text-slate-950 shadow-md shadow-amber-500/30"
-                          : "bg-slate-200 dark:bg-slate-800 text-slate-400"
-                      }`}>
-                        <Award className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h4 className="font-black text-slate-900 dark:text-white text-sm">¿Es Socio Extra Club?</h4>
-                          {form.es_extra_club ? (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-500 text-slate-950">
-                              Membresía Activa
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold text-slate-400 bg-slate-200 dark:bg-slate-800">
-                              Cliente Común
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {form.es_extra_club
-                            ? "Socio con carnet/UUID asignado, acumulación de beneficios y compras a crédito"
-                            : "Cliente estándar sin tarjeta ni línea de crédito (solo compras al contado)"}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Toggle Switch */}
-                    <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={form.es_extra_club}
-                        onChange={e => handleToggleExtraClub(e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-11 h-6 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-amber-500"></div>
-                    </label>
-                  </div>
-
-                  {/* DETALLES EXPANDIBLES SI ES SOCIO EXTRA CLUB */}
-                  {form.es_extra_club && (
-                    <div className="mt-4 pt-3.5 border-t border-amber-500/20 space-y-3 animate-fade-in-up">
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                        <div className="sm:col-span-2">
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="block font-black uppercase text-[10px] text-amber-700 dark:text-amber-300 tracking-wider">
-                              UUID de Socio Extra Club (Escáner POS & Zebra ZC300)
-                            </label>
-                            <span className="text-[10px] font-bold text-slate-400 font-mono">Formato v4 oficial</span>
-                          </div>
-                          <input
-                            type="text"
-                            value={form.extra_club_numero}
-                            onChange={e => setForm(f => ({ ...f, extra_club_numero: e.target.value.toLowerCase().trim() }))}
-                            placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                            className="w-full bg-white dark:bg-slate-950 border border-amber-500/30 rounded-2xl px-3.5 py-2.5 text-xs font-mono font-bold text-amber-600 dark:text-amber-400 tracking-wide outline-none focus:border-amber-500"
-                          />
-                        </div>
-
-                        <div className="flex items-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={handleRegenerateUUID}
-                            className="flex-1 py-2.5 px-3 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-800 dark:text-amber-200 font-bold rounded-2xl text-xs flex items-center justify-center gap-1.5 transition"
-                            title="Generar nuevo UUID v4 aleatorio"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Regenerar</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (form.extra_club_numero) {
-                                void copyToClipboard(form.extra_club_numero)
-                                toast.success("Copiado", "UUID copiado al portapapeles")
-                              }
-                            }}
-                            className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-2xl text-xs flex items-center gap-1 transition"
-                            title="Copiar UUID"
-                          >
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Copiar</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* LÍNEA DE CRÉDITO DEL SOCIO */}
-                      <div className="p-3 bg-white/70 dark:bg-slate-950/60 rounded-xl border border-amber-500/20 space-y-2">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                          <label className="block font-black uppercase text-[10px] text-emerald-600 dark:text-emerald-400">
-                            Línea de Crédito Autorizada para el Socio (₲)
-                          </label>
-                          <span className="text-[10px] text-slate-500">Cupo disponible en gaveta/caja para compras a plazo</span>
-                        </div>
-                        <div className="relative">
-                          <span className="absolute left-3.5 top-2.5 font-bold font-mono text-emerald-600 dark:text-emerald-400 text-sm">₲</span>
-                          <input
-                            type="number"
-                            value={form.credito_limite}
-                            onChange={e => setForm(f => ({ ...f, credito_limite: Number(e.target.value) || 0 }))}
-                            placeholder="0"
-                            className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl pl-8 pr-4 py-2 text-sm font-mono font-black text-emerald-600 dark:text-emerald-400"
-                          />
-                        </div>
-                        {/* Atajos de asignación rápida de cupo */}
-                        <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                          <span className="text-[10px] font-bold text-slate-400">Atajos de cupo:</span>
-                          {[
-                            { label: "₲ 500.000", val: 500000 },
-                            { label: "₲ 1.000.000", val: 1000000 },
-                            { label: "₲ 1.500.000", val: 1500000 },
-                            { label: "₲ 2.000.000", val: 2000000 },
-                            { label: "₲ 5.000.000", val: 5000000 },
-                          ].map(p => (
-                            <button
-                              key={p.val}
-                              type="button"
-                              onClick={() => setForm(f => ({ ...f, credito_limite: p.val }))}
-                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono font-bold transition ${
-                                form.credito_limite === p.val
-                                  ? "bg-emerald-600 text-white border-emerald-600 shadow-sm"
-                                  : "bg-white dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500"
-                              }`}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 
-            {/* CONTENIDO PESTAÑA 2: CONVENIO CORPORATIVO & EXTRA CLUB */}
+            {/* CONTENIDO PESTAÑA 2: CONVENIO CORPORATIVO */}
             {modalTab === "convenio" && (
               <div className="space-y-4 text-xs">
                 {/* Panel Destacado de Convenio */}
@@ -1791,76 +1635,6 @@ export default function CustomersPage() {
                   )}
                 </div>
 
-                {/* Panel Destacado de Extra Club */}
-                <div className={`p-4 rounded-2xl border transition-all ${
-                  form.es_extra_club
-                    ? "bg-gradient-to-br from-amber-500/15 via-amber-500/5 to-slate-900/10 border-amber-500/30"
-                    : "bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800"
-                }`}>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold transition-all ${
-                        form.es_extra_club ? "bg-amber-500 text-slate-950" : "bg-slate-200 dark:bg-slate-800 text-slate-400"
-                      }`}>
-                        <Award className="w-4 h-4" />
-                      </div>
-                      <div>
-                        <h4 className="font-extrabold text-slate-900 dark:text-white text-xs">Membresía Socio Extra Club</h4>
-                        <p className="text-[11px] text-slate-500">
-                          {form.es_extra_club ? "Socio activo con UUID y crédito habilitado" : "Desactivado (cliente común sin tarjeta)"}
-                        </p>
-                      </div>
-                    </div>
-                    <label className="relative inline-flex items-center cursor-pointer flex-shrink-0">
-                      <input
-                        type="checkbox"
-                        checked={form.es_extra_club}
-                        onChange={e => handleToggleExtraClub(e.target.checked)}
-                        className="sr-only peer"
-                      />
-                      <div className="w-9 h-5 bg-slate-300 peer-focus:outline-none rounded-full peer dark:bg-slate-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-amber-500"></div>
-                    </label>
-                  </div>
-
-                  {form.es_extra_club && (
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-amber-500/20 mt-2">
-                      <div className="sm:col-span-2">
-                        <label className="block font-black uppercase text-[10px] text-amber-700 dark:text-amber-300 mb-1">UUID de Socio (Oficial v4)</label>
-                        <input
-                          type="text"
-                          value={form.extra_club_numero}
-                          onChange={e => setForm(f => ({ ...f, extra_club_numero: e.target.value.toLowerCase().trim() }))}
-                          placeholder="xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx"
-                          className="w-full bg-white dark:bg-slate-950 border border-amber-500/30 rounded-2xl px-3.5 py-2.5 text-xs font-mono font-bold text-amber-600 dark:text-amber-400"
-                        />
-                      </div>
-                      <div className="flex items-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleRegenerateUUID}
-                          className="flex-1 py-2.5 px-3 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-bold rounded-2xl text-xs flex items-center justify-center gap-1.5 transition"
-                          title="Regenerar UUID"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>Regenerar</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (form.extra_club_numero) {
-                              void copyToClipboard(form.extra_club_numero)
-                              toast.success("Copiado", "UUID copiado")
-                            }
-                          }}
-                          className="py-2.5 px-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold rounded-2xl text-xs transition"
-                          title="Copiar UUID"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 
@@ -1874,7 +1648,7 @@ export default function CustomersPage() {
                     </div>
                     <div>
                       <h4 className="font-extrabold text-slate-900 dark:text-white text-xs">Línea de Crédito {getEmpresa().nombre}</h4>
-                      <p className="text-[11px] text-slate-500">Cupo máximo autorizado para compras a plazo y Extra Club</p>
+                      <p className="text-[11px] text-slate-500">Cupo máximo autorizado para compras a plazo</p>
                     </div>
                   </div>
 
@@ -1924,7 +1698,6 @@ export default function CustomersPage() {
                     >
                       <option value="contado">Contado (Efectivo / POS)</option>
                       <option value="credito">Crédito en Cuenta Corriente</option>
-                      <option value="extra_club">Extra Club (Descuento Planilla / Pagaré)</option>
                     </select>
                   </div>
 

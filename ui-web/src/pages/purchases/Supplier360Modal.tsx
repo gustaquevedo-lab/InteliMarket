@@ -311,7 +311,7 @@ export default function Supplier360Modal({ supplierId, supplierNombre, onClose }
                   <span><b>RUC:</b> {s?.ruc || "S/RUC"}</span>
                   <span><b>Condición:</b> {s?.plazo_pago_dias ? `${s.plazo_pago_dias} días crédito` : "Contado"}</span>
                   <span><b>Banco:</b> {s?.banco || "—"} ({s?.cuenta_bancaria || "S/Cta"})</span>
-                  <span><b>Rating:</b> {"★".repeat(Math.round(s?.rating || 5))} ({s?.rating || 5.0}/5)</span>
+                  <span><b>Rating:</b> {s?.rating ? `${"★".repeat(Math.round(s.rating))} (${s.rating}/5)` : "sin calificar"}</span>
                 </p>
               </div>
             </div>
@@ -533,7 +533,7 @@ export default function Supplier360Modal({ supplierId, supplierNombre, onClose }
                         <Truck className="w-4 h-4 text-teal-600" />
                       </div>
                       <p className="text-lg sm:text-xl font-black font-mono text-teal-700 dark:text-teal-300 mt-1">
-                        {kpis?.otif_rate || 95}%
+                        {kpis?.otif_rate != null ? `${kpis.otif_rate}%` : "—"}
                       </p>
                       <p className="text-[10px] text-slate-500 mt-0.5">
                         Entrega a tiempo en depósito

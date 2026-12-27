@@ -146,8 +146,8 @@ export default function SalesPage() {
       const currs = (c?.config as any)?.currencies
       if (currs) {
         setRates({
-          BRL: Number(currs.BRL?.venta || currs.BRL || 1380),
-          USD: Number(currs.USD?.venta || currs.USD || 7550),
+          BRL: Number(currs.BRL?.venta || currs.BRL || 0),
+          USD: Number(currs.USD?.venta || currs.USD || 0),
         })
       }
     }).catch(() => {})
@@ -306,7 +306,7 @@ export default function SalesPage() {
                 🏢 {getEmpresa().nombre}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                💵 Cotización: R$ {rates.BRL} · USD {rates.USD}
+                💵 Cotización: {rates.BRL && rates.USD ? `R$ ${rates.BRL} · USD ${rates.USD}` : "sin cargar"}
               </span>
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-blue-300">
                 🧾 {filteredSales.length} comprobantes en período
@@ -356,8 +356,8 @@ export default function SalesPage() {
               {formatPYG(kpis.totalMonto)}
             </p>
             <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
-              <span>🇧🇷 R$ {(kpis.totalMonto / rates.BRL).toFixed(0)}</span>
-              <span>🇺🇸 USD {(kpis.totalMonto / rates.USD).toFixed(0)}</span>
+              <span>🇧🇷 R$ {rates.BRL ? (kpis.totalMonto / rates.BRL).toFixed(0) : "—"}</span>
+              <span>🇺🇸 USD {rates.USD ? (kpis.totalMonto / rates.USD).toFixed(0) : "—"}</span>
             </div>
           </div>
 

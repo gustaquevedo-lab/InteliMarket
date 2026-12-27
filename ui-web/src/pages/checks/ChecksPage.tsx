@@ -8,7 +8,9 @@ import {
 } from "lucide-react"
 import { api, type Check as CheckType, type CheckEvent, type Customer } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG, formatDate } from "../../utils/format"
+import { formatPYG, formatDate, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
+
+const enDias = (n: number) => getAsuncionDateStr(new Date(Date.now() + n * 86400000))
 
 interface ChecksSummary {
   total_documentos: number
@@ -64,7 +66,7 @@ export default function ChecksPage() {
   const [replaceForm, setReplaceForm] = useState({ numero: "", banco: "", titular: "", fecha_vencimiento: "" })
   const [createForm, setCreateForm] = useState({ 
     customer_id: "", tipo: "cheque", numero: "", banco: "", titular: "", 
-    monto: "", fecha_emision: "2026-08-14", fecha_vencimiento: "2026-09-14" 
+    monto: "", fecha_emision: getTodayAsuncion(), fecha_vencimiento: enDias(30) 
   })
   const [cashSettleUser, setCashSettleUser] = useState("Tesorería Central")
   const [cashSettleObs, setCashSettleObs] = useState("Canje y recupero en efectivo por cheque rechazado")
@@ -78,11 +80,12 @@ export default function ChecksPage() {
       setDateFrom("2026-01-01")
       setDateTo("")
     } else if (preset === "30days") {
-      setDateFrom("2026-08-14")
-      setDateTo("2026-09-14")
+      setDateFrom(getTodayAsuncion())
+      setDateTo(enDias(30))
     } else if (preset === "month") {
-      setDateFrom("2026-08-01")
-      setDateTo("2026-08-31")
+      const [a, m] = getTodayAsuncion().split("-").map(Number)
+      setDateFrom(`${a}-${String(m).padStart(2, "0")}-01`)
+      setDateTo(`${a}-${String(m).padStart(2, "0")}-${new Date(a, m, 0).getDate()}`)
     } else if (preset === "all") {
       setDateFrom("")
       setDateTo("")
@@ -254,7 +257,7 @@ export default function ChecksPage() {
       } as any)
       toast.success("Documento Registrado", `${createForm.tipo === "cheque" ? "Cheque" : "Pagaré"} ingresado a cartera.`)
       setShowCreateModal(false)
-      setCreateForm({ customer_id: "", tipo: "cheque", numero: "", banco: "", titular: "", monto: "", fecha_emision: "2026-08-14", fecha_vencimiento: "2026-09-14" })
+      setCreateForm({ customer_id: "", tipo: "cheque", numero: "", banco: "", titular: "", monto: "", fecha_emision: getTodayAsuncion(), fecha_vencimiento: enDias(30) })
       fetchData()
     } catch {
       toast.error("Error", "No se pudo registrar el documento")
@@ -303,7 +306,7 @@ export default function ChecksPage() {
           {[
             { id: "vigentes", label: "⚡ Valores Vigentes 2026 (Activos)" },
             { id: "30days", label: "🗓️ Vencen Próximos 30 Días" },
-            { id: "month", label: "📅 Mes Actual (Agosto)" },
+            { id: "month", label: "📅 Mes Actual" },
             { id: "all", label: "📜 Histórico Completo" },
           ].map(p => (
             <button

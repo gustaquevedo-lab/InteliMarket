@@ -3018,7 +3018,8 @@ export const api = {
     expire: () => client.post<{expiradas: number}>("/v1/quotes/expire"),
   },
   returns: {
-    list: (params?: { estado?: string }) => client.get<Return[]>(`/v1/companies/${COMPANY_ID}/returns`, params as any),
+    list: (params?: { estado?: string; search?: string; limit?: number }) => client.get<Return[]>(`/v1/companies/${COMPANY_ID}/returns`, params as any),
+    kpi: () => client.get<Record<string, number>>(`/v1/companies/${COMPANY_ID}/returns/kpi`),
     get: (id: string) => client.get<Return>(`/v1/returns/${id}`),
     create: (data: Partial<Return> & { company_id?: string; tipo?: string; es_descuento?: boolean; monto_descuento?: number; iva_tasa_descuento?: number }) =>
       client.post<Return>("/v1/returns", { company_id: COMPANY_ID, ...data }),
@@ -3033,6 +3034,7 @@ export const api = {
   },
   salesOrders: {
     list: (params?: { estado?: string }) => client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),
+    kpi: () => client.get<Record<string, number>>(`/v1/companies/${COMPANY_ID}/sales-orders/kpi`),
     get: (id: string) => client.get<SalesOrder>(`/v1/sales-orders/${id}`),
     create: (data: Partial<SalesOrder>) => client.post<SalesOrder>("/v1/sales-orders", data),
     update: (id: string, data: Partial<SalesOrder>) => client.put<SalesOrder>(`/v1/sales-orders/${id}`, data),
@@ -5114,7 +5116,7 @@ export const api = {
     list: (params?: { company_id?: string; estado?: string; tipo?: string }) => client.get<any[]>("/v1/checks", params),
     summary: (params?: { company_id?: string }) => client.get<any>("/v1/checks/summary", params),
     create: (data: any) => client.post<any>("/v1/checks", data),
-    changeStatus: (id: string, data: any) => client.patch<any>(`/v1/checks/${id}/status`, data),
+    changeStatus: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/status`, data),
     replace: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/replace`, data),
     events: (id: string) => client.get<any[]>(`/v1/checks/${id}/events`),
   },

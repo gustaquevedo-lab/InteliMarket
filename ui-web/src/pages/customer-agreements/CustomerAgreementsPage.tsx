@@ -8,7 +8,7 @@ import {
   Filter, LayoutGrid, ArrowUpDown, PieChart, Activity, BadgePercent,
   CreditCard, History, ArrowUpRight, Layers, Save, Copy, FileText
 } from "lucide-react"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { Modal } from "../../components/Modal"
@@ -45,7 +45,7 @@ const defaultForm = (): AgreementForm => ({
 
 export default function CustomerAgreementsPage() {
   const { user } = useAuth()
-  const companyId = user?.tenant_id || ""
+  const companyId = COMPANY_ID
   const toast = useToast()
 
   const [tab, setTab] = useState<Tab>("dashboard")

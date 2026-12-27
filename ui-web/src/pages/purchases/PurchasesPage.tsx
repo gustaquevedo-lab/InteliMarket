@@ -35,6 +35,7 @@ import {
   type SupplierInvoice,
   type CustomerLostDemand,
   type PackBarcode,
+  COMPANY_ID,
 } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
@@ -565,7 +566,7 @@ export default function PurchasesPage() {
     setSavingSupplier(true)
     try {
       const payload: Partial<Supplier> = {
-        company_id: "00000000-0000-0000-0000-000000000001",
+        company_id: COMPANY_ID,
         razon_social: supplierForm.razon_social.trim(),
         nombre_fantasia: supplierForm.nombre_fantasia.trim() || supplierForm.razon_social.trim(),
         ruc: supplierForm.ruc.trim() || undefined,

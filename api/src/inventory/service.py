@@ -1276,9 +1276,14 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
                     COUNT(DISTINCT s.product_id) as total_skus_almacenados,
                     COALESCE(SUM(s.cantidad), 0) as total_unidades_fisicas,
                     COALESCE(SUM(s.cantidad_reservada), 0) as total_unidades_reservadas,
-                    COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, p.costo_promedio, p.ultimo_costo, 0)), 0) as valor_total_costo,
+                    COALESCE(SUM(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) FILTER (WHERE s.cantidad > 0), 0) as valor_total_costo,
                     COALESCE(SUM(s.cantidad * COALESCE(p.precio_venta, 0)), 0) as valor_total_venta_proyectada,
-                    COUNT(p.id) FILTER (WHERE COALESCE(s.cantidad, 0) <= 0) as total_quiebres,
+                    (SELECT COUNT(*) FROM products q
+                     WHERE q.company_id = :comp_id AND q.activo
+                       AND COALESCE((SELECT SUM(x.cantidad) FROM stock x WHERE x.product_id = q.id), 0) <= 0
+                       AND EXISTS (SELECT 1 FROM sale_items i JOIN sales v ON v.id = i.sale_id
+                                   WHERE i.product_id = q.id AND v.total > 0
+                                     AND v.fecha >= NOW() - INTERVAL '90 days')) as total_quiebres,
                     COUNT(p.id) FILTER (WHERE COALESCE(s.cantidad, 0) > 0 AND COALESCE(s.cantidad, 0) <= COALESCE(p.stock_minimo, 5)) as total_bajos
                 FROM products p
                 LEFT JOIN stock s ON s.product_id = p.id

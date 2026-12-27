@@ -222,7 +222,7 @@ export default function IntegratedFinancePage() {
               {ebitdaData?.ebitda ? formatPYG(ebitdaData.ebitda) : formatPYG(dashboardData?.ebitda || 0)}
             </div>
             <div className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-1 font-medium flex items-center gap-1">
-              <span className="font-bold">{ebitdaData?.ebitda_margin_pct ? `${ebitdaData.ebitda_margin_pct}%` : "18.4%"}</span> margen operacional
+              <span className="font-bold">{ebitdaData ? `${ebitdaData.margen_ebitda ?? 0}%` : "—"}</span> margen operacional
             </div>
           </div>
 
@@ -258,7 +258,7 @@ export default function IntegratedFinancePage() {
               <CalendarDays className="w-4 h-4 text-amber-500" />
             </div>
             <div className="text-lg font-black text-slate-900 dark:text-white mt-1 font-mono flex items-center gap-1.5">
-              <span>{currentPeriodObj?.nombre || currentPeriodObj?.codigo || "2026-08"}</span>
+              <span>{currentPeriodObj?.nombre || currentPeriodObj?.codigo || ebitdaData?.periodo || "—"}</span>
               <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                 currentPeriodObj?.estado === "cerrado"
                   ? "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
@@ -396,46 +396,13 @@ export default function IntegratedFinancePage() {
 
                 {/* Health & Compliance Card */}
                 <div className="space-y-6">
-                  <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 border border-slate-200/80 dark:border-slate-800 shadow-sm">
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2 mb-4">
-                      <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                      Radar de Cumplimiento Tributario
-                    </h3>
-
-                    <div className="space-y-3.5">
-                      <div className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                        <div className="text-xs">
-                          <p className="font-bold text-slate-900 dark:text-slate-100">Libros IVA Digitales (Hechauka)</p>
-                          <p className="text-slate-500 mt-0.5">Ventas y Compras conciliadas al 100% con facturación electrónica SIFEN.</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                        <div className="text-xs">
-                          <p className="font-bold text-slate-900 dark:text-slate-100">Retenciones IVA 30% Proveedores</p>
-                          <p className="text-slate-500 mt-0.5">Retenciones generadas automáticamente en órdenes de pago de tesorería.</p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 mt-0.5 flex-shrink-0" />
-                        <div className="text-xs">
-                          <p className="font-bold text-slate-900 dark:text-slate-100">Balance Cuadrado de Partida Doble</p>
-                          <p className="text-slate-500 mt-0.5">Sumas y Saldos verificados sin descalces en cuentas del mayor.</p>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
                   <div className="bg-gradient-to-br from-indigo-50 to-blue-50/50 dark:from-slate-800/80 dark:to-slate-900 rounded-2xl p-5 border border-indigo-100 dark:border-indigo-900/40">
                     <div className="flex items-center gap-2 text-indigo-900 dark:text-indigo-300 font-bold text-xs">
                       <Sparkles className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
                       Automatización Contable Activa
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                      Las ventas de caja POS, compras a proveedores y depósitos bancarios generan asientos en tiempo real sin carga manual.
+                      Las ventas, compras, cobros y pagos hechos en InteliMarket generan su asiento solos. Mientras se factura en el sistema anterior, los asientos vienen de allá.
                     </p>
                   </div>
                 </div>

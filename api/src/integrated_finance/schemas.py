@@ -297,6 +297,7 @@ class EbitdaResponse(BaseModel):
     ingresos_netos: float
     costo_ventas: float
     resultado_bruto: float
+    margen_bruto_pct: float = 0
     gastos_operativos: float
     ebitda: float
     margen_ebitda: float

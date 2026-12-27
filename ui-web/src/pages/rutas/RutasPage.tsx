@@ -4,7 +4,7 @@ import {
   ListOrdered, CheckCircle2, AlertCircle, XCircle, DollarSign,
   TrendingUp, MapPin, Search, Filter, ShieldCheck, Sparkles, User as UserIcon
 } from "lucide-react"
-import { api } from "../../api"
+import { api, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
@@ -17,7 +17,7 @@ const formatPYG = (n?: number | string) => {
 export default function RutasPage() {
   useEntityLookup()
   const { user } = useAuth()
-  const companyId = user?.tenant_id || (user as any)?.company_id || "00000000-0000-0000-0000-000000000010"
+  const companyId = COMPANY_ID
   const toast = useToast()
 
   const [instances, setInstances] = useState<any[]>([])

@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck } from "../../api"
+import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { Loader2, Building2, Truck, Plus, DollarSign, AlertTriangle, Lock, RotateCcw, ArrowRightLeft } from "lucide-react"
@@ -14,7 +14,7 @@ const formatPYG = (n?: number | null) => {
 export default function TesoreriaPage() {
   const { user } = useAuth()
   const toast = useToast()
-  const companyId = user?.tenant_id || user?.id || ""
+  const companyId = COMPANY_ID
 
   const [summary, setSummary] = useState<TreasuryDailySummary | null>(null)
   const [closings, setClosings] = useState<TreasuryGlobalClosing[]>([])

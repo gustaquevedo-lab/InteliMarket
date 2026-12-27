@@ -80,6 +80,7 @@ const FinancialPage = lazy(() => import("./pages/financial/FinancialPage"))
 const BancosPage = lazy(() => import("./pages/bancos/BancosPage"))
 const SupplierContractsPage = lazy(() => import("./pages/supplier-contracts/SupplierContractsPage"))
 const ActividadesPage = lazy(() => import("./pages/actividades/ActividadesPage"))
+const ChecksPage = lazy(() => import("./pages/checks/ChecksPage"))
 const ChequesPage = lazy(() => import("./pages/cheques/ChequesPage"))
 const ParesaPage = lazy(() => import("./pages/paresa/ParesaPage"))
 const PaymentsPage = lazy(() => import("./pages/payments/PaymentsPage"))
@@ -353,6 +354,7 @@ function AppRoutes() {
           ["financiero", <FinancialPage />],
           ["bancos", <BancosPage />],
           ["cheques", <ChequesPage />],
+          ["cheques-recibidos", <ChecksPage />],
           ["payments", <PaymentsPage />],
           ["contratos-proveedores", <SupplierContractsPage />],
           ["actividades", <ActividadesPage />],

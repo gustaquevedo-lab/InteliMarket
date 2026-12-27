@@ -15,7 +15,7 @@ import {
 } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG, formatNumber, formatPercentage } from "../../utils/format"
+import { formatPYG, formatNumber, formatPercentage, getTodayAsuncion } from "../../utils/format"
 
 function currentMonthStr() {
   const now = new Date()
@@ -661,32 +661,6 @@ export default function SupplierKpisPage() {
             ))}
           </div>
 
-          <div className="text-[11px] text-slate-400 font-medium">
-            {selectedBranch === "a9a31377-275f-5820-9891-723583b751ed" && (
-              <span className="text-amber-300 font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse"></span>
-                San Pedro • Operación Multimarca (11 proveedores) • Meta ₲ 474M
-              </span>
-            )}
-            {selectedBranch === "13bab831-185b-56d7-8c10-74ec2feb9dfb" && (
-              <span className="text-blue-300 font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse"></span>
-                Amambay • Concesión Exclusiva PARESA + Multimarca Central
-              </span>
-            )}
-            {selectedBranch === "00fdb863-d8c5-5bb7-aa05-03776a6a2444" && (
-              <span className="text-cyan-300 font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
-                Amambay (Frontera) • Concesión PARESA + Multimarca • Meta ₲ 710M
-              </span>
-            )}
-            {selectedBranch === "all" && (
-              <span className="text-emerald-300 font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                Consolidado General (Amambay ₲ 7.096M + San Pedro ₲ 474M = Meta ₲ 7.570M)
-              </span>
-            )}
-          </div>
         </div>
       </div>
 
@@ -725,7 +699,7 @@ export default function SupplierKpisPage() {
               <p className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-2 font-mono">
                 {formatPYG(multiDashboard?.ventas_total_general_gs || 0)}
               </p>
-              <p className="text-xs text-gray-400 mt-1">Día {multiDashboard?.dias_transcurridos || 15} de {multiDashboard?.dias_totales_mes || 31}</p>
+              <p className="text-xs text-gray-400 mt-1">Día {multiDashboard?.dias_transcurridos ?? "—"} de {multiDashboard?.dias_totales_mes ?? "—"}</p>
             </div>
 
             {/* Tendencia Proyectada Fin de Mes */}
@@ -1077,7 +1051,7 @@ export default function SupplierKpisPage() {
               {periods.map(p => {
                 const isSelected = p.id === selectedPeriodId
                 const monthLabel = formatMonthName(p.periodo)
-                const isCurrent = p.periodo.startsWith("2026-10")
+                const isCurrent = p.periodo.startsWith(getTodayAsuncion().slice(0, 7))
                 const isPlanilla = p.periodo.startsWith("2026-09")
                 return (
                   <button

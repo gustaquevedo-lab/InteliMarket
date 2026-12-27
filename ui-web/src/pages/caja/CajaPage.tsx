@@ -38,12 +38,6 @@ const LEGACY_SESSION_IDS = new Set([
 ])
 
 // Únicas cajas de producción oficiales de InteliMarket el 31/08/2026
-const INTELIMARKET_31_08_SESSION_IDS = new Set([
-  "c64d4688-9c20-45a6-8d45-97a4b6fcca7e", // Zunilda Rodriguez (Caja 3)
-  "914e7eaf-23c2-49e6-9ed0-6fa838b9d891", // Evelin Herrero (Caja 10 - Esquina)
-  "81225f58-1c20-43b6-9e28-4c5bc0ce6be1", // Tomasa (Caja 2)
-])
-
 const downloadPdf = (endpoint: string, filename: string) => downloadAuthenticated(endpoint, undefined, filename)
 
 interface BankMappingItem {
@@ -1128,15 +1122,6 @@ export default function CajaPage() {
     // 2. Extraer fecha local America/Asuncion (cumplimiento estricto Regla #5)
     const sessionDate = parseAsuncionDateStr(s.fecha_apertura || s.fecha_cierre)
     const cierreDate = parseAsuncionDateStr(s.fecha_cierre)
-
-    // 3. Regla estricta 31/08: Si la fecha es 31/08/2026, únicamente mostrar
-    // las 3 cajas oficiales de producción de InteliMarket (Zunilda, Evelin, Tomasa).
-    // Sesiones de meses anteriores cerradas de forma masiva o cajas de prueba quedan excluidas.
-    if (sessionDate === "2026-08-31" || cierreDate === "2026-08-31") {
-      if (!INTELIMARKET_31_08_SESSION_IDS.has(s.id)) {
-        return false
-      }
-    }
 
     const cajeroStr = getCajero(s).toLowerCase()
     const fechaStr = (s.fecha_cierre || s.fecha_apertura || "")
@@ -5003,8 +4988,8 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                   const fondoCertUsd = Number(recon.fondo_usd ?? punteoData.session_data?.monto_apertura_usd ?? 0)
 
                   // Cotizaciones oficiales
-                  const tasaBrl = Number(recon.tasa_brl || 1130)
-                  const tasaUsd = Number(recon.tasa_usd || 5840)
+                  const tasaBrl = Number(recon.tasa_brl || 0)
+                  const tasaUsd = Number(recon.tasa_usd || 0)
 
                   // 2. Efectivo Declarado por Cajera en Sobre (Neto a Rendir)
                   const declPyg = Number(handoff?.monto_declarado_pyg ?? recon.contado_pyg ?? 0)

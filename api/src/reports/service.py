@@ -1231,9 +1231,10 @@ async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = 
             stock_hist AS (
                 SELECT s.warehouse_id, w.nombre AS warehouse_name, s.product_id,
                        (s.cantidad - COALESCE(pm.delta, 0)) AS cant_corte,
-                       COALESCE(s.costo_unitario, 0) AS costo_unitario
+                       COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) AS costo_unitario
                 FROM stock s
                 JOIN warehouses w ON w.id = s.warehouse_id
+                JOIN products p ON p.id = s.product_id AND p.activo
                 LEFT JOIN post_mov pm ON pm.warehouse_id = s.warehouse_id AND pm.product_id = s.product_id
                 WHERE {where}
             )
@@ -1255,9 +1256,10 @@ async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = 
                 w.nombre as warehouse_name,
                 COUNT(DISTINCT s.product_id) as total_products,
                 SUM(s.cantidad) as total_units,
-                COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, 0)), 0) as total_value
+                COALESCE(SUM(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as total_value
             FROM stock s
             JOIN warehouses w ON w.id = s.warehouse_id
+            JOIN products p ON p.id = s.product_id AND p.activo
             WHERE s.cantidad > 0 AND {where}
             GROUP BY w.id, w.nombre
             ORDER BY total_value DESC
