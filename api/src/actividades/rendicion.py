@@ -4,6 +4,7 @@
 - Exportación a Excel profesional (Resumen + Detalle)
 """
 
+from calendar import monthrange
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import io
@@ -26,6 +27,43 @@ from api.src.customers.models import Customer
 from api.src.integrated_finance.models import AccountPlan, AccountingPeriod
 from api.src.integrated_finance.schemas import AccountingEntryCreate
 from api.src.integrated_finance.service import post_accounting_entry, _resolve_period_for_manual
+
+
+# Contracuenta «Desc. y Bonif.» de cada cuenta «Desc. a Recuperar» en el plan de Casa Gonzalito. 1151, 11512, 11517 y
+# 11519 son las que contabilidad asienta todos los meses; las demás se emparejan por el nombre del proveedor.
+CONTRACUENTA = {
+    "1151": "3131", "1152": "3132", "1153": "3133", "1154": "3134", "1155": "3135", "1156": "3136", "1157": "3137",
+    "1158": "3138", "1159": "3139", "11510": "31310", "11511": "31311", "11512": "31312", "11514": "31313",
+    "11515": "31314", "11517": "31315", "11518": "31316", "11519": "31320", "11520": "31317", "11521": "31318",
+    "11522": "31319", "11523": "31321",
+}
+CUENTAS_VENTA = ("31111", "4110", "4.1.01", "311")
+
+
+def recupero_por_cuenta(acts, valores: dict) -> list[dict]:
+    """Lo descontado y lo que paga el proveedor (PARTICIPACION de cada actividad), sumado por cuenta contable (08-18).
+
+    Es una propuesta: en el legacy el importe del mes lo escribe contabilidad según lo que liquida el proveedor."""
+    cuentas: dict[str, dict] = {}
+    for a in acts:
+        valor = Decimal(str(valores.get(a.id) or 0))
+        if valor <= 0:
+            continue
+        c = cuentas.setdefault((a.cuenta_contable or "").strip(), {"descontado": Decimal(0), "sugerido": Decimal(0)})
+        pct = Decimal(100) if a.participacion is None else Decimal(str(a.participacion))
+        c["descontado"] += valor
+        c["sugerido"] += gs(valor * pct / 100)
+    return [{"cuenta": k, **v} for k, v in sorted(cuentas.items())]
+
+
+async def _cuentas_contables(db: AsyncSession, company_id, codigos: list[str]) -> dict[str, tuple]:
+    """Por cada cuenta a recuperar, (cuenta del debe, cuenta del haber); None la que no exista en el plan."""
+    contras = {CONTRACUENTA.get(c) for c in codigos} - {None}
+    res = await db.execute(select(AccountPlan).where(
+        AccountPlan.company_id == company_id, AccountPlan.codigo.in_([*codigos, *contras, *CUENTAS_VENTA])))
+    plan = {p.codigo: p for p in res.scalars().all()}
+    venta = next((plan[c] for c in CUENTAS_VENTA if c in plan), None)
+    return {c: (plan.get(c), plan.get(CONTRACUENTA.get(c)) or venta) for c in codigos}
 
 
 async def obtener_previa_rendicion(
@@ -61,6 +99,7 @@ async def obtener_previa_rendicion(
     total_bonificaciones = Decimal(0)
     cantidad_aplicaciones = 0
     act_summary = []
+    valores: dict = {}
 
     if act_ids:
         # Aplicaciones pendientes de rendición (rendicion_id IS NULL)
@@ -96,6 +135,7 @@ async def obtener_previa_rendicion(
             total_descuentos += desc
             total_bonificaciones += boni
             cantidad_aplicaciones += info["cant"]
+            valores[act.id] = desc + boni
 
             act_summary.append({
                 "actividad_id": str(act.id),
@@ -110,6 +150,14 @@ async def obtener_previa_rendicion(
             })
 
     total_rendicion = total_descuentos + total_bonificaciones
+
+    cuentas = recupero_por_cuenta(acts, valores)
+    if cuentas:
+        plan = await _cuentas_contables(db, cid, [c["cuenta"] for c in cuentas])
+        for c in cuentas:
+            debe, haber = plan[c["cuenta"]]
+            c.update(descontado=int(c["descontado"]), sugerido=int(c["sugerido"]), nombre=debe.nombre if debe else None,
+                     contracuenta=haber.codigo if haber else None, contracuenta_nombre=haber.nombre if haber else None)
 
     # Obtener nombre proveedor
     sup_res = await db.execute(select(Supplier).where(Supplier.id == sid))
@@ -131,6 +179,8 @@ async def obtener_previa_rendicion(
         "total_rendicion": float(total_rendicion),
         "cantidad_aplicaciones": cantidad_aplicaciones,
         "actividades": act_summary,
+        "cuentas": cuentas,
+        "total_sugerido": sum(c["sugerido"] for c in cuentas),
     }
 
 
@@ -140,7 +190,9 @@ async def cerrar_rendicion(
     supplier_id: uuid.UUID | str,
     ciclo: str,
     user_id: uuid.UUID | str,
+    montos: dict[str, Decimal] | None = None,
 ) -> dict:
+    """`montos`: lo que se le reclama al proveedor en cada cuenta; la que no venga usa lo que da la participación."""
     cid = uuid.UUID(str(company_id))
     sid = uuid.UUID(str(supplier_id))
     uid = uuid.UUID(str(user_id)) if user_id else None
@@ -182,14 +234,35 @@ async def cerrar_rendicion(
     total_descuentos = Decimal(0)
     total_bonificaciones = Decimal(0)
 
+    valores: dict = {}
     for app in apps:
         act = act_map.get(app.actividad_id)
         if act and act.tipo == "bonificacion":
-            total_bonificaciones += Decimal(str(app.valor or 0))
+            valor = Decimal(str(app.valor or 0))
+            total_bonificaciones += valor
         else:
-            total_descuentos += Decimal(str(app.descuento_monto or 0))
+            valor = Decimal(str(app.descuento_monto or 0))
+            total_descuentos += valor
+        valores[app.actividad_id] = valores.get(app.actividad_id, Decimal(0)) + valor
 
     total_rendicion = total_descuentos + total_bonificaciones
+
+    # Todo lo que puede impedir el asiento se controla antes de cerrar nada
+    propuesta = recupero_por_cuenta(acts, valores)
+    sin_cuenta = [a.nombre for a in acts if valores.get(a.id) and not (a.cuenta_contable or "").strip()]
+    if sin_cuenta:
+        raise HTTPException(status_code=400, detail=f"Falta la cuenta contable en: {', '.join(sin_cuenta[:5])}")
+    montos = montos or {}
+    ajenas = set(montos) - {c["cuenta"] for c in propuesta}
+    if ajenas or any(m < 0 for m in montos.values()):
+        raise HTTPException(status_code=400, detail="Monto a recuperar no válido: revisá las cuentas de la rendición")
+    a_recuperar = {c["cuenta"]: gs(montos.get(c["cuenta"], c["sugerido"])) for c in propuesta}
+    a_recuperar = {c: m for c, m in a_recuperar.items() if m > 0}
+    total_recuperar = sum(a_recuperar.values(), Decimal(0))
+    cuentas = await _cuentas_contables(db, cid, list(a_recuperar)) if a_recuperar else {}
+    faltan = [c for c, (debe, haber) in cuentas.items() if not debe or not haber]
+    if faltan:
+        raise HTTPException(status_code=400, detail=f"No está en el plan de cuentas: {', '.join(faltan)}")
 
     # 3. Crear ActividadRendicion
     rendicion_id = uuid.uuid4()
@@ -201,7 +274,7 @@ async def cerrar_rendicion(
         total_descuentos=total_descuentos,
         total_bonificaciones=total_bonificaciones,
         total_rendicion=total_rendicion,
-        monto=total_rendicion,
+        monto=total_recuperar,
         estado="cerrada",
         cerrada_por=uid,
         cerrada_at=datetime.now(timezone.utc),
@@ -214,34 +287,10 @@ async def cerrar_rendicion(
     for app in apps:
         app.rendicion_id = rendicion.id
 
-    # 5. Generar asiento contable de partida doble
-    # Debe: Cuenta contable de la actividad o default "1152"
-    # Haber: Cuenta de Ventas "4110" (o "31111" / "4.1.01")
-    cuenta_debe_codigo = None
-    for a in acts:
-        if a.cuenta_contable:
-            cuenta_debe_codigo = a.cuenta_contable.strip()
-            break
-    if not cuenta_debe_codigo:
-        cuenta_debe_codigo = "1152"
-
-    # Buscar cuentas contables en account_plans
-    cuenta_debe = None
-    for cod in [cuenta_debe_codigo, "1152", "11213", "1.1.02"]:
-        res_acc = await db.execute(select(AccountPlan).where(AccountPlan.company_id == cid, AccountPlan.codigo == cod))
-        cuenta_debe = res_acc.scalar_one_or_none()
-        if cuenta_debe:
-            break
-
-    cuenta_haber = None
-    for cod in ["4110", "31111", "4.1.01", "311"]:
-        res_acc = await db.execute(select(AccountPlan).where(AccountPlan.company_id == cid, AccountPlan.codigo == cod))
-        cuenta_haber = res_acc.scalar_one_or_none()
-        if cuenta_haber:
-            break
-
-    hoy = date.today()
-    period = await _resolve_period_for_manual(db, str(cid), hoy)
+    # 5. Un asiento con cada cuenta a recuperar contra su «Desc. y Bonif.», fechado al fin del ciclo como el del legacy
+    fin_ciclo = date(int(ciclo[:4]), int(ciclo[4:6]), monthrange(int(ciclo[:4]), int(ciclo[4:6]))[1])
+    fecha = min(datetime.now(ZoneInfo("America/Asuncion")).date(), fin_ciclo)
+    period = await _resolve_period_for_manual(db, str(cid), fecha)
 
     sup_res = await db.execute(select(Supplier).where(Supplier.id == sid))
     sup = sup_res.scalar_one_or_none()
@@ -251,42 +300,27 @@ async def cerrar_rendicion(
     concepto = f"Rendición actividades {ciclo} - Proveedor {sup_nombre}"
 
     entry_debe_id = None
-    if cuenta_debe and cuenta_haber and total_rendicion > 0:
-        res_debe = await post_accounting_entry(
-            db,
-            AccountingEntryCreate(
-                company_id=str(cid),
-                period_id=str(period.id),
-                account_id=str(cuenta_debe.id),
-                fecha=hoy,
-                tipo="debe",
-                monto=float(total_rendicion),
-                concepto=concepto,
-                referencia_tipo="actividad_rendicion",
-                referencia_id=str(rendicion.id),
-                asiento_numero=asiento_num,
-            ),
-            user_id=str(uid) if uid else None,
-        )
-        if res_debe.get("entry"):
-            entry_debe_id = res_debe["entry"].id
-
-        await post_accounting_entry(
-            db,
-            AccountingEntryCreate(
-                company_id=str(cid),
-                period_id=str(period.id),
-                account_id=str(cuenta_haber.id),
-                fecha=hoy,
-                tipo="haber",
-                monto=float(total_rendicion),
-                concepto=concepto,
-                referencia_tipo="actividad_rendicion",
-                referencia_id=str(rendicion.id),
-                asiento_numero=asiento_num,
-            ),
-            user_id=str(uid) if uid else None,
-        )
+    for codigo, monto in a_recuperar.items():
+        for tipo, cuenta in zip(("debe", "haber"), cuentas[codigo]):
+            res = await post_accounting_entry(
+                db,
+                AccountingEntryCreate(
+                    company_id=str(cid),
+                    period_id=str(period.id),
+                    account_id=str(cuenta.id),
+                    fecha=fecha,
+                    tipo=tipo,
+                    monto=float(monto),
+                    concepto=concepto,
+                    referencia_tipo="actividad_rendicion",
+                    referencia_id=str(rendicion.id),
+                    asiento_numero=asiento_num,
+                ),
+                user_id=str(uid) if uid else None,
+            )
+            if res.get("error"):
+                raise HTTPException(status_code=409, detail=res["error"])
+            entry_debe_id = entry_debe_id or res["entry"].id
 
     if entry_debe_id:
         rendicion.asiento_id = entry_debe_id
@@ -298,6 +332,7 @@ async def cerrar_rendicion(
         "success": True,
         "rendicion_id": str(rendicion.id),
         "total_rendicion": float(total_rendicion),
+        "total_recuperar": float(total_recuperar),
         "total_descuentos": float(total_descuentos),
         "total_bonificaciones": float(total_bonificaciones),
         "aplicaciones_vinculadas": len(apps),

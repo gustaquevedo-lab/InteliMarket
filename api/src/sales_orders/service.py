@@ -532,7 +532,14 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
 
     if data.items is not None:
         if any(i.actividad_id for i in data.items):
-            data.items, _, _ = await aplicar_actividades(db, order.company_id, data.items, {})
+            data.items, _, excedidas = await aplicar_actividades(db, order.company_id, data.items, {})
+            if excedidas:
+                order.estado = "pendiente_aprobacion"
+                motivos = [m.strip() for m in (order.retencion_motivo or "").split(",") if m.strip()]
+                if "actividades" not in motivos:
+                    order.retencion_motivo = ", ".join([*motivos, "actividades"])
+                previo = order.retencion_detalle
+                order.retencion_detalle = {**previo, "actividades": excedidas} if isinstance(previo, dict) else excedidas
         await release_stock_for_order(db, order)
         if order.warehouse_id:
             await reserve_stock_for_order(db, order.warehouse_id, _cantidades(data.items))

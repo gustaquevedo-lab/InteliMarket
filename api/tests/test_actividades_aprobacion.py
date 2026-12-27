@@ -177,3 +177,22 @@ async def test_con_credito_pendiente_no_confirma():
         assert "actividades" not in req.motivo
         # No debe consumir aun
         mock_consumir.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_aprobar_venta_retenida_descuenta_el_presupuesto():
+    """Antes se llamaba a consumir con parámetros que no existen y el error quedaba tapado (08-14)."""
+    from api.src.sales import service
+
+    sale = Sale(id=uuid.uuid4(), company_id=uuid.uuid4(), condicion="contado", total=Decimal("92000"),
+                tipo_comprobante="factura", moneda="PYG", tipo_cambio=Decimal(1), user_id=uuid.uuid4(),
+                branch_id=uuid.uuid4(), warehouse_id=uuid.uuid4(), estado="pendiente_aprobacion")
+    consumir = AsyncMock()
+    with patch.object(service, "get_sale", AsyncMock(return_value=sale)), \
+         patch.object(service, "get_sale_items", AsyncMock(return_value=[])), \
+         patch("api.src.sales.schemas.SaleCreate", MagicMock()), \
+         patch.object(service, "_deduct_stock_for_sale", AsyncMock()), \
+         patch("api.src.actividades.service.consumir", consumir):
+        await service.finalize_approved_credit_sale(AsyncMock(), MagicMock(sale_id=sale.id))
+    consumir.assert_awaited_once()
+    assert consumir.await_args.args[1] is sale

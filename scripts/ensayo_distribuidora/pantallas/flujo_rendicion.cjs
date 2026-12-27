@@ -1,5 +1,5 @@
 // Rinde con clics las actividades de un proveedor sobre la copia: previa, Excel para revisar, cierre y Excel final.
-//   PW=.../playwright-core node flujo_rendicion.cjs SALIDA "proveedor" ciclo
+//   PW=.../playwright-core node flujo_rendicion.cjs SALIDA "proveedor" ciclo   (MONTO=... escribe otro importe en la primera cuenta)
 const { chromium } = require(process.env.PW || "playwright-core"), fs = require("fs")
 const [out = "/tmp/flujo", prov = "TROVATO", ciclo = "202611"] = process.argv.slice(2), UI = process.env.UI || "http://127.0.0.1:5199"
 fs.mkdirSync(out, { recursive: true })
@@ -17,7 +17,8 @@ fs.mkdirSync(out, { recursive: true })
     const v = await s.evaluate((s, r) => [...s.options].find(o => new RegExp(r, "i").test(o.text))?.value, prov); if (!v) throw Error("sin proveedor " + prov); await s.selectOption(v)
     await p.getByPlaceholder(/AAAAMM/).last().fill(ciclo); await p.getByRole("button", { name: /Calcular Previa/ }).click(); await p.waitForTimeout(2500); await foto("previa")
     await bajar(/para revisar/, "previa.xlsx")
-    await p.getByRole("button", { name: /Cerrar Rendición Formal/ }).click(); 
+    if (process.env.MONTO) { await p.getByLabel(/A recuperar en la cuenta/).first().fill(process.env.MONTO); await foto("monto") }
+    await p.getByRole("button", { name: /Cerrar Rendición Formal/ }).click()
     await p.waitForTimeout(3000); await foto("cerrada"); await bajar(/Descargar Informe Excel/, "cerrada.xlsx")
   } catch (e) { console.log("FALLO despues de", paso, String(e).slice(0, 400)); await p.screenshot({ path: `${out}/fallo.png` }) }
   await b.close()

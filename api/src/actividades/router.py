@@ -1,9 +1,10 @@
 """Router de Actividades y Rendiciones de Proveedores"""
 
 import uuid
+from decimal import Decimal
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select, func, desc
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,7 +26,8 @@ router = APIRouter(prefix="/api/v1/actividades", tags=["actividades"], dependenc
 
 class CerrarRendicionRequest(BaseModel):
     supplier_id: str
-    ciclo: str
+    ciclo: str = Field(pattern=r"^\d{4}(0[1-9]|1[0-2])$")
+    montos: Optional[dict[str, Decimal]] = None  # cuenta contable -> lo que se le reclama al proveedor
 
 
 def _get_cid(user: dict) -> uuid.UUID:
@@ -156,7 +158,8 @@ async def list_rendiciones(
             "total_bonificaciones": float(r.total_bonificaciones or 0),
             "total_rendicion": float(r.total_rendicion or r.monto or 0),
             "cobrado": float(r.cobrado or 0),
-            "saldo_pendiente": float((r.total_rendicion or r.monto or 0) - (r.cobrado or 0)),
+            "total_recuperar": float(r.monto or 0),
+            "saldo_pendiente": float((r.monto or 0) - (r.cobrado or 0)),
             "estado": r.estado,
             "asiento_id": str(r.asiento_id) if r.asiento_id else None,
             "cerrada_at": r.cerrada_at.isoformat() if r.cerrada_at else None,
@@ -199,7 +202,7 @@ async def cerrar_rendicion_endpoint(
 ):
     cid = _get_cid(user)
     uid = _get_uid(user)
-    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid)
+    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid, data.montos)
 
 
 @router.get("/rendiciones/{rendicion_id}/excel")
@@ -226,7 +229,6 @@ async def cobrar_rendicion_endpoint(
     user=Depends(require_auth),
 ):
     """Regla 08-20: registra la aplicación de la NC del proveedor contra la rendición."""
-    from decimal import Decimal
     from sqlalchemy import text as sa_text
     monto = Decimal(str(body.get("monto_cobrado") or 0))
     if monto <= 0:
@@ -235,7 +237,7 @@ async def cobrar_rendicion_endpoint(
         sa_text("""
             UPDATE actividad_rendiciones
             SET cobrado = COALESCE(cobrado, 0) + :monto,
-                estado = CASE WHEN COALESCE(cobrado, 0) + :monto >= COALESCE(total_rendicion, monto, 0) THEN 'conciliada' ELSE estado END,
+                estado = CASE WHEN COALESCE(cobrado, 0) + :monto >= COALESCE(monto, 0) THEN 'conciliada' ELSE estado END,
                 updated_at = NOW()
             WHERE id = :rid AND company_id = :cid
             RETURNING id, total_rendicion, cobrado, estado
@@ -257,7 +259,6 @@ async def create_actividad_endpoint(
 ):
     """Regla 08-15: alta de actividad comercial con tramos."""
     from datetime import date, datetime
-    from decimal import Decimal
     from api.src.actividades.models import ActividadTramo
     cid = _get_cid(user)
     ciclo = str(body.get("ciclo") or "").strip()
@@ -315,7 +316,6 @@ async def update_actividad_endpoint(
 ):
     """Regla 08-15: edición de actividad comercial."""
     from datetime import date
-    from decimal import Decimal
     cid = _get_cid(user)
     res = await db.execute(select(Actividad).where(Actividad.id == uuid.UUID(actividad_id), Actividad.company_id == cid))
     act = res.scalar_one_or_none()

@@ -282,7 +282,7 @@ async def create_accounts_receivable_for_sale(
     dias_plazo: int | None = None,
 ) -> None:
     if not fecha_vencimiento:
-        base_date = fecha_emision.date() if fecha_emision else date.today()
+        base_date = (fecha_emision or datetime.now(timezone.utc)).astimezone(ZoneInfo("America/Asuncion")).date()
         # Regla 02-17: vencimiento legacy es FECHA + 15 días (3.749/3.749 filas de ctas_a_cobrar).
         plazo = int(dias_plazo) if (dias_plazo and int(dias_plazo) > 0) else 15
         fecha_vencimiento = base_date + timedelta(days=plazo)

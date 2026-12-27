@@ -11,6 +11,7 @@ from api.src.actividades.models import Actividad, ActividadTramo, ActividadAplic
 from api.src.actividades.rendicion import (
     obtener_previa_rendicion,
     cerrar_rendicion,
+    recupero_por_cuenta,
     generar_excel_rendicion,
 )
 from api.src.financial.models import SupplierCreditNote
@@ -66,7 +67,11 @@ async def test_obtener_previa_rendicion_calcula_totales_correctamente():
     res_sup = MagicMock()
     res_sup.scalar_one_or_none.return_value = sup
 
-    db.execute.side_effect = [res_existing, res_acts, res_apps, res_sup]
+    # 4b. plan de cuentas: las actividades no tienen cuenta cargada
+    res_plan = MagicMock()
+    res_plan.scalars.return_value.all.return_value = []
+
+    db.execute.side_effect = [res_existing, res_acts, res_apps, res_plan, res_sup]
 
     previa = await obtener_previa_rendicion(db, company_id, supplier_id, ciclo)
 
@@ -79,6 +84,7 @@ async def test_obtener_previa_rendicion_calcula_totales_correctamente():
     assert previa["total_rendicion"] == 130000.0
     assert previa["cantidad_aplicaciones"] == 3
     assert len(previa["actividades"]) == 2
+    assert [(c["cuenta"], c["sugerido"]) for c in previa["cuentas"]] == [("", 130000)]
 
 
 @pytest.mark.asyncio
@@ -133,15 +139,10 @@ async def test_cerrar_rendicion_crea_asiento_y_vincula_aplicaciones():
     res_apps = MagicMock()
     res_apps.scalars.return_value.all.return_value = [app1, app2]
 
-    # 4. cuenta_debe
-    acc_debe = MagicMock(id=uuid.uuid4(), codigo="1152")
-    res_acc_debe = MagicMock()
-    res_acc_debe.scalar_one_or_none.return_value = acc_debe
-
-    # 5. cuenta_haber
-    acc_haber = MagicMock(id=uuid.uuid4(), codigo="4110")
-    res_acc_haber = MagicMock()
-    res_acc_haber.scalar_one_or_none.return_value = acc_haber
+    # 4. cuentas del plan
+    res_plan = MagicMock()
+    res_plan.scalars.return_value.all.return_value = [
+        MagicMock(id=uuid.uuid4(), codigo="1152"), MagicMock(id=uuid.uuid4(), codigo="3132")]
 
     # 6. period
     period = MagicMock(id=uuid.uuid4())
@@ -155,8 +156,7 @@ async def test_cerrar_rendicion_crea_asiento_y_vincula_aplicaciones():
         res_existing,
         res_acts,
         res_apps,
-        res_acc_debe,
-        res_acc_haber,
+        res_plan,
         res_sup,
     ]
 
@@ -342,3 +342,71 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
     assert (fila["Precio Lista Distribuidor"], fila["Total Vendido"], fila["Descuento"]) == (150001, 400000, 40000)
     assert fila["Código de la Actividad"] == "202610NESOBL"
     assert ws_detalle.cell(row=3, column=13).value == 40000
+
+
+def _act(cuenta, participacion, **kw):
+    return Actividad(id=uuid.uuid4(), nombre=f"ACT {cuenta}", tipo="escala", cuenta_contable=cuenta,
+                     participacion=participacion, **kw)
+
+
+def test_recupero_por_cuenta_aplica_la_participacion_de_cada_actividad():
+    """Noviembre de 2026, cuenta 1151 del legacy: 80 %, 100 %, 50 %, 1 % y 0 % (08-18)."""
+    acts = [_act("1151", Decimal(p)) for p in (80, 100, 50, 1, 0)] + [_act("11526", Decimal(80))]
+    valores = dict(zip([a.id for a in acts], (233021011, 16755054, 511384, 39015773, 4650386, 1196217)))
+    c = {x["cuenta"]: x for x in recupero_por_cuenta(acts, valores)}
+    assert c["1151"]["descontado"] == 293953608
+    assert c["1151"]["sugerido"] == 186416809 + 16755054 + 255692 + 390158
+    assert c["11526"]["sugerido"] == 956974  # 956.973,6 hacia arriba
+
+
+async def _cerrar(acts, valores, plan, montos=None, post=None):
+    apps = [ActividadAplicacion(id=uuid.uuid4(), actividad_id=a.id, descuento_monto=Decimal(v), valor=Decimal(v))
+            for a, v in zip(acts, valores)]
+    r = [MagicMock() for _ in range(5)]
+    r[0].scalar_one_or_none.return_value = None
+    r[1].scalars.return_value.all.return_value = acts
+    r[2].scalars.return_value.all.return_value = apps
+    r[3].scalars.return_value.all.return_value = [MagicMock(id=uuid.uuid4(), codigo=c) for c in plan]
+    r[4].scalar_one_or_none.return_value = Supplier(razon_social="GLORIA")
+    db = AsyncMock()
+    db.add = MagicMock()
+    db.execute.side_effect = r
+    post = post or AsyncMock(return_value={"entry": MagicMock(id=uuid.uuid4())})
+    ids = {c: m.id for c, m in zip(plan, r[3].scalars.return_value.all.return_value)}
+    with patch("api.src.actividades.rendicion._resolve_period_for_manual", return_value=MagicMock(id=uuid.uuid4())), \
+         patch("api.src.actividades.rendicion.post_accounting_entry", new=post):
+        res = await cerrar_rendicion(db, uuid.uuid4(), uuid.uuid4(), "202611", uuid.uuid4(), montos)
+    cod = {str(v): k for k, v in ids.items()}
+    return res, [(cod[x.args[1].account_id], x.args[1].tipo, x.args[1].monto, str(x.args[1].fecha)) for x in post.call_args_list]
+
+
+@pytest.mark.asyncio
+async def test_cerrar_asienta_cada_cuenta_y_respeta_el_monto_escrito():
+    acts = [_act("1151", Decimal(80)), _act("11517", Decimal(100)), _act("11512", Decimal(0))]
+    res, lineas = await _cerrar(acts, (1000, 500, 300), ["1151", "3131", "11517", "31315", "31111"], {"1151": Decimal(900)})
+    assert lineas == [
+        ("1151", "debe", 900.0, "2026-11-30"), ("3131", "haber", 900.0, "2026-11-30"),
+        ("11517", "debe", 500.0, "2026-11-30"), ("31315", "haber", 500.0, "2026-11-30"),
+    ]
+    assert (res["total_rendicion"], res["total_recuperar"]) == (1800.0, 1400.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cuenta,plan,montos,error", [
+    (None, ["31111"], None, "Falta la cuenta contable"),
+    ("1151", ["31111"], None, "No está en el plan"),
+    ("1151", ["1151", "3131"], {"1152": Decimal(5)}, "no válido"),
+    ("1151", ["1151", "3131"], {"1151": Decimal(-5)}, "no válido"),
+])
+async def test_no_cierra_si_no_puede_asentar(cuenta, plan, montos, error):
+    with pytest.raises(HTTPException) as e:
+        await _cerrar([_act(cuenta, Decimal(100))], (1000,), plan, montos)
+    assert error in e.value.detail
+
+
+@pytest.mark.asyncio
+async def test_periodo_cerrado_frena_el_cierre():
+    with pytest.raises(HTTPException) as e:
+        await _cerrar([_act("1151", Decimal(100))], (1000,), ["1151", "3131"], None,
+                      AsyncMock(return_value={"error": "El período 11/2026 está cerrado"}))
+    assert e.value.status_code == 409

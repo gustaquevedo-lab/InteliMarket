@@ -176,6 +176,7 @@ async def test_finalize_approved_contado_no_crea_ar_ni_toca_credito():
     with patch("api.src.sales.service.get_sale", return_value=sale), \
          patch("api.src.sales.service.get_sale_items", return_value=[]), \
          patch("api.src.sales.service._deduct_stock_for_sale") as mock_deduct, \
+         patch("api.src.actividades.service.consumir"), \
          patch("api.src.credit_accounts.service.process_purchase") as mock_purchase, \
          patch("api.src.accounts_receivable.service.create_accounts_receivable_for_sale") as mock_ar:
         out = await finalize_approved_credit_sale(db, req)

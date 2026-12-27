@@ -48,6 +48,7 @@ interface RendicionItem {
   total_descuentos: number
   total_bonificaciones: number
   total_rendicion: number
+  total_recuperar: number
   cobrado: number
   saldo_pendiente: number
   estado: "abierta" | "cerrada" | "conciliada"
@@ -81,6 +82,7 @@ export default function ActividadesPage() {
   const [selectedSupplier, setSelectedSupplier] = useState("")
   const [selectedCiclo, setSelectedCiclo] = useState(cicloActual)
   const [previaData, setPreviaData] = useState<any>(null)
+  const [montos, setMontos] = useState<Record<string, number>>({})
   const [loadingPrevia, setLoadingPrevia] = useState(false)
   const [closingRendicion, setClosingRendicion] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
@@ -123,6 +125,7 @@ export default function ActividadesPage() {
     try {
       const res = await api.actividades.rendiciones.previa(supId, ciclo)
       setPreviaData(res)
+      setMontos(Object.fromEntries((res.cuentas || []).map((c: any) => [c.cuenta, c.sugerido])))
     } catch (err: any) {
       toast.error("Error al calcular previa", err?.message || "No se pudo obtener la previa.")
       setPreviaData(null)
@@ -137,17 +140,19 @@ export default function ActividadesPage() {
     }
   }, [activeTab, selectedSupplier, selectedCiclo, loadPrevia])
 
+  const totalRecuperar = Object.values(montos).reduce((a, b) => a + b, 0)
+
   // Cerrar formalmente la rendición
   const handleCerrarRendicion = async () => {
     if (!selectedSupplier || !selectedCiclo || !previaData) return
-    if (!confirm(`¿Está seguro de cerrar la rendición para el ciclo ${selectedCiclo}?\nTotal a recuperar: ${formatPYG(previaData.total_rendicion)}\n\nEsta acción vinculará las ventas y generará el asiento contable.`)) {
+    if (!confirm(`¿Está seguro de cerrar la rendición para el ciclo ${selectedCiclo}?\nTotal a recuperar: ${formatPYG(totalRecuperar)}\n\nEsta acción vinculará las ventas y generará el asiento contable.`)) {
       return
     }
 
     setClosingRendicion(true)
     try {
-      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo)
-      toast.success("Rendición cerrada", `Se generó el asiento ${res.asiento_numero} por ${formatPYG(res.total_rendicion)}`)
+      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo, montos)
+      toast.success("Rendición cerrada", `Se generó el asiento ${res.asiento_numero} por ${formatPYG(res.total_recuperar)}`)
       // Recargar rendiciones y previa
       const rendsRes = await api.actividades.rendiciones.list()
       setRendiciones((rendsRes || []) as RendicionItem[])
@@ -538,7 +543,7 @@ export default function ActividadesPage() {
                   </div>
 
                   <div className="p-4 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60">
-                    <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase block">Total Rendición</span>
+                    <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 uppercase block">Total Descontado</span>
                     <span className="text-2xl font-black text-indigo-900 dark:text-indigo-200 mt-1 block">
                       {formatPYG(previaData.total_rendicion)}
                     </span>
@@ -564,6 +569,44 @@ export default function ActividadesPage() {
                     )}
                   </div>
                 </div>
+
+                {previaData.puede_cerrar && previaData.cuentas?.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700/60 overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-bold">
+                        <tr>
+                          <th className="py-2.5 px-4">Cuenta a recuperar</th>
+                          <th className="py-2.5 px-4">Contracuenta</th>
+                          <th className="py-2.5 px-4 text-right">Descontado</th>
+                          <th className="py-2.5 px-4 text-right">Según participación</th>
+                          <th className="py-2.5 px-4 text-right">A recuperar</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {previaData.cuentas.map((c: any) => (
+                          <tr key={c.cuenta}>
+                            <td className="py-2.5 px-4">{c.cuenta || "Sin cuenta"} {c.nombre?.split(" — ").pop() ?? "(no está en el plan)"}</td>
+                            <td className="py-2.5 px-4">{c.contracuenta} {c.contracuenta_nombre?.split(" — ").pop()}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums">{formatPYG(c.descontado)}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums">{formatPYG(c.sugerido)}</td>
+                            <td className="py-2.5 px-4 text-right">
+                              <input
+                                inputMode="numeric"
+                                aria-label={`A recuperar en la cuenta ${c.cuenta}`}
+                                value={(montos[c.cuenta] ?? 0).toLocaleString("es-PY")}
+                                onChange={(e) => setMontos((m) => ({ ...m, [c.cuenta]: Number(e.target.value.replace(/\D/g, "")) }))}
+                                className="w-36 px-2 py-1.5 rounded-lg text-right tabular-nums font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p className="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">
+                      Total a recuperar: <b className="text-slate-900 dark:text-white">{formatPYG(totalRecuperar)}</b>. Si el proveedor liquida otro importe, corregilo antes de cerrar.
+                    </p>
+                  </div>
+                )}
 
                 {/* Botones de acción */}
                 <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
@@ -634,7 +677,8 @@ export default function ActividadesPage() {
                     <th className="py-3 px-4">Proveedor</th>
                     <th className="py-3 px-4 text-right">Descuentos</th>
                     <th className="py-3 px-4 text-right">Bonificaciones</th>
-                    <th className="py-3 px-4 text-right">Total Rendición</th>
+                    <th className="py-3 px-4 text-right">Descontado</th>
+                    <th className="py-3 px-4 text-right">A recuperar</th>
                     <th className="py-3 px-4 text-center">Estado</th>
                     <th className="py-3 px-4 text-center">Acciones</th>
                   </tr>
@@ -642,7 +686,7 @@ export default function ActividadesPage() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
                   {rendiciones.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                      <td colSpan={8} className="py-8 text-center text-slate-400">
                         Aún no se han cerrado rendiciones comerciales.
                       </td>
                     </tr>
@@ -663,6 +707,9 @@ export default function ActividadesPage() {
                         </td>
                         <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-slate-900 dark:text-white">
                           {formatPYG(rend.total_rendicion)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-slate-900 dark:text-white">
+                          {formatPYG(rend.total_recuperar)}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <span

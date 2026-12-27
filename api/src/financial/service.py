@@ -2899,7 +2899,7 @@ async def create_supplier_credit_note(db: AsyncSession, company_id: str, data: S
             )
         )
         prev_nc = nc_sum_res.scalar() or Decimal(0)
-        target = rendicion.total_rendicion if (rendicion.total_rendicion and rendicion.total_rendicion > 0) else rendicion.monto
+        target = rendicion.monto
         if (prev_nc + monto_dec) >= target:
             rendicion.estado = "conciliada"
 
