@@ -11,21 +11,26 @@ import {
   TextInput,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { CheckinButton } from '@/components/gps/CheckinButton';
+import { Sugeridos } from '@/components/pedido/Sugeridos';
 import { ProductCard } from '@/components/pedido/ProductCard';
 import { CartSummary } from '@/components/pedido/CartSummary';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { useVisit } from '@/hooks/useVisit';
+import { marcarVisita, useCliente360 } from '@/hooks/useClientes';
+import { AvisoSinSenal } from '@/components/visita/AvisoSinSenal';
 import { usePedidoActual } from '@/hooks/usePedidoActual';
 import { buscarProductos, usePaquete } from '@/hooks/useCatalogo';
 import { AvisoPrecios } from '@/components/pedido/AvisoPrecios';
 import { useLocation } from '@/hooks/useLocation';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
+import { useSubirAlEscribir } from '@/hooks/useSubirAlEscribir';
+import { ProductoCliente } from '@/hooks/useCatalogo';
 import { useTheme } from '@/hooks/useTheme';
 import { api } from '@/lib/api';
 import { formatGS, formatDate } from '@/lib/format';
@@ -37,8 +42,10 @@ export default function VendedorVisitaScreen() {
   }>();
   const router = useRouter();
   const { theme, isDark } = useTheme();
+  const { lista, subir } = useSubirAlEscribir<ProductoCliente>();
 
   const {
+    tipo,
     visitId,
     customerId: activeCustomerId,
     customerName,
@@ -52,15 +59,17 @@ export default function VendedorVisitaScreen() {
     getCartItemCount,
   } = useVisit();
 
-  const { location, requestFix } = useLocation();
+  const cola = useQueryClient();
+  const { posicionActual } = useLocation();
   const { enqueueOrExecute } = useOfflineQueue();
 
-  const isVisitOpen = Boolean(visitId && activeCustomerId === customerId);
+  const isVisitOpen = Boolean(tipo === 'visita' && visitId && activeCustomerId === customerId);
+  const otraVisita = tipo === 'visita' && !!activeCustomerId && activeCustomerId !== customerId;
 
   // Tabs dentro de la visita abierta
   const [activeTab, setActiveTab] = useState<'pedido' | '360' | 'visita'>('pedido');
 
-  const { productos, totales, generado, clienteDesconocido, isLoading: loadingProducts, error } = usePedidoActual();
+  const { productos, sugeridos, totales, generado, clienteDesconocido, isLoading: loadingProducts, error } = usePedidoActual();
   const [searchQuery, setSearchQuery] = useState('');
   const buscado = useDeferredValue(searchQuery);
   const products = useMemo(() => buscarProductos(productos, buscado, 40), [productos, buscado]);
@@ -82,13 +91,7 @@ export default function VendedorVisitaScreen() {
   }, [elapsedSeconds]);
 
   // Query Cliente 360
-  const { data: customer360, isLoading: loading360 } = useQuery<any>({
-    queryKey: ['customer-360', customerId],
-    queryFn: async () => {
-      return await api.get<any>(`/customers/${customerId}/360`);
-    },
-    enabled: Boolean(customerId),
-  });
+  const { data: customer360, isLoading: loading360 } = useCliente360<any>(customerId);
 
   // Estado para el cierre de visita
   const [checkoutNotes, setCheckoutNotes] = useState('');
@@ -117,11 +120,11 @@ export default function VendedorVisitaScreen() {
 
     setClosingVisit(true);
     try {
-      const loc = location || (await requestFix());
+      const loc = await posicionActual();
       const payload = {
         visit_id: visitId,
-        lat: loc?.latitude ?? 0,
-        lng: loc?.longitude ?? 0,
+        lat: loc?.latitude ?? null,
+        lng: loc?.longitude ?? null,
         notas: checkoutNotes.trim() || (conPedido ? 'Visita con pedido completada' : 'Cliente sin pedido'),
         estado: conPedido ? 'cerrada' : 'sin_pedido',
         motivo_codigo: conPedido ? null : motivo,
@@ -134,6 +137,7 @@ export default function VendedorVisitaScreen() {
       });
 
       endVisit();
+      marcarVisita(cola, customerId!, conPedido ? 'cerrada' : 'sin_pedido').catch(() => {});
       Alert.alert('Visita Finalizada', 'La salida ha sido registrada con éxito.', [
         {
           text: 'Continuar a Ruta',
@@ -183,7 +187,7 @@ export default function VendedorVisitaScreen() {
 
       {/* ESTADO 1: SIN VISITA ABIERTA (Check-in requerido) */}
       {!isVisitOpen ? (
-        <ScrollView contentContainerStyle={styles.checkinScroll}>
+        <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.checkinScroll}>
           <Card style={styles.clientDetailCard}>
             <View style={styles.clientIconRow}>
               <View style={[styles.clientAvatar, { backgroundColor: isDark ? '#151C25' : '#EFF6FF' }]}>
@@ -215,13 +219,25 @@ export default function VendedorVisitaScreen() {
               Debes registrar tu llegada en el punto de venta para habilitar la toma de pedidos y auditoría.
             </Text>
 
+            {otraVisita ? (
+              <Button
+                title={`Primero cerrá la visita en ${customerName}`}
+                variant="warning"
+                onPress={() =>
+                  router.replace({ pathname: '/(vendedor)/visita/[id]', params: { id: activeCustomerId!, razon_social: customerName! } })
+                }
+                style={{ marginTop: 16 }}
+              />
+            ) : (
             <CheckinButton
               customerId={customerId!}
               customerName={clientTitle}
               onCheckinSuccess={(vId) => {
                 startVisit(vId, customerId!, clientTitle);
+                marcarVisita(cola, customerId!, 'abierta').catch(() => {});
               }}
             />
+            )}
           </View>
         </ScrollView>
       ) : (
@@ -246,7 +262,7 @@ export default function VendedorVisitaScreen() {
                 style={[
                   styles.tabText,
                   { color: activeTab === 'pedido' ? theme.primary : theme.textSecondary },
-                  activeTab === 'pedido' && { fontWeight: '800' },
+                  activeTab === 'pedido' && { fontWeight: '700' },
                 ]}
               >
                 PEDIDO {getCartItemCount() > 0 && `(${getCartItemCount()})`}
@@ -270,7 +286,7 @@ export default function VendedorVisitaScreen() {
                 style={[
                   styles.tabText,
                   { color: activeTab === '360' ? theme.primary : theme.textSecondary },
-                  activeTab === '360' && { fontWeight: '800' },
+                  activeTab === '360' && { fontWeight: '700' },
                 ]}
               >
                 FICHA 360
@@ -294,7 +310,7 @@ export default function VendedorVisitaScreen() {
                 style={[
                   styles.tabText,
                   { color: activeTab === 'visita' ? theme.primary : theme.textSecondary },
-                  activeTab === 'visita' && { fontWeight: '800' },
+                  activeTab === 'visita' && { fontWeight: '700' },
                 ]}
               >
                 CIERRE
@@ -338,17 +354,30 @@ export default function VendedorVisitaScreen() {
                 </View>
               ) : (
                 <FlashList
+                  ref={lista}
+                  ListHeaderComponent={
+                    searchQuery.trim() ? null : (
+                      <Sugeridos
+                        sugeridos={sugeridos}
+                        enPedido={cartQtyMap}
+                        onAgregar={(s) => addToCart(s.producto, s.cantidad)}
+                      />
+                    )
+                  }
                   data={products}
                   extraData={cartQtyMap}
                   keyboardShouldPersistTaps="handled"
+                  keyboardDismissMode="on-drag"
+                  automaticallyAdjustKeyboardInsets
                   keyExtractor={(item) => item.id}
-                  renderItem={({ item }) => {
+                  renderItem={({ item, index }) => {
                     const qty = cartQtyMap.get(item.id) || 0;
                     return (
                       <ProductCard
                         product={item}
                         quantityInCart={qty}
                         onCantidad={(n) => (qty ? updateCartQty(item.id, n) : addToCart(item, n))}
+                        onEscribir={() => subir(index)}
                       />
                     );
                   }}
@@ -370,11 +399,12 @@ export default function VendedorVisitaScreen() {
 
           {/* TAB 2: CLIENTE 360 */}
           {activeTab === '360' && (
-            <ScrollView contentContainerStyle={styles.scroll360}>
+            <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.scroll360}>
               {loading360 ? (
                 <ActivityIndicator size="large" color={theme.primary} />
               ) : customer360 ? (
                 <>
+                  <AvisoSinSenal desde={customer360.parcial} />
                   {/* Tarjeta de Crédito */}
                   <Card style={styles.card360}>
                     <Text style={[styles.card360Title, { color: theme.text }]}>Situación Crediticia</Text>
@@ -409,25 +439,6 @@ export default function VendedorVisitaScreen() {
                       </View>
                     )}
                   </Card>
-
-                  {/* Sugerencias de Productos */}
-                  {customer360.sugerencias && customer360.sugerencias.length > 0 && (
-                    <Card style={styles.card360}>
-                      <Text style={[styles.card360Title, { color: theme.text }]}>Sugerencias para este cliente</Text>
-                      {customer360.sugerencias.map((sug: any) => (
-                        <View
-                          key={sug.product_id}
-                          style={[styles.suggestionRow, { borderBottomColor: isDark ? '#232A34' : theme.borderLight }]}
-                        >
-                          <View style={{ flex: 1 }}>
-                            <Text style={[styles.sugName, { color: theme.text }]}>{sug.nombre}</Text>
-                            <Text style={[styles.sugReason, { color: theme.textMuted }]}>Motivo: {sug.motivo}</Text>
-                          </View>
-                          <Text style={[styles.sugPrice, { color: theme.primary }]}>{formatGS(sug.precio_venta)}</Text>
-                        </View>
-                      ))}
-                    </Card>
-                  )}
 
                   {/* Top Productos más comprados */}
                   {customer360.top_productos && customer360.top_productos.length > 0 && (
@@ -469,14 +480,14 @@ export default function VendedorVisitaScreen() {
                   )}
                 </>
               ) : (
-                <Text style={[styles.emptyText, { color: theme.textMuted }]}>Sin información 360 disponible</Text>
+                <Text style={[styles.emptyText, { color: theme.textMuted }]}>No se pudo cargar la ficha del cliente.</Text>
               )}
             </ScrollView>
           )}
 
           {/* TAB 3: CIERRE DE VISITA */}
           {activeTab === 'visita' && (
-            <ScrollView contentContainerStyle={styles.scrollCierre}>
+            <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.scrollCierre}>
               <Card style={styles.cardCierre}>
                 <Text style={[styles.card360Title, { color: theme.text }]}>Resumen y Cierre de Visita</Text>
                 <Text style={[styles.cierreSubtitle, { color: theme.textSecondary }]}>
@@ -564,10 +575,10 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 1,
   },
   timerBadge: {
@@ -580,8 +591,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   timerText: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   checkinScroll: {
     padding: 16,
@@ -606,14 +617,14 @@ const styles = StyleSheet.create({
   },
   clientName: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   clientRuc: {
-    fontSize: 13,
+    fontSize: 14,
     marginTop: 2,
   },
   clientAddress: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
   },
   creditPreview: {
@@ -625,19 +636,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   creditLabel: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '500',
   },
   creditAmount: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   checkinBox: {
     width: '100%',
     alignItems: 'center',
   },
   checkinInstruction: {
-    fontSize: 14,
+    fontSize: 15,
     textAlign: 'center',
     lineHeight: 20,
     marginBottom: 16,
@@ -662,8 +673,8 @@ const styles = StyleSheet.create({
     borderBottomColor: 'transparent',
   },
   tabText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
   },
   tabContent: {
     flex: 1,
@@ -684,7 +695,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
   },
   centerLoading: {
     flex: 1,
@@ -700,10 +711,10 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   emptyBody: {
-    fontSize: 13,
+    fontSize: 14,
   },
   scroll360: {
     padding: 16,
@@ -714,8 +725,8 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   card360Title: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
     marginBottom: 12,
   },
   creditRow: {
@@ -724,17 +735,17 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   creditSubLabel: {
-    fontSize: 11,
+    fontSize: 12,
     textTransform: 'uppercase',
   },
   creditBigAmount: {
     fontSize: 18,
-    fontWeight: '900',
+    fontWeight: '700',
     marginTop: 2,
   },
   creditTotalAmount: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
     marginTop: 2,
   },
   dangerAlertBox: {
@@ -746,8 +757,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   dangerAlertText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
     flex: 1,
   },
   suggestionRow: {
@@ -757,15 +768,15 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   sugName: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
   sugReason: {
-    fontSize: 11,
+    fontSize: 12,
   },
   sugPrice: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   topProdRow: {
     flexDirection: 'row',
@@ -774,14 +785,14 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   topProdName: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     flex: 1,
     marginRight: 8,
   },
   topProdQty: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   compraRow: {
     flexDirection: 'row',
@@ -791,18 +802,18 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   compraNum: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
   compraFecha: {
-    fontSize: 11,
+    fontSize: 12,
   },
   compraTotal: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
     textAlign: 'center',
     marginTop: 20,
   },
@@ -813,7 +824,7 @@ const styles = StyleSheet.create({
     padding: 18,
   },
   cierreSubtitle: {
-    fontSize: 13,
+    fontSize: 14,
     marginBottom: 16,
     lineHeight: 18,
   },

@@ -69,7 +69,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     color: colors.text,
   },
   centerLoading: {
@@ -88,7 +88,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
     color: colors.textMuted,
   },
 });

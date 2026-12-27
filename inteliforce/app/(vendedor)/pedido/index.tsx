@@ -12,12 +12,15 @@ import {
 import { useRouter } from 'expo-router';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
+import { Sugeridos } from '@/components/pedido/Sugeridos';
 import { ProductCard } from '@/components/pedido/ProductCard';
 import { CartSummary } from '@/components/pedido/CartSummary';
 import { useVisit } from '@/hooks/useVisit';
 import { usePedidoActual } from '@/hooks/usePedidoActual';
 import { buscarProductos } from '@/hooks/useCatalogo';
 import { AvisoPrecios } from '@/components/pedido/AvisoPrecios';
+import { useSubirAlEscribir } from '@/hooks/useSubirAlEscribir';
+import { ProductoCliente } from '@/hooks/useCatalogo';
 import { useTheme } from '@/hooks/useTheme';
 import { haptic } from '@/lib/haptics';
 import { ThemeColors } from '@/constants/colors';
@@ -25,10 +28,11 @@ import { ThemeColors } from '@/constants/colors';
 export default function PedidoCatalogScreen() {
   const router = useRouter();
   const { theme, isDark } = useTheme();
+  const { lista, subir } = useSubirAlEscribir<ProductoCliente>();
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
 
   const { customerName, addToCart, updateCartQty, getCartItemCount } = useVisit();
-  const { cart, productos, totales, generado, clienteDesconocido, isLoading, error } = usePedidoActual();
+  const { cart, productos, sugeridos, totales, generado, clienteDesconocido, isLoading, error } = usePedidoActual();
 
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('Todos');
@@ -81,7 +85,7 @@ export default function PedidoCatalogScreen() {
         </View>
         <View style={styles.itemsCountBadge}>
           <Text style={styles.itemsCountBadgeText}>
-            {filteredProducts.length} productos
+            {filteredProducts.length < 100 ? `${filteredProducts.length} productos` : 'Más de 100'}
           </Text>
         </View>
       </View>
@@ -99,7 +103,6 @@ export default function PedidoCatalogScreen() {
           onChangeText={setSearch}
           autoCapitalize="none"
           autoCorrect={false}
-          clearButtonMode="while-editing"
         />
         {search.length > 0 && (
           <TouchableOpacity
@@ -167,17 +170,30 @@ export default function PedidoCatalogScreen() {
         </View>
       ) : (
         <FlashList
+          ref={lista}
+          ListHeaderComponent={
+            search.trim() || selectedCategory !== 'Todos' ? null : (
+              <Sugeridos
+                sugeridos={sugeridos}
+                enPedido={cartQtyMap}
+                onAgregar={(s) => addToCart(s.producto, s.cantidad)}
+              />
+            )
+          }
           data={filteredProducts}
           extraData={cartQtyMap}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => {
+          renderItem={({ item, index }) => {
             const qty = cartQtyMap.get(item.id) || 0;
             return (
               <ProductCard
                 product={item}
                 quantityInCart={qty}
                 onCantidad={(n) => (qty ? updateCartQty(item.id, n) : addToCart(item, n))}
+                onEscribir={() => subir(index)}
               />
             );
           }}
@@ -220,12 +236,12 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     headerTitle: {
       fontSize: 16,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.text,
       letterSpacing: -0.2,
     },
     headerSubtitle: {
-      fontSize: 12,
+      fontSize: 13,
       color: theme.textSecondary,
       marginTop: 1,
     },
@@ -236,8 +252,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       backgroundColor: isDark ? '#1E293B' : '#E2E8F0',
     },
     itemsCountBadgeText: {
-      fontSize: 11,
-      fontWeight: '700',
+      fontSize: 12,
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     searchBar: {
@@ -258,7 +274,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     searchInput: {
       flex: 1,
-      fontSize: 14,
+      fontSize: 15,
       color: theme.text,
     },
     categoriesContainer: {
@@ -282,13 +298,13 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       borderColor: theme.primary,
     },
     categoryChipText: {
-      fontSize: 12,
+      fontSize: 13,
       fontWeight: '600',
       color: theme.textSecondary,
     },
     categoryChipTextActive: {
       color: isDark ? '#002109' : '#FFFFFF',
-      fontWeight: '800',
+      fontWeight: '700',
     },
     centerLoading: {
       flex: 1,
@@ -304,11 +320,11 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     emptyTitle: {
       fontSize: 16,
-      fontWeight: '700',
+      fontWeight: '600',
       color: theme.text,
     },
     emptySubtitle: {
-      fontSize: 13,
+      fontSize: 14,
       color: theme.textMuted,
       textAlign: 'center',
     },

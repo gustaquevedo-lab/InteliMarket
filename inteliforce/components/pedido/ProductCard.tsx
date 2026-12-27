@@ -15,12 +15,14 @@ interface ProductCardProps {
   product: ProductoCliente;
   quantityInCart: number;
   onCantidad: (cantidad: number) => void;
+  onEscribir?: () => void;
 }
 
 export function ProductCard({
   product,
   quantityInCart,
   onCantidad,
+  onEscribir,
 }: ProductCardProps) {
   const { theme, isDark } = useTheme();
   const stock = product.stock ?? 0;
@@ -143,10 +145,10 @@ export function ProductCard({
           </TouchableOpacity>
         ) : (
           <View style={styles.stepperContainer}>
-            <Cantidad nombre={product.nombre} cantidad={quantityInCart} onChange={onCantidad} />
+            <Cantidad nombre={product.nombre} cantidad={quantityInCart} onChange={onCantidad} onFocus={onEscribir} />
 
             <Text style={[styles.subtotalText, { color: theme.textSecondary }]}>
-              Subtotal: <Text style={{ fontWeight: '800', color: theme.text }}>{formatGS(precio * quantityInCart)}</Text>
+              Subtotal: <Text style={{ fontWeight: '700', color: theme.text }}>{formatGS(precio * quantityInCart)}</Text>
             </Text>
           </View>
         )}
@@ -173,12 +175,12 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   title: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
     lineHeight: 20,
   },
   sku: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
   },
   priceContainer: {
@@ -186,10 +188,10 @@ const styles = StyleSheet.create({
   },
   price: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   stock: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     marginTop: 2,
   },
@@ -208,8 +210,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   addButtonText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
   stepperContainer: {
     flexDirection: 'row',
@@ -230,11 +232,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   qtyText: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
   },
   subtotalText: {
-    fontSize: 13,
+    fontSize: 14,
     marginLeft: 'auto',
   },
   stockBadge: {
@@ -245,8 +247,8 @@ const styles = StyleSheet.create({
     alignSelf: 'flex-end',
   },
   stockBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });
 

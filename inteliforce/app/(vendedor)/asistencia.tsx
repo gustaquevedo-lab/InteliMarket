@@ -44,7 +44,6 @@ interface AttendanceTodayData {
     empresa: string;
     salario?: number;
     sueldok_sync: boolean;
-    horario?: string;
   };
   metricas_empresa?: {
     totalEmployees?: number;
@@ -90,7 +89,7 @@ export default function AsistenciaScreen() {
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
   const queryClient = useQueryClient();
-  const { location, accuracy, requestFix, isLocating } = useLocation();
+  const { location, accuracy, posicionActual, isLocating } = useLocation();
 
   const [activeTab, setActiveTab] = useState<'mi_jornada' | 'equipo'>('mi_jornada');
   const [teamSearch, setTeamSearch] = useState('');
@@ -132,7 +131,7 @@ export default function AsistenciaScreen() {
   // Mutación para registrar punch
   const punchMutation = useMutation({
     mutationFn: async (tipo: 'entrada' | 'salida' | 'almuerzo_inicio' | 'almuerzo_fin') => {
-      const loc = location || (await requestFix());
+      const loc = await posicionActual();
       return await marcarJornada(tipo, loc);
     },
     onSuccess: (res) => {
@@ -169,6 +168,7 @@ export default function AsistenciaScreen() {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    hour12: false,
   });
 
   const dateFormatted = currentTime.toLocaleDateString('es-PY', {
@@ -204,7 +204,7 @@ export default function AsistenciaScreen() {
         style={[
           styles.headerBar,
           {
-            paddingTop: insets.top + 8,
+            paddingTop: 12, // el borde superior ya lo deja libre app/_layout
             backgroundColor: isDark ? '#0F172A' : '#012611',
             borderBottomColor: theme.border,
           },
@@ -212,8 +212,8 @@ export default function AsistenciaScreen() {
       >
         <View style={styles.headerTop}>
           <View style={{ flex: 1, paddingRight: 8 }}>
-            <Text style={styles.brandTitle}>Inteliforce Asistencia</Text>
-            <Text style={styles.brandSubtitle}>Control de Jornada • Casa Gonzalito S.R.L.</Text>
+            <Text style={styles.brandTitle}>Asistencia</Text>
+            <Text style={styles.brandSubtitle}>Control de jornada</Text>
           </View>
           <View style={[styles.statusBadge, { backgroundColor: estadoBadge.bg }]}>
             <View style={[styles.statusDot, { backgroundColor: estadoBadge.color }]} />
@@ -270,7 +270,7 @@ export default function AsistenciaScreen() {
                   { color: activeTab === 'equipo' ? (isDark ? '#002109' : '#FFFFFF') : '#94A3B8' },
                 ]}
               >
-                Supervisión Equipo ({teamData?.colaboradores?.length || 33})
+                Supervisión Equipo ({teamData?.colaboradores?.length ?? 0})
               </Text>
             </TouchableOpacity>
           </View>
@@ -278,7 +278,7 @@ export default function AsistenciaScreen() {
       </View>
 
       {/* Content */}
-      <ScrollView
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 24 }]}
         refreshControl={
           <RefreshControl
@@ -325,7 +325,7 @@ export default function AsistenciaScreen() {
                 >
                   <View style={styles.metricHeader}>
                     <Ionicons name="hourglass-outline" size={16} color="#38BDF8" />
-                    <Text style={[styles.metricLabel, { color: theme.textMuted }]}>TIEMPO ACTIVO</Text>
+                    <Text style={[styles.metricLabel, { color: theme.textMuted }]}>ACTIVO</Text>
                   </View>
                   <Text style={[styles.metricValue, { color: theme.text }]}>
                     {estado === 'en_jornada' || estado === 'jornada_cerrada' ? horasTrabajadas : '—'}
@@ -351,14 +351,14 @@ export default function AsistenciaScreen() {
               {/* GPS status */}
               <View style={[styles.gpsBox, { backgroundColor: isDark ? '#0F172A' : '#F8FAFC' }]}>
                 <Ionicons
-                  name={accuracy <= 50 ? 'checkmark-circle' : 'location'}
+                  name={accuracy !== null && accuracy <= 50 ? 'checkmark-circle' : 'location'}
                   size={16}
-                  color={accuracy <= 50 ? '#10B981' : '#F59E0B'}
+                  color={accuracy !== null && accuracy <= 50 ? '#10B981' : '#F59E0B'}
                 />
                 <Text style={[styles.gpsText, { color: theme.textSecondary }]}>
                   {isLocating
                     ? 'Adquiriendo precisión GPS...'
-                    : location
+                    : location && accuracy !== null
                     ? `GPS Verificado (±${Math.round(accuracy)}m) • Casa Gonzalito`
                     : 'GPS listo para marcación'}
                 </Text>
@@ -386,8 +386,8 @@ export default function AsistenciaScreen() {
                       disabled={punchMutation.isPending}
                       activeOpacity={0.8}
                     >
-                      <Ionicons name="cafe-outline" size={18} color="#D97706" />
-                      <Text style={[styles.pauseBtnText, { color: '#D97706' }]}>Pausa Almuerzo</Text>
+                      <Ionicons name="cafe-outline" size={18} color={isDark ? '#FDE68A' : '#92400E'} />
+                      <Text style={[styles.pauseBtnText, { color: isDark ? '#FDE68A' : '#92400E' }]}>Almuerzo</Text>
                     </TouchableOpacity>
 
                     <Button
@@ -427,7 +427,7 @@ export default function AsistenciaScreen() {
                   <View style={[styles.closedAlert, { backgroundColor: isDark ? '#0C4A6E' : '#E0F2FE' }]}>
                     <Ionicons name="shield-checkmark" size={22} color="#0284C7" />
                     <Text style={[styles.closedText, { color: '#0284C7' }]}>
-                      Jornada de hoy completada y sincronizada con SueldOK RRHH.
+                      Jornada de hoy completada.
                     </Text>
                   </View>
                 )}
@@ -442,13 +442,15 @@ export default function AsistenciaScreen() {
                     GESTIÓN DEL PERSONAL
                   </Text>
                   <Text style={[styles.cardSubtitle, { color: theme.text }]}>
-                    Ficha de Colaborador • SueldOK
+                    Ficha de colaborador
                   </Text>
                 </View>
+                {attendance?.colaborador?.sueldok_sync && (
                 <View style={styles.sueldokBadge}>
                   <Ionicons name="cloud-done" size={14} color="#10B981" />
-                  <Text style={styles.sueldokBadgeText}>SueldOK Sync</Text>
+                  <Text style={styles.sueldokBadgeText}>En SueldOK</Text>
                 </View>
+                )}
               </View>
 
               <View style={styles.infoGrid}>
@@ -484,13 +486,6 @@ export default function AsistenciaScreen() {
                   <Text style={[styles.infoLabel, { color: theme.textMuted }]}>EMPRESA VINCULADA</Text>
                   <Text style={[styles.infoVal, { color: theme.text }]}>
                     {attendance?.colaborador?.empresa || 'Casa Gonzalito S.R.L.'}
-                  </Text>
-                </View>
-
-                <View style={styles.infoCol}>
-                  <Text style={[styles.infoLabel, { color: theme.textMuted }]}>HORARIO ESTABLECIDO</Text>
-                  <Text style={[styles.infoVal, { color: theme.text }]}>
-                    {attendance?.colaborador?.horario || '08:00 - 17:00 hs'}
                   </Text>
                 </View>
               </View>
@@ -540,7 +535,7 @@ export default function AsistenciaScreen() {
                             : 'Fin Pausa Almuerzo'}
                         </Text>
                         <Text style={[styles.punchCoords, { color: theme.textMuted }]}>
-                          {m.coords ? `GPS: ${m.coords.lat.toFixed(4)}, ${m.coords.lng.toFixed(4)}` : 'Sincronizado vía SueldOK'}
+                          {m.coords ? `GPS: ${m.coords.lat.toFixed(4)}, ${m.coords.lng.toFixed(4)}` : 'Sin ubicación'}
                         </Text>
                       </View>
                     </View>
@@ -580,7 +575,7 @@ export default function AsistenciaScreen() {
                   { backgroundColor: isDark ? '#1E293B' : '#FFFFFF', borderColor: theme.border },
                 ]}
               >
-                <Text style={[styles.kpiNum, { color: '#10B981' }]}>
+                <Text style={[styles.kpiNum, { color: isDark ? '#10B981' : '#047857' }]}>
                   {teamData?.metricas?.presentToday || 0}
                 </Text>
                 <Text style={[styles.kpiTitle, { color: theme.textMuted }]}>Presentes Hoy</Text>
@@ -592,7 +587,7 @@ export default function AsistenciaScreen() {
                   { backgroundColor: isDark ? '#1E293B' : '#FFFFFF', borderColor: theme.border },
                 ]}
               >
-                <Text style={[styles.kpiNum, { color: '#F59E0B' }]}>
+                <Text style={[styles.kpiNum, { color: isDark ? '#F59E0B' : '#B45309' }]}>
                   {teamData?.metricas?.lateToday || 0}
                 </Text>
                 <Text style={[styles.kpiTitle, { color: theme.textMuted }]}>Tardanzas</Text>
@@ -674,7 +669,7 @@ export default function AsistenciaScreen() {
                           {member.cargo} • CI: {member.ci}
                         </Text>
                         {member.entrada && member.entrada !== '—' && (
-                          <Text style={[styles.memberEntrada, { color: '#10B981' }]}>
+                          <Text style={[styles.memberEntrada, { color: isDark ? '#10B981' : '#047857' }]}>
                             Marcó entrada: {member.entrada} hs
                           </Text>
                         )}
@@ -714,12 +709,12 @@ const styles = StyleSheet.create({
   },
   brandTitle: {
     fontSize: 20,
-    fontWeight: '900',
+    fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: -0.3,
   },
   brandSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     color: '#94A3B8',
     marginTop: 2,
   },
@@ -737,8 +732,8 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   statusText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   tabContainer: {
     flexDirection: 'row',
@@ -757,8 +752,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   tabBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
   },
   scrollContent: {
     padding: 16,
@@ -770,13 +765,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   dateText: {
-    fontSize: 12,
-    fontWeight: '800',
-    letterSpacing: 0.8,
+    fontSize: 13,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   clockTime: {
     fontSize: 42,
-    fontWeight: '900',
+    fontWeight: '700',
     marginVertical: 4,
     letterSpacing: -1,
   },
@@ -800,13 +795,13 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   metricLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   metricValue: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
   },
   gpsBox: {
     flexDirection: 'row',
@@ -819,7 +814,7 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   gpsText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     flex: 1,
   },
@@ -845,8 +840,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   pauseBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   closedAlert: {
     flexDirection: 'row',
@@ -856,8 +851,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   closedText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     flex: 1,
   },
   card: {
@@ -871,13 +866,13 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   cardTitle: {
-    fontSize: 11,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   cardSubtitle: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
     marginTop: 2,
   },
   sueldokBadge: {
@@ -891,8 +886,8 @@ const styles = StyleSheet.create({
   },
   sueldokBadgeText: {
     color: '#10B981',
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   infoGrid: {
     flexDirection: 'row',
@@ -903,14 +898,14 @@ const styles = StyleSheet.create({
     width: '47%',
   },
   infoLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.3,
     marginBottom: 2,
   },
   infoVal: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   punchRow: {
     flexDirection: 'row',
@@ -926,16 +921,16 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   punchTipo: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   punchCoords: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 1,
   },
   punchHora: {
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 15,
+    fontWeight: '700',
   },
   emptyBox: {
     paddingVertical: 20,
@@ -943,7 +938,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   emptyText: {
-    fontSize: 12,
+    fontSize: 13,
     textAlign: 'center',
   },
   kpiRow: {
@@ -960,11 +955,11 @@ const styles = StyleSheet.create({
   },
   kpiNum: {
     fontSize: 18,
-    fontWeight: '900',
+    fontWeight: '700',
   },
   kpiTitle: {
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 2,
     textAlign: 'center',
   },
@@ -979,7 +974,7 @@ const styles = StyleSheet.create({
   },
   teamSearchInput: {
     flex: 1,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
   },
   memberCard: {
@@ -1009,20 +1004,20 @@ const styles = StyleSheet.create({
   },
   memberInitialsText: {
     color: '#002109',
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 15,
+    fontWeight: '700',
   },
   memberName: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   memberCargo: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   memberEntrada: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 2,
   },
   memberStatusBadge: {
@@ -1031,7 +1026,7 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   memberStatusText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
 });

@@ -12,17 +12,19 @@ import {
   RefreshControl,
 } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { useTheme } from '@/hooks/useTheme';
-import { useVisit } from '@/hooks/useVisit';
-import { useCatalogo } from '@/hooks/useCatalogo';
+import { useAbrirPedido } from '@/hooks/useAbrirPedido';
+import { ProductoCliente, useCatalogo } from '@/hooks/useCatalogo';
+import { Sugeridos } from '@/components/pedido/Sugeridos';
 import { useAttendanceGuard } from '@/hooks/useAttendanceGuard';
 import { haptic } from '@/lib/haptics';
-import { api } from '@/lib/api';
+import { mensajeDe } from '@/lib/api';
+import { useCliente360 } from '@/hooks/useClientes';
+import { AvisoSinSenal } from '@/components/visita/AvisoSinSenal';
 import { formatGS } from '@/lib/format';
 
 interface PendingInvoiceItem {
@@ -42,15 +44,6 @@ interface TopProductItem {
   sku: string;
   compras_recientes: number;
   precio_habitual: number;
-  linea_nombre?: string;
-}
-
-interface SuggestionItem {
-  product_id: string;
-  nombre: string;
-  sku: string;
-  precio_venta: number;
-  motivo: string;
   linea_nombre?: string;
 }
 
@@ -85,15 +78,10 @@ interface Customer360Data {
     estado?: string;
   }>;
   top_productos: TopProductItem[];
-  sugerencias: SuggestionItem[];
-  marco_sugerencia?: string;
-  marco_analisis?: {
-    dias_sin_compra?: number | null;
-    nivel_riesgo?: string;
-    oportunidad_reposicion?: boolean;
-    top_linea?: string;
-  };
+  avisos?: string[];
 }
+
+const SIN_PEDIDO = new Map<string, number>();
 
 export default function Customer360Screen() {
   const router = useRouter();
@@ -104,20 +92,15 @@ export default function Customer360Screen() {
   }>();
   const { theme, isDark } = useTheme();
 
-  const [activeTab, setActiveTab] = useState<'finanzas' | 'frecuencia' | 'sugerencias' | 'ubicacion'>('finanzas');
+  const [activeTab, setActiveTab] = useState<'finanzas' | 'frecuencia' | 'ubicacion'>('finanzas');
 
   const {
     data: customer,
     isLoading,
     refetch,
     isRefetching,
-  } = useQuery<Customer360Data>({
-    queryKey: ['customer-360-detail', customerId],
-    queryFn: async () => {
-      return await api.get<Customer360Data>(`/customers/${customerId}/360`);
-    },
-    enabled: Boolean(customerId),
-  });
+    error,
+  } = useCliente360<Customer360Data>(customerId);
 
   const clientName = customer?.razon_social || razon_social || 'Cliente Casa Gonzalito';
   const fantasia = customer?.nombre_fantasia;
@@ -131,52 +114,34 @@ export default function Customer360Screen() {
   }, [customer]);
 
   const estadoBadge = useMemo(() => {
-    if (!customer) return { label: 'Al Día', color: '#10B981', bg: isDark ? '#064E3B' : '#D1FAE5' };
+    if (!customer) return { corto: '—', label: 'Sin datos', color: '#94A3B8', bg: isDark ? '#1E293B' : '#F1F5F9' };
     if (customer.documentos_vencidos > 0 || customer.estado_credito === 'moroso') {
       return {
-        label: `Moroso (${customer.documentos_vencidos} Vencidos)`,
+        corto: 'Moroso', label: `Moroso (${customer.documentos_vencidos} Vencidos)`,
         color: '#EF4444',
         bg: isDark ? '#7F1D1D' : '#FEE2E2',
       };
     }
     if (customer.saldo_disponible <= 0 && customer.credito_limite > 0) {
       return {
-        label: 'Límite Excedido',
+        corto: 'Excedido', label: 'Límite Excedido',
         color: '#F59E0B',
         bg: isDark ? '#78350F' : '#FEF3C7',
       };
     }
     return {
-      label: 'Al Día / Normal',
+      corto: 'Al día', label: 'Al día',
       color: '#10B981',
       bg: isDark ? '#064E3B' : '#D1FAE5',
     };
   }, [customer, isDark]);
 
-  const { startVisit, hydrateCartFromSuggestions } = useVisit();
-  const { productos } = useCatalogo(customerId);
+  const abrirPedido = useAbrirPedido();
+  const { productos, sugeridos } = useCatalogo(customerId);
   const { guardAction } = useAttendanceGuard();
 
-  const handleHydrateMarcoOrder = () => {
-    guardAction(() => {
-      haptic.success();
-      startVisit(
-        `visit_marco_${Date.now()}`,
-        customerId,
-        customer?.nombre_fantasia || customer?.razon_social || clientName
-      );
-
-      const sugeridos = customer?.sugerencias?.length ? customer.sugerencias : (customer?.top_productos || []).slice(0, 3);
-      const ids = new Set(sugeridos.map((s) => s.product_id));
-      const items = productos.filter((p) => ids.has(p.id) && p.stock > 0);
-      if (items.length > 0) hydrateCartFromSuggestions(items);
-
-      router.push({
-        pathname: '/(vendedor)/pedido',
-        params: { customerId, razon_social: clientName },
-      });
-    });
-  };
+  const nuevoPedido = (lineas: { producto: ProductoCliente; cantidad: number }[] = []) =>
+    abrirPedido(customerId, clientName, lineas);
 
   const handleCall = () => {
     if (!customer?.telefono) {
@@ -218,7 +183,7 @@ export default function Customer360Screen() {
         style={[
           styles.headerBar,
           {
-            paddingTop: insets.top + 8,
+            paddingTop: 12, // el borde superior ya lo deja libre app/_layout
             backgroundColor: isDark ? '#0F172A' : '#012611',
             borderBottomColor: theme.border,
           },
@@ -291,16 +256,10 @@ export default function Customer360Screen() {
           <Card style={[styles.heroCard, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
             <View style={styles.heroTop}>
               <View style={{ flex: 1 }}>
-                {fantasia ? (
-                  <>
-                    <Text style={[styles.heroFantasia, { color: theme.text }]}>{fantasia}</Text>
-                    <Text style={[styles.heroRazonSocial, { color: theme.textSecondary }]}>
-                      {clientName}
-                    </Text>
-                  </>
-                ) : (
-                  <Text style={[styles.heroFantasia, { color: theme.text }]}>{clientName}</Text>
-                )}
+                <Text style={[styles.heroFantasia, { color: theme.text }]}>{clientName}</Text>
+                {fantasia && fantasia !== clientName ? (
+                  <Text style={[styles.heroRazonSocial, { color: theme.textSecondary }]}>{fantasia}</Text>
+                ) : null}
 
                 <View style={styles.tagsRow}>
                   {customer?.ruc && (
@@ -351,10 +310,9 @@ export default function Customer360Screen() {
                 variant="primary"
                 icon={<Ionicons name="location" size={18} color={isDark ? '#002109' : '#FFFFFF'} />}
                 onPress={() =>
-                  router.push({
-                    pathname: '/(vendedor)/visita/[id]',
-                    params: { id: customerId, razon_social: clientName },
-                  })
+                  guardAction(() =>
+                    router.push({ pathname: '/(vendedor)/visita/[id]', params: { id: customerId, razon_social: clientName } })
+                  )
                 }
                 style={{ flex: 1 }}
               />
@@ -363,89 +321,29 @@ export default function Customer360Screen() {
                 title="Nuevo Pedido"
                 size="md"
                 variant="secondary"
-                icon={<Ionicons name="cart" size={18} color={theme.text} />}
-                onPress={() =>
-                  router.push({
-                    pathname: '/(vendedor)/pedido',
-                    params: { customerId, razon_social: clientName },
-                  })
-                }
+                icon={<Ionicons name="cart" size={18} color={isDark ? '#002109' : '#FFFFFF'} />}
+                onPress={() => nuevoPedido()}
                 style={{ flex: 1 }}
               />
             </View>
           </Card>
 
-          {/* Card de Marco - Asistente de Inteligencia Comercial */}
-          {customer?.marco_sugerencia && (
-            <Card
-              style={[
-                styles.marcoCard,
-                {
-                  backgroundColor: isDark ? '#0F172A' : '#F0FDF4',
-                  borderColor: isDark ? '#1E3A5F' : '#BBF7D0',
-                },
-              ]}
-            >
-              <View style={styles.marcoHeader}>
-                <View style={styles.marcoTitleRow}>
-                  <View style={[styles.marcoIconCircle, { backgroundColor: isDark ? '#1E293B' : '#DCFCE7' }]}>
-                    <Ionicons name="sparkles" size={16} color={theme.primary} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[styles.marcoTitle, { color: theme.text }]}>Marco (IA Comercial)</Text>
-                    <Text style={[styles.marcoSubtitle, { color: theme.textSecondary }]}>
-                      Sugerencia de pedido y diagnóstico en tiempo real
-                    </Text>
-                  </View>
-                </View>
-                <View style={[styles.marcoBadge, { backgroundColor: isDark ? '#064E3B' : '#D1FAE5' }]}>
-                  <Text style={[styles.marcoBadgeText, { color: '#10B981' }]}>IA Activa</Text>
-                </View>
-              </View>
+          {customer?.avisos?.map((aviso) => (
+            <View key={aviso} style={[styles.aviso, { backgroundColor: isDark ? '#451A03' : '#FEF3C7' }]}>
+              <Ionicons name="alert-circle" size={18} color={isDark ? '#FBBF24' : '#92400E'} />
+              <Text style={[styles.avisoTexto, { color: isDark ? '#FDE68A' : '#92400E' }]}>{aviso}</Text>
+            </View>
+          ))}
 
-              <Text style={[styles.marcoText, { color: theme.text }]}>
-                {customer.marco_sugerencia}
-              </Text>
+          <Sugeridos sugeridos={sugeridos} enPedido={SIN_PEDIDO} onAgregar={(s) => nuevoPedido([s])} />
 
-              {customer.marco_analisis && (
-                <View style={[styles.marcoMetaRow, { borderTopColor: isDark ? '#1E293B' : '#DCFCE7' }]}>
-                  {customer.marco_analisis.dias_sin_compra !== null && customer.marco_analisis.dias_sin_compra !== undefined && (
-                    <Text style={[styles.marcoMetaText, { color: theme.textMuted }]}>
-                      ⏱️ Sin compra: <Text style={{ fontWeight: '800', color: theme.text }}>{customer.marco_analisis.dias_sin_compra}d</Text>
-                    </Text>
-                  )}
-                  <Text style={[styles.marcoMetaText, { color: theme.textMuted }]}>
-                    📦 Foco: <Text style={{ fontWeight: '800', color: theme.text }}>{customer.marco_analisis.top_linea}</Text>
-                  </Text>
-                  <Text style={[styles.marcoMetaText, { color: theme.textMuted }]}>
-                    🛡️ Riesgo:{' '}
-                    <Text
-                      style={{
-                        fontWeight: '800',
-                        color: customer.marco_analisis.nivel_riesgo === 'alto' ? '#EF4444' : theme.text,
-                      }}
-                    >
-                      {customer.marco_analisis.nivel_riesgo?.toUpperCase()}
-                    </Text>
-                  </Text>
-                </View>
-              )}
-
-              {/* 1-Click Order Hydration Button */}
-              <TouchableOpacity
-                style={styles.marcoHydrateBtn}
-                onPress={handleHydrateMarcoOrder}
-                activeOpacity={0.85}
-              >
-                <Ionicons name="flash" size={16} color="#002109" />
-                <Text style={styles.marcoHydrateBtnText}>
-                  ⚡ Cargar Pedido Sugerido por Marco ({customer.sugerencias?.length || (customer.top_productos?.length ? Math.min(3, customer.top_productos.length) : 0)} ítems)
-                </Text>
-                <Ionicons name="arrow-forward" size={16} color="#002109" />
-              </TouchableOpacity>
-            </Card>
-          )}
-
+          {!customer ? (
+            <Text style={{ color: theme.textMuted, textAlign: 'center', padding: 24 }}>
+              {error ? `No se pudo cargar la ficha: ${mensajeDe(error)}` : 'Sin datos del cliente.'}
+            </Text>
+          ) : (
+            <>
+          <AvisoSinSenal desde={customer.parcial} />
           {/* Sub-tabs segmentados */}
           <View style={styles.subtabsContainer}>
             <TouchableOpacity
@@ -465,6 +363,7 @@ export default function Customer360Screen() {
               </Text>
             </TouchableOpacity>
 
+            {!customer.parcial && (
             <TouchableOpacity
               style={[
                 styles.subtabBtn,
@@ -481,23 +380,7 @@ export default function Customer360Screen() {
                 Frecuencia
               </Text>
             </TouchableOpacity>
-
-            <TouchableOpacity
-              style={[
-                styles.subtabBtn,
-                activeTab === 'sugerencias' && { backgroundColor: theme.primary },
-              ]}
-              onPress={() => setActiveTab('sugerencias')}
-            >
-              <Text
-                style={[
-                  styles.subtabText,
-                  { color: activeTab === 'sugerencias' ? (isDark ? '#002109' : '#FFFFFF') : '#94A3B8' },
-                ]}
-              >
-                Sugerencias IA ({customer?.sugerencias?.length || 0})
-              </Text>
-            </TouchableOpacity>
+            )}
 
             <TouchableOpacity
               style={[
@@ -532,7 +415,7 @@ export default function Customer360Screen() {
                   >
                     <Text style={[styles.scorecardLabel, { color: theme.textMuted }]}>Estado</Text>
                     <Text style={[styles.scorecardVal, { color: estadoBadge.color }]}>
-                      {estadoBadge.label.split(' ')[0]}
+                      {estadoBadge.corto}
                     </Text>
                   </View>
                   <View
@@ -578,7 +461,7 @@ export default function Customer360Screen() {
                     <Text style={[styles.creditLabel, { color: theme.textMuted }]}>
                       SALDO DISPONIBLE
                     </Text>
-                    <Text style={[styles.creditDispo, { color: '#10B981' }]}>
+                    <Text style={[styles.creditDispo, { color: isDark ? '#10B981' : '#047857' }]}>
                       {formatGS(customer?.saldo_disponible || 0)}
                     </Text>
                   </View>
@@ -635,6 +518,8 @@ export default function Customer360Screen() {
                 )}
               </Card>
 
+              {!customer.parcial && (
+                <>
               {/* Tarjeta de Cartera y Valores */}
               <Card style={[styles.card, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
                 <Text style={[styles.cardSectionTitle, { color: theme.textSecondary }]}>
@@ -690,7 +575,7 @@ export default function Customer360Screen() {
                       { backgroundColor: isDark ? '#0F172A' : '#F8FAFC', borderColor: theme.border },
                     ]}
                   >
-                    <Text style={[styles.carteraVal, { color: '#F59E0B' }]}>
+                    <Text style={[styles.carteraVal, { color: isDark ? '#F59E0B' : '#B45309' }]}>
                       {formatGS(customer?.deuda_total_consolidada || 0)}
                     </Text>
                     <Text style={[styles.carteraLabel, { color: theme.textMuted }]}>
@@ -750,11 +635,13 @@ export default function Customer360Screen() {
                   </View>
                 )}
               </Card>
+                </>
+              )}
             </>
           )}
 
           {/* TAB 2: FRECUENCIA Y CATÁLOGO HABITUAL */}
-          {activeTab === 'frecuencia' && (
+          {activeTab === 'frecuencia' && !customer.parcial && (
             <>
               {/* Top Productos habituales */}
               <Card style={[styles.card, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
@@ -788,12 +675,9 @@ export default function Customer360Screen() {
                         </Text>
                         <TouchableOpacity
                           style={[styles.addBtnMini, { backgroundColor: theme.primary }]}
-                          onPress={() =>
-                            router.push({
-                              pathname: '/(vendedor)/pedido',
-                              params: { customerId, preselectedSku: prod.sku },
-                            })
-                          }
+                          onPress={() => nuevoPedido(
+                              productos.filter((p) => p.id === prod.product_id && p.stock > 0).map((producto) => ({ producto, cantidad: 1 }))
+                            )}
                           activeOpacity={0.7}
                         >
                           <Ionicons name="add" size={16} color={isDark ? '#002109' : '#FFFFFF'} />
@@ -846,7 +730,7 @@ export default function Customer360Screen() {
                         <Text style={[styles.compraTotal, { color: theme.primary }]}>
                           {formatGS(compra.total || 0)}
                         </Text>
-                        <Text style={[styles.compraEstado, { color: '#10B981' }]}>
+                        <Text style={[styles.compraEstado, { color: isDark ? '#10B981' : '#047857' }]}>
                           {compra.estado || 'confirmado'}
                         </Text>
                       </View>
@@ -861,105 +745,6 @@ export default function Customer360Screen() {
                 )}
               </Card>
             </>
-          )}
-
-          {/* TAB 3: OPORTUNIDADES Y SUGERENCIAS IA */}
-          {activeTab === 'sugerencias' && (
-            <Card style={[styles.card, { backgroundColor: isDark ? '#1E293B' : '#FFFFFF' }]}>
-              <Text style={[styles.cardSectionTitle, { color: theme.textSecondary }]}>
-                OPORTUNIDADES DE VENTA RECOMENDADAS POR IA
-              </Text>
-              <Text style={[styles.cardSectionSub, { color: theme.textMuted }]}>
-                Sugerencias basadas en historial de recompra y productos líderes de su rubro.
-              </Text>
-
-              {customer?.sugerencias && customer.sugerencias.length > 0 && (
-                <TouchableOpacity
-                  style={styles.addAllSugBtn}
-                  onPress={handleHydrateMarcoOrder}
-                  activeOpacity={0.85}
-                >
-                  <Ionicons name="flash" size={16} color="#002109" />
-                  <Text style={styles.addAllSugBtnText}>
-                    ⚡ Cargar todas las oportunidades al pedido ({customer.sugerencias.length})
-                  </Text>
-                </TouchableOpacity>
-              )}
-
-              {customer?.sugerencias && customer.sugerencias.length > 0 ? (
-                customer.sugerencias.map((sug) => {
-                  const isWinback = sug.motivo.includes('no_compra');
-                  return (
-                    <View
-                      key={sug.product_id}
-                      style={[
-                        styles.sugCard,
-                        {
-                          backgroundColor: isDark ? '#0F172A' : '#F8FAFC',
-                          borderColor: theme.border,
-                        },
-                      ]}
-                    >
-                      <View style={styles.sugHeader}>
-                        <View
-                          style={[
-                            styles.sugBadge,
-                            {
-                              backgroundColor: isWinback
-                                ? isDark ? '#78350F' : '#FEF3C7'
-                                : isDark ? '#064E3B' : '#D1FAE5',
-                            },
-                          ]}
-                        >
-                          <Ionicons
-                            name={isWinback ? 'refresh-circle' : 'trending-up'}
-                            size={14}
-                            color={isWinback ? '#D97706' : '#10B981'}
-                          />
-                          <Text
-                            style={[
-                              styles.sugBadgeText,
-                              { color: isWinback ? '#D97706' : '#10B981' },
-                            ]}
-                          >
-                            {isWinback ? 'Recuperar Recompra' : 'Top Cross-Selling'}
-                          </Text>
-                        </View>
-                        <Text style={[styles.sugPrice, { color: theme.primary }]}>
-                          {formatGS(sug.precio_venta)}
-                        </Text>
-                      </View>
-
-                      <Text style={[styles.sugName, { color: theme.text }]}>{sug.nombre}</Text>
-                      <Text style={[styles.sugLine, { color: theme.textMuted }]}>
-                        Línea: {sug.linea_nombre || 'General'} • SKU: {sug.sku}
-                      </Text>
-
-                      <Button
-                        title="Agregar a Pedido"
-                        size="sm"
-                        variant="primary"
-                        icon={<Ionicons name="cart-outline" size={16} color={isDark ? '#002109' : '#FFFFFF'} />}
-                        onPress={() =>
-                          router.push({
-                            pathname: '/(vendedor)/pedido',
-                            params: { customerId, preselectedSku: sug.sku },
-                          })
-                        }
-                        style={{ marginTop: 10 }}
-                      />
-                    </View>
-                  );
-                })
-              ) : (
-                <View style={styles.emptyContainer}>
-                  <Ionicons name="sparkles-outline" size={32} color={theme.primary} />
-                  <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
-                    No hay sugerencias pendientes para este cliente.
-                  </Text>
-                </View>
-              )}
-            </Card>
           )}
 
           {/* TAB 4: UBICACIÓN Y CONTACTO */}
@@ -1031,6 +816,8 @@ export default function Customer360Screen() {
               />
             </Card>
           )}
+            </>
+          )}
         </ScrollView>
       )}
     </View>
@@ -1038,6 +825,8 @@ export default function Customer360Screen() {
 }
 
 const styles = StyleSheet.create({
+  aviso: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 12, padding: 12, marginBottom: 12 },
+  avisoTexto: { flex: 1, fontSize: 15, fontWeight: '600' },
   container: {
     flex: 1,
   },
@@ -1057,15 +846,15 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 18,
-    fontWeight: '900',
+    fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: -0.3,
   },
   headerSubtitle: {
-    fontSize: 11,
+    fontSize: 12,
     color: '#94A3B8',
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontWeight: '700',
+    letterSpacing: 0.3,
     marginTop: 2,
   },
   quickContactRow: {
@@ -1082,8 +871,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   quickBtnText: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
     color: '#FFFFFF',
   },
   centerLoading: {
@@ -1093,7 +882,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   loadingText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
   },
   scrollContent: {
@@ -1112,11 +901,11 @@ const styles = StyleSheet.create({
   },
   heroFantasia: {
     fontSize: 19,
-    fontWeight: '900',
+    fontWeight: '700',
     letterSpacing: -0.3,
   },
   heroRazonSocial: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     marginTop: 2,
   },
@@ -1132,8 +921,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   infoTagText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   statusBadge: {
     paddingHorizontal: 10,
@@ -1141,8 +930,8 @@ const styles = StyleSheet.create({
     borderRadius: 12,
   },
   statusBadgeText: {
-    fontSize: 11,
-    fontWeight: '900',
+    fontSize: 12,
+    fontWeight: '700',
   },
   direccionRow: {
     flexDirection: 'row',
@@ -1151,7 +940,7 @@ const styles = StyleSheet.create({
     marginTop: 12,
   },
   direccionText: {
-    fontSize: 12,
+    fontSize: 13,
     flex: 1,
   },
   heroActionsRow: {
@@ -1174,21 +963,21 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   subtabText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   card: {
     padding: 16,
     borderRadius: 16,
   },
   cardSectionTitle: {
-    fontSize: 11,
-    fontWeight: '900',
-    letterSpacing: 0.6,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
     marginBottom: 10,
   },
   cardSectionSub: {
-    fontSize: 12,
+    fontSize: 13,
     marginBottom: 14,
   },
   creditBigStats: {
@@ -1198,18 +987,18 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   creditLabel: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   creditDispo: {
     fontSize: 22,
-    fontWeight: '900',
+    fontWeight: '700',
     marginTop: 2,
   },
   creditLimit: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     marginTop: 2,
   },
   progressTrack: {
@@ -1227,7 +1016,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   pctLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   alertVencidos: {
@@ -1240,11 +1029,11 @@ const styles = StyleSheet.create({
     marginTop: 14,
   },
   alertTitle: {
-    fontSize: 12,
-    fontWeight: '900',
+    fontSize: 13,
+    fontWeight: '700',
   },
   alertSub: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
     fontWeight: '600',
   },
@@ -1261,11 +1050,11 @@ const styles = StyleSheet.create({
   },
   carteraVal: {
     fontSize: 16,
-    fontWeight: '900',
+    fontWeight: '700',
   },
   carteraLabel: {
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 3,
   },
   invoiceRow: {
@@ -1276,8 +1065,8 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   invoiceNum: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   badgeVencidoMini: {
     backgroundColor: '#EF4444',
@@ -1287,19 +1076,19 @@ const styles = StyleSheet.create({
   },
   badgeVencidoMiniText: {
     color: '#FFFFFF',
-    fontSize: 9,
-    fontWeight: '900',
+    fontSize: 12,
+    fontWeight: '700',
   },
   invoiceDate: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   invoiceSaldo: {
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 15,
+    fontWeight: '700',
   },
   invoiceTotal: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   emptyContainer: {
@@ -1308,7 +1097,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   emptyText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     textAlign: 'center',
   },
@@ -1320,21 +1109,21 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   prodName: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   prodMeta: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   prodCompras: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     marginTop: 2,
   },
   prodPrice: {
-    fontSize: 14,
-    fontWeight: '900',
+    fontSize: 15,
+    fontWeight: '700',
   },
   addBtnMini: {
     flexDirection: 'row',
@@ -1345,8 +1134,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   addBtnText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   compraRow: {
     flexDirection: 'row',
@@ -1356,56 +1145,20 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
   },
   compraNum: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   compraFecha: {
-    fontSize: 11,
+    fontSize: 12,
     marginTop: 2,
   },
   compraTotal: {
-    fontSize: 14,
-    fontWeight: '900',
-  },
-  compraEstado: {
-    fontSize: 11,
+    fontSize: 15,
     fontWeight: '700',
   },
-  sugCard: {
-    padding: 14,
-    borderRadius: 12,
-    borderWidth: 1,
-    marginBottom: 10,
-  },
-  sugHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 6,
-  },
-  sugBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    gap: 4,
-  },
-  sugBadgeText: {
-    fontSize: 11,
-    fontWeight: '800',
-  },
-  sugPrice: {
-    fontSize: 15,
-    fontWeight: '900',
-  },
-  sugName: {
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  sugLine: {
-    fontSize: 11,
-    marginTop: 2,
+  compraEstado: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   ubicaList: {
     gap: 14,
@@ -1416,106 +1169,14 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   ubicaLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '600',
+    letterSpacing: 0.3,
   },
   ubicaVal: {
-    fontSize: 13,
-    fontWeight: '800',
-    marginTop: 1,
-  },
-  marcoCard: {
-    padding: 16,
-    borderRadius: 16,
-    borderWidth: 1.5,
-    marginBottom: 16,
-  },
-  marcoHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 10,
-  },
-  marcoTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    flex: 1,
-  },
-  marcoIconCircle: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  marcoTitle: {
     fontSize: 14,
-    fontWeight: '900',
-    letterSpacing: -0.2,
-  },
-  marcoSubtitle: {
-    fontSize: 11,
+    fontWeight: '700',
     marginTop: 1,
-  },
-  marcoBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-  },
-  marcoBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-  },
-  marcoText: {
-    fontSize: 13,
-    lineHeight: 19,
-    fontWeight: '600',
-    marginBottom: 10,
-  },
-  marcoMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 8,
-    borderTopWidth: 1,
-  },
-  marcoMetaText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  marcoHydrateBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#10B981',
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    gap: 8,
-    marginTop: 10,
-  },
-  marcoHydrateBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#002109',
-  },
-  addAllSugBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#10B981',
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 14,
-    gap: 8,
-    marginBottom: 14,
-  },
-  addAllSugBtnText: {
-    fontSize: 13,
-    fontWeight: '800',
-    color: '#002109',
   },
   scorecardRow: {
     flexDirection: 'row',
@@ -1530,13 +1191,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   scorecardVal: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     marginTop: 2,
   },
   scorecardLabel: {
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     textTransform: 'uppercase',
   },
 });

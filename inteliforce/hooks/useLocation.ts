@@ -5,7 +5,7 @@ import { config } from '@/constants/config';
 
 export function useLocation() {
   const [location, setLocation] = useState<LocationReading | null>(null);
-  const [accuracy, setAccuracy] = useState<number>(999);
+  const [accuracy, setAccuracy] = useState<number | null>(null);
   const [isLocating, setIsLocating] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -34,8 +34,14 @@ export function useLocation() {
     });
   }, [requestFix]);
 
-  const isGoodAccuracy = accuracy <= config.gps.targetAccuracyM;
-  const isAcceptableAccuracy = accuracy <= config.gps.acceptableAccuracyM;
+  /** Posición de los últimos dos minutos; si es más vieja o no hay, la vuelve a leer. */
+  const posicionActual = useCallback(
+    async () => (location && Date.now() - location.timestamp < 120_000 ? location : await requestFix()),
+    [location, requestFix]
+  );
+
+  const isGoodAccuracy = accuracy !== null && accuracy <= config.gps.targetAccuracyM;
+  const isAcceptableAccuracy = accuracy !== null && accuracy <= config.gps.acceptableAccuracyM;
 
   return {
     location,
@@ -45,5 +51,6 @@ export function useLocation() {
     isAcceptableAccuracy,
     error,
     requestFix,
+    posicionActual,
   };
 }

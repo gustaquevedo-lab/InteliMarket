@@ -83,7 +83,7 @@ const styles = StyleSheet.create({
     marginRight: 4,
   },
   text: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

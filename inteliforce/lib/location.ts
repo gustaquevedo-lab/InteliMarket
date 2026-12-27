@@ -34,18 +34,9 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
 });
 
 export async function requestLocationPermissions(): Promise<boolean> {
-  const { status: fgStatus } = await Location.requestForegroundPermissionsAsync();
-  if (fgStatus !== 'granted') {
-    return false;
-  }
-
-  try {
-    const { status: bgStatus } = await Location.requestBackgroundPermissionsAsync();
-    return bgStatus === 'granted';
-  } catch {
-    // Si falla background en dev o por permisos de sistema, foreground es suficiente
-    return true;
-  }
+  // Alcanza con «solo al usar la app». Pedir «siempre» acá dejaba sin GPS a quien elegía esa opción.
+  const { status } = await Location.requestForegroundPermissionsAsync();
+  return status === 'granted';
 }
 
 export async function getCurrentPreciseLocation(
@@ -131,6 +122,7 @@ export async function startBackgroundTracking() {
 
   const hasPerm = await requestLocationPermissions();
   if (!hasPerm) return;
+  if ((await Location.requestBackgroundPermissionsAsync()).status !== 'granted') return;
 
   await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
     accuracy: Location.Accuracy.Balanced,

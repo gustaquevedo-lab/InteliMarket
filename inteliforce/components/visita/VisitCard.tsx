@@ -33,6 +33,9 @@ export interface RouteStop {
   deuda_pendiente?: number;
 }
 
+/** Visitado, haya comprado o no. */
+export const visitaTerminada = (estado: RouteStop['estado']) => estado === 'cerrada' || estado === 'sin_pedido';
+
 interface VisitCardProps {
   stop: RouteStop;
   index?: number;
@@ -184,14 +187,14 @@ export function VisitCard({ stop, index, userLocation, onPress }: VisitCardProps
               style={[styles.razonSocial, { color: theme.text }]}
               numberOfLines={2}
             >
-              {stop.nombre_fantasia || stop.razon_social}
+              {stop.razon_social || stop.nombre_fantasia}
             </Text>
             {stop.nombre_fantasia && stop.nombre_fantasia !== stop.razon_social && (
               <Text
                 style={[styles.nombreFantasiaSub, { color: theme.textSecondary }]}
                 numberOfLines={1}
               >
-                {stop.razon_social}
+                {stop.nombre_fantasia}
               </Text>
             )}
           </View>
@@ -234,7 +237,7 @@ export function VisitCard({ stop, index, userLocation, onPress }: VisitCardProps
                 ]}
               >
                 <Ionicons name="location" size={11} color="#10B981" />
-                <Text style={[styles.chipText, { color: '#10B981', fontWeight: '800' }]}>
+                <Text style={[styles.chipText, { color: isDark ? '#10B981' : '#047857', fontWeight: '700' }]}>
                   GPS Activo{distanceText ? ` • A ${distanceText}` : ''}
                 </Text>
               </View>
@@ -246,7 +249,7 @@ export function VisitCard({ stop, index, userLocation, onPress }: VisitCardProps
                 ]}
               >
                 <Ionicons name="alert-circle" size={11} color="#F59E0B" />
-                <Text style={[styles.chipText, { color: '#F59E0B', fontWeight: '800' }]}>
+                <Text style={[styles.chipText, { color: isDark ? '#F59E0B' : '#B45309', fontWeight: '700' }]}>
                   Sin Coordenadas
                 </Text>
               </View>
@@ -265,7 +268,7 @@ export function VisitCard({ stop, index, userLocation, onPress }: VisitCardProps
                 ]}
               >
                 <Ionicons name="warning" size={12} color="#EF4444" />
-                <Text style={[styles.chipText, { color: '#EF4444', fontWeight: '900' }]}>
+                <Text style={[styles.chipText, { color: '#EF4444', fontWeight: '700' }]}>
                   Moroso ({stop.documentos_vencidos} doc. vencidos)
                 </Text>
               </View>
@@ -387,8 +390,8 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   orderNumber: {
-    fontSize: 12,
-    fontWeight: '900',
+    fontSize: 13,
+    fontWeight: '700',
   },
   quickCallBtn: {
     flexDirection: 'row',
@@ -400,20 +403,20 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   quickCallText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   nameBlock: {
     marginBottom: 8,
   },
   razonSocial: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     lineHeight: 22,
     letterSpacing: -0.2,
   },
   nombreFantasiaSub: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
     fontWeight: '500',
   },
@@ -433,7 +436,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   chipText: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   addressRow: {
@@ -443,7 +446,7 @@ const styles = StyleSheet.create({
     marginBottom: 10,
   },
   direccion: {
-    fontSize: 12,
+    fontSize: 13,
     flex: 1,
     lineHeight: 16,
   },
@@ -466,12 +469,12 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   finLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
   },
   finVal: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   footerRow: {
     flexDirection: 'row',
@@ -481,7 +484,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
   },
   footerHint: {
-    fontSize: 11,
+    fontSize: 12,
   },
   actionArrow: {
     flexDirection: 'row',
@@ -489,7 +492,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   actionText: {
-    fontSize: 12,
-    fontWeight: '800',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

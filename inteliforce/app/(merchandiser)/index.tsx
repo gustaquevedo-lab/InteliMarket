@@ -127,7 +127,7 @@ export default function MerchandiserDashboard() {
                 },
               ]}
             >
-              <Text style={[styles.pctText, { color: theme.primary }]}>
+              <Text style={[styles.pctText, { color: '#4ADE80' }]}>
                 {routes.length > 0 ? Math.round((completed / routes.length) * 100) : 0}%
               </Text>
             </View>
@@ -194,10 +194,10 @@ const styles = StyleSheet.create({
   },
   greetingText: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   roleSubtext: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '500',
   },
   topRightActions: {
@@ -242,14 +242,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   heroTitle: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     color: '#94A3B8',
     textTransform: 'uppercase',
   },
   heroStats: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     color: '#FFFFFF',
     marginTop: 2,
   },
@@ -259,8 +259,8 @@ const styles = StyleSheet.create({
     borderRadius: 8,
   },
   pctText: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
   },
   listHeader: {
     paddingHorizontal: 16,
@@ -268,8 +268,8 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   sectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
   },
   centerLoading: {
     flex: 1,
@@ -285,10 +285,10 @@ const styles = StyleSheet.create({
   },
   emptyTitle: {
     fontSize: 16,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   emptySubtitle: {
-    fontSize: 13,
+    fontSize: 14,
     textAlign: 'center',
   },
   listContent: {

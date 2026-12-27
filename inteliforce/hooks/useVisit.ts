@@ -1,5 +1,8 @@
 // hooks/useVisit.ts
+import Storage from 'expo-sqlite/kv-store';
 import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import { useAuth } from '@/lib/auth';
 import { Escala, precioEn } from '@/lib/precios';
 import { ProductoCliente } from '@/hooks/useCatalogo';
 
@@ -17,7 +20,12 @@ export interface CartItem {
   actividad_id?: string | null;
 }
 
+/** `visita`: con llegada registrada. `pedido`: pedido sin visita. `simulacion`: no se envía. */
+export type TipoPedido = 'visita' | 'pedido' | 'simulacion';
+
 interface ActiveVisitState {
+  tipo: TipoPedido | null;
+  repId: string | null;
   visitId: string | null;
   customerId: string | null;
   customerName: string | null;
@@ -27,7 +35,7 @@ interface ActiveVisitState {
   pedidos: number;
 
   // Actions
-  startVisit: (visitId: string, customerId: string, customerName: string) => void;
+  startVisit: (visitId: string, customerId: string, customerName: string, tipo?: TipoPedido) => void;
   endVisit: () => void;
 
   // Cart actions
@@ -37,7 +45,6 @@ interface ActiveVisitState {
   setActividad: (productIds: string[], actividadId: string | null) => void;
   clearCart: () => void;
   pedidoConfirmado: () => void;
-  hydrateCartFromSuggestions: (products: ProductoCliente[]) => void;
 
   // Computed total
   getCartTotal: () => number;
@@ -55,7 +62,9 @@ const lineaDe = (p: ProductoCliente, cantidad: number): CartItem => ({
   iva_tasa: p.iva_tasa,
 });
 
-export const useVisit = create<ActiveVisitState>((set, get) => ({
+export const useVisit = create<ActiveVisitState>()(persist((set, get) => ({
+  tipo: null,
+  repId: null,
   visitId: null,
   customerId: null,
   customerName: null,
@@ -63,19 +72,24 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
   cart: [],
   pedidos: 0,
 
-  startVisit: (visitId, customerId, customerName) => {
+  startVisit: (visitId, customerId, customerName, tipo = 'visita') => {
+    const { cart, customerId: anterior, tipo: tipoAnterior } = get();
     set({
+      tipo,
+      repId: useAuth.getState().user?.sales_rep_id ?? null,
       visitId,
       customerId,
       customerName,
       startTime: Date.now(),
-      cart: [],
+      // Si ya venía armando el pedido de este cliente, al registrar la llegada no lo pierde.
+      cart: anterior === customerId && tipoAnterior === 'pedido' ? cart : [],
       pedidos: 0,
     });
   },
 
   endVisit: () => {
     set({
+      tipo: null,
       visitId: null,
       customerId: null,
       customerName: null,
@@ -123,10 +137,6 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
     set({ cart: [], pedidos: get().pedidos + 1 });
   },
 
-  hydrateCartFromSuggestions: (products) => {
-    set({ cart: products.map((p) => lineaDe(p, 1)) });
-  },
-
   getCartTotal: () => {
     return get().cart.reduce((sum, item) => sum + item.precio_unitario * item.cantidad, 0);
   },
@@ -134,4 +144,23 @@ export const useVisit = create<ActiveVisitState>((set, get) => ({
   getCartItemCount: () => {
     return get().cart.reduce((sum, item) => sum + item.cantidad, 0);
   },
+}), {
+  // Si el teléfono cierra la app en medio de una visita, al volver sigue abierta y con el pedido cargado.
+  name: 'visita_actual',
+  storage: createJSONStorage(() => Storage),
+  onRehydrateStorage: () => () => soltarSiEsDeOtro(),
+  merge: (guardado, actual) => {
+    const g = (guardado ?? {}) as Partial<ActiveVisitState>;
+    const deHoy = !!g.startTime && new Date(g.startTime).toDateString() === new Date().toDateString();
+    // De otro día queda la visita, para poder cerrarla, pero no los productos: sus precios ya no valen.
+    return { ...actual, ...g, cart: deHoy ? g.cart ?? [] : [] };
+  },
 }));
+
+/** En un teléfono compartido, lo que dejó abierto un vendedor no pasa al siguiente. */
+function soltarSiEsDeOtro() {
+  const usuario = useAuth.getState().user?.sales_rep_id;
+  const { repId, endVisit } = useVisit.getState();
+  if (usuario && repId && usuario !== repId) endVisit();
+}
+useAuth.subscribe(soltarSiEsDeOtro);

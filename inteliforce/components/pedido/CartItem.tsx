@@ -102,12 +102,12 @@ const styles = StyleSheet.create({
     paddingRight: 10,
   },
   nombre: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
     marginBottom: 4,
   },
   unitPrice: {
-    fontSize: 12,
+    fontSize: 13,
   },
   actionsCol: {
     alignItems: 'flex-end',
@@ -126,14 +126,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   qtyText: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     minWidth: 24,
     textAlign: 'center',
   },
   subtotal: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     minWidth: 80,
     textAlign: 'right',
   },
@@ -153,8 +153,8 @@ const styles = StyleSheet.create({
   },
   boniBadgeText: {
     color: '#065F46',
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   actBadge: {
     backgroundColor: '#ECFDF5',
@@ -168,7 +168,7 @@ const styles = StyleSheet.create({
   },
   actBadgeText: {
     color: '#047857',
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

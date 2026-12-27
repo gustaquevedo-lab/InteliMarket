@@ -93,13 +93,13 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   title: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     marginBottom: 4,
     letterSpacing: -0.2,
   },
   description: {
-    fontSize: 12,
+    fontSize: 13,
     lineHeight: 17,
     fontWeight: '500',
   },
@@ -116,8 +116,8 @@ const styles = StyleSheet.create({
   },
   actionBtnText: {
     color: '#FFFFFF',
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
     letterSpacing: 0.2,
   },
 });

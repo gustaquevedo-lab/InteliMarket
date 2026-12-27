@@ -23,5 +23,5 @@ export function AvisoPrecios({ generado, clienteDesconocido, error }: AvisoPreci
     ? `Precios y stock del ${formatDate(generado)} ${formatTime(generado)}. Conectate para actualizarlos.`
     : null;
   if (!texto) return null;
-  return <Text style={{ color: theme.warning, fontSize: 13, paddingHorizontal: 16, paddingTop: 10 }}>{texto}</Text>;
+  return <Text style={{ color: theme.warning, fontSize: 14, paddingHorizontal: 16, paddingTop: 10 }}>{texto}</Text>;
 }

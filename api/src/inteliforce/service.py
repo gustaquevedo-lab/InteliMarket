@@ -102,19 +102,18 @@ def visita_uuid(rep: SalesRep, visit_id: str) -> uuid.UUID:
         return uuid.uuid5(uuid.NAMESPACE_URL, f"inteliforce_visit:{rep.id}:{visit_id}")
 
 
-async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> list[dict]:
-    # SalesRoute usa 0=Domingo..6=Sabado (comentario en el modelo); date.weekday()
-    # de Python es 0=Lunes..6=Domingo, hay que convertir.
-    dow = (hoy_paraguay().weekday() + 1) % 7
+async def _clientes_de_rutas(db: AsyncSession, rep: SalesRep, hoy: date, dow: int | None = None) -> list[dict]:
+    """Clientes activos de las rutas del vendedor en orden de visita, con los días (0=domingo) que le toca a cada uno.
+    Con `dow`, solo los de ese día."""
     query = text("""
         SELECT rc.customer_id,
-               CASE 
-                   WHEN rc.orden_visita > 0 THEN rc.orden_visita 
-                   ELSE ROW_NUMBER() OVER (PARTITION BY sr.id ORDER BY rc.orden_visita, c.razon_social)
-               END as orden_visita,
+               COALESCE(c.precio_politica, 0) as politica, c.credito_preventa_habilitado as credito,
+               ARRAY(SELECT d FROM generate_series(0, 6) d
+                     WHERE (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(d))
+                       AND (rc.dia_semana IS NULL OR rc.dia_semana = d)) as dias,
                sr.id as route_id, sr.nombre as route_nombre,
                c.razon_social, c.nombre_fantasia, c.ruc, c.ci,
-               COALESCE(c.extra_club_numero, c.ci, c.ruc) as codigo_interno,
+               COALESCE(c.codigo_legacy, c.extra_club_numero) as codigo_interno,
                c.direccion, c.telefono,
                c.latitud::float as latitud, c.longitud::float as longitud,
                COALESCE(ca.limite_credito, c.credito_limite, 0)::float as credito_limite,
@@ -126,7 +125,7 @@ async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
                    FROM accounts_receivable ar 
                    WHERE ar.customer_id = c.id 
                      AND ar.estado IN ('pendiente', 'parcial') 
-                     AND ar.fecha_vencimiento < CURRENT_DATE
+                     AND ar.fecha_vencimiento < :hoy
                ), 0) as documentos_vencidos,
                COALESCE((
                    SELECT SUM(ar.saldo_pendiente)::float 
@@ -141,14 +140,37 @@ async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
         WHERE sr.company_id = :company_id
         AND (sr.user_id = CAST(:user_id AS uuid) OR (sr.user_id IS NULL AND sr.funcionario_codigo = :codigo))
         AND sr.estado = 'activo'
-        AND (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(CAST(:dow AS integer)))
-        AND (rc.dia_semana IS NULL OR rc.dia_semana = :dow)
+        AND (CAST(:dow AS integer) IS NULL OR (
+             (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(CAST(:dow AS integer)))
+             AND (rc.dia_semana IS NULL OR rc.dia_semana = CAST(:dow AS integer))))
         AND c.activo
         ORDER BY rc.orden_visita, c.razon_social
     """)
-    result = await db.execute(query, {"company_id": company_id, "user_id": str(rep.user_id) if rep.user_id else None,
-                                      "codigo": rep.funcionario_codigo, "dow": dow})
+    result = await db.execute(query, {"company_id": str(rep.company_id), "user_id": str(rep.user_id) if rep.user_id else None,
+                                      "codigo": rep.funcionario_codigo, "dow": dow, "hoy": hoy})
     return [dict(row._mapping) for row in result.fetchall()]
+
+
+def ordenar_visitas(filas: list[dict], dow: int) -> dict:
+    """{cliente: orden de visita} de un día. Un cliente en dos rutas del mismo vendedor y día es una sola visita."""
+    orden: dict = {}
+    for f in filas:
+        if dow in f["dias"]:
+            orden.setdefault(f["customer_id"], len(orden) + 1)
+    return orden
+
+
+async def get_routes_today(db: AsyncSession, company_id: str, rep: SalesRep) -> list[dict]:
+    # SalesRoute usa 0=Domingo..6=Sabado (comentario en el modelo); date.weekday()
+    # de Python es 0=Lunes..6=Domingo, hay que convertir.
+    hoy = hoy_paraguay()
+    dow = (hoy.weekday() + 1) % 7
+    filas = await _clientes_de_rutas(db, rep, hoy, dow)
+    orden = ordenar_visitas(filas, dow)
+    unicos: dict = {}
+    for f in filas:
+        unicos.setdefault(f["customer_id"], {**f, "orden_visita": orden[f["customer_id"]]})
+    return list(unicos.values())
 
 
 async def update_customer_location(
@@ -267,6 +289,10 @@ async def search_products(
     return rows
 
 
+FICHA_CLIENTE = ("razon_social", "nombre_fantasia", "ruc", "ci", "codigo_interno", "direccion", "telefono", "latitud", "longitud",
+                 "credito_limite", "credito_usado", "saldo_disponible", "dias_plazo", "documentos_vencidos", "deuda_pendiente")
+
+
 async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
     """Todo lo que el celular necesita para tomar pedidos sin señal con los mismos totales que el servidor (01-27):
     productos con IVA, disponible y escala de precios por política; política y precios especiales de sus clientes."""
@@ -274,13 +300,10 @@ async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
     from api.src.distribuidora.precios_especiales import porcentajes_de_clientes
     from api.src.distribuidora.pricing_policy import cargar_precios, escala_de_precios
 
-    clientes = (await db.execute(text("""
-        SELECT DISTINCT c.id, COALESCE(c.precio_politica, 0) AS politica, c.credito_preventa_habilitado AS credito
-        FROM sales_routes sr JOIN route_customers rc ON rc.route_id = sr.id JOIN customers c ON c.id = rc.customer_id
-        WHERE sr.company_id = :cid AND sr.estado = 'activo' AND c.activo
-          AND (sr.user_id = CAST(:uid AS uuid) OR (sr.user_id IS NULL AND sr.funcionario_codigo = :cod))"""),
-        {"cid": str(rep.company_id), "uid": str(rep.user_id) if rep.user_id else None, "cod": rep.funcionario_codigo})).fetchall()
-    politicas = sorted({0} | {int(c.politica) for c in clientes})
+    filas_ruta = await _clientes_de_rutas(db, rep, hoy_paraguay())
+    clientes = {f["customer_id"]: f for f in reversed(filas_ruta)}
+    visitas = {d: ordenar_visitas(filas_ruta, d) for d in range(7)}
+    politicas = sorted({0} | {int(c["politica"]) for c in clientes.values()})
 
     filas = (await db.execute(text("""
         SELECT p.id, p.sku, p.nombre, p.unidad_medida, pl.nombre AS linea_nombre, COALESCE(p.iva_tasa, 10)::float AS iva_tasa,
@@ -308,11 +331,17 @@ async def paquete_offline(db: AsyncSession, rep: SalesRep) -> dict:
                 "id": str(f.id), "sku": f.sku, "nombre": f.nombre, "unidad_medida": f.unidad_medida,
                 "linea_nombre": f.linea_nombre, "iva_tasa": f.iva_tasa, "stock": f.stock, "escalas": escalas,
             })
-    especiales = await porcentajes_de_clientes(db, rep.company_id, [c.id for c in clientes], ids) if clientes else {}
+    habituales = await suele_llevar(db, rep.company_id, list(clientes), ids, hoy_paraguay())
+    especiales = await porcentajes_de_clientes(db, rep.company_id, list(clientes), ids) if clientes else {}
     return {
         "generado": datetime.now(timezone.utc).isoformat(),
         "productos": productos,
-        "clientes": {str(c.id): {"politica": int(c.politica), "credito": bool(c.credito), "especiales": especiales.get(str(c.id), {})} for c in clientes},
+        "clientes": {str(cid): {
+            "politica": int(c["politica"]), "credito": bool(c["credito"]), "especiales": especiales.get(str(cid), {}),
+            "ficha": {k: c[k] for k in FICHA_CLIENTE},
+            "habituales": habituales.get(str(cid), []),
+            "visitas": {str(d): v[cid] for d, v in visitas.items() if cid in v},
+        } for cid, c in clientes.items()},
         "actividades": await vigentes(db, rep.company_id, hoy=hoy_paraguay()),
         "motivos_no_venta": await get_motivos_no_venta(db, rep.company_id),
     }
@@ -382,86 +411,40 @@ async def get_top_products(db: AsyncSession, company_id: str, customer_id: str, 
     return [dict(row._mapping) for row in rows]
 
 
-async def get_suggestions(db: AsyncSession, company_id: str, customer_id: str, limit: int = 10) -> list[dict]:
-    """Sugerencias accionables optimizadas en tiempo de respuesta"""
-    habitual_lineas = await db.execute(
-        text("""
-            SELECT pl.id AS linea_id, COUNT(*) AS compras
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            JOIN products p ON p.id = si.product_id
-            JOIN product_lines pl ON pl.id = p.linea_id
-            WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado != 'cancelado'
-              AND s.fecha > now() - interval '180 days'
-            GROUP BY pl.id
-            HAVING COUNT(*) >= 1
-            ORDER BY compras DESC
-            LIMIT 5
-        """),
-        {"customer_id": customer_id, "company_id": company_id},
-    )
-    linea_ids = [row.linea_id for row in habitual_lineas.fetchall()]
-    if not linea_ids:
-        return []
+async def suele_llevar(
+    db: AsyncSession, company_id, customer_ids: list, product_ids: list, hoy: date, limite: int = 20,
+) -> dict[str, list[dict]]:
+    """{cliente: productos que lleva casi siempre}, con su cantidad habitual, lo más habitual primero.
 
-    winback = await db.execute(
-        text("""
-            SELECT p.id AS product_id, p.nombre, p.sku, p.precio_venta, pl.nombre AS linea_nombre,
-                   MAX(s.fecha)::date AS ultima_compra
-            FROM sale_items si
-            JOIN sales s ON s.id = si.sale_id
-            JOIN products p ON p.id = si.product_id
-            JOIN product_lines pl ON pl.id = p.linea_id
-            WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado != 'cancelado'
-              AND p.linea_id = ANY(:linea_ids) AND p.activo = true
-            GROUP BY p.id, p.nombre, p.sku, p.precio_venta, pl.nombre
-            HAVING MAX(s.fecha) < now() - interval '45 days'
-            ORDER BY MAX(s.fecha) ASC
-            LIMIT :limit
-        """),
-        {"customer_id": customer_id, "company_id": company_id, "linea_ids": linea_ids, "limit": limit},
-    )
-    sugerencias = [
-        {
-            "product_id": row.product_id, "nombre": row.nombre, "sku": row.sku,
-            "precio_venta": float(row.precio_venta or 0), "linea_nombre": row.linea_nombre,
-            "motivo": f"no_compra_desde_{row.ultima_compra}",
-        }
-        for row in winback.fetchall()
-    ]
-
-    restantes = limit - len(sugerencias)
-    if restantes > 0:
-        crosssell = await db.execute(
-            text("""
-                SELECT p.id AS product_id, p.nombre, p.sku, p.precio_venta, pl.nombre AS linea_nombre,
-                       COUNT(*) AS ventas
-                FROM sale_items si
-                JOIN sales s ON s.id = si.sale_id
-                JOIN products p ON p.id = si.product_id
-                JOIN product_lines pl ON pl.id = p.linea_id
-                WHERE s.company_id = :company_id AND s.fecha > now() - interval '90 days'
-                  AND p.linea_id = ANY(:linea_ids) AND p.activo = true
-                  AND NOT EXISTS (
-                      SELECT 1 FROM sale_items si2 JOIN sales s2 ON s2.id = si2.sale_id
-                      WHERE s2.customer_id = :customer_id AND si2.product_id = p.id
-                  )
-                GROUP BY p.id, p.nombre, p.sku, p.precio_venta, pl.nombre
-                ORDER BY ventas DESC
-                LIMIT :limit
-            """),
-            {"company_id": company_id, "customer_id": customer_id, "linea_ids": linea_ids, "limit": restantes},
-        )
-        sugerencias += [
-            {
-                "product_id": row.product_id, "nombre": row.nombre, "sku": row.sku,
-                "precio_venta": float(row.precio_venta or 0), "linea_nombre": row.linea_nombre,
-                "motivo": "nunca_comprado_top_linea",
-            }
-            for row in crosssell.fetchall()
-        ]
-
-    return sugerencias
+    `veces` de `compras` son los días en que lo llevó en 180 días. Entra si aparece en una de cada cuatro compras y la
+    última es de hace 60 días o menos; el +2 frena a los clientes con muy pocas compras. Medido contra ventas reales
+    acierta 39 % en diciembre y 42 % en Semana Santa; época del año, promociones y clientes parecidos no lo mejoraban."""
+    if not customer_ids or not product_ids:
+        return {}
+    filas = (await db.execute(text("""
+        WITH dia AS (
+            SELECT s.customer_id, si.product_id, (s.fecha AT TIME ZONE 'America/Asuncion')::date AS d, SUM(si.cantidad) AS q
+            FROM sales s JOIN sale_items si ON si.sale_id = s.id
+            WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado <> 'cancelado'
+              AND s.fecha >= CAST(:hoy AS date) - 180 AND si.precio_unitario > 0 AND si.product_id = ANY(:productos)
+            GROUP BY 1, 2, 3),
+        compras AS (SELECT customer_id, COUNT(DISTINCT d) AS compras FROM dia WHERE d < CAST(:hoy AS date) GROUP BY 1),
+        habito AS (
+            SELECT customer_id, product_id, percentile_disc(0.5) WITHIN GROUP (ORDER BY q)::float AS cantidad,
+                   COUNT(*) AS veces, CAST(:hoy AS date) - MAX(d) AS dias
+            FROM dia WHERE d < CAST(:hoy AS date) GROUP BY 1, 2 HAVING COUNT(*) >= 2),
+        orden AS (
+            SELECT h.*, c.compras, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY veces DESC, dias, product_id) AS n
+            FROM habito h JOIN compras c USING (customer_id) WHERE dias <= 60 AND veces >= 0.25 * (compras + 2))
+        SELECT customer_id, product_id, cantidad, veces, compras, dias FROM orden WHERE n <= :limite ORDER BY customer_id, n"""),
+        {"cid": str(company_id), "clientes": [str(c) for c in customer_ids], "productos": [str(p) for p in product_ids],
+         "hoy": hoy, "limite": limite})).fetchall()
+    out: dict[str, list[dict]] = {}
+    for f in filas:
+        out.setdefault(str(f.customer_id), []).append({
+            "product_id": str(f.product_id), "cantidad": f.cantidad, "veces": f.veces, "compras": f.compras,
+            "hace_dias": f.dias})
+    return out
 
 
 async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) -> dict | None:
@@ -541,9 +524,8 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
     )
     ultimas = [dict(r._mapping) for r in sales_result.fetchall()]
 
-    # 4. Top productos y sugerencias de venta
+    # 4. Top productos
     top_productos = await get_top_products(db, company_id, customer_id)
-    sugerencias = await get_suggestions(db, company_id, customer_id)
 
     vencidos_count = int(c_data.get("ar_vencidos") or 0)
     saldo_disp = float(c_data.get("saldo_disponible") or 0)
@@ -561,37 +543,22 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
     ar_pend = float(c_data.get("ar_pendiente") or 0)
     deuda_total_consolidada = ar_pend + ch_cartera + ch_rechazados + pagares_monto
 
-    # 5. Diagnóstico de IA Comercial generado por Marco
+    # 5. Avisos para la visita: reglas fijas sobre deuda, crédito y días sin comprar
     dias_sin_compra = None
     if ultimas and ultimas[0].get("fecha"):
         ultima_fecha = ultimas[0]["fecha"]
         if isinstance(ultima_fecha, datetime):
             dias_sin_compra = (datetime.now(timezone.utc) - ultima_fecha).days
         elif isinstance(ultima_fecha, date):
-            dias_sin_compra = (date.today() - ultima_fecha).days
+            dias_sin_compra = (hoy_paraguay() - ultima_fecha).days
 
-    marco_puntos = []
+    avisos = []
     if vencidos_count > 0:
-        marco_puntos.append(f"Cobro prioritario: registra {vencidos_count} documento(s) vencido(s). Gestioná el cobro para liberar su crédito.")
-    elif ch_rechazados > 0:
-        marco_puntos.append(f"Alerta financiera: tiene cheques rechazados en gestión de canje.")
-    elif saldo_disp > 0:
-        marco_puntos.append(f"Crédito disponible para venta: Gs. {int(saldo_disp):,}.")
-
-    if sugerencias:
-        nombres_sug = [s["nombre"] for s in sugerencias[:3]]
-        marco_puntos.append(f"Productos sugeridos para el pedido de hoy: {', '.join(nombres_sug)}.")
-    elif top_productos:
-        nombres_top = [t["nombre"] for t in top_productos[:3]]
-        marco_puntos.append(f"Líneas habituales de alta rotación: {', '.join(nombres_top)}.")
-
-    if dias_sin_compra is not None:
-        if dias_sin_compra > 25:
-            marco_puntos.append(f"Atención: pasaron {dias_sin_compra} días desde su último pedido. Recomiendo asegurar reposición para evitar quiebre en su punto de venta.")
-        else:
-            marco_puntos.append(f"Cadencia activa: última compra hace {dias_sin_compra} días.")
-
-    marco_sugerencia_texto = " | ".join(marco_puntos) if marco_puntos else "Cliente sin historial suficiente de compras. Sugiero ofrecer los combos líderes de PARESA (Coca-Cola / Fanta) y líneas core de alta rotación."
+        avisos.append(f"Tiene {vencidos_count} documento{'s' if vencidos_count > 1 else ''} vencido{'s' if vencidos_count > 1 else ''}: gestioná el cobro.")
+    if ch_rechazados > 0:
+        avisos.append("Tiene cheques rechazados sin canjear.")
+    if dias_sin_compra is not None and dias_sin_compra > 25:
+        avisos.append(f"No compra hace {dias_sin_compra} días.")
 
     return {
         "customer_id": c_data["id"],
@@ -599,7 +566,7 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
         "nombre_fantasia": c_data.get("nombre_fantasia"),
         "ruc": c_data.get("ruc"),
         "ci": c_data.get("ci"),
-        "codigo_interno": c_data.get("extra_club_numero") or None,
+        "codigo_interno": c_data.get("codigo_legacy") or c_data.get("extra_club_numero") or None,
         "direccion": c_data.get("direccion"),
         "telefono": c_data.get("telefono"),
         "email": c_data.get("email"),
@@ -619,14 +586,8 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
         "facturas_pendientes": facturas_pendientes,
         "ultimas_compras": ultimas,
         "top_productos": top_productos,
-        "sugerencias": sugerencias,
-        "marco_sugerencia": f"💡 Sugerencia de Marco: {marco_sugerencia_texto}",
-        "marco_analisis": {
-            "dias_sin_compra": dias_sin_compra,
-            "nivel_riesgo": "alto" if vencidos_count > 0 or ch_rechazados > 0 else ("medio" if saldo_disp <= 0 and cred_lim > 0 else "bajo"),
-            "oportunidad_reposicion": len(sugerencias) > 0,
-            "top_linea": sugerencias[0]["linea_nombre"] if sugerencias else (top_productos[0]["sku"] if top_productos else "Línea Core"),
-        },
+        "avisos": avisos,
+        "dias_sin_compra": dias_sin_compra,
     }
 
 
@@ -729,6 +690,20 @@ async def record_attendance_punch(
     }
 
 
+def minutos_trabajados(marcaciones: list[tuple[datetime, str]], ahora: datetime) -> int:
+    """Suma los tramos trabajados: corta en la pausa y en la salida."""
+    desde, total = None, timedelta()
+    for cuando, tipo in marcaciones:
+        if tipo in ("entrada", "almuerzo_fin"):
+            desde = desde or cuando
+        elif desde:
+            total += cuando - desde
+            desde = None
+    if desde:
+        total += max(ahora - desde, timedelta())
+    return int(total.total_seconds() // 60)
+
+
 async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
     today_start = datetime.now(ZoneInfo("America/Asuncion")).replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -748,14 +723,12 @@ async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
     marcaciones = []
     hora_entrada = None
     hora_salida = None
-    entrada_dt = None
     estado_jornada = "sin_marcar"
 
     for r in rows:
         p = r.payload or {}
         tipo = p.get("tipo")
-        # UTC-3
-        hora_py = (r.recorded_at - timedelta(hours=3)).strftime("%H:%M") if r.recorded_at else ""
+        hora_py = r.recorded_at.astimezone(ZoneInfo("America/Asuncion")).strftime("%H:%M") if r.recorded_at else ""
         marcaciones.append({
             "id": str(r.id),
             "tipo": tipo,
@@ -767,7 +740,6 @@ async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
         })
         if tipo == "entrada" and not hora_entrada:
             hora_entrada = hora_py
-            entrada_dt = r.recorded_at
             estado_jornada = "en_jornada"
         elif tipo == "almuerzo_inicio":
             estado_jornada = "en_pausa"
@@ -793,10 +765,7 @@ async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
             hora_entrada = colaborador_sueldok.get("entrada")
             estado_jornada = "en_jornada"
 
-    minutos_trabajados = 0
-    if entrada_dt:
-        fin_dt = datetime.now(timezone.utc)
-        minutos_trabajados = max(0, int((fin_dt - entrada_dt).total_seconds() / 60))
+    minutos = minutos_trabajados([(r.recorded_at, (r.payload or {}).get("tipo")) for r in rows], datetime.now(timezone.utc))
 
     colaborador_info = {
         "nombre": rep.nombre,
@@ -805,15 +774,15 @@ async def get_attendance_today(db: AsyncSession, rep: SalesRep) -> dict:
         "departamento": colaborador_sueldok.get("depto") if colaborador_sueldok else (rep.rama.upper() if rep.rama else ""),
         "empresa": colaborador_sueldok.get("empresa") if colaborador_sueldok else "",
         "salario": colaborador_sueldok.get("salario") if colaborador_sueldok else 0,
-        "sueldok_sync": True,
-        "horario": "08:00 - 17:00 hs",
+        # Solo dice que la cédula figura en SueldOK: las marcaciones se guardan acá, no se envían.
+        "sueldok_sync": colaborador_sueldok is not None,
     }
 
     return {
         "estado_jornada": estado_jornada,
         "hora_entrada": hora_entrada,
         "hora_salida": hora_salida,
-        "minutos_trabajados": minutos_trabajados,
+        "minutos_trabajados": minutos,
         "marcaciones": marcaciones,
         "colaborador": colaborador_info,
         "metricas_empresa": sueldok_data.get("metrics") or {},
@@ -987,7 +956,7 @@ async def _get_customer_coords(db: AsyncSession, customer_id: str) -> tuple[floa
 
 async def checkin(
     db: AsyncSession, company_id: str, rep: SalesRep,
-    customer_id: str, lat: float, lng: float, accuracy: float,
+    customer_id: str, lat: float | None, lng: float | None, accuracy: float | None,
     offline_at: datetime | None = None,
     client_op_id: str | None = None,
     fuera_de_rango: bool = False,
@@ -995,12 +964,13 @@ async def checkin(
     visit_id = visita_uuid(rep, client_op_id) if client_op_id else uuid.uuid4()
     if client_op_id and await db.get(InteliforceVisit, visit_id):
         return {"ok": True, "visit_id": str(visit_id)}
-    nota = None
-    coords = await _get_customer_coords(db, customer_id)
+    sin_gps = lat is None or lng is None
+    nota = "Llegada sin GPS" if sin_gps else None
+    coords = None if sin_gps else await _get_customer_coords(db, customer_id)
     if coords:
         rango = await _get_poi_range(db, customer_id)
         distancia = _haversine_m(lat, lng, coords[0], coords[1])
-        umbral = rango + max(accuracy, 0)
+        umbral = rango + max(accuracy or 0, 0)
         if distancia > umbral and fuera_de_rango:
             nota = f"Llegada fuera de rango: {round(distancia)} m del cliente (límite {round(umbral)} m)"
         elif distancia > umbral:
@@ -1133,7 +1103,7 @@ async def checkout(
 
 
 async def get_visits_today(db: AsyncSession, company_id: str, rep: SalesRep) -> list[dict]:
-    today = date.today()
+    today = hoy_paraguay()
     r = await db.execute(
         text("""
             SELECT v.id, v.customer_id, c.razon_social, v.estado,
@@ -1141,7 +1111,7 @@ async def get_visits_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
             FROM inteliforce_visits v
             JOIN customers c ON c.id = v.customer_id
             WHERE v.company_id = :cid AND v.sales_rep_id = :rid
-            AND v.checkin_at::date = :today
+            AND (v.checkin_at AT TIME ZONE 'America/Asuncion')::date = :today
             ORDER BY v.checkin_at DESC
         """),
         {"cid": company_id, "rid": str(rep.id), "today": today},

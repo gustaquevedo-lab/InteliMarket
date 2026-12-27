@@ -48,3 +48,40 @@ def test_actividad_elegida_sin_descuento_no_va_a_aprobacion():
 @pytest.mark.parametrize("celular,servidor", [(500, 0), (0, 500), (500, 400)])
 def test_descuento_distinto_si_va_a_aprobacion(celular, servidor):
     assert auditar([_linea(celular, "a")], [_linea(servidor, "a")], {"a": Decimal(10**6)})
+
+
+@pytest.mark.parametrize("lat, espera", [(None, "Llegada sin GPS"), (-22.12, None)])
+def test_llegada_sin_gps_queda_anotada_y_no_en_cero(monkeypatch, lat, espera):
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+
+    from api.src.inteliforce import service
+    monkeypatch.setattr(service, "_get_customer_coords", AsyncMock(return_value=(-22.12, -56.5)))
+    monkeypatch.setattr(service, "_get_poi_range", AsyncMock(return_value=150.0))
+    db = MagicMock(commit=AsyncMock(), refresh=AsyncMock())
+    rep = SimpleNamespace(id=uuid.uuid4(), rol="vendedor")
+    r = asyncio.run(service.checkin(db, str(uuid.uuid4()), rep, str(uuid.uuid4()), lat, lat and -56.5, None))
+    visita = db.add.call_args[0][0]
+    assert r["ok"] and visita.checkin_lat == lat and visita.notas == espera
+
+
+def test_minutos_trabajados_descuenta_almuerzo_y_para_en_la_salida():
+    from datetime import datetime, timezone
+    from api.src.inteliforce.service import minutos_trabajados
+
+    h = lambda hora, minuto=0: datetime(2026, 12, 23, hora, minuto, tzinfo=timezone.utc)
+    dia = [(h(10), "entrada"), (h(15), "almuerzo_inicio"), (h(16), "almuerzo_fin"), (h(20, 30), "salida")]
+    assert minutos_trabajados(dia, h(23)) == 9 * 60 + 30
+    assert minutos_trabajados(dia[:2], h(15, 40)) == 5 * 60
+    assert minutos_trabajados(dia[:1], h(10, 18)) == 18
+    assert minutos_trabajados([], h(23)) == 0
+
+
+def test_ordenar_visitas_una_sola_vez_por_cliente():
+    from api.src.inteliforce import service
+
+    # «b» está en dos rutas del mismo día; «c» solo se visita el martes.
+    filas = [{"customer_id": c, "dias": d} for c, d in (("a", [1]), ("b", [1, 3]), ("c", [2]), ("b", [1]), ("d", [1]))]
+    assert service.ordenar_visitas(filas, 1) == {"a": 1, "b": 2, "d": 3}
+    assert service.ordenar_visitas(filas, 3) == {"b": 1}
+    assert service.ordenar_visitas(filas, 0) == {}

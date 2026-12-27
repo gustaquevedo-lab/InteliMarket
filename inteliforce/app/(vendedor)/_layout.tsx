@@ -31,8 +31,8 @@ export default function VendedorLayout() {
           shadowRadius: 4,
         },
         tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: '700',
+          fontSize: 12,
+          fontWeight: '600',
           marginTop: 2,
         },
       }}

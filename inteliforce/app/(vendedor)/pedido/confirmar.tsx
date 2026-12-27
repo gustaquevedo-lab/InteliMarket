@@ -27,9 +27,9 @@ export default function ConfirmarPedidoScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
-  const { customerName, visitId, updateCartQty, removeFromCart, setActividad, clearCart, pedidoConfirmado } = useVisit();
+  const { customerName, tipo, endVisit, updateCartQty, removeFromCart, setActividad, pedidoConfirmado } = useVisit();
   const { cart, customerId, lineas, bonificadas, totales, actividades, creditoHabilitado } = usePedidoActual();
-  const simulacion = !!visitId?.startsWith('sim_');
+  const simulacion = tipo === 'simulacion';
 
   const [condicion, setCondicion] = useState<'contado' | 'credito'>('contado');
   const [observaciones, setObservaciones] = useState('');
@@ -67,7 +67,13 @@ export default function ConfirmarPedidoScreen() {
     { nombre: 'Exentas', monto: totales.exenta },
   ].filter((r) => r.monto !== 0);
 
-  const volver = () => (router.canGoBack() ? router.back() : router.replace('/(vendedor)'));
+  // Dentro de la visita vuelve a ella; un pedido suelto termina en la lista de pedidos.
+  const volver = () => {
+    if (tipo === 'simulacion') router.replace('/(vendedor)');
+    else if (tipo === 'pedido') router.replace('/(vendedor)/pedido/enviados');
+    else if (router.canGoBack()) router.back();
+    else router.replace('/(vendedor)');
+  };
 
   const handleSubmitOrder = async () => {
     if (cart.length === 0) {
@@ -75,7 +81,7 @@ export default function ConfirmarPedidoScreen() {
       return;
     }
     if (simulacion) {
-      clearCart();
+      endVisit();
       Alert.alert('Simulación terminada', `El pedido hubiera sido de ${formatGS(totales.total)}. No se envió nada.`, [
         { text: 'Aceptar', onPress: volver },
       ]);
@@ -121,7 +127,8 @@ export default function ConfirmarPedidoScreen() {
         Alert.alert('El pedido no entró', envio.last_error || 'El servidor lo rechazó.');
         return;
       }
-      pedidoConfirmado();
+      if (tipo === 'visita') pedidoConfirmado();
+      else endVisit();
       if (envio.status !== 'done') {
         haptic.medium();
         Alert.alert(
@@ -157,7 +164,7 @@ export default function ConfirmarPedidoScreen() {
         </View>
       </View>
 
-      <ScrollView
+      <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 32 }]}
         showsVerticalScrollIndicator={false}
       >
@@ -187,7 +194,7 @@ export default function ConfirmarPedidoScreen() {
                 style={[
                   styles.condicionText,
                   { color: condicion === 'contado' ? theme.primary : theme.textSecondary },
-                  condicion === 'contado' && { fontWeight: '800' },
+                  condicion === 'contado' && { fontWeight: '700' },
                 ]}
               >
                 CONTADO
@@ -217,7 +224,7 @@ export default function ConfirmarPedidoScreen() {
                 style={[
                   styles.condicionText,
                   { color: condicion === 'credito' ? theme.primary : theme.textSecondary },
-                  condicion === 'credito' && { fontWeight: '800' },
+                  condicion === 'credito' && { fontWeight: '700' },
                 ]}
               >
                 CRÉDITO
@@ -277,7 +284,7 @@ export default function ConfirmarPedidoScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={{ color: theme.text, fontWeight: o.elegida ? '800' : '600' }}>{o.nombre}</Text>
                   {o.faltan > 0 && (
-                    <Text style={{ color: theme.textSecondary, fontSize: 12 }}>
+                    <Text style={{ color: theme.textSecondary, fontSize: 13 }}>
                       Faltan {o.faltan} unidades para alcanzarla
                     </Text>
                   )}
@@ -319,7 +326,7 @@ export default function ConfirmarPedidoScreen() {
           <View style={[styles.totalDivider, { backgroundColor: isDark ? '#334155' : 'rgba(255,255,255,0.1)' }]} />
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>Total a Pagar</Text>
-            <Text style={[styles.totalAmount, { color: theme.primary }]}>{formatGS(totales.total)}</Text>
+            <Text style={[styles.totalAmount, { color: '#4ADE80' }]}>{formatGS(totales.total)}</Text>
           </View>
           <Text style={styles.ivaDisclaimer}>Importe en Guaraníes con IVA incluido</Text>
         </Card>
@@ -356,10 +363,10 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 1,
   },
   scrollContent: {
@@ -371,8 +378,8 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   sectionTitle: {
-    fontSize: 14,
-    fontWeight: '800',
+    fontSize: 15,
+    fontWeight: '700',
     marginBottom: 10,
   },
   condicionRow: {
@@ -390,8 +397,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   condicionText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
   itemsHeader: {
     marginBottom: 6,
@@ -409,12 +416,12 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   breakdownLabel: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '500',
   },
   breakdownVal: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
   },
   totalDivider: {
     height: 1,
@@ -426,17 +433,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   totalLabel: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '600',
     color: '#94A3B8',
   },
   totalAmount: {
     fontSize: 22,
-    fontWeight: '900',
+    fontWeight: '700',
   },
   ivaDisclaimer: {
-    fontSize: 11,
-    color: '#64748B',
+    fontSize: 12,
+    color: '#94A3B8',
     marginTop: 6,
     textAlign: 'right',
   },

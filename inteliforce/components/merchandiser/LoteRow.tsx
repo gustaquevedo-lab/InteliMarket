@@ -68,8 +68,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   productName: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
     flex: 1,
   },
   metaRow: {
@@ -83,11 +83,11 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   metaLabel: {
-    fontSize: 11,
+    fontSize: 12,
     marginBottom: 2,
   },
   metaValue: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

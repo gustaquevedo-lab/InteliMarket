@@ -224,8 +224,8 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
   },
   actionBtnText: {
-    fontWeight: '700',
-    fontSize: 14,
+    fontWeight: '600',
+    fontSize: 15,
   },
   galleryScroll: {
     gap: 10,
@@ -277,8 +277,8 @@ const styles = StyleSheet.create({
   },
   statusText: {
     color: '#FFFFFF',
-    fontSize: 10,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   emptyState: {
     padding: 24,
@@ -289,6 +289,6 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
   },
 });

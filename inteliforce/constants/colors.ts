@@ -72,7 +72,7 @@ export const lightTheme = {
 
   text: palette.onSurfaceLight,               // #131b2e
   textSecondary: palette.onSurfaceVariantLight,
-  textMuted: '#6e7b6c',
+  textMuted: '#5c685a',
   textInverse: '#ffffff',
 
   border: palette.outlineBorderLight,         // #c8d7fe
@@ -123,7 +123,7 @@ export const darkTheme = {
 
   text: palette.onSurfaceDark,                // #f8fafc
   textSecondary: palette.onSurfaceVariantDark,// #94a3b8
-  textMuted: '#64748b',
+  textMuted: '#8b9ab0',
   textInverse: palette.surfaceDark,
 
   border: palette.outlineDark,                // #334155

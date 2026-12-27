@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
 
 interface LocationBadgeProps {
-  accuracy: number;
+  accuracy: number | null;
   isLocating?: boolean;
 }
 
@@ -19,6 +19,14 @@ export function LocationBadge({ accuracy, isLocating }: LocationBadgeProps) {
         color: theme.primary,
         bg: isDark ? '#151C25' : '#EFF6FF',
         icon: 'location-outline' as const,
+      };
+    }
+    if (accuracy === null) {
+      return {
+        label: 'Sin GPS',
+        color: theme.danger,
+        bg: isDark ? '#450A0A' : theme.dangerLight,
+        icon: 'warning' as const,
       };
     }
     if (accuracy <= 30) {
@@ -68,7 +76,7 @@ const styles = StyleSheet.create({
     marginRight: 6,
   },
   text: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });

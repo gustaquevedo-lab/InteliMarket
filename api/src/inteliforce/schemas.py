@@ -67,15 +67,6 @@ class TopProduct(BaseModel):
     ultima_compra: Optional[date] = None
 
 
-class SuggestedProduct(BaseModel):
-    product_id: uuid.UUID
-    nombre: str
-    sku: str
-    precio_venta: float
-    motivo: str  # "no_compra_hace_X_dias" | "nunca_comprado_top_linea"
-    linea_nombre: Optional[str] = None
-
-
 class PendingInvoice(BaseModel):
     id: Optional[str] = None
     numero: Optional[str] = None
@@ -113,9 +104,8 @@ class Customer360Response(BaseModel):
     facturas_pendientes: list[PendingInvoice] = []
     ultimas_compras: list[dict] = []
     top_productos: list[TopProduct] = []
-    sugerencias: list[SuggestedProduct] = []
-    marco_sugerencia: Optional[str] = None
-    marco_analisis: Optional[dict] = None
+    avisos: list[str] = []
+    dias_sin_compra: Optional[int] = None
 
 
 class AttendancePunchRequest(BaseModel):
@@ -241,9 +231,9 @@ class RegisterDeviceRequest(BaseModel):
 
 class CheckInRequest(BaseModel):
     customer_id: uuid.UUID
-    lat: float
-    lng: float
-    accuracy: float  # metros — se usa para validar rango ajustado
+    lat: Optional[float] = None  # sin GPS viene vacio y queda anotado
+    lng: Optional[float] = None
+    accuracy: Optional[float] = None  # metros — se usa para validar rango ajustado
     offline_at: Optional[datetime] = None  # timestamp real si vino offline
     client_op_id: Optional[str] = None  # código que le puso el celular; los reenvíos devuelven la misma visita
     fuera_de_rango: bool = False  # el vendedor confirma que está en el local: se registra con la nota

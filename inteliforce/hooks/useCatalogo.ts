@@ -5,7 +5,7 @@ import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { offlineDb } from '@/lib/offline/db';
 import { ActividadInput } from '@/lib/actividades';
-import { ClientePaquete, Escala, ProductoPaquete, escalaPara, precioEn } from '@/lib/precios';
+import { ClientePaquete, Escala, Habitual, ProductoPaquete, escalaPara, precioEn } from '@/lib/precios';
 
 export interface Paquete {
   generado: string;
@@ -26,6 +26,8 @@ export interface ProductoCliente {
   escala: Escala;
   precio_venta: number;
 }
+
+export type Sugerido = Habitual & { producto: ProductoCliente };
 
 /** Con señal baja lo último; sin señal usa lo guardado. Los totales salen siempre de acá, haya señal o no. */
 export function usePaquete() {
@@ -68,8 +70,18 @@ export function useCatalogo(customerId: string | null | undefined) {
     return out.sort((a, b) => Number(b.stock > 0) - Number(a.stock > 0));
   }, [data, cliente]);
 
+  const sugeridos = useMemo(() => {
+    const porId = new Map(productos.map((p) => [p.id, p]));
+    return (cliente?.habituales ?? []).flatMap((r): Sugerido[] => {
+      const producto = porId.get(r.product_id);
+      if (!producto || producto.stock < 1) return [];
+      return [{ ...r, producto, cantidad: Math.min(Math.max(1, Math.round(r.cantidad)), Math.floor(producto.stock)) }];
+    });
+  }, [productos, cliente]);
+
   return {
     productos,
+    sugeridos,
     actividades: data?.actividades ?? SIN_ACTIVIDADES,
     generado: data?.generado,
     creditoHabilitado: !!cliente?.credito,

@@ -47,7 +47,7 @@ export interface PendingMediaItem {
 }
 
 /** Datos bajados del servidor que se usan sin señal, cada uno en una fila JSON. */
-type ClaveCache = 'paquete' | 'ruta' | 'jornada';
+type ClaveCache = 'paquete' | 'ruta' | 'jornada' | 'metas';
 
 let abriendo: Promise<SQLite.SQLiteDatabase> | null = null;
 

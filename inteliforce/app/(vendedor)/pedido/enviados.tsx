@@ -61,7 +61,7 @@ export default function MisPedidosScreen() {
       </View>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 10 }}>
         <Card style={{ padding: 14 }}>
-          <Text style={{ color: theme.text, fontWeight: '700' }}>
+          <Text style={{ color: theme.text, fontWeight: '600' }}>
             {enviados.length} de {pedidos.length} pedidos llegaron al sistema
           </Text>
           <Text style={{ color: theme.textSecondary, marginTop: 4 }}>
@@ -82,7 +82,7 @@ export default function MisPedidosScreen() {
           return (
             <Card key={e.id} style={{ padding: 14 }}>
               <View style={styles.fila}>
-                <Text style={{ color: theme.text, fontWeight: '700', flex: 1 }}>{e.titulo ?? OTRAS[e.op_type] ?? 'Operación'}</Text>
+                <Text style={{ color: theme.text, fontWeight: '600', flex: 1 }}>{e.titulo ?? OTRAS[e.op_type] ?? 'Operación'}</Text>
                 <Badge label={estado.texto} variant={estado.variante} />
               </View>
               <View style={styles.fila}>
@@ -90,7 +90,7 @@ export default function MisPedidosScreen() {
                   {[e.numero, `${formatDate(fecha)} ${formatTime(fecha)}`].filter(Boolean).join(' · ')}
                 </Text>
                 {e.total_local != null && (
-                  <Text style={{ color: theme.text, fontWeight: '800' }}>{formatGS(e.total_servidor ?? e.total_local)}</Text>
+                  <Text style={{ color: theme.text, fontWeight: '700' }}>{formatGS(e.total_servidor ?? e.total_local)}</Text>
                 )}
               </View>
               {distinto && (
@@ -118,6 +118,6 @@ export default function MisPedidosScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderBottomWidth: 1 },
-  titulo: { fontSize: 16, fontWeight: '800' },
+  titulo: { fontSize: 16, fontWeight: '700' },
   fila: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4 },
 });

@@ -7,16 +7,19 @@ import {
   RefreshControl,
   TouchableOpacity,
   ActivityIndicator,
+  FlatList,
   ScrollView,
   TextInput,
   Modal,
   Alert,
+  Keyboard,
   Linking,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
+import { useMetas } from '@/hooks/useMetas';
 import { Ionicons } from '@expo/vector-icons';
-import { VisitCard, RouteStop } from '@/components/visita/VisitCard';
+import { VisitCard, RouteStop, visitaTerminada } from '@/components/visita/VisitCard';
 import { RouteMapView } from '@/components/visita/RouteMapView';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -27,11 +30,12 @@ import { useAttendanceGuard } from '@/hooks/useAttendanceGuard';
 import { useLocation } from '@/hooks/useLocation';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
 import { useTheme } from '@/hooks/useTheme';
-import { useVisit } from '@/hooks/useVisit';
+import { buscarClientes, useRutaHoy } from '@/hooks/useClientes';
+import { useAbrirPedido } from '@/hooks/useAbrirPedido';
 import { usePaquete } from '@/hooks/useCatalogo';
 import { api } from '@/lib/api';
 import { offlineDb } from '@/lib/offline/db';
-import { formatGS } from '@/lib/format';
+import { formatDate, formatGS, formatTime } from '@/lib/format';
 import { ThemeColors } from '@/constants/colors';
 
 interface TargetsSummary {
@@ -55,19 +59,26 @@ function calculateDistanceM(lat1: number, lon1: number, lat2: number, lon2: numb
   return Math.round(R * c);
 }
 
+function saludo(): string {
+  const h = new Date().getHours();
+  return h < 12 ? 'Buen día' : h < 19 ? 'Buenas tardes' : 'Buenas noches';
+}
+
 export default function VendedorDashboard() {
   const { user, logout } = useAuth();
   const { theme, isDark, toggleTheme } = useTheme();
   const styles = useMemo(() => getStyles(theme, isDark), [theme, isDark]);
   const router = useRouter();
-  const { location, accuracy, requestFix, isLocating } = useLocation();
+  const { location, accuracy, requestFix, posicionActual, isLocating } = useLocation();
   const { isConnected, pendingCount, failedCount, isSyncing, triggerSync } = useOfflineQueue();
-  const { startVisit } = useVisit();
+  const abrirPedido = useAbrirPedido();
   const { isJornadaActiva, guardAction, refetchAttendance } = useAttendanceGuard();
 
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
   const [filter, setFilter] = useState<'all' | 'pending' | 'completed'>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [enBuscador, setEnBuscador] = useState(false);
+  const buscando = enBuscador || searchQuery.length > 0;
 
   // Estado para la ficha interactiva del cliente en ruta
   const [selectedStop, setSelectedStop] = useState<RouteStop | null>(null);
@@ -84,48 +95,14 @@ export default function VendedorDashboard() {
     isLoading: loadingRoutes,
     isRefetching: refetchingRoutes,
     refetch: refetchRoutes,
-  } = useQuery<RouteStop[]>({
-    queryKey: ['vendedor-routes-today'],
-    staleTime: 60 * 1000,
-    retry: 1,
-    queryFn: async (): Promise<RouteStop[]> => {
-      try {
-        const [stops, visits] = await Promise.all([
-          api.get<RouteStop[]>('/me/routes/today'),
-          api.get<any[]>('/visits/today').catch(() => []),
-        ]);
-        const visitMap = new Map(visits.map((v) => [v.customer_id, v.estado]));
-
-        const enriched: RouteStop[] = stops.map((s) => ({
-          ...s,
-          estado: (visitMap.get(s.customer_id) || 'pendiente') as any,
-        }));
-
-        offlineDb.guardar('ruta', user?.sales_rep_id ?? '', enriched).catch(() => {});
-
-        return enriched;
-      } catch {
-        return (await offlineDb.leer<RouteStop[]>('ruta', user?.sales_rep_id ?? ''))?.datos ?? [];
-      }
-    },
-  });
+  } = useRutaHoy();
 
   // Baja el paquete apenas entra, para que ya esté si más tarde se queda sin señal.
   usePaquete();
 
   // Query Metas
-  const { data: targets, refetch: refetchTargets } = useQuery<TargetsSummary>({
-    queryKey: ['vendedor-targets-summary'],
-    staleTime: 60 * 1000,
-    retry: 1,
-    queryFn: async () => {
-      try {
-        return await api.get<TargetsSummary>('/me/targets');
-      } catch {
-        return {};
-      }
-    },
-  });
+  const { data: metas, refetch: refetchTargets } = useMetas<TargetsSummary>();
+  const targets = metas?.datos;
 
   const onRefresh = useCallback(async () => {
     await Promise.all([refetchRoutes(), refetchTargets(), refetchAttendance()]);
@@ -147,48 +124,23 @@ export default function VendedorDashboard() {
   const dailyRequiredGs = Math.round(remainingTargetGs / remainingDays);
 
   const completedCount = useMemo(
-    () => routes.filter((r) => r.estado === 'cerrada').length,
+    () => routes.filter((r) => visitaTerminada(r.estado)).length,
     [routes]
   );
   const pendingRouteCount = useMemo(
-    () => routes.filter((r) => r.estado !== 'cerrada').length,
+    () => routes.filter((r) => !visitaTerminada(r.estado)).length,
     [routes]
   );
 
   const filteredRoutes = useMemo(() => {
     let list = routes;
     if (filter === 'pending') {
-      list = routes.filter((r) => r.estado !== 'cerrada');
+      list = routes.filter((r) => !visitaTerminada(r.estado));
     } else if (filter === 'completed') {
-      list = routes.filter((r) => r.estado === 'cerrada');
+      list = routes.filter((r) => visitaTerminada(r.estado));
     }
 
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      const qDigits = q.replace(/[^0-9]/g, '');
-
-      list = list.filter((r) => {
-        const razonSocial = (r.razon_social || '').toLowerCase();
-        const nombreFantasia = (r.nombre_fantasia || '').toLowerCase();
-        const ruc = (r.ruc || '').toLowerCase();
-        const rucDigits = ruc.replace(/[^0-9]/g, '');
-        const ci = (r.ci || r.cedula || '').toLowerCase();
-        const ciDigits = ci.replace(/[^0-9]/g, '');
-        const codigoInterno = (r.codigo_interno || r.customer_id || '').toLowerCase();
-
-        return (
-          razonSocial.includes(q) ||
-          nombreFantasia.includes(q) ||
-          ruc.includes(q) ||
-          (qDigits.length >= 2 && rucDigits.includes(qDigits)) ||
-          ci.includes(q) ||
-          (qDigits.length >= 2 && ciDigits.includes(qDigits)) ||
-          codigoInterno.includes(q)
-        );
-      });
-    }
-
-    return list;
+    return buscarClientes(list, searchQuery);
   }, [routes, filter, searchQuery]);
 
   // Guardar nueva ubicación GPS con justificación
@@ -196,7 +148,7 @@ export default function VendedorDashboard() {
     if (!selectedStop) return;
     setUpdatingLocation(true);
     try {
-      const loc = location || (await requestFix());
+      const loc = await posicionActual();
       if (!loc) {
         Alert.alert('Error GPS', 'No se pudo obtener la posición satelital actual.');
         setUpdatingLocation(false);
@@ -245,6 +197,34 @@ export default function VendedorDashboard() {
     return `${(d / 1000).toFixed(1)} km`;
   }, [selectedStop, location]);
 
+  const vacio = (
+    <View style={styles.listContainer}>
+      {loadingRoutes && routes.length === 0 ? (
+              <View style={styles.centerLoading}>
+                <ActivityIndicator size="large" color={theme.primary} />
+              </View>
+            ) : (
+              <View style={styles.emptyContainer}>
+                <Ionicons name="search-outline" size={38} color={theme.textMuted} />
+                <Text style={styles.emptyTitle}>
+                  {searchQuery.trim()
+                    ? `Sin resultados para "${searchQuery}"`
+                    : 'Sin clientes en este filtro'}
+                </Text>
+                {searchQuery.length > 0 && (
+                  <TouchableOpacity
+                    onPress={() => setSearchQuery('')}
+                    style={styles.clearFilterBtn}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={styles.clearFilterBtnText}>Limpiar búsqueda</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+      )}
+    </View>
+  );
+
   return (
     <View style={styles.container}>
       {/* Top Bar */}
@@ -282,7 +262,29 @@ export default function VendedorDashboard() {
       </View>
 
       {viewMode === 'list' ? (
-        <ScrollView
+        <FlatList
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          automaticallyAdjustKeyboardInsets
+          data={filteredRoutes}
+          keyExtractor={(item) => item.customer_id}
+          initialNumToRender={6}
+          windowSize={7}
+          renderItem={({ item, index }) => (
+            <View style={styles.listContainer}>
+              <VisitCard
+                stop={item}
+                index={index}
+                userLocation={location}
+                onPress={() => {
+                  // Sin esto, al volver de la visita el teclado se abre solo.
+                  Keyboard.dismiss();
+                  setSelectedStop(item);
+                }}
+              />
+            </View>
+          )}
+          ListEmptyComponent={vacio}
           style={styles.scrollArea}
           contentContainerStyle={styles.scrollContent}
         refreshControl={
@@ -293,11 +295,15 @@ export default function VendedorDashboard() {
             tintColor={theme.primary}
           />
         }
-      >
+        ListHeaderComponent={
+        <>
+        {/* Al buscar, el buscador y los resultados quedan arriba, libres del teclado. */}
+        {!buscando && (
+        <>
         {/* Welcome Greeting */}
         <View style={styles.greetingHeader}>
           <View style={styles.greetingContent}>
-            <Text style={styles.greetingTitle}>¡Buen día, {user?.nombre || 'Vendedor'}!</Text>
+            <Text style={styles.greetingTitle}>¡{saludo()}, {user?.nombre || 'Vendedor'}!</Text>
             <Text style={styles.greetingSubtitle}>
               {routes.length} clientes en tu itinerario de hoy
             </Text>
@@ -351,7 +357,7 @@ export default function VendedorDashboard() {
             title={failedCount > 0 ? `Mis pedidos (${failedCount} con problemas)` : 'Mis pedidos'}
             size="md"
             variant={failedCount > 0 ? 'warning' : 'secondary'}
-            icon={<Ionicons name="receipt-outline" size={18} color={failedCount > 0 ? '#FFFFFF' : theme.text} />}
+            icon={<Ionicons name="receipt-outline" size={18} color={isDark ? '#002109' : '#FFFFFF'} />}
             onPress={() => router.push('/(vendedor)/pedido/enviados')}
           />
         </View>
@@ -360,10 +366,10 @@ export default function VendedorDashboard() {
             <View style={styles.quotaSection}>
           <Card style={styles.quotaCard}>
             <View style={styles.quotaHeader}>
-              <View>
-                <Text style={styles.quotaTag}>PACING COMERCIAL DEL MES</Text>
-                <Text style={styles.quotaTitle}>Meta y Ritmo de Facturación</Text>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.quotaTitle}>Facturación del mes</Text>
               </View>
+              {metaGs > 0 && (
               <View
                 style={[
                   styles.ritmoBadge,
@@ -386,14 +392,15 @@ export default function VendedorDashboard() {
                     { color: pacingDiff >= 0 ? '#10B981' : '#D97706' },
                   ]}
                 >
-                  {metaGs === 0 ? 'Sin meta cargada' : pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
+                  {pacingDiff >= 0 ? `+${pacingDiff}% Adelantado` : `${pacingDiff}% Retrasado`}
                 </Text>
               </View>
+              )}
             </View>
 
             {/* Circular Ring + Financial Ledger Layout */}
             <View style={styles.progressRow}>
-              <View style={styles.ringContainer}>
+              <View style={[styles.ringContainer, metaGs <= 0 && { borderColor: theme.border }]}>
                 <View style={styles.ringCenter}>
                   <Text style={styles.ringPct}>{metaGs > 0 ? `${pct}%` : '—'}</Text>
                   <Text style={styles.ringLabel}>AVANCE</Text>
@@ -401,11 +408,13 @@ export default function VendedorDashboard() {
               </View>
 
               <View style={styles.ledgerContainer}>
-                <Text style={styles.ledgerLabel}>Facturado acumulado</Text>
-                <Text style={styles.ledgerAmount}>{formatGS(ventaGs)}</Text>
+                <Text style={styles.ledgerLabel}>
+                  Facturado acumulado{metas?.guardado ? ` (a las ${formatTime(new Date(metas.guardado))} del ${formatDate(new Date(metas.guardado))})` : ''}
+                </Text>
+                <Text style={styles.ledgerAmount}>{targets?.progress ? formatGS(ventaGs) : '—'}</Text>
                 <View style={styles.targetSubRow}>
                   <Text style={styles.targetLabel}>Meta del mes:</Text>
-                  <Text style={styles.targetAmount}>{metaGs > 0 ? formatGS(metaGs) : 'sin cargar'}</Text>
+                  <Text style={styles.targetAmount}>{metaGs > 0 ? formatGS(metaGs) : targets?.progress ? 'sin cargar' : '—'}</Text>
                 </View>
               </View>
             </View>
@@ -435,6 +444,9 @@ export default function VendedorDashboard() {
           </Card>
         </View>
 
+        </>
+        )}
+
         {/* Route Section Header, Search & Filter Chips */}
         <View style={styles.routeHeaderSection}>
           <View style={styles.routeHeaderRow}>
@@ -444,7 +456,7 @@ export default function VendedorDashboard() {
                 <Text style={styles.clientCountText}>
                   {filteredRoutes.length !== routes.length
                     ? `${filteredRoutes.length} de ${routes.length}`
-                    : `${routes.length}`} clientes
+                    : `${routes.length} clientes`}
                 </Text>
               </View>
             </View>
@@ -490,11 +502,12 @@ export default function VendedorDashboard() {
               style={styles.searchInput}
               placeholder="Buscar cliente, fantasía, RUC, CI o código..."
               placeholderTextColor={theme.textMuted}
+              onFocus={() => setEnBuscador(true)}
+              onBlur={() => setEnBuscador(false)}
               value={searchQuery}
               onChangeText={setSearchQuery}
               autoCapitalize="none"
               autoCorrect={false}
-              clearButtonMode="while-editing"
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity onPress={() => setSearchQuery('')} style={styles.clearSearchBtn}>
@@ -543,45 +556,9 @@ export default function VendedorDashboard() {
           </View>
         </View>
 
-        {/* Route Stops: Lista de clientes (el mapa se renderiza fuera del ScrollView) */}
-        {viewMode === 'list' && (
-          <View style={styles.listContainer}>
-            {loadingRoutes && routes.length === 0 ? (
-              <View style={styles.centerLoading}>
-                <ActivityIndicator size="large" color={theme.primary} />
-              </View>
-            ) : filteredRoutes.length === 0 ? (
-              <View style={styles.emptyContainer}>
-                <Ionicons name="search-outline" size={38} color={theme.textMuted} />
-                <Text style={styles.emptyTitle}>
-                  {searchQuery.trim()
-                    ? `Sin resultados para "${searchQuery}"`
-                    : 'Sin clientes en este filtro'}
-                </Text>
-                {searchQuery.length > 0 && (
-                  <TouchableOpacity
-                    onPress={() => setSearchQuery('')}
-                    style={styles.clearFilterBtn}
-                    activeOpacity={0.8}
-                  >
-                    <Text style={styles.clearFilterBtnText}>Limpiar búsqueda</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            ) : (
-              filteredRoutes.map((item, index) => (
-                <VisitCard
-                  key={`${index}_${item.customer_id}`}
-                  stop={item}
-                  index={index}
-                  userLocation={location}
-                  onPress={() => setSelectedStop(item)}
-                />
-              ))
-            )}
-          </View>
-        )}
-      </ScrollView>
+        </>
+        }
+      />
     ) : (
         <View style={styles.mapScreenContainer}>
           {/* Header Bar para Mapa con toggle Lista/Mapa y filtros rápidos */}
@@ -648,7 +625,7 @@ export default function VendedorDashboard() {
                 activeOpacity={0.8}
               >
                 <Text style={[styles.filterPillText, filter === 'pending' && styles.filterPillTextActive]}>
-                  Pendientes ({routes.filter((r) => r.estado !== 'cerrada').length})
+                  Pendientes ({routes.filter((r) => !visitaTerminada(r.estado)).length})
                 </Text>
               </TouchableOpacity>
 
@@ -699,11 +676,11 @@ export default function VendedorDashboard() {
             <View style={styles.sheetHeader}>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.sheetFantasia, { color: theme.text }]} numberOfLines={1}>
-                  {selectedStop?.nombre_fantasia || selectedStop?.razon_social}
+                  {selectedStop?.razon_social || selectedStop?.nombre_fantasia}
                 </Text>
                 {selectedStop?.nombre_fantasia && selectedStop?.nombre_fantasia !== selectedStop?.razon_social && (
                   <Text style={[styles.sheetRazonSocial, { color: theme.textSecondary }]} numberOfLines={1}>
-                    {selectedStop.razon_social}
+                    {selectedStop.nombre_fantasia}
                   </Text>
                 )}
                 <Text style={[styles.sheetDocText, { color: theme.textMuted }]}>
@@ -721,12 +698,12 @@ export default function VendedorDashboard() {
               </TouchableOpacity>
             </View>
 
-            <ScrollView contentContainerStyle={styles.sheetScrollContent}>
+            <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" automaticallyAdjustKeyboardInsets contentContainerStyle={styles.sheetScrollContent}>
               {/* Semáforo Financiero y KPIs del Cliente */}
               <View style={[styles.kpisContainer, { backgroundColor: isDark ? '#0F172A' : '#F8FAFC' }]}>
                 <View style={styles.kpiCol}>
                   <Text style={[styles.kpiLabelText, { color: theme.textMuted }]}>DISPONIBLE</Text>
-                  <Text style={[styles.kpiDispoVal, { color: '#10B981' }]}>
+                  <Text style={[styles.kpiDispoVal, { color: isDark ? '#10B981' : '#047857' }]}>
                     {formatGS(selectedStop?.saldo_disponible ?? 0)}
                   </Text>
                 </View>
@@ -861,15 +838,8 @@ export default function VendedorDashboard() {
                   onPress={() => {
                     const stop = selectedStop;
                     if (!stop) return;
-                    guardAction(() => {
-                      setSelectedStop(null);
-                      startVisit(
-                        `sim_${Date.now()}`,
-                        stop.customer_id,
-                        stop.nombre_fantasia || stop.razon_social
-                      );
-                      router.push('/(vendedor)/pedido');
-                    });
+                    setSelectedStop(null);
+                    abrirPedido(stop.customer_id, stop.razon_social || stop.nombre_fantasia || 'Cliente', [], 'simulacion');
                   }}
                   activeOpacity={0.8}
                 >
@@ -890,7 +860,7 @@ export default function VendedorDashboard() {
                   title="Ver Ficha 360 Completa"
                   size="md"
                   variant="secondary"
-                  icon={<Ionicons name="pie-chart-outline" size={18} color={theme.text} />}
+                  icon={<Ionicons name="pie-chart-outline" size={18} color={isDark ? '#002109' : '#FFFFFF'} />}
                   onPress={() => {
                     const stop = selectedStop;
                     if (!stop) return;
@@ -955,7 +925,7 @@ export default function VendedorDashboard() {
                   Actualizar Coordenadas GPS
                 </Text>
                 <Text style={[styles.locationModalSub, { color: theme.textMuted }]}>
-                  {selectedStop?.nombre_fantasia || selectedStop?.razon_social}
+                  {selectedStop?.razon_social || selectedStop?.nombre_fantasia}
                 </Text>
               </View>
               <TouchableOpacity onPress={() => setIsLocationModalOpen(false)}>
@@ -968,7 +938,7 @@ export default function VendedorDashboard() {
               <Ionicons
                 name="pin"
                 size={18}
-                color={accuracy <= 50 ? '#10B981' : '#F59E0B'}
+                color={accuracy !== null && accuracy <= 50 ? '#10B981' : '#F59E0B'}
               />
               <View style={{ flex: 1 }}>
                 <Text style={[styles.gpsFixTitle, { color: theme.text }]}>
@@ -977,7 +947,7 @@ export default function VendedorDashboard() {
                     : 'Obteniendo GPS...'}
                 </Text>
                 <Text style={[styles.gpsFixAccuracy, { color: theme.textMuted }]}>
-                  Precisión satelital: ±{Math.round(accuracy)} metros
+                  {accuracy !== null ? `Precisión satelital: ±${Math.round(accuracy)} metros` : 'Todavía sin señal de GPS'}
                 </Text>
               </View>
               <TouchableOpacity onPress={() => requestFix()} disabled={isLocating}>
@@ -1095,12 +1065,12 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     brandTitle: {
       fontSize: 18,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.text,
       letterSpacing: -0.3,
     },
     brandSubtitle: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: '600',
       color: theme.textSecondary,
       letterSpacing: 0.2,
@@ -1135,7 +1105,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       borderRadius: 3,
     },
     connectivityText: {
-      fontSize: 12,
+      fontSize: 13,
       fontWeight: '600',
       color: theme.text,
     },
@@ -1155,12 +1125,12 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     greetingTitle: {
       fontSize: 22,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.text,
       letterSpacing: -0.4,
     },
     greetingSubtitle: {
-      fontSize: 13,
+      fontSize: 14,
       color: theme.textSecondary,
       marginTop: 2,
     },
@@ -1186,12 +1156,12 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       flex: 1,
     },
     offlineBannerTitle: {
-      fontSize: 13,
-      fontWeight: '700',
+      fontSize: 14,
+      fontWeight: '600',
       color: isDark ? '#FDE68A' : '#92400E',
     },
     offlineBannerSubtitle: {
-      fontSize: 11,
+      fontSize: 12,
       color: isDark ? '#D97706' : '#B45309',
       marginTop: 1,
     },
@@ -1207,8 +1177,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       borderColor: theme.primary,
     },
     subirBtnText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       color: theme.primary,
     },
     quotaSection: {
@@ -1226,17 +1196,18 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       flexDirection: 'row',
       justifyContent: 'space-between',
       alignItems: 'flex-start',
+      gap: 8,
       marginBottom: 12,
     },
     quotaTag: {
-      fontSize: 10,
-      fontWeight: '800',
+      fontSize: 12,
+      fontWeight: '700',
       color: theme.primary,
-      letterSpacing: 0.8,
+      letterSpacing: 0.3,
     },
     quotaTitle: {
       fontSize: 16,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.text,
       marginTop: 2,
     },
@@ -1249,8 +1220,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 4,
     },
     ritmoText: {
-      fontSize: 11,
-      fontWeight: '800',
+      fontSize: 12,
+      fontWeight: '700',
     },
     progressRow: {
       flexDirection: 'row',
@@ -1272,26 +1243,26 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     ringPct: {
       fontSize: 18,
-      fontWeight: '900',
+      fontWeight: '700',
       color: theme.text,
     },
     ringLabel: {
-      fontSize: 8,
-      fontWeight: '800',
+      fontSize: 12,
+      fontWeight: '700',
       color: theme.primary,
-      letterSpacing: 0.5,
+      letterSpacing: 0.3,
     },
     ledgerContainer: {
       flex: 1,
     },
     ledgerLabel: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: '600',
       color: theme.textSecondary,
     },
     ledgerAmount: {
       fontSize: 20,
-      fontWeight: '900',
+      fontWeight: '700',
       color: theme.primary,
       marginTop: 2,
     },
@@ -1302,12 +1273,12 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       marginTop: 2,
     },
     targetLabel: {
-      fontSize: 12,
+      fontSize: 13,
       color: theme.textMuted,
     },
     targetAmount: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     pacingBarWrapper: {
@@ -1330,13 +1301,13 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       marginTop: 6,
     },
     pacingDayText: {
-      fontSize: 11,
+      fontSize: 12,
       fontWeight: '600',
       color: theme.textMuted,
     },
     pacingRunrateText: {
-      fontSize: 11,
-      fontWeight: '700',
+      fontSize: 12,
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     viewDetailedMetasBtn: {
@@ -1350,8 +1321,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 4,
     },
     viewDetailedMetasText: {
-      fontSize: 12,
-      fontWeight: '800',
+      fontSize: 13,
+      fontWeight: '700',
       color: theme.primary,
     },
     routeHeaderSection: {
@@ -1371,7 +1342,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     routeSectionTitle: {
       fontSize: 18,
-      fontWeight: '800',
+      fontWeight: '700',
       color: theme.text,
     },
     clientCountChip: {
@@ -1381,8 +1352,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       backgroundColor: isDark ? '#1E293B' : '#E2E8F0',
     },
     clientCountText: {
-      fontSize: 11,
-      fontWeight: '700',
+      fontSize: 12,
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     viewModeToggle: {
@@ -1404,13 +1375,13 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       backgroundColor: theme.primary,
     },
     viewModeBtnText: {
-      fontSize: 12,
+      fontSize: 13,
       fontWeight: '600',
       color: theme.textSecondary,
     },
     viewModeBtnTextActive: {
       color: isDark ? '#002109' : '#FFFFFF',
-      fontWeight: '800',
+      fontWeight: '700',
     },
     mapScreenContainer: {
       flex: 1,
@@ -1446,7 +1417,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     searchInput: {
       flex: 1,
-      fontSize: 13,
+      fontSize: 14,
       color: theme.text,
     },
     clearSearchBtn: {
@@ -1454,10 +1425,11 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     filterPillsRow: {
       flexDirection: 'row',
-      gap: 8,
+      flexWrap: 'wrap',
+      gap: 6,
     },
     filterPill: {
-      paddingHorizontal: 12,
+      paddingHorizontal: 10,
       paddingVertical: 6,
       borderRadius: 20,
       backgroundColor: isDark ? '#1E293B' : '#F1F5F9',
@@ -1469,8 +1441,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       borderColor: theme.primary,
     },
     filterPillText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       color: theme.textSecondary,
     },
     filterPillTextActive: {
@@ -1478,7 +1450,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     listContainer: {
       paddingHorizontal: 16,
-      marginTop: 12,
+      marginTop: 0,
       gap: 10,
     },
     centerLoading: {
@@ -1491,7 +1463,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 8,
     },
     emptyTitle: {
-      fontSize: 14,
+      fontSize: 15,
       fontWeight: '600',
       color: theme.textMuted,
       textAlign: 'center',
@@ -1504,8 +1476,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       backgroundColor: isDark ? '#1E293B' : '#E2E8F0',
     },
     clearFilterBtnText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       color: theme.primary,
     },
     // Estilos de los Modales
@@ -1531,17 +1503,17 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     sheetFantasia: {
       fontSize: 19,
-      fontWeight: '900',
+      fontWeight: '700',
       letterSpacing: -0.3,
     },
     sheetRazonSocial: {
-      fontSize: 13,
+      fontSize: 14,
       fontWeight: '600',
       marginTop: 1,
     },
     sheetDocText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       marginTop: 3,
     },
     sheetCloseBtn: {
@@ -1562,18 +1534,18 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       alignItems: 'center',
     },
     kpiLabelText: {
-      fontSize: 9,
-      fontWeight: '800',
-      letterSpacing: 0.5,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 0.3,
     },
     kpiDispoVal: {
-      fontSize: 15,
-      fontWeight: '900',
+      fontSize: 16,
+      fontWeight: '700',
       marginTop: 2,
     },
     kpiNumVal: {
-      fontSize: 13,
-      fontWeight: '800',
+      fontSize: 14,
+      fontWeight: '700',
       marginTop: 2,
     },
     alertVencidoBox: {
@@ -1585,8 +1557,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 8,
     },
     alertVencidoText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       flex: 1,
     },
     locationCard: {
@@ -1607,15 +1579,15 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       flex: 1,
     },
     locationCardTitle: {
-      fontSize: 13,
-      fontWeight: '800',
+      fontSize: 14,
+      fontWeight: '700',
     },
     locationCardSub: {
-      fontSize: 11,
+      fontSize: 12,
       marginTop: 1,
     },
     sheetAddress: {
-      fontSize: 12,
+      fontSize: 13,
       marginTop: 2,
     },
     locationBtnsRow: {
@@ -1633,8 +1605,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 6,
     },
     mapOpenBtnText: {
-      fontSize: 12,
-      fontWeight: '800',
+      fontSize: 13,
+      fontWeight: '700',
       color: '#0F172A',
     },
     updateGpsBtn: {
@@ -1648,8 +1620,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 6,
     },
     updateGpsBtnText: {
-      fontSize: 12,
-      fontWeight: '800',
+      fontSize: 13,
+      fontWeight: '700',
     },
     sheetActionsContainer: {
       gap: 10,
@@ -1664,11 +1636,11 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 10,
     },
     simulationBtnTitle: {
-      fontSize: 13,
-      fontWeight: '800',
+      fontSize: 14,
+      fontWeight: '700',
     },
     simulationBtnSub: {
-      fontSize: 10,
+      fontSize: 12,
       color: '#64748B',
       marginTop: 1,
     },
@@ -1686,8 +1658,8 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 6,
     },
     sheetContactBtnText: {
-      fontSize: 13,
-      fontWeight: '800',
+      fontSize: 14,
+      fontWeight: '700',
       color: '#FFFFFF',
     },
     // Estilos Modal Actualizar Ubicación
@@ -1705,10 +1677,10 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     locationModalTitle: {
       fontSize: 17,
-      fontWeight: '800',
+      fontWeight: '700',
     },
     locationModalSub: {
-      fontSize: 12,
+      fontSize: 13,
       marginTop: 2,
     },
     gpsFixBox: {
@@ -1720,17 +1692,17 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       marginBottom: 14,
     },
     gpsFixTitle: {
-      fontSize: 13,
-      fontWeight: '800',
+      fontSize: 14,
+      fontWeight: '700',
     },
     gpsFixAccuracy: {
-      fontSize: 11,
+      fontSize: 12,
       marginTop: 1,
     },
     motivoLabel: {
-      fontSize: 10,
-      fontWeight: '800',
-      letterSpacing: 0.5,
+      fontSize: 12,
+      fontWeight: '700',
+      letterSpacing: 0.3,
       marginBottom: 8,
     },
     motivoOptionsContainer: {
@@ -1746,15 +1718,15 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 8,
     },
     motivoText: {
-      fontSize: 12,
-      fontWeight: '700',
+      fontSize: 13,
+      fontWeight: '600',
       flex: 1,
     },
     motivoInput: {
       borderRadius: 10,
       borderWidth: 1,
       padding: 10,
-      fontSize: 12,
+      fontSize: 13,
       textAlignVertical: 'top',
     },
     jornadaLockContainer: {
@@ -1782,13 +1754,13 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
     },
     lockTitle: {
       fontSize: 20,
-      fontWeight: '900',
+      fontWeight: '700',
       letterSpacing: -0.3,
       textAlign: 'center',
       marginBottom: 8,
     },
     lockDesc: {
-      fontSize: 14,
+      fontSize: 15,
       lineHeight: 20,
       textAlign: 'center',
       marginBottom: 20,
@@ -1807,7 +1779,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 10,
     },
     lockSummaryText: {
-      fontSize: 13,
+      fontSize: 14,
       fontWeight: '600',
     },
     marcarEntradaBtn: {
@@ -1820,7 +1792,7 @@ const getStyles = (theme: ThemeColors, isDark: boolean) =>
       gap: 10,
     },
     marcarEntradaBtnText: {
-      fontSize: 15,
-      fontWeight: '800',
+      fontSize: 16,
+      fontWeight: '700',
     },
   });

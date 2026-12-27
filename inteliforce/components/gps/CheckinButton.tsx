@@ -17,7 +17,7 @@ interface CheckinButtonProps {
 }
 
 export function CheckinButton({ customerId, customerName, onCheckinSuccess }: CheckinButtonProps) {
-  const { location, accuracy, isLocating, requestFix, isGoodAccuracy } = useLocation();
+  const { accuracy, isLocating, posicionActual, isGoodAccuracy } = useLocation();
   const { enqueueOrExecute } = useOfflineQueue();
   const { theme, isDark } = useTheme();
 
@@ -35,18 +35,15 @@ export function CheckinButton({ customerId, customerName, onCheckinSuccess }: Ch
     }
     setLoading(true);
     try {
-      // Obtener lectura fresca si no la tenemos
-      const loc = location || (await requestFix());
-      const lat = loc?.latitude ?? 0;
-      const lng = loc?.longitude ?? 0;
-      const acc = loc?.accuracy ?? 999;
+      const loc = await posicionActual();
 
       // El código lo pone el celular: la visita se puede seguir y cerrar aunque todavía no haya llegado al servidor.
       const payload = {
         customer_id: customerId,
-        lat,
-        lng,
-        accuracy: acc,
+        // Sin GPS va vacío y queda anotado en la visita; nunca una posición inventada.
+        lat: loc?.latitude ?? null,
+        lng: loc?.longitude ?? null,
+        accuracy: loc?.accuracy ?? null,
         offline_at: new Date().toISOString(),
         client_op_id: `vis_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
         fuera_de_rango: forceReport,
@@ -77,14 +74,16 @@ export function CheckinButton({ customerId, customerName, onCheckinSuccess }: Ch
     <View style={styles.container}>
       <LocationBadge accuracy={accuracy} isLocating={isLocating} />
 
-      {!isGoodAccuracy && (
+      {!isLocating && !isGoodAccuracy && (
         <Text style={[styles.accuracyWarning, { color: theme.warning }]}>
-          Precisión GPS baja (±{Math.round(accuracy)}m). Espera unos segundos para mejor señal.
+          {accuracy === null
+            ? 'Todavía no hay señal de GPS. Si registras igual, la llegada queda anotada sin ubicación.'
+            : 'Espera unos segundos para una ubicación más precisa.'}
         </Text>
       )}
 
       <Button
-        title={loading ? 'Verificando Ubicación...' : `Registrar Llegada (${customerName})`}
+        title={loading ? 'Verificando Ubicación...' : 'Registrar Llegada'}
         variant="primary"
         size="lg"
         loading={loading}
@@ -154,13 +153,14 @@ export function CheckinButton({ customerId, customerName, onCheckinSuccess }: Ch
 const styles = StyleSheet.create({
   container: {
     marginVertical: 12,
+    gap: 12,
     alignItems: 'center',
     width: '100%',
   },
   accuracyWarning: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
-    marginBottom: 8,
+    textAlign: 'center',
   },
   checkinButton: {
     width: '100%',
@@ -193,12 +193,12 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 8,
     textAlign: 'center',
   },
   modalBody: {
-    fontSize: 14,
+    fontSize: 15,
     textAlign: 'center',
     lineHeight: 20,
     marginBottom: 20,

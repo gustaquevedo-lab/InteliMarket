@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   text: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     flexShrink: 1,
   },
@@ -111,7 +111,7 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   syncButtonText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

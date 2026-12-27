@@ -63,7 +63,7 @@ const styles = StyleSheet.create({
     marginBottom: 14,
   },
   label: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     marginBottom: 6,
   },
@@ -77,7 +77,7 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 16,
     paddingVertical: 10,
   },
   iconLeft: {
@@ -87,7 +87,7 @@ const styles = StyleSheet.create({
     marginLeft: 8,
   },
   errorText: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 4,
     fontWeight: '500',
   },

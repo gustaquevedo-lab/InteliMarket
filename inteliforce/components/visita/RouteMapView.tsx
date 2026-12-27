@@ -5,22 +5,18 @@ import {
   Text,
   StyleSheet,
   TouchableOpacity,
-  Dimensions,
   Linking,
   ActivityIndicator,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme } from '@/hooks/useTheme';
-import { RouteStop } from './VisitCard';
+import { RouteStop, visitaTerminada } from './VisitCard';
 import { calculateDistanceMeters, formatDistance } from '@/lib/location';
 import { haptic } from '@/lib/haptics';
 
-interface EnrichedStop extends RouteStop {
-  hasRealGps: boolean;
-  displayLat: number;
-  displayLng: number;
-}
+/** Un cliente sin GPS cargado no se dibuja: ponerlo en un lugar supuesto manda al vendedor a otra parte. */
+const tieneGps = (s: RouteStop) => !!Number(s.latitud) && !!Number(s.longitud);
 
 interface RouteMapViewProps {
   stops: RouteStop[];
@@ -29,8 +25,6 @@ interface RouteMapViewProps {
   onStartVisit: (stop: RouteStop) => void;
   onOpenLocationModal?: (stop: RouteStop) => void;
 }
-
-const { width } = Dimensions.get('window');
 
 export function RouteMapView({
   stops,
@@ -41,68 +35,23 @@ export function RouteMapView({
 }: RouteMapViewProps) {
   const { theme, isDark } = useTheme();
   const webViewRef = useRef<WebView | null>(null);
-  const [mapLoaded, setMapLoaded] = useState(false);
+  const [estadoMapa, setEstadoMapa] = useState<'cargando' | 'listo' | 'error'>('cargando');
+  const [intento, setIntento] = useState(0);
 
-  // Mapear clientes asegurando coordenadas para visualización
-  const stopsWithCoords: EnrichedStop[] = useMemo(() => {
-    return stops.map((s, index) => {
-      const hasRealLat =
-        s.latitud !== null &&
-        s.latitud !== undefined &&
-        !isNaN(Number(s.latitud)) &&
-        Number(s.latitud) !== 0;
-      const hasRealLng =
-        s.longitud !== null &&
-        s.longitud !== undefined &&
-        !isNaN(Number(s.longitud)) &&
-        Number(s.longitud) !== 0;
+  const enMapa = useMemo(() => stops.filter(tieneGps), [stops]);
+  const sinGps = stops.length - enMapa.length;
 
-      if (hasRealLat && hasRealLng) {
-        return {
-          ...s,
-          hasRealGps: true,
-          displayLat: Number(s.latitud),
-          displayLng: Number(s.longitud),
-        };
-      }
-
-      // Fallback: Si el cliente aún no tiene GPS registrado, proyectamos una posición
-      // estimada en el área comercial de Pedro Juan Caballero para que la ruta se pueda visualizar
-      const baseLat = userLocation?.latitude ?? -22.548;
-      const baseLng = userLocation?.longitude ?? -55.728;
-      const offsetLat = ((index % 5) - 2) * 0.0035;
-      const offsetLng = (Math.floor(index / 5) - 1) * 0.004;
-
-      return {
-        ...s,
-        hasRealGps: false,
-        displayLat: baseLat + offsetLat,
-        displayLng: baseLng + offsetLng,
-      };
-    });
-  }, [stops, userLocation]);
-
-  const [activeStop, setActiveStop] = useState<EnrichedStop | null>(
-    stopsWithCoords.length > 0 ? stopsWithCoords[0] : null
-  );
-
-  // Sincronizar parada activa si cambian las paradas
-  useEffect(() => {
-    if (stopsWithCoords.length > 0 && !activeStop) {
-      setActiveStop(stopsWithCoords[0]);
-    }
-  }, [stopsWithCoords, activeStop]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const activeStop = stops.find((s) => s.customer_id === activeId) ?? enMapa[0] ?? stops[0] ?? null;
 
   const handleMarkerSelect = (customerId: string) => {
     haptic.light();
-    const found = stopsWithCoords.find((s) => s.customer_id === customerId);
+    const found = enMapa.find((s) => s.customer_id === customerId);
     if (found) {
-      setActiveStop(found);
-      if (webViewRef.current) {
-        webViewRef.current.injectJavaScript(
-          `if (window.panToMarker) { window.panToMarker('${customerId}', ${found.displayLat}, ${found.displayLng}); } true;`
-        );
-      }
+      setActiveId(customerId);
+      webViewRef.current?.injectJavaScript(
+        `if (window.panToMarker) { window.panToMarker('${customerId}', ${Number(found.latitud)}, ${Number(found.longitud)}); } true;`
+      );
     }
   };
 
@@ -124,28 +73,21 @@ export function RouteMapView({
     }
   };
 
-  const activeDistance = useMemo(() => {
-    if (userLocation && activeStop) {
-      const dist = calculateDistanceMeters(
-        userLocation.latitude,
-        userLocation.longitude,
-        activeStop.displayLat,
-        activeStop.displayLng
-      );
-      return formatDistance(dist);
-    }
-    return null;
-  }, [userLocation, activeStop]);
+  const activeDistance =
+    userLocation && activeStop && tieneGps(activeStop)
+      ? formatDistance(
+          calculateDistanceMeters(
+            userLocation.latitude,
+            userLocation.longitude,
+            Number(activeStop.latitud),
+            Number(activeStop.longitud)
+          )
+        )
+      : null;
 
-  const unmappedCount = useMemo(
-    () => stopsWithCoords.filter((s) => !s.hasRealGps).length,
-    [stopsWithCoords]
-  );
-
-  // Serializar datos para Leaflet
   const serializedStops = useMemo(() => {
-    return stopsWithCoords.map((stop, index) => {
-      const isCompleted = stop.estado === 'cerrada';
+    return enMapa.map((stop, index) => {
+      const isCompleted = visitaTerminada(stop.estado);
       const isInProgress = stop.estado === 'abierta';
       const isMoroso = (stop.documentos_vencidos ?? 0) > 0;
 
@@ -158,18 +100,21 @@ export function RouteMapView({
 
       return {
         customer_id: stop.customer_id,
-        nombre: stop.nombre_fantasia || stop.razon_social,
-        displayLat: stop.displayLat,
-        displayLng: stop.displayLng,
-        hasRealGps: stop.hasRealGps,
+        lat: Number(stop.latitud),
+        lng: Number(stop.longitud),
         pinBg,
         orderNum,
       };
     });
-  }, [stopsWithCoords]);
+  }, [enMapa]);
 
-  const initialLat = userLocation?.latitude ?? (stopsWithCoords[0]?.displayLat ?? -22.548);
-  const initialLng = userLocation?.longitude ?? (stopsWithCoords[0]?.displayLng ?? -55.728);
+  // La posición del vendedor se mueve dentro del mapa ya cargado; rehacerlo en cada paso lo recarga entero.
+  const posicion = userLocation ? `${userLocation.latitude}, ${userLocation.longitude}` : null;
+  useEffect(() => {
+    if (estadoMapa === 'listo' && posicion) {
+      webViewRef.current?.injectJavaScript(`window.moverVendedor && window.moverVendedor(${posicion}); true;`);
+    }
+  }, [estadoMapa, posicion]);
 
   const googleMapsHtml = useMemo(() => {
     return `<!DOCTYPE html>
@@ -234,13 +179,17 @@ export function RouteMapView({
     var map;
     var markers = {};
     var stops = ${JSON.stringify(serializedStops)};
-    var userLoc = ${userLocation ? JSON.stringify(userLocation) : 'null'};
-    var activeId = '${activeStop?.customer_id || ''}';
+    var activeId = stops.length ? stops[0].customer_id : '';
+    function avisar(type, detalle) {
+      if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify({ type: type, detalle: detalle }));
+    }
+    window.onerror = function(m) { avisar('MAP_ERROR', String(m)); };
+    window.gm_authFailure = function() { avisar('MAP_ERROR', 'clave de Google Maps rechazada'); };
     var isDark = ${isDark ? 'true' : 'false'};
 
     function initGoogleMap() {
       var mapOptions = {
-        center: { lat: ${initialLat}, lng: ${initialLng} },
+        center: stops.length ? { lat: stops[0].lat, lng: stops[0].lng } : { lat: -22.548, lng: -55.728 },
         zoom: 14,
         disableDefaultUI: true,
         zoomControl: false,
@@ -289,20 +238,20 @@ export function RouteMapView({
       };
 
       // Marcador del vendedor
-      if (userLoc) {
+      var vendedor = null;
+      window.moverVendedor = function(lat, lng) {
+        if (vendedor) vendedor.setMap(null);
         var uEl = document.createElement('div');
         uEl.className = 'user-pulse-dot';
-        new HTMLMarker(userLoc.latitude, userLoc.longitude, uEl);
-      }
+        vendedor = new HTMLMarker(lat, lng, uEl);
+      };
 
       // Marcadores numerados de paradas
       var bounds = new google.maps.LatLngBounds();
-      var pathCoords = [];
 
       stops.forEach(function(s) {
         var isAct = s.customer_id === activeId;
-        var border = s.hasRealGps ? '2px solid rgba(0,0,0,0.25)' : '2.5px dashed #F59E0B';
-        if (isAct) border = '3px solid #FFFFFF';
+        var border = isAct ? '3px solid #FFFFFF' : '2px solid rgba(0,0,0,0.25)';
 
         var el = document.createElement('div');
         el.className = 'custom-pin' + (isAct ? ' active' : '');
@@ -317,35 +266,23 @@ export function RouteMapView({
           }
         });
 
-        markers[s.customer_id] = { marker: new HTMLMarker(s.displayLat, s.displayLng, el), el: el };
-        bounds.extend({ lat: s.displayLat, lng: s.displayLng });
-        pathCoords.push({ lat: s.displayLat, lng: s.displayLng });
+        markers[s.customer_id] = { marker: new HTMLMarker(s.lat, s.lng, el), el: el };
+        bounds.extend({ lat: s.lat, lng: s.lng });
       });
 
-      // Trazado Polyline de ruta
-      if (pathCoords.length > 1) {
-        new google.maps.Polyline({
-          path: pathCoords,
-          strokeColor: '${theme.primary}',
-          strokeOpacity: 0.9,
-          strokeWeight: 4,
-          map: map
-        });
-      }
-
       // Ajuste de encuadre
-      if (pathCoords.length > 1) {
-        if (userLoc) bounds.extend({ lat: userLoc.latitude, lng: userLoc.longitude });
-        map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+      if (stops.length > 1) {
+        map.fitBounds(bounds, { top: 60, right: 60, bottom: 150, left: 60 });
       }
 
       window.fitRouteBounds = function() {
-        if (pathCoords.length > 0) {
-          map.fitBounds(bounds, { top: 60, right: 60, bottom: 60, left: 60 });
+        if (stops.length > 0) {
+          map.fitBounds(bounds, { top: 60, right: 60, bottom: 150, left: 60 });
         }
       };
 
       window.panToMarker = function(id, lat, lng) {
+        Object.keys(markers).forEach(function(k) { markers[k].el.classList.toggle('active', k === id); });
         map.panTo({ lat: lat, lng: lng });
         map.setZoom(16);
       };
@@ -354,26 +291,36 @@ export function RouteMapView({
         map.panTo({ lat: lat, lng: lng });
         map.setZoom(16);
       };
+
+      avisar('MAP_READY');
     }
   </script>
-  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAcrqfAFWcq7jNQr8glEnKPsMYwxq5DvLk&callback=initGoogleMap&loading=async" async defer></script>
+  <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAcrqfAFWcq7jNQr8glEnKPsMYwxq5DvLk&callback=initGoogleMap&loading=async" async defer onerror="avisar('MAP_ERROR', 'sin conexión')"></script>
 </body>
 </html>`;
-  }, [isDark, serializedStops, initialLat, initialLng, userLocation, theme.primary]);
+  }, [isDark, serializedStops]);
+
+  // Con otro contenido el mapa vuelve a empezar; el aviso de listo llega desde adentro.
+  useEffect(() => setEstadoMapa('cargando'), [googleMapsHtml]);
 
   return (
     <View style={styles.container}>
       <WebView
+        key={intento}
         ref={webViewRef}
         originWhitelist={['*']}
         source={{ html: googleMapsHtml }}
         style={styles.map}
         javaScriptEnabled={true}
         domStorageEnabled={true}
-        onLoadEnd={() => setMapLoaded(true)}
         onMessage={(event) => {
           try {
             const data = JSON.parse(event.nativeEvent.data);
+            if (data.type === 'MAP_READY') setEstadoMapa((e) => (e === 'error' ? e : 'listo'));
+            if (data.type === 'MAP_ERROR') {
+              console.warn('Mapa:', data.detalle);
+              setEstadoMapa('error');
+            }
             if (data.type === 'SELECT_STOP' && data.id) {
               handleMarkerSelect(data.id);
             }
@@ -382,7 +329,7 @@ export function RouteMapView({
       />
 
       {/* Indicador de carga no bloqueante */}
-      {!mapLoaded && (
+      {estadoMapa === 'cargando' && (
         <View
           style={[
             styles.loadingBadge,
@@ -396,14 +343,28 @@ export function RouteMapView({
         </View>
       )}
 
-      {/* Aviso informativo si hay clientes sin coordenadas GPS exactas */}
-      {unmappedCount > 0 && mapLoaded && (
+      {estadoMapa === 'error' && (
+        <View style={[styles.emptyOverlay, { backgroundColor: theme.card }]}>
+          <Ionicons name="cloud-offline-outline" size={40} color={theme.textMuted} />
+          <Text style={[styles.emptyText, { color: theme.textSecondary }]}>
+            El mapa no se pudo cargar: necesita internet. La ruta está completa en «Lista».
+          </Text>
+          <TouchableOpacity
+            onPress={() => {
+              setEstadoMapa('cargando');
+              setIntento((i) => i + 1);
+            }}
+          >
+            <Text style={[styles.emptyText, { color: theme.primary, fontWeight: '700' }]}>Reintentar</Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {sinGps > 0 && estadoMapa === 'listo' && (
         <View style={[styles.unmappedBanner, { backgroundColor: isDark ? '#332400' : '#FEF3C7' }]}>
           <Ionicons name="information-circle" size={16} color="#D97706" />
           <Text style={[styles.unmappedText, { color: isDark ? '#FDE68A' : '#92400E' }]}>
-            {unmappedCount === stopsWithCoords.length
-              ? 'Mostrando ubicaciones estimadas en Pedro Juan Caballero'
-              : `${unmappedCount} clientes con ubicación GPS estimada`}
+            {`${sinGps} ${sinGps === 1 ? 'cliente' : 'clientes'} sin ubicación: solo en «Lista»`}
           </Text>
         </View>
       )}
@@ -446,7 +407,7 @@ export function RouteMapView({
             <View
               style={[
                 styles.orderBadge,
-                { backgroundColor: activeStop.hasRealGps ? '#0284C7' : '#D97706' },
+                { backgroundColor: tieneGps(activeStop) ? '#0284C7' : '#D97706' },
               ]}
             >
               <Text style={styles.orderBadgeText}>
@@ -459,13 +420,13 @@ export function RouteMapView({
                 style={[styles.previewTitle, { color: theme.text }]}
                 numberOfLines={1}
               >
-                {activeStop.nombre_fantasia || activeStop.razon_social}
+                {activeStop.razon_social || activeStop.nombre_fantasia}
               </Text>
               <Text style={[styles.previewSub, { color: theme.textSecondary }]} numberOfLines={1}>
-                {activeStop.hasRealGps ? (
+                {tieneGps(activeStop) ? (
                   activeDistance ? `A ${activeDistance}` : activeStop.direccion || 'Ubicación GPS registrada'
                 ) : (
-                  '⚠️ GPS pendiente • Ubicación estimada'
+                  'Sin ubicación registrada'
                 )}
               </Text>
             </View>
@@ -481,11 +442,11 @@ export function RouteMapView({
 
           {/* Fila de Acciones rápidas en mapa */}
           <View style={styles.actionsRow}>
-            {activeStop.hasRealGps ? (
+            {tieneGps(activeStop) ? (
               <TouchableOpacity
                 style={[styles.mapNavBtn, { backgroundColor: '#38BDF8' }]}
                 onPress={() => {
-                  const url = `https://www.google.com/maps/search/?api=1&query=${activeStop.displayLat},${activeStop.displayLng}`;
+                  const url = `https://www.google.com/maps/search/?api=1&query=${activeStop.latitud},${activeStop.longitud}`;
                   Linking.openURL(url);
                 }}
                 activeOpacity={0.8}
@@ -556,8 +517,8 @@ const styles = StyleSheet.create({
     shadowRadius: 4,
   },
   loadingBadgeText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
   },
   unmappedBanner: {
     position: 'absolute',
@@ -580,8 +541,8 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   unmappedText: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
     flex: 1,
   },
   fabControls: {
@@ -633,15 +594,15 @@ const styles = StyleSheet.create({
   },
   orderBadgeText: {
     color: '#FFFFFF',
-    fontWeight: '800',
-    fontSize: 13,
+    fontWeight: '700',
+    fontSize: 14,
   },
   previewTitle: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
   },
   previewSub: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
   },
   moreBtn: {
@@ -662,8 +623,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   mapNavBtnText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
     color: '#0F172A',
   },
   visitActionBtn: {
@@ -676,8 +637,8 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   visitActionBtnText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
     color: '#FFFFFF',
   },
   emptyOverlay: {
@@ -689,7 +650,7 @@ const styles = StyleSheet.create({
     zIndex: 10,
   },
   emptyText: {
-    fontSize: 14,
+    fontSize: 15,
     textAlign: 'center',
     fontWeight: '600',
   },

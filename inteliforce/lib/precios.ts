@@ -22,6 +22,39 @@ export interface ClientePaquete {
   credito: boolean;
   /** Porcentaje especial por producto: positivo es recargo, negativo descuento. */
   especiales: Record<string, number>;
+  /** Datos del cliente y su crédito al bajar el paquete. Falta en paquetes guardados por una versión anterior. */
+  ficha?: FichaCliente;
+  /** Lo que lleva casi siempre, lo más habitual primero. */
+  habituales?: Habitual[];
+  /** Orden de visita por día de la semana (0 = domingo). */
+  visitas?: Record<string, number>;
+}
+
+export interface Habitual {
+  product_id: string;
+  cantidad: number;
+  /** Lo llevó en `veces` de sus `compras` de los últimos 180 días. */
+  veces: number;
+  compras: number;
+  hace_dias: number;
+}
+
+export interface FichaCliente {
+  razon_social: string;
+  nombre_fantasia?: string | null;
+  ruc?: string | null;
+  ci?: string | null;
+  codigo_interno?: string | null;
+  direccion?: string;
+  telefono?: string;
+  latitud?: number | null;
+  longitud?: number | null;
+  credito_limite: number;
+  credito_usado: number;
+  saldo_disponible: number;
+  dias_plazo?: number;
+  documentos_vencidos: number;
+  deuda_pendiente: number;
 }
 
 export function escalaPara(producto: ProductoPaquete, cliente?: ClientePaquete): Escala {

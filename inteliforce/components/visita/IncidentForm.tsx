@@ -107,7 +107,7 @@ export function IncidentForm({ visitId, onSuccess, onCancel }: IncidentFormProps
                 style={[
                   styles.typeLabel,
                   { color: selected ? theme.primary : theme.textSecondary },
-                  selected && { fontWeight: '700' },
+                  selected && { fontWeight: '600' },
                 ]}
               >
                 {t.label}
@@ -178,8 +178,8 @@ const styles = StyleSheet.create({
     padding: 16,
   },
   sectionTitle: {
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 15,
+    fontWeight: '600',
     marginBottom: 10,
     marginTop: 6,
   },
@@ -198,7 +198,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   typeLabel: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     textAlign: 'center',
   },
@@ -215,8 +215,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   urgencyText: {
-    fontSize: 13,
-    fontWeight: '700',
+    fontSize: 14,
+    fontWeight: '600',
   },
   actions: {
     marginTop: 16,

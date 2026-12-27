@@ -9,9 +9,10 @@ interface CantidadProps {
   nombre: string;
   cantidad: number;
   onChange: (cantidad: number) => void;
+  onFocus?: () => void;
 }
 
-export function Cantidad({ nombre, cantidad, onChange }: CantidadProps) {
+export function Cantidad({ nombre, cantidad, onChange, onFocus }: CantidadProps) {
   const { theme, isDark } = useTheme();
   const [texto, setTexto] = useState(String(cantidad));
   useEffect(() => setTexto(String(cantidad)), [cantidad]);
@@ -37,8 +38,10 @@ export function Cantidad({ nombre, cantidad, onChange }: CantidadProps) {
         style={[styles.campo, { color: theme.text, borderColor: theme.border }]}
         value={texto}
         onChangeText={escribir}
+        onFocus={onFocus}
         onBlur={() => setTexto(String(cantidad))}
         keyboardType="number-pad"
+        returnKeyType="done"
         selectTextOnFocus
         accessibilityLabel={`Cantidad de ${nombre}`}
       />
@@ -60,7 +63,7 @@ const styles = StyleSheet.create({
     paddingVertical: 0,
     paddingHorizontal: 4,
     textAlign: 'center',
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
   },
 });

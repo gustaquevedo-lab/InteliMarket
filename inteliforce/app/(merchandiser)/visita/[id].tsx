@@ -41,7 +41,7 @@ export default function MerchandiserVisitaScreen() {
     endVisit,
   } = useVisit();
 
-  const { location, requestFix } = useLocation();
+  const { posicionActual } = useLocation();
   const { enqueueOrExecute } = useOfflineQueue();
 
   const isVisitOpen = Boolean(visitId && activeCustomerId === customerId);
@@ -115,11 +115,11 @@ export default function MerchandiserVisitaScreen() {
   const handleCheckout = async () => {
     setClosing(true);
     try {
-      const loc = location || (await requestFix());
+      const loc = await posicionActual();
       const payload = {
         visit_id: visitId,
-        lat: loc?.latitude ?? 0,
-        lng: loc?.longitude ?? 0,
+        lat: loc?.latitude ?? null,
+        lng: loc?.longitude ?? null,
         notas: cierreNotas.trim() || 'Relevamiento de góndola completado',
         estado: 'cerrada',
       };
@@ -198,7 +198,7 @@ export default function MerchandiserVisitaScreen() {
                 style={[
                   styles.tabLabel,
                   { color: activeTab === 'fotos' ? theme.primary : theme.textSecondary },
-                  activeTab === 'fotos' && { fontWeight: '800' },
+                  activeTab === 'fotos' && { fontWeight: '700' },
                 ]}
               >
                 FOTOS
@@ -221,7 +221,7 @@ export default function MerchandiserVisitaScreen() {
                 style={[
                   styles.tabLabel,
                   { color: activeTab === 'lotes' ? theme.primary : theme.textSecondary },
-                  activeTab === 'lotes' && { fontWeight: '800' },
+                  activeTab === 'lotes' && { fontWeight: '700' },
                 ]}
               >
                 LOTES
@@ -244,7 +244,7 @@ export default function MerchandiserVisitaScreen() {
                 style={[
                   styles.tabLabel,
                   { color: activeTab === 'incidencias' ? theme.primary : theme.textSecondary },
-                  activeTab === 'incidencias' && { fontWeight: '800' },
+                  activeTab === 'incidencias' && { fontWeight: '700' },
                 ]}
               >
                 INCIDENCIAS
@@ -267,7 +267,7 @@ export default function MerchandiserVisitaScreen() {
                 style={[
                   styles.tabLabel,
                   { color: activeTab === 'cierre' ? theme.primary : theme.textSecondary },
-                  activeTab === 'cierre' && { fontWeight: '800' },
+                  activeTab === 'cierre' && { fontWeight: '700' },
                 ]}
               >
                 CIERRE
@@ -426,10 +426,10 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
   },
   checkinScroll: {
     padding: 20,
@@ -450,11 +450,11 @@ const styles = StyleSheet.create({
   },
   storeName: {
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 6,
   },
   checkinPrompt: {
-    fontSize: 13,
+    fontSize: 14,
     textAlign: 'center',
     lineHeight: 18,
     marginBottom: 16,
@@ -477,16 +477,16 @@ const styles = StyleSheet.create({
     borderBottomColor: 'transparent',
   },
   tabLabel: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   tabScroll: {
     padding: 16,
     paddingBottom: 40,
   },
   tabSectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
     marginBottom: 10,
   },
   lotHeaderRow: {
@@ -502,14 +502,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
   },
   cierreCard: {
     padding: 18,
   },
   cierreTitle: {
     fontSize: 16,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 14,
   },
   modalBackdrop: {
@@ -524,7 +524,7 @@ const styles = StyleSheet.create({
   },
   modalSheetTitle: {
     fontSize: 17,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 16,
   },
   modalActions: {

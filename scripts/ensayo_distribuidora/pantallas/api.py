@@ -48,6 +48,17 @@ async def vendedor(codigo: str):
     u, c = str(r[1] or r[0]), str(r[2])
     return dict(access_token=create_access_token(dict(sub=u, id=u, company_id=c, tenant_id=c, rol=r[3], sales_rep_id=str(r[0]))), sales_rep_id=str(r[0]), nombre=r[4], rol=r[3], company_id=c)
 
+@app.get("/api/ensayo/pin")
+async def poner_pin(codigo: str, pin: str):
+    """PIN de prueba para entrar por la pantalla de la app. Solo existe en la copia. Devuelve con que documento entrar."""
+    import bcrypt
+    async with S() as db:
+        r = (await db.execute(text("UPDATE sales_reps SET pin_hash=:h, cedula='9900'||funcionario_codigo WHERE funcionario_codigo=:c AND activo RETURNING cedula,company_id::text"),
+                              dict(c=codigo, h=bcrypt.hashpw(pin.encode(), bcrypt.gensalt()).decode()))).first()
+        await db.commit()
+    if not r: raise HTTPException(404, f"no hay vendedor {codigo}")
+    return dict(cedula=r[0], company_id=r[1])
+
 @app.get("/api/ensayo/ruta-hoy")
 async def ruta_hoy(codigo: str):
     """Hace que todas las rutas de ese vendedor valgan hoy, para probar cualquier dia. Devuelve los clientes con GPS."""

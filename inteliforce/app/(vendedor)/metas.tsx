@@ -9,12 +9,11 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useQuery } from '@tanstack/react-query';
+import { useMetas } from '@/hooks/useMetas';
 import { Ionicons } from '@expo/vector-icons';
 import { Card } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { useTheme } from '@/hooks/useTheme';
-import { api } from '@/lib/api';
 import { formatGS, formatDate } from '@/lib/format';
 
 interface TargetLine {
@@ -43,12 +42,8 @@ export default function VendedorMetasScreen() {
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
 
-  const { data, isLoading, refetch, isRefetching } = useQuery<TargetsResponse>({
-    queryKey: ['vendedor-metas-detailed'],
-    queryFn: async () => {
-      return await api.get<TargetsResponse>('/me/targets');
-    },
-  });
+  const { data: metas, isLoading, refetch, isRefetching } = useMetas<TargetsResponse>();
+  const data = metas?.datos;
 
   const progress = data?.progress;
   const metaTotal = progress?.meta_gs || 0;
@@ -63,10 +58,10 @@ export default function VendedorMetasScreen() {
   const expectedPacingPct = Math.round((dayOfMonth / daysInMonth) * 100);
   const pacingDiff = pctTotal - expectedPacingPct;
   const remainingTargetGs = Math.max(0, metaTotal - ventaTotal);
-  const dailyRequiredGs = Math.round(remainingTargetGs / remainingDays);
+  const dailyRequiredGs = Math.ceil(remainingTargetGs / remainingDays);
 
   // Proyección de cierre a fin de mes al ritmo actual
-  const projectedClosingGs = Math.round((ventaTotal / Math.max(1, dayOfMonth)) * daysInMonth);
+  const projectedClosingGs = Math.ceil((ventaTotal * daysInMonth) / Math.max(1, dayOfMonth));
   const projectedPct = metaTotal > 0 ? Math.round((projectedClosingGs / metaTotal) * 100) : 0;
 
   return (
@@ -76,17 +71,17 @@ export default function VendedorMetasScreen() {
         style={[
           styles.headerBar,
           {
-            paddingTop: insets.top + 8,
+            paddingTop: 12, // el borde superior ya lo deja libre app/_layout
             backgroundColor: isDark ? '#0F172A' : '#012611',
             borderBottomColor: theme.border,
           },
         ]}
       >
         <View style={styles.headerTop}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.headerTitle}>Objetivos & Metas</Text>
             <Text style={styles.headerSubtitle}>
-              Pacing Comercial • Casa Gonzalito S.R.L.
+              Avance del mes
             </Text>
           </View>
           <View
@@ -121,7 +116,7 @@ export default function VendedorMetasScreen() {
         <View style={styles.centerLoading}>
           <ActivityIndicator size="large" color={theme.primary} />
           <Text style={[styles.loadingText, { color: theme.textSecondary }]}>
-            Calculando Pacing y Metas Comerciales...
+            Calculando metas...
           </Text>
         </View>
       ) : (
@@ -151,10 +146,10 @@ export default function VendedorMetasScreen() {
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[styles.heroPreTitle, { color: theme.textSecondary }]}>
-                  CUMPLIMIENTO ACUMULADO DEL MES
+                  CUMPLIMIENTO ACUMULADO DEL MES{metas?.guardado ? ` · ${formatDate(new Date(metas.guardado))}` : ''}
                 </Text>
                 <Text style={[styles.heroAmount, { color: theme.primary }]}>
-                  {formatGS(ventaTotal)}
+                  {progress ? formatGS(ventaTotal) : '—'}
                 </Text>
                 <Text style={[styles.heroTargetText, { color: theme.textMuted }]}>
                   Meta del mes: {metaTotal > 0 ? formatGS(metaTotal) : 'sin cargar'}
@@ -244,7 +239,7 @@ export default function VendedorMetasScreen() {
                   { backgroundColor: isDark ? '#0F172A' : '#F8FAFC', borderColor: theme.border },
                 ]}
               >
-                <Text style={[styles.pacingBoxVal, { color: '#F59E0B' }]}>
+                <Text style={[styles.pacingBoxVal, { color: isDark ? '#F59E0B' : '#B45309' }]}>
                   {metaTotal > 0 ? formatGS(dailyRequiredGs) : '—'}
                 </Text>
                 <Text style={[styles.pacingBoxLabel, { color: theme.textMuted }]}>
@@ -267,12 +262,12 @@ export default function VendedorMetasScreen() {
             <View style={styles.projectionHeader}>
               <Ionicons name="sparkles" size={20} color="#3B82F6" />
               <View style={{ flex: 1 }}>
-                <Text style={[styles.projectionTitle, { color: '#1E40AF' }]}>
+                <Text style={[styles.projectionTitle, { color: isDark ? '#93C5FD' : '#1E40AF' }]}>
                   PROYECCIÓN DE CIERRE AL RITMO ACTUAL
                 </Text>
-                <Text style={[styles.projectionAmount, { color: '#1E3A8A' }]}>
-                  {formatGS(projectedClosingGs)}{' '}
-                  {metaTotal > 0 && <Text style={{ fontSize: 15, fontWeight: '800' }}>({projectedPct}%)</Text>}
+                <Text style={[styles.projectionAmount, { color: isDark ? '#FFFFFF' : '#1E3A8A' }]}>
+                  {progress ? formatGS(projectedClosingGs) : '—'}{' '}
+                  {metaTotal > 0 && <Text style={{ fontSize: 16, fontWeight: '700' }}>({projectedPct}%)</Text>}
                 </Text>
               </View>
               {metaTotal > 0 && (
@@ -282,7 +277,7 @@ export default function VendedorMetasScreen() {
                 />
               )}
             </View>
-            <Text style={[styles.projectionSub, { color: '#3B82F6' }]}>
+            <Text style={[styles.projectionSub, { color: isDark ? '#93C5FD' : '#1D4ED8' }]}>
               {metaTotal === 0
                 ? 'Si seguís al ritmo de estos días. No hay meta cargada para comparar.'
                 : projectedPct >= 100
@@ -300,7 +295,11 @@ export default function VendedorMetasScreen() {
             data.desglose.map((line, idx) => {
               const pctGs = Math.min(Math.round(line.pct_gs || 0), 100);
               const pctUnidades = Math.min(Math.round(line.pct_unidades || 0), 100);
-              const isCompleted = line.cumplido || pctGs >= 100;
+              // Hay líneas con meta solo en unidades: el avance es el de la meta que tengan.
+              const conMetaGs = line.meta_gs > 0;
+              const conMetaUn = line.meta_unidades > 0;
+              const avance = conMetaGs ? pctGs : pctUnidades;
+              const isCompleted = line.cumplido || ((conMetaGs || conMetaUn) && avance >= 100);
 
               return (
                 <Card
@@ -316,7 +315,7 @@ export default function VendedorMetasScreen() {
                         icon={<Ionicons name="checkmark-circle" size={14} color={theme.success} />}
                       />
                     ) : (
-                      <Badge label={`${pctGs}%`} variant="primary" />
+                      <Badge label={conMetaGs || conMetaUn ? `${avance}%` : 'Sin meta'} variant="primary" />
                     )}
                   </View>
 
@@ -329,7 +328,7 @@ export default function VendedorMetasScreen() {
                       <Text style={[styles.statValue, { color: theme.text }]}>
                         {formatGS(line.venta_gs)}{' '}
                         <Text style={[styles.statTarget, { color: theme.textMuted }]}>
-                          / {formatGS(line.meta_gs)}
+                          {conMetaGs ? `/ ${formatGS(line.meta_gs)}` : ''}
                         </Text>
                       </Text>
                     </View>
@@ -360,7 +359,7 @@ export default function VendedorMetasScreen() {
                       <Text style={[styles.statValue, { color: theme.text }]}>
                         {Math.round(line.unidades)}{' '}
                         <Text style={[styles.statTarget, { color: theme.textMuted }]}>
-                          / {Math.round(line.meta_unidades)} un.
+                          {conMetaUn ? `/ ${Math.round(line.meta_unidades)} un.` : 'un.'}
                         </Text>
                       </Text>
                     </View>
@@ -416,12 +415,12 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 20,
-    fontWeight: '900',
+    fontWeight: '700',
     color: '#FFFFFF',
     letterSpacing: -0.3,
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     color: '#94A3B8',
     marginTop: 2,
   },
@@ -434,8 +433,8 @@ const styles = StyleSheet.create({
     gap: 5,
   },
   pacingPillText: {
-    fontSize: 11,
-    fontWeight: '800',
+    fontSize: 12,
+    fontWeight: '700',
   },
   centerLoading: {
     flex: 1,
@@ -444,7 +443,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   loadingText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
   },
   scrollContent: {
@@ -470,18 +469,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   heroPreTitle: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.6,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   heroAmount: {
     fontSize: 22,
-    fontWeight: '900',
+    fontWeight: '700',
     marginTop: 2,
     letterSpacing: -0.5,
   },
   heroTargetText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
     marginTop: 1,
   },
@@ -491,12 +490,12 @@ const styles = StyleSheet.create({
   },
   heroPctNumber: {
     fontSize: 22,
-    fontWeight: '900',
+    fontWeight: '700',
   },
   heroPctLabel: {
-    fontSize: 9,
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   progressTrack: {
     height: 8,
@@ -516,8 +515,8 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   dualPacingTitle: {
-    fontSize: 11,
-    fontWeight: '700',
+    fontSize: 12,
+    fontWeight: '600',
   },
   dualPacingTrack: {
     height: 6,
@@ -540,11 +539,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   pacingBoxVal: {
-    fontSize: 13,
-    fontWeight: '900',
+    fontSize: 14,
+    fontWeight: '700',
   },
   pacingBoxLabel: {
-    fontSize: 10,
+    fontSize: 12,
     fontWeight: '600',
     marginTop: 2,
     textAlign: 'center',
@@ -561,24 +560,24 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   projectionTitle: {
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.5,
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.3,
   },
   projectionAmount: {
     fontSize: 17,
-    fontWeight: '900',
+    fontWeight: '700',
     marginTop: 2,
   },
   projectionSub: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: '600',
     lineHeight: 16,
     marginTop: 4,
   },
   sectionTitle: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
     marginTop: 6,
   },
   lineCard: {
@@ -592,8 +591,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   lineTitle: {
-    fontSize: 15,
-    fontWeight: '800',
+    fontSize: 16,
+    fontWeight: '700',
   },
   statBlock: {
     gap: 6,
@@ -604,15 +603,15 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   statLabel: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
   statValue: {
-    fontSize: 13,
-    fontWeight: '800',
+    fontSize: 14,
+    fontWeight: '700',
   },
   statTarget: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '500',
   },
   lineProgressTrack: {
@@ -631,7 +630,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   emptyText: {
-    fontSize: 13,
+    fontSize: 14,
     textAlign: 'center',
   },
 });

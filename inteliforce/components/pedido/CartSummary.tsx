@@ -36,9 +36,9 @@ export function CartSummary({
     >
       <View style={styles.infoCol}>
         <Text style={styles.itemCountText}>
-          {itemCount} producto{itemCount > 1 ? 's' : ''} en carrito
+          {itemCount} {itemCount > 1 ? 'unidades' : 'unidad'} en carrito
         </Text>
-        <Text style={[styles.totalText, { color: theme.primary }]}>{formatGS(totalAmount)}</Text>
+        <Text style={styles.totalText}>{formatGS(totalAmount)}</Text>
         {totalAhorro > 0 && (
           <Text style={styles.ahorroText}>Ahorro: -{formatGS(totalAhorro)}</Text>
         )}
@@ -91,20 +91,21 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   itemCountText: {
-    fontSize: 12,
+    fontSize: 13,
     color: '#94A3B8',
     fontWeight: '600',
     textTransform: 'uppercase',
-    letterSpacing: 0.5,
+    letterSpacing: 0.3,
   },
   totalText: {
+    color: '#4ADE80',
     fontSize: 19,
-    fontWeight: '800',
+    fontWeight: '700',
     marginTop: 2,
   },
   ahorroText: {
-    fontSize: 12,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
     color: '#10B981',
     marginTop: 2,
   },
@@ -116,7 +117,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   checkoutBtnText: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
   },
 });

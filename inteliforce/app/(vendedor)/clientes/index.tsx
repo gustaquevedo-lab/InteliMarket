@@ -9,57 +9,26 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { useRouter } from 'expo-router';
-import { useQuery } from '@tanstack/react-query';
 import { FlashList } from '@shopify/flash-list';
 import { Ionicons } from '@expo/vector-icons';
 import { Card } from '@/components/ui/Card';
 import { useTheme } from '@/hooks/useTheme';
-import { api } from '@/lib/api';
-import { useAuth } from '@/lib/auth';
-import { offlineDb } from '@/lib/offline/db';
-
-interface RouteStopItem {
-  customer_id: string;
-  razon_social: string;
-  direccion?: string;
-  telefono?: string;
-  orden_visita: number;
-}
+import { mensajeDe } from '@/lib/api';
+import { buscarClientes, useCartera } from '@/hooks/useClientes';
 
 export default function VendedorClientesListScreen() {
   const router = useRouter();
   const { theme, isDark } = useTheme();
-  const repId = useAuth((s) => s.user?.sales_rep_id ?? '');
   const [search, setSearch] = useState('');
 
-  const { data: customers = [], isLoading } = useQuery<RouteStopItem[]>({
-    queryKey: ['vendedor-all-customers'],
-    queryFn: async () => {
-      try {
-        return await api.get<RouteStopItem[]>('/me/routes/today');
-      } catch (err) {
-        const guardada = await offlineDb.leer<RouteStopItem[]>('ruta', repId);
-        if (guardada) return guardada.datos;
-        throw err;
-      }
-    },
-  });
-
-  const filtered = useMemo(() => {
-    if (!search.trim()) return customers;
-    const q = search.toLowerCase();
-    return customers.filter(
-      (c) =>
-        c.razon_social.toLowerCase().includes(q) ||
-        (c.direccion && c.direccion.toLowerCase().includes(q))
-    );
-  }, [customers, search]);
+  const { clientes, isLoading, error } = useCartera();
+  const filtered = useMemo(() => buscarClientes(clientes, search), [clientes, search]);
 
   return (
     <View style={[styles.container, { backgroundColor: theme.background }]}>
       <View style={[styles.headerBar, { backgroundColor: theme.card, borderBottomColor: theme.border }]}>
         <Text style={[styles.headerTitle, { color: theme.text }]}>Cartera de Clientes</Text>
-        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>{customers.length} clientes asignados</Text>
+        <Text style={[styles.headerSubtitle, { color: theme.textSecondary }]}>{filtered.length === clientes.length ? `${clientes.length} clientes en tus rutas` : `${filtered.length} de ${clientes.length} clientes`}</Text>
       </View>
 
       <View
@@ -74,7 +43,7 @@ export default function VendedorClientesListScreen() {
         <Ionicons name="search" size={18} color={theme.textMuted} style={styles.searchIcon} />
         <TextInput
           style={[styles.searchInput, { color: theme.text }]}
-          placeholder="Buscar por nombre o dirección..."
+          placeholder="Buscar por nombre, código, RUC o dirección..."
           placeholderTextColor={theme.textMuted}
           value={search}
           onChangeText={setSearch}
@@ -85,10 +54,16 @@ export default function VendedorClientesListScreen() {
         <View style={styles.centerLoading}>
           <ActivityIndicator size="large" color={theme.primary} />
         </View>
+      ) : filtered.length === 0 ? (
+        <Text style={{ color: theme.textMuted, textAlign: 'center', padding: 32 }}>
+          {error ? mensajeDe(error) : search.trim() ? 'Ningún cliente coincide con la búsqueda.' : 'Todavía no se bajaron tus clientes. Conectate para traerlos.'}
+        </Text>
       ) : (
         <FlashList
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
           data={filtered}
-          keyExtractor={(item, i) => `${i}_${item.customer_id}`}
+          keyExtractor={(item) => item.customer_id}
           renderItem={({ item }) => (
             <TouchableOpacity
               onPress={() =>
@@ -108,7 +83,7 @@ export default function VendedorClientesListScreen() {
                     <Text style={[styles.clientName, { color: theme.text }]}>{item.razon_social}</Text>
                     {item.direccion && (
                       <Text style={[styles.clientAddress, { color: theme.textSecondary }]} numberOfLines={1}>
-                        {item.direccion}
+                        {item.codigo_interno ? `${item.codigo_interno} • ` : ''}{item.direccion}
                       </Text>
                     )}
                   </View>
@@ -135,10 +110,10 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
   },
   headerSubtitle: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
   },
   searchBar: {
@@ -156,7 +131,7 @@ const styles = StyleSheet.create({
   },
   searchInput: {
     flex: 1,
-    fontSize: 14,
+    fontSize: 15,
   },
   centerLoading: {
     flex: 1,
@@ -180,11 +155,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   clientName: {
-    fontSize: 15,
-    fontWeight: '700',
+    fontSize: 16,
+    fontWeight: '600',
   },
   clientAddress: {
-    fontSize: 12,
+    fontSize: 13,
     marginTop: 2,
   },
 });

@@ -1,6 +1,7 @@
 // hooks/useOfflineQueue.ts
 import { useEffect, useCallback } from 'react';
 import * as Network from 'expo-network';
+import { useQueryClient } from '@tanstack/react-query';
 import { create } from 'zustand';
 import { offlineDb, PedidoLocal } from '@/lib/offline/db';
 import { enqueueOfflineOperation, syncOfflineQueue } from '@/lib/offline/queue';
@@ -54,16 +55,24 @@ export async function enviarPedido(payload: unknown, titulo: string, total: numb
 
 /** Se monta una sola vez, en el aviso que está en todas las pantallas. */
 export function useVigilarCola() {
+  const consultas = useQueryClient();
   useEffect(() => {
+    // Al volver la señal o terminar de enviar, las pantallas se ponen al día solas.
+    const alCambiar = useCola.subscribe((ahora, antes) => {
+      const volvio = ahora.isConnected && !antes.isConnected;
+      const termino = ahora.pendingCount === 0 && antes.pendingCount > 0;
+      if (volvio || termino) consultas.invalidateQueries();
+    });
     refrescarCola();
     // Avisa el teléfono apenas cambia la red; la revisión periódica cubre lo que ese aviso no detecta.
     const red = Network.addNetworkStateListener(() => refrescarCola());
     const interval = setInterval(refrescarCola, 10000);
     return () => {
+      alCambiar();
       red.remove();
       clearInterval(interval);
     };
-  }, []);
+  }, [consultas]);
 }
 
 export function useOfflineQueue() {

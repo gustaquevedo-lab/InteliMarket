@@ -1,10 +1,11 @@
 // app/(auth)/login.tsx
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
   StyleSheet,
   ScrollView,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Alert,
@@ -26,6 +27,12 @@ export default function LoginScreen() {
 
   const [cedula, setCedula] = useState('');
   const [pin, setPin] = useState('');
+  // El teclado numérico tapa el PIN y el botón: al abrirse, el formulario sube hasta el final.
+  const formulario = useRef<ScrollView>(null);
+  useEffect(() => {
+    const abierto = Keyboard.addListener('keyboardDidShow', () => formulario.current?.scrollToEnd({ animated: true }));
+    return () => abierto.remove();
+  }, []);
   const [companyId, setCompanyId] = useState(config.companyId);
   const [loading, setLoading] = useState(false);
 
@@ -130,7 +137,12 @@ export default function LoginScreen() {
         </TouchableOpacity>
       </View>
 
-      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+      <ScrollView
+        ref={formulario}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+      >
         {/* Logo & Header */}
         <View style={styles.header}>
           <View style={styles.logoWrapper}>
@@ -252,7 +264,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   themeToggleText: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: '600',
   },
   scrollContent: {
@@ -275,11 +287,11 @@ const styles = StyleSheet.create({
   },
   appName: {
     fontSize: 30,
-    fontWeight: '800',
+    fontWeight: '700',
     letterSpacing: -0.6,
   },
   appTagline: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '500',
     marginTop: 4,
     textAlign: 'center',
@@ -296,11 +308,11 @@ const styles = StyleSheet.create({
   },
   formTitle: {
     fontSize: 20,
-    fontWeight: '800',
+    fontWeight: '700',
     marginBottom: 4,
   },
   formSubtitle: {
-    fontSize: 13,
+    fontSize: 14,
     marginBottom: 20,
     lineHeight: 18,
   },
@@ -313,7 +325,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   toggleModeText: {
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
     textAlign: 'center',
   },
@@ -325,6 +337,6 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   footerText: {
-    fontSize: 12,
+    fontSize: 13,
   },
 });

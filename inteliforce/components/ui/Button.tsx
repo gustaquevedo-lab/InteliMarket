@@ -121,7 +121,7 @@ const styles = StyleSheet.create({
     marginRight: 8,
   },
   text: {
-    fontWeight: '700',
+    fontWeight: '600',
     textAlign: 'center',
   },
   sm: {
@@ -138,10 +138,10 @@ const styles = StyleSheet.create({
     borderRadius: 14,
   },
   smText: {
-    fontSize: 13,
+    fontSize: 14,
   },
   mdText: {
-    fontSize: 15,
+    fontSize: 16,
   },
   lgText: {
     fontSize: 17,
