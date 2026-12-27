@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import openpyxl
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
-from sqlalchemy import select, func, literal_column
+from sqlalchemy import select, func, literal_column, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
@@ -64,6 +64,28 @@ async def _cuentas_contables(db: AsyncSession, company_id, codigos: list[str]) -
     plan = {p.codigo: p for p in res.scalars().all()}
     venta = next((plan[c] for c in CUENTAS_VENTA if c in plan), None)
     return {c: (plan.get(c), plan.get(CONTRACUENTA.get(c)) or venta) for c in codigos}
+
+
+async def notas_por_acuerdo(db: AsyncSession, company_id, supplier_id, ciclo: str, rendicion_id=None) -> list[dict]:
+    """Notas de crédito del mes por acuerdos con clientes: el proveedor también las devuelve (08-18).
+
+    Cuenta solo las líneas de productos de ese proveedor. `repetida`: ya hubo una por el mismo importe en los tres meses anteriores.
+    Sin `rendicion_id` da las que todavía no se reclamaron; con él, las que entraron en esa rendición."""
+    desde = date(int(ciclo[:4]), int(ciclo[4:6]), 1)
+    hasta = date(desde.year + desde.month // 12, desde.month % 12 + 1, 1)
+    rows = (await db.execute(text(f"""
+        SELECT n.id::text AS id, n.numero, (n.fecha AT TIME ZONE 'America/Asuncion')::date AS fecha, c.razon_social AS cliente, d.valor,
+               EXISTS (SELECT 1 FROM credit_notes o WHERE o.company_id = n.company_id AND o.monto = n.monto AND o.id <> n.id
+                       AND o.concepto ILIKE 'acuerdo%' AND o.fecha < n.fecha AND o.fecha >= n.fecha - interval '3 months') AS repetida
+        FROM credit_notes n
+        JOIN sales s ON s.company_id = n.company_id AND s.numero = 'NC' || n.numero AND s.tipo_comprobante = 'notacredito'
+        JOIN LATERAL (SELECT ABS(SUM(i.total)) AS valor FROM sale_items i JOIN products p ON p.id = i.product_id
+                      WHERE i.sale_id = s.id AND p.supplier_id = :s) d ON d.valor > 0
+        LEFT JOIN customers c ON c.id = n.customer_id
+        WHERE n.company_id = :c AND n.concepto ILIKE 'acuerdo%' AND n.actividad_rendicion_id {'= :r' if rendicion_id else 'IS NULL'}
+          AND n.fecha >= CAST(:d AS date)::timestamp AT TIME ZONE 'America/Asuncion' AND n.fecha < CAST(:h AS date)::timestamp AT TIME ZONE 'America/Asuncion'
+        ORDER BY d.valor DESC"""), {"c": str(company_id), "s": str(supplier_id), "d": desde, "h": hasta, **({"r": str(rendicion_id)} if rendicion_id else {})})).fetchall()
+    return [{**r._mapping, "valor": int(gs(r.valor)), "fecha": r.fecha.isoformat()} for r in rows]
 
 
 async def obtener_previa_rendicion(
@@ -159,6 +181,8 @@ async def obtener_previa_rendicion(
             c.update(descontado=int(c["descontado"]), sugerido=int(c["sugerido"]), nombre=debe.nombre if debe else None,
                      contracuenta=haber.codigo if haber else None, contracuenta_nombre=haber.nombre if haber else None)
 
+    notas = await notas_por_acuerdo(db, cid, sid, ciclo) if cuentas and not existing_rendicion else []
+
     # Obtener nombre proveedor
     sup_res = await db.execute(select(Supplier).where(Supplier.id == sid))
     sup = sup_res.scalar_one_or_none()
@@ -181,6 +205,8 @@ async def obtener_previa_rendicion(
         "actividades": act_summary,
         "cuentas": cuentas,
         "total_sugerido": sum(c["sugerido"] for c in cuentas),
+        "notas": notas,
+        "cuenta_notas": max(cuentas, key=lambda c: c["descontado"])["cuenta"] if cuentas else None,
     }
 
 
@@ -191,8 +217,10 @@ async def cerrar_rendicion(
     ciclo: str,
     user_id: uuid.UUID | str,
     montos: dict[str, Decimal] | None = None,
+    notas: list[str] | None = None,
 ) -> dict:
-    """`montos`: lo que se le reclama al proveedor en cada cuenta; la que no venga usa lo que da la participación."""
+    """`montos`: lo que se le reclama al proveedor en cada cuenta; la que no venga usa lo que da la participación.
+    `notas`: notas de crédito por acuerdo que se le reclaman; su importe entra en la cuenta principal de la rendición."""
     cid = uuid.UUID(str(company_id))
     sid = uuid.UUID(str(supplier_id))
     uid = uuid.UUID(str(user_id)) if user_id else None
@@ -252,6 +280,12 @@ async def cerrar_rendicion(
     sin_cuenta = [a.nombre for a in acts if valores.get(a.id) and not (a.cuenta_contable or "").strip()]
     if sin_cuenta:
         raise HTTPException(status_code=400, detail=f"Falta la cuenta contable en: {', '.join(sin_cuenta[:5])}")
+    if notas:
+        disponibles = {n["id"]: n["valor"] for n in await notas_por_acuerdo(db, cid, sid, ciclo)}
+        if set(notas) - set(disponibles):
+            raise HTTPException(status_code=409, detail="Una nota de crédito ya fue reclamada o no es de este proveedor y mes: actualizá la vista previa")
+        if propuesta:
+            max(propuesta, key=lambda c: c["descontado"])["sugerido"] += sum(disponibles[n] for n in set(notas))
     montos = montos or {}
     ajenas = set(montos) - {c["cuenta"] for c in propuesta}
     if ajenas or any(m < 0 for m in montos.values()):
@@ -286,6 +320,9 @@ async def cerrar_rendicion(
     # 4. Vincular aplicaciones con rendicion_id
     for app in apps:
         app.rendicion_id = rendicion.id
+    if notas:
+        await db.execute(text("UPDATE credit_notes SET actividad_rendicion_id = :r WHERE company_id = :c AND id = ANY(CAST(:n AS uuid[]))"),
+                         {"r": str(rendicion_id), "c": str(cid), "n": list(set(notas))})
 
     # 5. Un asiento con cada cuenta a recuperar contra su «Desc. y Bonif.», fechado al fin del ciclo como el del legacy
     fin_ciclo = date(int(ciclo[:4]), int(ciclo[4:6]), monthrange(int(ciclo[:4]), int(ciclo[4:6]))[1])
@@ -349,6 +386,7 @@ async def generar_excel_rendicion(db: AsyncSession, rendicion_id: uuid.UUID | st
     return await _excel(
         db, rendicion.supplier_id, rendicion.ciclo, rendicion.estado, rendicion.cerrada_at,
         [ActividadAplicacion.rendicion_id == rid],
+        await notas_por_acuerdo(db, rendicion.company_id, rendicion.supplier_id, rendicion.ciclo, rid),
     )
 
 
@@ -370,7 +408,7 @@ COLUMNAS_DETALLE = [
 ]
 
 
-async def _excel(db: AsyncSession, supplier_id, ciclo: str, estado: str, cerrada_at, filtro: list) -> bytes:
+async def _excel(db: AsyncSession, supplier_id, ciclo: str, estado: str, cerrada_at, filtro: list, notas: list[dict] | None = None) -> bytes:
     """Resumen por actividad y detalle por línea vendida, con las columnas de ConAct (V_actividades de Actividades.mdb):
     precio lista distribuidor = costo del producto; referencia = código SAP del proveedor."""
     sup = (await db.execute(select(Supplier).where(Supplier.id == supplier_id))).scalar_one_or_none()
@@ -475,6 +513,14 @@ async def _excel(db: AsyncSession, supplier_id, ciclo: str, estado: str, cerrada
     cerrar_hoja(ws, {10, 11, 12, 13, 16})
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:{get_column_letter(len(COLUMNAS_DETALLE))}{max(ws.max_row - 1, 1)}"
+
+    if notas:
+        ws = wb.create_sheet("Notas de crédito")
+        cabecera(ws, 1, ["Nota de crédito", "Fecha", "Cliente", "Importe"])
+        for n in notas:
+            ws.append([n["numero"], "/".join(reversed(n["fecha"].split("-"))), n["cliente"], n["valor"]])
+        ws.append(["TOTAL", None, None, sum(n["valor"] for n in notas)])
+        cerrar_hoja(ws, {4})
 
     buf = io.BytesIO()
     wb.save(buf)

@@ -149,6 +149,7 @@ class PendingOrderForDispatch(BaseModel):
     numero: str
     total: Decimal
     peso_kg: Decimal
+    trip_id: Optional[str] = None
     zona: Optional[str] = None
     condicion: Optional[str] = None
     vendedor_codigo: Optional[str] = None

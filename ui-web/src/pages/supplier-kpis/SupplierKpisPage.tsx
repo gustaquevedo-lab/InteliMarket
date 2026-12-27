@@ -1,3 +1,4 @@
+import IndicadoresEditor, { type IndicadorEditable } from "./IndicadoresEditor"
 import ErrorBoundary from "../../components/ErrorBoundary"
 import { useState, useEffect, useCallback, useRef, useMemo } from "react"
 import { 
@@ -137,19 +138,8 @@ export default function SupplierKpisPage() {
   // Edit Targets Local State PARESA
   const [editRebateObjetivo, setEditRebateObjetivo] = useState<number>(4.5)
   const [editObservaciones, setEditObservaciones] = useState<string>("")
-  const [editIndicators, setEditIndicators] = useState<{
-    id: string
-    codigo: string
-    nombre: string
-    categoria: string
-    segmento_paresa?: string
-    peso_pct: number
-    meta_uc: number
-    resultado_uc: number
-    es_foco: boolean
-    descripcion_skus?: string
-    reglas_escala?: any
-  }[]>([])
+  const [creandoMes, setCreandoMes] = useState(false)
+  const [editIndicators, setEditIndicators] = useState<IndicadorEditable[]>([])
 
   // ─── CARGA DE DATOS GENERAL MULTIPROVEEDOR ───
   const loadGeneralDashboard = useCallback(async () => {
@@ -423,6 +413,17 @@ export default function SupplierKpisPage() {
   }
 
   // ─── PARESA HANDLERS ───
+  const handleNuevoMes = async () => {
+    const [a, m] = (periods[periods.length - 1]?.periodo || getTodayAsuncion()).split("-").map(Number)
+    const sig = periods.length ? `${m === 12 ? a + 1 : a}-${String(m === 12 ? 1 : m + 1).padStart(2, "0")}` : getTodayAsuncion().slice(0, 7)
+    setCreandoMes(true)
+    try {
+      await api.supplierKpis.createPeriod({ supplier_id: PARESA_ID, periodo: `${sig}-01` })
+      toast.success("Mes creado", "Trae los indicadores, focos y tramos del mes anterior. Cargá las metas de la planilla.")
+      await loadParesaPeriods(sig)
+    } catch (e: any) { toast.error("No se pudo crear el mes", e?.message) } finally { setCreandoMes(false) }
+  }
+
   const handleOpenEditTargets = () => {
     if (!summary) return
     setEditRebateObjetivo(Number(summary.period.rebate_pct_objetivo || 4.5))
@@ -438,7 +439,8 @@ export default function SupplierKpisPage() {
       resultado_uc: Number(ind.resultado_uc || ind.resultado || 0),
       es_foco: ind.es_foco || false,
       descripcion_skus: ind.descripcion_skus || "",
-      reglas_escala: ind.reglas_escala
+      product_ids: ind.product_ids || undefined,
+      tramos: Array.isArray(ind.reglas_escala) && ind.reglas_escala.length ? ind.reglas_escala : [{ min_pct: ind.categoria === "trade_marketing" ? Number(ind.meta || 100) : 100, rebate_pct: Number(ind.peso_pct || 0) }],
     })))
     setModalOpen(true)
   }
@@ -447,27 +449,32 @@ export default function SupplierKpisPage() {
     if (!summary) return
     setSavingTargets(true)
     try {
+      const maximo = (i: IndicadorEditable) => Math.max(0, ...i.tramos.map((t) => t.rebate_pct))
+      const quedan = new Set(editIndicators.map((i) => i.id))
+      for (const i of summary.indicadores) if (!quedan.has(i.id)) await api.supplierKpis.deleteIndicator(i.id)
       await api.supplierKpis.bulkUpdateIndicators(summary.period.id, {
-        rebate_pct_objetivo: editRebateObjetivo,
+        rebate_pct_objetivo: Number(editIndicators.reduce((t, i) => t + maximo(i), 0).toFixed(2)),
         observaciones: editObservaciones,
-        indicators: editIndicators.map((i: any) => ({
-          id: i.id,
+        indicators: editIndicators.map((i, orden) => ({
+          id: i.id || undefined,
+          orden: orden + 1,
+          product_ids: i.product_ids,
           codigo: i.codigo,
           nombre: i.nombre,
           categoria: i.categoria,
           segmento_paresa: i.segmento_paresa,
           unidad_medida: i.categoria === "trade_marketing" ? "pct" : "uc",
-          peso_pct: i.peso_pct,
+          peso_pct: maximo(i),
           meta_uc: i.meta_uc,
           resultado_uc: i.resultado_uc,
           es_foco: i.es_foco,
           descripcion_skus: i.descripcion_skus,
-          reglas_escala: i.reglas_escala
+          reglas_escala: [...i.tramos].sort((a, b) => a.min_pct - b.min_pct)
         }))
       })
       toast.success("Metas y focos de PARESA actualizados con éxito")
       setModalOpen(false)
-      loadParesaSummary(summary.period.id)
+      setSummary(await (api.supplierKpis as any).recalculateSales(summary.period.id))
     } catch (e: any) {
       toast.error("Error al guardar metas de PARESA", e)
     } finally {
@@ -1022,6 +1029,14 @@ export default function SupplierKpisPage() {
             </div>
 
             <div className="flex items-center gap-3 flex-wrap">
+              <button
+                type="button"
+                onClick={handleNuevoMes}
+                disabled={creandoMes}
+                className="px-4 py-2.5 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 text-gray-800 dark:text-gray-200 rounded-2xl text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Abrir mes siguiente
+              </button>
               <button
                 type="button"
                 onClick={handleOpenEditTargets}
@@ -1985,7 +2000,7 @@ export default function SupplierKpisPage() {
       {/* ═════════════════════════════════════════════════════════════════════════════ */}
       {modalOpen && summary && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-3xl w-full p-6 shadow-2xl border border-gray-200 dark:border-slate-800 space-y-5">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl max-w-5xl w-full p-6 shadow-2xl border border-gray-200 dark:border-slate-800 space-y-5">
             <div className="flex items-center justify-between border-b border-gray-100 dark:border-slate-800 pb-3">
               <h3 className="text-lg font-black text-gray-900 dark:text-white">
                 Editar Metas y Focos PARESA ({summary.period.periodo})
@@ -1995,44 +2010,7 @@ export default function SupplierKpisPage() {
               </button>
             </div>
 
-            <div className="space-y-3 max-h-96 overflow-y-auto">
-              {editIndicators.map((ind, idx) => (
-                <div key={ind.id} className="p-3 bg-gray-50 dark:bg-slate-800/60 rounded-2xl flex items-center justify-between gap-4">
-                  <div className="flex-1">
-                    <p className="text-xs font-bold text-gray-900 dark:text-white">{ind.nombre}</p>
-                    <p className="text-[10px] text-gray-400">{ind.categoria} • Peso: {ind.peso_pct}%</p>
-                  </div>
-                  <div className="w-32">
-                    <span className="text-[10px] text-gray-400 font-bold block">
-                      {ind.categoria === "trade_marketing" ? "Meta %" : "Meta UC"}
-                    </span>
-                    <input
-                      type="number"
-                      value={ind.meta_uc}
-                      onChange={e => {
-                        const val = Number(e.target.value)
-                        setEditIndicators(prev => prev.map((item, i) => i === idx ? { ...item, meta_uc: val } : item))
-                      }}
-                      className="w-full px-3 py-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-bold"
-                    />
-                  </div>
-                  {ind.categoria === "trade_marketing" && (
-                    <div className="w-32">
-                      <span className="text-[10px] text-gray-400 font-bold block">Auditoría Real %</span>
-                      <input
-                        type="number"
-                        value={ind.resultado_uc}
-                        onChange={e => {
-                          const val = Number(e.target.value)
-                          setEditIndicators(prev => prev.map((item, i) => i === idx ? { ...item, resultado_uc: val } : item))
-                        }}
-                        className="w-full px-3 py-1 bg-white dark:bg-slate-900 border border-gray-200 dark:border-slate-700 rounded-xl text-xs font-bold text-indigo-600"
-                      />
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+            <IndicadoresEditor lista={editIndicators} onChange={setEditIndicators} />
 
             <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-100 dark:border-slate-800">
               <button

@@ -17,6 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
 from api.src.supplier_kpis.models import SupplierKpiPeriod, SupplierKpiIndicator
+from api.src.common.money import gs
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.supplier_kpis import schemas
 from api.src.purchases.models import Supplier
 
@@ -32,6 +34,11 @@ def _month_range(periodo: date) -> tuple[date, date]:
     else:
         end = start.replace(month=start.month + 1)
     return start, end
+
+
+def _cumplimiento(resultado, meta) -> Decimal:
+    """Con tope: una meta mal tipeada no tiene que tirar abajo el guardado."""
+    return min(Decimal(str(resultado)) / Decimal(str(meta)) * 100, Decimal("999.99"))
 
 
 async def create_period(db: AsyncSession, company_id: uuid.UUID, data: schemas.PeriodCreate) -> SupplierKpiPeriod:
@@ -55,9 +62,27 @@ async def create_period(db: AsyncSession, company_id: uuid.UUID, data: schemas.P
     )
     db.add(period)
     await db.flush()
+    if await regla_empresa(db, company_id, CONTROL_ESTRICTO):
+        await _copiar_estructura(db, period)
     await db.commit()
     await db.refresh(period)
     return period
+
+
+async def _copiar_estructura(db: AsyncSession, period: SupplierKpiPeriod) -> None:
+    """Un mes nuevo arranca con los indicadores, pesos, tramos y productos del anterior; las metas las pasa el proveedor cada mes."""
+    anterior = (await db.execute(text("""
+        SELECT p.id FROM supplier_kpi_periods p JOIN suppliers s ON s.id = p.supplier_id
+        WHERE p.company_id = :c AND p.periodo < :m AND s.ruc = (SELECT ruc FROM suppliers WHERE id = :s)
+          AND EXISTS (SELECT 1 FROM supplier_kpi_indicators i WHERE i.period_id = p.id)
+        ORDER BY p.periodo DESC, (p.supplier_id = :s) DESC LIMIT 1"""),
+        {"c": str(period.company_id), "m": period.periodo, "s": str(period.supplier_id)})).scalar()
+    if not anterior:
+        return
+    for i in await list_indicators(db, anterior):
+        db.add(SupplierKpiIndicator(period_id=period.id, **{k: getattr(i, k) for k in (
+            "codigo", "nombre", "peso_pct", "piso_minimo_pct", "orden", "categoria", "segmento_paresa", "unidad_medida",
+            "es_foco", "reglas_escala", "condicion_extra", "descripcion_skus", "product_ids")}))
 
 
 async def list_periods(db: AsyncSession, company_id: uuid.UUID, supplier_id: uuid.UUID | None = None):
@@ -174,10 +199,10 @@ async def bulk_update_indicators(
             ind.product_ids = item.product_ids
             ind.reglas_escala = item.reglas_escala
             if meta_dec and meta_dec > 0 and res_dec is not None:
-                ind.cumplimiento_pct = (res_dec / meta_dec) * Decimal("100")
+                ind.cumplimiento_pct = _cumplimiento(res_dec, meta_dec)
             saved_indicators.append(ind)
         else:
-            cumpl = (res_dec / meta_dec * Decimal("100")) if (meta_dec and meta_dec > 0 and res_dec is not None) else None
+            cumpl = _cumplimiento(res_dec, meta_dec) if (meta_dec and meta_dec > 0 and res_dec is not None) else None
             new_ind = SupplierKpiIndicator(
                 period_id=period_id,
                 codigo=item.codigo,
@@ -274,6 +299,17 @@ async def recalculate_period_sales(db: AsyncSession, period_id: uuid.UUID) -> sc
     })
     rows = res.fetchall()
     
+    uc_compradas = None
+    if await regla_empresa(db, period.company_id, CONTROL_ESTRICTO):
+        # la meta de compra se mide con lo que se le compro al proveedor; las demas, con lo vendido
+        uc_compradas = float((await db.execute(text("""
+            SELECT COALESCE(SUM(i.cantidad * COALESCE(p.caja_unitaria_factor, 1)), 0)
+            FROM purchase_orders o JOIN purchase_order_items i ON i.purchase_order_id = o.id JOIN products p ON p.id = i.product_id
+            JOIN suppliers sp ON sp.id = o.supplier_id
+            WHERE o.company_id = :c AND o.estado = 'recibido' AND o.fecha >= :d AND o.fecha < :h
+              AND sp.ruc = (SELECT ruc FROM suppliers WHERE id = :s)"""),
+            {"c": str(period.company_id), "d": start_date, "h": end_date, "s": str(period.supplier_id)})).scalar() or 0)
+
     uc_by_product: dict[str, float] = {}
     uc_by_segment: dict[str, float] = {}
     total_paresa_uc: float = 0.0
@@ -293,13 +329,15 @@ async def recalculate_period_sales(db: AsyncSession, period_id: uuid.UUID) -> sc
     for ind in indicators:
         calculated_uc: float = 0.0
         
+        if uc_compradas is not None and ind.categoria == "compra":
+            calculated_uc = uc_compradas
         # 1. If explicit product_ids are assigned
-        if ind.product_ids and isinstance(ind.product_ids, list) and len(ind.product_ids) > 0:
+        elif ind.product_ids and isinstance(ind.product_ids, list) and len(ind.product_ids) > 0:
             for pid in ind.product_ids:
                 calculated_uc += uc_by_product.get(str(pid), 0.0)
         # 2. Otherwise based on segmento_paresa or indicator code
         elif ind.codigo == "total_compra" or ind.segmento_paresa == "total_paresa":
-            calculated_uc = total_paresa_uc
+            calculated_uc = total_paresa_uc if uc_compradas is None else uc_compradas
         elif ind.codigo == "venta_ssds" or ind.segmento_paresa == "ssds_total":
             calculated_uc = uc_by_segment.get("ssd_core_ms", 0.0) + uc_by_segment.get("ssd_core_ss", 0.0)
         elif ind.codigo == "venta_hidratacion" or ind.segmento_paresa == "hidra_total":
@@ -320,7 +358,7 @@ async def recalculate_period_sales(db: AsyncSession, period_id: uuid.UUID) -> sc
             ind.resultado = Decimal(str(round(calculated_uc, 2)))
             ind.resultado_uc = Decimal(str(round(calculated_uc, 2)))
             if ind.meta and ind.meta > 0:
-                ind.cumplimiento_pct = (ind.resultado / ind.meta) * Decimal("100")
+                ind.cumplimiento_pct = _cumplimiento(ind.resultado, ind.meta)
                 
     await db.commit()
     return await get_summary(db, period)
@@ -335,6 +373,40 @@ def _pct_cumplimiento(ind: SupplierKpiIndicator) -> Decimal:
     if ind.piso_minimo_pct is not None and pct < Decimal(ind.piso_minimo_pct):
         return Decimal("0")
     return min(pct, Decimal("100"))
+
+
+def rebate_por_tramos(indicadores) -> dict:
+    """{indicador: % ganado}. Cada uno paga lo del tramo que alcanzo, no una proporcion. Sin tramos cargados: su peso al llegar a la meta."""
+    def pct(i) -> Decimal | None:
+        return Decimal(str(i.resultado)) / Decimal(str(i.meta)) * 100 if i.meta and i.resultado is not None else None
+
+    ventas = [i for i in indicadores if i.categoria == "categoria_venta" and i.meta]
+    meta_ventas = sum((Decimal(str(i.meta)) for i in ventas), Decimal(0))
+    pct_ventas = sum((Decimal(str(i.resultado or 0)) for i in ventas), Decimal(0)) / meta_ventas * 100 if meta_ventas else None
+    ganado = {}
+    for i in indicadores:
+        p = pct(i)
+        tramos = i.reglas_escala or [{"min_pct": i.piso_minimo_pct or 100, "rebate_pct": i.peso_pct}]
+        if i.categoria == "trade_marketing" and i.reglas_escala:  # auditorias: el minimo del tramo es la nota, no el cumplimiento
+            p = Decimal(str(i.resultado)) if i.resultado is not None else None
+        minimo = (i.condicion_extra or {}).get("min_total_ventas_pct")
+        if p is None or (minimo and pct_ventas is not None and pct_ventas < Decimal(str(minimo))):
+            ganado[i.id] = Decimal(0)
+            continue
+        alcanzados = [t for t in tramos if p >= Decimal(str(t["min_pct"]))]
+        ganado[i.id] = Decimal(str(max(alcanzados, key=lambda t: float(t["min_pct"]))["rebate_pct"])) if alcanzados else Decimal(0)
+    return ganado
+
+
+async def get_compras_sin_iva(db: AsyncSession, company_id: uuid.UUID, supplier_id: uuid.UUID, periodo: date) -> Decimal:
+    """Base del incentivo: de feb a oct 2026 el asiento «Incentivo Paresa» es exactamente el % ganado por estas compras."""
+    start, end = _month_range(periodo)
+    return Decimal(str((await db.execute(text("""
+        SELECT COALESCE(SUM(o.total - COALESCE(o.iva_10, 0) - COALESCE(o.iva_5, 0)), 0)
+        FROM purchase_orders o JOIN suppliers sp ON sp.id = o.supplier_id
+        WHERE o.company_id = :c AND o.estado = 'recibido' AND o.fecha >= :d AND o.fecha < :h
+          AND sp.ruc = (SELECT ruc FROM suppliers WHERE id = :s)"""),
+        {"c": str(company_id), "d": start, "h": end, "s": str(supplier_id)})).scalar() or 0))
 
 
 async def get_venta_base_sin_iva(db: AsyncSession, company_id: uuid.UUID, supplier_id: uuid.UUID, periodo: date) -> Decimal:
@@ -369,6 +441,8 @@ async def get_summary(db: AsyncSession, period: SupplierKpiPeriod) -> schemas.Pe
     peso_total = sum((Decimal(str(i.peso_pct)) for i in indicadores), Decimal("0"))
     pct_total = Decimal("0")
     indicadores_out = []
+    estricto = await regla_empresa(db, period.company_id, CONTROL_ESTRICTO)
+    ganado = rebate_por_tramos(indicadores) if estricto else {}
     for ind in indicadores:
         pct_ind = _pct_cumplimiento(ind)
         aporte = (Decimal(str(ind.peso_pct)) / peso_total * pct_ind) if peso_total > 0 else Decimal("0")
@@ -406,12 +480,17 @@ async def get_summary(db: AsyncSession, period: SupplierKpiPeriod) -> schemas.Pe
                 reglas_escala=getattr(ind, "reglas_escala", None),
                 pct_cumplimiento=pct_val,
                 aporte_ponderado_pct=aporte_val,
+                rebate_ganado_pct=float(ganado[ind.id]) if estricto else None,
             )
         )
 
     venta_base = await get_venta_base_sin_iva(db, period.company_id, period.supplier_id, period.periodo)
+    compras_base = await get_compras_sin_iva(db, period.company_id, period.supplier_id, period.periodo) if estricto else venta_base
+    pct_ganado = sum(ganado.values(), Decimal(0)) if estricto else Decimal(str(period.rebate_pct_objetivo))
     meta_alcanzada = pct_total >= 100
     monto_rebate = (venta_base * Decimal(str(period.rebate_pct_objetivo)) / 100 * pct_total / 100).quantize(Decimal("1"))
+    if estricto:
+        monto_rebate = gs(compras_base * pct_ganado / 100)
 
     return schemas.PeriodSummary(
         period=schemas.PeriodResponse.model_validate(period),
@@ -421,9 +500,9 @@ async def get_summary(db: AsyncSession, period: SupplierKpiPeriod) -> schemas.Pe
         meta_alcanzada=meta_alcanzada,
         venta_base_sin_iva=float(venta_base),
         monto_rebate_calculado=float(monto_rebate),
-        monto_compras_sin_iva=float(venta_base),
+        monto_compras_sin_iva=float(compras_base),
         monto_ventas_sin_iva=float(venta_base),
-        total_rebate_pct_ganado=float(period.rebate_pct_objetivo),
+        total_rebate_pct_ganado=float(pct_ganado),
     )
 
 

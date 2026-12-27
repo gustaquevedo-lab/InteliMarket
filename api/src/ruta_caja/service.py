@@ -153,6 +153,51 @@ _TIPO_COMPONENTE = {
 }
 
 
+# cobro de un documento: tipo de línea -> (tipo, estado) del documento que puede cobrar
+_COBRO_DOCUMENTO = {
+    "cobro_cheque_plazo": ("cheque", "cartera"),
+    "cobro_cheque_devuelto": ("cheque", "rechazado"),
+    "cobro_pagare": ("pagare", "cartera"),
+}
+
+
+async def documentos_por_cobrar(db: AsyncSession, company_id, tipo: str, search: str) -> list[dict]:
+    """Cheques o pagarés que todavía tienen saldo, para elegir cuál se está cobrando en la caja."""
+    if tipo not in _COBRO_DOCUMENTO:
+        raise HTTPException(status_code=400, detail="Tipo de cobro no válido")
+    doc, estado = _COBRO_DOCUMENTO[tipo]
+    rows = (await db.execute(text("""
+        SELECT ch.id::text AS id, ch.numero, ch.banco, ch.customer_id::text AS customer_id, c.razon_social AS cliente,
+               ch.fecha_vencimiento::text AS vencimiento, (ch.monto - COALESCE(ch.monto_cobrado, 0))::bigint AS saldo
+        FROM checks ch LEFT JOIN customers c ON c.id = ch.customer_id
+        WHERE ch.company_id = :c AND ch.tipo = :t AND ch.estado = :e AND ch.monto > COALESCE(ch.monto_cobrado, 0)
+          AND (ch.numero ILIKE :q OR c.razon_social ILIKE :q OR c.codigo_legacy::text = :exacto)
+        ORDER BY ch.fecha_vencimiento LIMIT 30"""),
+        {"c": str(company_id), "t": doc, "e": estado, "q": f"%{search}%", "exacto": search})).fetchall()
+    return [dict(r._mapping) for r in rows]
+
+
+async def _validar_documentos(db: AsyncSession, company_id, items: list) -> None:
+    """Lo cobrado de cada documento no puede pasar su saldo, sumando todas las líneas de la caja."""
+    from api.src.checks.models import Check
+    cobrado: dict = {}
+    for item in items:
+        d = item if isinstance(item, dict) else item.model_dump()
+        if not d.get("check_id"):
+            continue
+        if d["tipo"] not in _COBRO_DOCUMENTO:
+            raise HTTPException(status_code=400, detail=f"La línea de tipo '{d['tipo']}' no cobra un documento")
+        ch = await db.get(Check, UUID(str(d["check_id"])))
+        if not ch or str(ch.company_id) != str(company_id):
+            raise HTTPException(status_code=404, detail="Documento no encontrado")
+        if (ch.tipo, ch.estado) != _COBRO_DOCUMENTO[d["tipo"]]:
+            raise HTTPException(status_code=409, detail=f"El {ch.tipo} {ch.numero} ya no está por cobrar: quitá la línea y elegilo de nuevo")
+        cobrado[ch.id] = cobrado.get(ch.id, Decimal(0)) + Decimal(str(d["monto"]))
+        saldo = Decimal(ch.monto) - Decimal(ch.monto_cobrado or 0)
+        if Decimal(str(d["monto"])) <= 0 or cobrado[ch.id] > saldo:
+            raise HTTPException(status_code=400, detail=f"El cobro del {ch.tipo} {ch.numero} pasa su saldo de Gs {int(saldo):,}".replace(",", "."))
+
+
 def compute_auth_snapshot(
     items: list,
     efectivo_declarado: Decimal,
@@ -424,6 +469,8 @@ async def close_session(
                 detail=f"La línea de tipo '{d.get('tipo')}' requiere cuenta contable (account_code)",
             )
 
+    await _validar_documentos(db, session.company_id, items)
+
     # Reglas 04-09 / 02-16: autorización previa y hash exacto de montos sensibles.
     _snap, snap_hash, requiere_auth = compute_auth_snapshot(
         items, efectivo_declarado, pagares_declarado, descuentos_autorizados
@@ -487,6 +534,7 @@ async def close_session(
             vencimiento=d.get("vencimiento"),
             account_code=d.get("account_code"),
             account_name=d.get("account_name"),
+            check_id=d.get("check_id"),
         ))
     await db.flush()
 
@@ -565,6 +613,7 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
     await db.flush()
     if session is not None:
         await _cheques_a_cartera(db, session, liq, supervisor_id)
+        await _documentos_cobrados(db, session, liq, supervisor_id)
     if session is not None and await libro.libro_activo(db, session.company_id):
         await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
@@ -590,6 +639,20 @@ async def _cheques_a_cartera(db: AsyncSession, session: RouteSession, liq: Route
             require_authorization=True, exception_by=UUID(str(supervisor_id)), exception_motivo="autorizado con la rendición de caja")
         ch.es_diferido = vence > session.fecha
         ch.cobrador_id, ch.route_session_id = session.cobrador_id, session.id
+
+
+async def _documentos_cobrados(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:
+    """El cheque o pagaré cobrado en la caja queda cobrado, todo o en parte, cuando se autoriza la rendición (05-12, 05-13)."""
+    if session.legacy_caja_id is not None:
+        return
+    from api.src.checks.service import aplicar_cobro
+    items = (await db.execute(select(RouteLiquidationItem).where(
+        RouteLiquidationItem.liquidation_id == liq.id, RouteLiquidationItem.check_id.isnot(None)))).scalars().all()
+    for it in items:
+        r = await aplicar_cobro(db, session.company_id, it.check_id, it.monto, "efectivo", supervisor_id, session.id,
+                                f"Rendición de caja {session.fecha:%d/%m/%Y}", a_plazo=it.tipo == "cobro_cheque_plazo")
+        if r.get("error"):
+            raise HTTPException(status_code=409, detail=f"Documento {it.numero}: {r['error']}")
 
 
 async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
@@ -622,7 +685,7 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
         WHERE r.route_session_id = :sid AND r.estado NOT IN ('rechazado', 'anulado') ORDER BY r.created_at""")
     items = await filas("""
         SELECT i.tipo, i.numero, i.concepto, i.banco, i.monto::bigint AS monto, i.customer_id::text AS customer_id, c.razon_social AS cliente,
-               i.vencimiento::text AS vencimiento, i.account_code, i.account_name
+               i.vencimiento::text AS vencimiento, i.account_code, i.account_name, i.check_id::text AS check_id
         FROM route_liquidation_items i JOIN route_liquidations l ON l.id = i.liquidation_id
         LEFT JOIN customers c ON c.id = i.customer_id WHERE l.route_session_id = :sid""")
     aut = await filas("""

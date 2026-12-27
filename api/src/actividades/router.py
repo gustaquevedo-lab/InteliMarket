@@ -28,6 +28,7 @@ class CerrarRendicionRequest(BaseModel):
     supplier_id: str
     ciclo: str = Field(pattern=r"^\d{4}(0[1-9]|1[0-2])$")
     montos: Optional[dict[str, Decimal]] = None  # cuenta contable -> lo que se le reclama al proveedor
+    notas: list[uuid.UUID] = []  # notas de crédito por acuerdo que se le reclaman
 
 
 def _get_cid(user: dict) -> uuid.UUID:
@@ -202,7 +203,7 @@ async def cerrar_rendicion_endpoint(
 ):
     cid = _get_cid(user)
     uid = _get_uid(user)
-    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid, data.montos)
+    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid, data.montos, [str(n) for n in data.notas])
 
 
 @router.get("/rendiciones/{rendicion_id}/excel")

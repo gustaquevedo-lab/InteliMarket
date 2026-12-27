@@ -19,6 +19,13 @@ from api.src.financial.schemas import SupplierCreditNoteCreate
 from api.src.purchases.models import Supplier
 
 
+def _notas(*valores):
+    r = MagicMock()
+    r.fetchall.return_value = [MagicMock(valor=Decimal(v), fecha=date(2026, 11, 5),
+                                         _mapping={"id": f"nc{i}", "numero": str(i), "cliente": "CLIENTE", "repetida": False}) for i, v in enumerate(valores, 1)]
+    return r
+
+
 @pytest.mark.asyncio
 async def test_obtener_previa_rendicion_calcula_totales_correctamente():
     company_id = uuid.uuid4()
@@ -71,7 +78,7 @@ async def test_obtener_previa_rendicion_calcula_totales_correctamente():
     res_plan = MagicMock()
     res_plan.scalars.return_value.all.return_value = []
 
-    db.execute.side_effect = [res_existing, res_acts, res_apps, res_plan, res_sup]
+    db.execute.side_effect = [res_existing, res_acts, res_apps, res_plan, _notas(), res_sup]
 
     previa = await obtener_previa_rendicion(db, company_id, supplier_id, ciclo)
 
@@ -320,7 +327,7 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
     res_det = MagicMock()
     res_det.all.return_value = [row_det]
 
-    db.execute.side_effect = [res_rend, res_sup, res_sum, res_det]
+    db.execute.side_effect = [res_rend, _notas(5000), res_sup, res_sum, res_det]
 
     excel_bytes = await generar_excel_rendicion(db, rendicion_id)
     assert len(excel_bytes) > 0
@@ -328,6 +335,7 @@ async def test_generar_excel_rendicion_crea_resumen_y_detalle():
     wb = openpyxl.load_workbook(io.BytesIO(excel_bytes))
     assert "Resumen" in wb.sheetnames
     assert "Detalle" in wb.sheetnames
+    assert [c.value for c in wb["Notas de crédito"][2]] == ["1", "05/11/2026", "CLIENTE", 5000]
 
     ws_resumen = wb["Resumen"]
     assert "RENDICIÓN DE ACTIVIDADES" in str(ws_resumen["A1"].value)
@@ -359,7 +367,7 @@ def test_recupero_por_cuenta_aplica_la_participacion_de_cada_actividad():
     assert c["11526"]["sugerido"] == 956974  # 956.973,6 hacia arriba
 
 
-async def _cerrar(acts, valores, plan, montos=None, post=None):
+async def _cerrar(acts, valores, plan, montos=None, post=None, notas=None, disponibles=None):
     apps = [ActividadAplicacion(id=uuid.uuid4(), actividad_id=a.id, descuento_monto=Decimal(v), valor=Decimal(v))
             for a, v in zip(acts, valores)]
     r = [MagicMock() for _ in range(5)]
@@ -370,12 +378,14 @@ async def _cerrar(acts, valores, plan, montos=None, post=None):
     r[4].scalar_one_or_none.return_value = Supplier(razon_social="GLORIA")
     db = AsyncMock()
     db.add = MagicMock()
-    db.execute.side_effect = r
+    if notas:
+        r += [_notas(*disponibles)]
+    db.execute.side_effect = [*r[:3], *r[5:], *r[3:5], MagicMock(), MagicMock()] if notas else r
     post = post or AsyncMock(return_value={"entry": MagicMock(id=uuid.uuid4())})
     ids = {c: m.id for c, m in zip(plan, r[3].scalars.return_value.all.return_value)}
     with patch("api.src.actividades.rendicion._resolve_period_for_manual", return_value=MagicMock(id=uuid.uuid4())), \
          patch("api.src.actividades.rendicion.post_accounting_entry", new=post):
-        res = await cerrar_rendicion(db, uuid.uuid4(), uuid.uuid4(), "202611", uuid.uuid4(), montos)
+        res = await cerrar_rendicion(db, uuid.uuid4(), uuid.uuid4(), "202611", uuid.uuid4(), montos, notas)
     cod = {str(v): k for k, v in ids.items()}
     return res, [(cod[x.args[1].account_id], x.args[1].tipo, x.args[1].monto, str(x.args[1].fecha)) for x in post.call_args_list]
 
@@ -409,4 +419,20 @@ async def test_periodo_cerrado_frena_el_cierre():
     with pytest.raises(HTTPException) as e:
         await _cerrar([_act("1151", Decimal(100))], (1000,), ["1151", "3131"], None,
                       AsyncMock(return_value={"error": "El período 11/2026 está cerrado"}))
+    assert e.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_las_notas_elegidas_se_suman_a_la_cuenta_principal():
+    """Agosto de 2026: descuentos en factura mas notas de credito por acuerdo (08-18)."""
+    acts = [_act("1151", Decimal(100)), _act("11517", Decimal(100))]
+    plan = ["1151", "3131", "11517", "31315", "31111"]
+    res, _ = await _cerrar(acts, (210536204, 500), plan, notas=["nc1"], disponibles=(184075466, 7))
+    assert res["total_recuperar"] == 210536204 + 500 + 184075466
+
+
+@pytest.mark.asyncio
+async def test_no_reclama_una_nota_que_ya_no_esta_disponible():
+    with pytest.raises(HTTPException) as e:
+        await _cerrar([_act("1151", Decimal(100))], (1000,), ["1151", "3131"], notas=["otra"], disponibles=(5,))
     assert e.value.status_code == 409

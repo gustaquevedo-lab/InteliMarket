@@ -75,6 +75,15 @@ async def list_pending_orders(
     return await service.list_pending_orders(db, company_id, fecha)
 
 
+@router.get("/assigned-orders", response_model=List[PendingOrderForDispatch])
+async def list_assigned_orders(
+    fecha: date,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    return await service.list_assigned_orders(db, user["company_id"], fecha)
+
+
 @router.get("/mi-viaje-hoy", response_model=Optional[TripResponse])
 async def get_mi_viaje_hoy(
     company_id: str,

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { Loader2 } from "lucide-react"
-import { api, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../../api"
+import { api, type DocumentoPorCobrar, type LineaCaja, type PlanillaCaja, type RouteSession } from "../../../api"
 import CustomerSearchInput, { type CustomerOption } from "../../../components/CustomerSearchInput"
 import { Modal } from "../../../components/Modal"
 import { useToast } from "../../../context/ToastContext"
@@ -220,25 +220,59 @@ function CuentaInput({ banco, value, onChange }: { banco: boolean; value: { codi
   )
 }
 
+function DocumentoInput({ tipo, value, onChange }: { tipo: string; value: DocumentoPorCobrar | null; onChange: (d: DocumentoPorCobrar | null) => void }) {
+  const [q, setQ] = useState("")
+  const [op, setOp] = useState<DocumentoPorCobrar[] | null>(null)
+  useEffect(() => {
+    if (value || q.trim().length < 2) { setOp(null); return }
+    let vivo = true
+    const t = setTimeout(() => api.distribuidora.rutaCaja.documentosPorCobrar(tipo, q.trim()).then((r) => vivo && setOp(r)).catch(() => vivo && setOp([])), 200)
+    return () => { vivo = false; clearTimeout(t) }
+  }, [q, tipo, value])
+  if (value) return (
+    <div className="flex items-center justify-between rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-sm">
+      <span><b className="font-mono">{value.numero}</b> {value.cliente} · saldo {formatPYG(value.saldo)}</span>
+      <button type="button" className="text-xs font-semibold text-blue-600" onClick={() => onChange(null)}>Cambiar</button>
+    </div>
+  )
+  return (
+    <div>
+      <input name="documento" className={CAMPO} placeholder="Cliente, código o número del documento" value={q} onChange={(e) => setQ(e.target.value)} />
+      {op && <div className="mt-1 max-h-44 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
+        {op.length === 0 && <p className="px-3 py-1.5 text-sm text-slate-500">No hay documentos por cobrar con ese dato.</p>}
+        {op.map((d) => <button type="button" key={d.id} className="flex w-full justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-blue-50 dark:hover:bg-slate-800" onClick={() => onChange(d)}>
+          <span><b className="font-mono">{d.numero}</b> {d.cliente}{d.banco ? ` · ${d.banco}` : ""} · vence {formatDate(d.vencimiento)}</span><span className="font-mono">{formatPYG(d.saldo)}</span></button>)}
+      </div>}
+      <p className="mt-1 text-xs text-slate-500">Al autorizarse la rendición queda cobrado. Si no lo elegís, el cobro entra en la caja pero el documento sigue pendiente.</p>
+    </div>
+  )
+}
+
 /** Cheque recibido por facturas de contado, o cualquier otro movimiento de la caja. Queda en el borrador hasta enviar la rendición. */
 export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolean; session: RouteSession; onClose: () => void; onAdd: (l: LineaCaja) => void }) {
   const [tipo, setTipo] = useState(cheque ? "cheque" : "gasto")
   const [l, setL] = useState({ concepto: "", numero: "", banco: "", vencimiento: session.fecha, monto: 0 })
   const [cliente, setCliente] = useState<CustomerOption | null>(null)
   const [cuenta, setCuenta] = useState<{ codigo: string; nombre: string } | null>(null)
+  const [doc, setDoc] = useState<DocumentoPorCobrar | null>(null)
   const m = MOVIMIENTOS.find((x) => x.tipo === tipo)
-  const listo = l.monto > 0 && (cheque ? cliente && l.numero.trim() && l.banco.trim() && l.vencimiento : l.concepto.trim() && (!m?.cuenta || cuenta))
+  const pasado = !!doc && l.monto > doc.saldo
+  const listo = l.monto > 0 && !pasado && (cheque ? cliente && l.numero.trim() && l.banco.trim() && l.vencimiento : l.concepto.trim() && (!m?.cuenta || cuenta))
   return (
     <Modal open onClose={onClose} closeOnOverlay={false} title={cheque ? "Cheque recibido" : "Otro movimiento de la caja"} subtitle={cheque ? "Pago de facturas de contado de esta carga" : undefined}
       footer={<Pie texto="Agregar" disabled={!listo} onClick={() => {
         onAdd({ tipo, monto: l.monto, numero: l.numero.trim() || undefined, concepto: l.concepto.trim() || (cheque ? cliente!.razon_social?.slice(0, 150) : undefined),
           ...(cheque ? { banco: l.banco.trim(), vencimiento: l.vencimiento, customer_id: cliente!.id, cliente: cliente!.razon_social } : {}),
+          ...(doc ? { check_id: doc.id, customer_id: doc.customer_id, cliente: doc.cliente } : {}),
           ...(m?.cuenta && cuenta ? { account_code: cuenta.codigo, account_name: cuenta.nombre.slice(0, 150) } : {}) })
         onClose()
       }} />}>
       <div className="space-y-4">
-        {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null) }}>{MOVIMIENTOS.map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
+        {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null); setDoc(null) }}>{MOVIMIENTOS.map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
         {cheque && <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />}
+        {m?.documento && !cheque && <div><label className={LABEL}>Documento que se cobra</label><DocumentoInput key={tipo} tipo={tipo} value={doc} onChange={(d) => {
+          setDoc(d); if (d) setL({ ...l, numero: d.numero.slice(0, 50), monto: d.saldo, concepto: [d.cliente, d.banco].filter(Boolean).join(" · ").slice(0, 255) })
+        }} /></div>}
         <div><label className={LABEL}>{cheque ? "Librador (si no es el cliente)" : m?.pide}</label><input name="concepto" maxLength={cheque ? 150 : 255} className={CAMPO} value={l.concepto} onChange={(e) => setL({ ...l, concepto: e.target.value })} /></div>
         {m?.cuenta && <div><label className={LABEL}>{m.cuenta === "banco" ? "Cuenta bancaria" : "Cuenta contable"}</label><CuentaInput key={tipo} banco={m.cuenta === "banco"} value={cuenta} onChange={setCuenta} /></div>}
         <div className="grid grid-cols-2 gap-3">
@@ -249,6 +283,7 @@ export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolea
             <div><label className={LABEL}>Fecha de cobro</label><input name="vence" type="date" className={CAMPO} value={l.vencimiento} onChange={(e) => setL({ ...l, vencimiento: e.target.value })} /></div>
           </>}
         </div>
+        {pasado && <p className="text-sm text-red-600">El cobro pasa el saldo del documento.</p>}
       </div>
     </Modal>
   )

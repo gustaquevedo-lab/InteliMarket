@@ -1222,7 +1222,8 @@ export interface RouteCobranzaClient { customer_id: string; customer_name: strin
 export interface LiquidationItem { id: string; concepto?: string; account_code?: string; tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }
 export interface RouteLiquidation { id: string; route_session_id: string; efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; efectivo_esperado: number; total_cobrado_ar: number; diferencia: number; estado: 'pendiente' | 'autorizada' | 'observada' | 'rechazada'; supervisor_id?: string; observaciones?: string; fecha_autorizacion?: string; created_at: string; items?: LiquidationItem[] }
 export interface PrecioEspecial { id: string; customer_id: string; cliente: string; cliente_codigo?: string; porcentaje: number; alcance: "producto" | "linea" | "proveedor"; nombre: string; sku?: string }
-export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null }
+export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null; check_id?: string | null }
+export interface DocumentoPorCobrar { id: string; numero: string; banco?: string | null; customer_id: string; cliente: string; vencimiento: string; saldo: number }
 export interface PlanillaCaja {
   facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
   cobros: { id: string; numero_recibo?: string; monto: number; forma_pago?: string; cliente?: string; documentos?: string }[]
@@ -1249,7 +1250,7 @@ export interface TripStopItem { id: string; stop_id: string; sales_order_item_id
 export interface TripStop { id: string; trip_id: string; sales_order_id: string; customer_id: string; orden_visita: number; estado: 'pendiente' | 'entregado' | 'rechazado_parcial' | 'rechazado_total' | 'faltante'; firmado: boolean; observaciones?: string; visited_at?: string; items?: TripStopItem[] }
 export interface Trip { id: string; company_id: string; cobrador_id: string; chofer_id?: string; chofer_nombre?: string; ayudante_id?: string; ayudante_nombre?: string; warehouse_id?: string; punto_emision?: string; patente: string; fecha: string; estado: 'armando' | 'listo' | 'en_ruta' | 'completado' | 'cancelado'; km_salida?: number; km_llegada?: number; peso_total_kg?: number; total_monto?: number; orden_carga_impresa?: boolean; facturado_at?: string; observaciones?: string; route_session_id?: string; despachante_id: string; created_at: string; stops?: TripStop[] }
 export interface TripRomaneo { trip_id: string; fecha: string; patente: string; chofer_nombre?: string; ayudante_nombre?: string; orden_carga_impresa: boolean; total_pedidos: number; total_monto: number; total_peso_kg: number; sectores: Array<{ sector: string; productos: Array<{ product_id: string; sku?: string; nombre: string; unidades_por_caja: number; cantidad_total: number; cajas: number; unidades_sueltas: number; peso_kg: number; monto_total: number }> }>; detalle_clientes: Array<{ orden_visita: number; customer_id: string; customer_nombre: string; ruc?: string; direccion?: string; order_numero: string; factura_numero?: string; condicion?: string; total: number; peso_kg: number; items_count: number }> }
-export interface PendingOrderForDispatch { id: string; customer_id: string; customer_name: string; numero: string; total: number; peso_kg: number; zona?: string; condicion?: string; vendedor_codigo?: string; warehouse_id?: string }
+export interface PendingOrderForDispatch { id: string; trip_id?: string; customer_id: string; customer_name: string; numero: string; total: number; peso_kg: number; zona?: string; condicion?: string; vendedor_codigo?: string; warehouse_id?: string }
 
 export interface ExpenseCategory { id: string; nombre: string; descripcion?: string; presupuesto_mensual?: number; activo?: boolean; created_at?: string }
 export interface CostCenter { id: string; nombre: string; tipo: "sector" | "global"; peso_prorateo: number; activo?: boolean; created_at?: string }
@@ -2301,8 +2302,8 @@ export const api = {
         client.get<any>("/v1/actividades/rendiciones/previa", { supplier_id, ciclo }),
       previaExcel: (supplier_id: string, ciclo: string, filename: string) =>
         downloadAuthenticated("/v1/actividades/rendiciones/previa/excel", { supplier_id, ciclo }, filename),
-      cerrar: (supplier_id: string, ciclo: string, montos: Record<string, number>) =>
-        client.post<any>("/v1/actividades/rendiciones/cerrar", { supplier_id, ciclo, montos }),
+      cerrar: (supplier_id: string, ciclo: string, montos: Record<string, number>, notas: string[] = []) =>
+        client.post<any>("/v1/actividades/rendiciones/cerrar", { supplier_id, ciclo, montos, notas }),
       descargarExcel: (id: string, filename?: string) =>
         downloadAuthenticated(`/v1/actividades/rendiciones/${id}/excel`, undefined, filename || `Rendicion_${id}.xlsx`),
     },
@@ -4082,8 +4083,9 @@ export const api = {
         client.get<RouteSession[]>('/v1/distribuidora/route-sessions', params as any),
       getSession: (id: string) =>
         client.get<RouteSession>(`/v1/distribuidora/route-sessions/${id}`),
-      closeSession: (id: string, data: { efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; diferencia_aprobada_motivo?: string; items: Array<{ tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string; account_code?: string; account_name?: string; concepto?: string }> }) =>
+      closeSession: (id: string, data: { efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; diferencia_aprobada_motivo?: string; items: Array<{ tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string; account_code?: string; account_name?: string; concepto?: string; check_id?: string }> }) =>
         client.post<RouteLiquidation>(`/v1/distribuidora/route-sessions/${id}/close`, data),
+      documentosPorCobrar: (tipo: string, search: string) => client.get<DocumentoPorCobrar[]>('/v1/distribuidora/documentos-por-cobrar', { tipo, search }),
       planilla: (id: string) => client.get<PlanillaCaja>(`/v1/distribuidora/route-sessions/${id}/planilla`),
       cuentas: (search: string, bancos: boolean) => client.get<{ codigo: string; nombre: string; sector?: string }[]>('/v1/distribuidora/cuentas', { search, bancos }),
       firmarFactura: (data: { sale_id: string; route_session_id: string; cobrador_id?: string; monto?: number; override_motivo?: string }) =>
@@ -4130,6 +4132,8 @@ export const api = {
         client.post<TripVehicle>('/v1/distribuidora/viajes/vehicles', data),
       listPendingOrders: (company_id: string, fecha: string) =>
         client.get<PendingOrderForDispatch[]>('/v1/distribuidora/viajes/pending-orders', { company_id, fecha } as any),
+      listAssignedOrders: (fecha: string) =>
+        client.get<PendingOrderForDispatch[]>('/v1/distribuidora/viajes/assigned-orders', { fecha }),
       listTrips: (company_id: string, fecha: string) =>
         client.get<Trip[]>('/v1/distribuidora/viajes/', { company_id, fecha } as any),
       createTrip: (data: { company_id: string; cobrador_id: string; patente: string; fecha: string; despachante_id: string; chofer_nombre?: string; ayudante_nombre?: string; punto_emision?: string; observaciones?: string }) =>

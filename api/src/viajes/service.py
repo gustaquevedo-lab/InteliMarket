@@ -49,6 +49,32 @@ async def create_vehicle(db: AsyncSession, data: TripVehicleCreate) -> TripVehic
     return vehicle
 
 
+async def _tarjetas(db: AsyncSession, *filtros, paradas: bool = False) -> list[dict]:
+    """Pedidos como los muestra el armado de cargas. Con `paradas` trae también en qué viaje está cada uno, en orden de visita."""
+    peso = (select(func.coalesce(func.sum(SalesOrderItem.cantidad * func.coalesce(Product.peso_kg, 0)), 0))
+            .join(Product, Product.id == SalesOrderItem.product_id)
+            .where(SalesOrderItem.order_id == SalesOrder.id).correlate(SalesOrder).scalar_subquery())
+    q = select(SalesOrder.id, SalesOrder.customer_id, Customer.razon_social, SalesOrder.numero, SalesOrder.total, SalesOrder.condicion,
+               SalesOrder.vendedor_codigo, SalesOrder.warehouse_id, peso.label("peso_kg"),
+               *([TripStop.trip_id] if paradas else [])).select_from(SalesOrder).outerjoin(Customer, Customer.id == SalesOrder.customer_id)
+    if paradas:
+        q = q.join(TripStop, TripStop.sales_order_id == SalesOrder.id).join(Trip, Trip.id == TripStop.trip_id)
+    q = q.where(*filtros).order_by(*([TripStop.orden_visita] if paradas else []), SalesOrder.numero)
+    return [{
+        "id": str(r.id),
+        "customer_id": str(r.customer_id) if r.customer_id else "",
+        "customer_name": r.razon_social or str(r.customer_id or ""),
+        "numero": r.numero,
+        "total": r.total or Decimal(0),
+        "peso_kg": r.peso_kg or Decimal(0),
+        "zona": None,
+        "condicion": r.condicion,
+        "vendedor_codigo": r.vendedor_codigo,
+        "warehouse_id": str(r.warehouse_id) if r.warehouse_id else None,
+        **({"trip_id": str(r.trip_id)} if paradas else {}),
+    } for r in (await db.execute(q)).all()]
+
+
 async def list_pending_orders(
     db: AsyncSession, company_id: str, fecha: date
 ) -> List[dict]:
@@ -58,49 +84,13 @@ async def list_pending_orders(
         .join(Trip, Trip.id == TripStop.trip_id)
         .where(Trip.company_id == company_id, Trip.estado != "cancelado")
     )
-    result = await db.execute(
-        select(
-            SalesOrder.id,
-            SalesOrder.customer_id,
-            Customer.razon_social,
-            SalesOrder.numero,
-            SalesOrder.total,
-            SalesOrder.condicion,
-            SalesOrder.vendedor_codigo,
-            SalesOrder.warehouse_id,
-        )
-        .outerjoin(Customer, Customer.id == SalesOrder.customer_id)
-        .where(
-            SalesOrder.company_id == company_id,
-            SalesOrder.estado.in_(("aprobado", "en_preparacion", "listo")),
-            SalesOrder.sale_id.is_(None),
-            SalesOrder.id.not_in(subq),
-        )
-        .order_by(SalesOrder.numero)
-    )
-    rows = result.all()
-    orders = []
-    for row in rows:
-        peso_result = await db.execute(
-            select(func.coalesce(func.sum(SalesOrderItem.cantidad * func.coalesce(Product.peso_kg, 0)), 0))
-            .join(Product, Product.id == SalesOrderItem.product_id)
-            .where(SalesOrderItem.order_id == row.id)
-        )
-        peso_kg = peso_result.scalar() or Decimal(0)
-        orders.append(
-            {
-                "id": str(row.id),
-                "customer_id": str(row.customer_id) if row.customer_id else "",
-                "customer_name": row.razon_social or str(row.customer_id or ""),
-                "numero": row.numero,
-                "total": row.total or Decimal(0),
-                "peso_kg": peso_kg,
-                "condicion": row.condicion,
-                "vendedor_codigo": row.vendedor_codigo,
-                "warehouse_id": str(row.warehouse_id) if row.warehouse_id else None,
-            }
-        )
-    return orders
+    return await _tarjetas(db, SalesOrder.company_id == company_id, SalesOrder.estado.in_(("aprobado", "en_preparacion", "listo")),
+                           SalesOrder.sale_id.is_(None), SalesOrder.id.not_in(subq))
+
+
+async def list_assigned_orders(db: AsyncSession, company_id: str, fecha: date) -> List[dict]:
+    """Lo que ya está en cada camión del día: sin esto la pantalla lo muestra vacío y al agregar un pedido pisa los demás (04-01)."""
+    return await _tarjetas(db, Trip.company_id == company_id, Trip.fecha == fecha, Trip.estado != "cancelado", paradas=True)
 
 
 async def list_trips(db: AsyncSession, company_id: str, fecha: date) -> List[Trip]:

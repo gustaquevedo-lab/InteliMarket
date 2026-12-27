@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { createPortal } from "react-dom"
 import { useNavigate } from "react-router-dom"
 import {
   DndContext,
@@ -15,12 +16,16 @@ import { CSS } from "@dnd-kit/utilities"
 import { Truck, Check, AlertTriangle, Plus, FileText, Receipt, X, Printer } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
 import { api, COMPANY_ID } from "../../api"
+import { formatDate, getTodayAsuncion } from "../../utils/format"
 import type { Trip, TripVehicle, TripRomaneo, PendingOrderForDispatch } from "../../api"
 
 const formatPYG = (n?: number | null) =>
   n != null ? "Gs " + Math.round(n).toLocaleString("es-PY") : "–"
 
-const formatKg = (n: number) => n.toFixed(1) + " kg"
+const formatKg = (n: number) => Number(n || 0).toFixed(1) + " kg"
+
+/** Con la orden impresa o facturada la carga no se toca (04-02). */
+const cerrada = (t: Trip) => Boolean(t.facturado_at || t.orden_carga_impresa || !["armando", "listo"].includes(t.estado))
 
 // ─── WeightBar ────────────────────────────────────────────────────────────────
 function WeightBar({ current, max }: { current: number; max: number }) {
@@ -53,14 +58,15 @@ function OrderCard({ order, dragging }: { order: PendingOrderForDispatch; draggi
   )
 }
 
-function SortableOrderCard({ order }: { order: PendingOrderForDispatch }) {
+function SortableOrderCard({ order, fija = false, elegido = false, onClick }: { order: PendingOrderForDispatch; fija?: boolean; elegido?: boolean; onClick?: () => void }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: order.id,
     data: { order },
+    disabled: fija,
   })
   const style = { transform: CSS.Transform.toString(transform), transition }
   return (
-    <div ref={setNodeRef} style={style} {...attributes} {...listeners}>
+    <div ref={setNodeRef} style={style} {...attributes} {...listeners} onClick={onClick} aria-pressed={onClick ? elegido : undefined} className={elegido ? "rounded-lg ring-2 ring-blue-500" : undefined}>
       <OrderCard order={order} dragging={isDragging} />
     </div>
   )
@@ -74,7 +80,11 @@ function DroppableColumn({
   onRomaneo,
   onInvoice,
   invoicing,
+  cobrador,
+  bloqueado,
 }: {
+  cobrador?: string
+  bloqueado: boolean
   trip: Trip
   vehicle?: TripVehicle
   orders: PendingOrderForDispatch[]
@@ -82,7 +92,7 @@ function DroppableColumn({
   onInvoice: (trip: Trip) => void
   invoicing: boolean
 }) {
-  const { setNodeRef, isOver } = useDroppable({ id: trip.id })
+  const { setNodeRef, isOver } = useDroppable({ id: trip.id, disabled: cerrada(trip) })
   const totalWeight = orders.reduce((s, o) => s + Number(o.peso_kg || 0), 0)
   const totalMonto = orders.reduce((s, o) => s + Number(o.total || 0), 0) || (trip.total_monto || 0)
   const maxWeight = vehicle?.max_weight_kg || 0
@@ -90,6 +100,7 @@ function DroppableColumn({
   return (
     <div
       ref={setNodeRef}
+      data-patente={trip.patente}
       className={`flex flex-col border-2 rounded-xl p-3 min-w-[240px] max-w-[280px] flex-shrink-0 transition-colors ${
         isOver ? "border-blue-400 bg-blue-50" : "border-gray-200 bg-gray-50"
       }`}
@@ -107,7 +118,7 @@ function DroppableColumn({
           ) : null}
         </div>
         <p className="text-xs text-gray-500 truncate">
-          {trip.chofer_nombre ? `Chofer: ${trip.chofer_nombre}` : `Cobrador: ${trip.cobrador_id.slice(0, 8)}`}
+          {trip.chofer_nombre ? `Chofer: ${trip.chofer_nombre}` : `Cobrador: ${cobrador || "sin asignar"}`}
         </p>
         {trip.ayudante_nombre && (
           <p className="text-[11px] text-gray-400 truncate">Ayudante: {trip.ayudante_nombre}</p>
@@ -121,14 +132,15 @@ function DroppableColumn({
           <button
             type="button"
             onClick={() => onRomaneo(trip)}
-            className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-xs border rounded-md bg-white hover:bg-gray-100 text-gray-700"
+            disabled={bloqueado}
+            className="disabled:opacity-50 flex-1 flex items-center justify-center gap-1 px-2 py-1 text-xs border rounded-md bg-white hover:bg-gray-100 text-gray-700"
           >
             <FileText className="h-3.5 w-3.5" /> Romaneo
           </button>
           <button
             type="button"
             onClick={() => onInvoice(trip)}
-            disabled={invoicing || Boolean(trip.facturado_at)}
+            disabled={invoicing || bloqueado || orders.length === 0 || Boolean(trip.facturado_at)}
             className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-xs rounded-md bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50"
           >
             <Receipt className="h-3.5 w-3.5" /> {trip.facturado_at ? "Emitido" : invoicing ? "..." : "Facturar Lote"}
@@ -138,7 +150,7 @@ function DroppableColumn({
       <SortableContext items={orders.map((o) => o.id)} strategy={verticalListSortingStrategy}>
         <div className="flex flex-col gap-2 flex-1 min-h-[80px]">
           {orders.map((order) => (
-            <SortableOrderCard key={order.id} order={order} />
+            <SortableOrderCard key={order.id} order={order} fija={cerrada(trip)} />
           ))}
         </div>
       </SortableContext>
@@ -147,7 +159,14 @@ function DroppableColumn({
 }
 
 // ─── PendingPanel ─────────────────────────────────────────────────────────────
-function PendingPanel({ orders }: { orders: PendingOrderForDispatch[] }) {
+function PendingPanel({ orders, trips, onPasar }: { orders: PendingOrderForDispatch[]; trips: Trip[]; onPasar: (ids: string[], tripId: string) => void }) {
+  const [buscar, setBuscar] = useState("")
+  const [elegidos, setElegidos] = useState<string[]>([])
+  const q = buscar.trim().toLowerCase()
+  const visibles = orders.filter((o) => !q || `${o.customer_name} ${o.numero} ${o.vendedor_codigo || ""}`.toLowerCase().includes(q))
+  // solo lo que se ve: no pasar a un camión algo que el filtro esconde
+  const marcados = visibles.filter((o) => elegidos.includes(o.id)).map((o) => o.id)
+  const abiertos = trips.filter((t) => !cerrada(t))
   const { setNodeRef, isOver } = useDroppable({ id: "pending" })
   return (
     <div
@@ -159,10 +178,18 @@ function PendingPanel({ orders }: { orders: PendingOrderForDispatch[] }) {
       <h2 className="font-semibold text-sm mb-2 text-gray-700">
         Pedidos pendientes ({orders.length})
       </h2>
-      <SortableContext items={orders.map((o) => o.id)} strategy={verticalListSortingStrategy}>
+      <input name="buscar" value={buscar} onChange={(e) => setBuscar(e.target.value)} placeholder="Cliente, pedido o vendedor" className="mb-2 w-full border rounded-lg px-2 py-1 text-xs" />
+      <div className="mb-2 flex gap-2 text-xs">
+        <button type="button" className="text-blue-600 hover:underline whitespace-nowrap" onClick={() => setElegidos(marcados.length === visibles.length ? [] : visibles.map((o) => o.id))}>{marcados.length && marcados.length === visibles.length ? "Ninguno" : "Todos"}</button>
+        <select name="pasar" disabled={!marcados.length || !abiertos.length} value="" onChange={(e) => { onPasar(marcados, e.target.value); setElegidos([]) }} className="min-w-0 flex-1 border rounded px-1 py-0.5 disabled:opacity-50">
+          <option value="">{marcados.length ? `Pasar ${marcados.length} a…` : "Tocá pedidos para elegir"}</option>
+          {abiertos.map((t) => <option key={t.id} value={t.id}>{t.patente}{t.chofer_nombre ? ` · ${t.chofer_nombre}` : ""}</option>)}
+        </select>
+      </div>
+      <SortableContext items={visibles.map((o) => o.id)} strategy={verticalListSortingStrategy}>
         <div className="flex flex-col gap-2 flex-1 min-h-[80px] max-h-[calc(100vh-200px)] overflow-y-auto">
-          {orders.map((order) => (
-            <SortableOrderCard key={order.id} order={order} />
+          {visibles.map((order) => (
+            <SortableOrderCard key={order.id} order={order} elegido={elegidos.includes(order.id)} onClick={() => setElegidos((p) => p.includes(order.id) ? p.filter((x) => x !== order.id) : [...p, order.id])} />
           ))}
         </div>
       </SortableContext>
@@ -176,12 +203,14 @@ export default function DespachoPage() {
   const { user } = useAuth()
   const companyId = COMPANY_ID
 
-  const today = new Date().toISOString().split("T")[0]
+  const today = getTodayAsuncion()
   const [fecha, setFecha] = useState(today)
   const [vehicles, setVehicles] = useState<TripVehicle[]>([])
   const [trips, setTrips] = useState<Trip[]>([])
   const [pendingOrders, setPendingOrders] = useState<PendingOrderForDispatch[]>([])
   // tripStops: { [trip_id]: PendingOrderForDispatch[] }
+  const [guardado, setGuardado] = useState<Record<string, string>>({}) // lo que el servidor tiene en cada camión
+  const [cobradores, setCobradores] = useState<{ user_id: string; nombre: string }[]>([])
   const [tripStops, setTripStops] = useState<Record<string, PendingOrderForDispatch[]>>({})
   const [activeOrder, setActiveOrder] = useState<PendingOrderForDispatch | null>(null)
   const [confirming, setConfirming] = useState(false)
@@ -191,7 +220,7 @@ export default function DespachoPage() {
   const [showNewTrip, setShowNewTrip] = useState(false)
   const [showNewVehicle, setShowNewVehicle] = useState(false)
   const [romaneo, setRomaneo] = useState<TripRomaneo | null>(null)
-  const [tripForm, setTripForm] = useState({ patente: "", cobrador_id: user?.id || "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
+  const [tripForm, setTripForm] = useState({ patente: "", cobrador_id: "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
   const [vehicleForm, setVehicleForm] = useState({ patente: "", descripcion: "", max_weight_kg: "3500" })
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
@@ -201,20 +230,27 @@ export default function DespachoPage() {
     loadAll()
   }, [companyId, fecha])
 
+  useEffect(() => {
+    api.salesTargets.listReps()
+      .then((l: any[]) => setCobradores(l.filter((v) => v.user_id && v.activo !== false).sort((a, b) => a.nombre.localeCompare(b.nombre))))
+      .catch(() => setError("No se pudo leer la lista de cobradores"))
+  }, [])
+
   async function loadAll() {
     try {
-      const [vs, ts, pos] = await Promise.all([
+      const [vs, ts, pos, asignados] = await Promise.all([
         api.distribuidora.viajes.listVehicles(companyId),
         api.distribuidora.viajes.listTrips(companyId, fecha),
         api.distribuidora.viajes.listPendingOrders(companyId, fecha),
+        api.distribuidora.viajes.listAssignedOrders(fecha),
       ])
       setVehicles(vs)
       setTrips(ts)
       setPendingOrders(pos)
-      // Inicializar columnas con trips existentes
       const initialStops: Record<string, PendingOrderForDispatch[]> = {}
-      ts.forEach((t) => { initialStops[t.id] = [] })
+      ts.forEach((t) => { initialStops[t.id] = asignados.filter((o) => o.trip_id === t.id) })
       setTripStops(initialStops)
+      setGuardado(Object.fromEntries(ts.map((t) => [t.id, initialStops[t.id].map((o) => o.id).join()])))
     } catch (e) {
       setError("Error cargando datos")
     }
@@ -245,7 +281,9 @@ export default function DespachoPage() {
     const fromContainer = findContainer(active.id as string)
     if (!fromContainer) return
 
-    const toContainer = over.id as string
+    // soltar sobre otro pedido es soltar en la columna de ese pedido
+    const toContainer = over.id === "pending" || trips.some((t) => t.id === over.id) ? (over.id as string) : findContainer(over.id as string)
+    if (!toContainer || trips.some((t) => t.id === toContainer && cerrada(t))) return
     if (fromContainer === toContainer) {
       // Reorder within same container
       if (toContainer === "pending") {
@@ -293,6 +331,12 @@ export default function DespachoPage() {
     }
   }
 
+  function pasar(ids: string[], tripId: string) {
+    const nuevos = pendingOrders.filter((o) => ids.includes(o.id))
+    setPendingOrders((prev) => prev.filter((o) => !ids.includes(o.id)))
+    setTripStops((prev) => ({ ...prev, [tripId]: [...(prev[tripId] || []), ...nuevos] }))
+  }
+
   function hasOverweight() {
     return trips.some((t) => {
       const vehicle = getVehicle(t)
@@ -310,13 +354,13 @@ export default function DespachoPage() {
     try {
       for (const trip of trips) {
         const stops = tripStops[trip.id] || []
-        if (stops.length === 0 || trip.facturado_at) continue
+        if (cerrada(trip) || stops.map((o) => o.id).join() === (guardado[trip.id] ?? "")) continue
         await api.distribuidora.viajes.updateTripStops(
           trip.id,
           stops.map((o, i) => ({ sales_order_id: o.id, customer_id: o.customer_id, orden_visita: i + 1 })),
           companyId,
         )
-        await api.distribuidora.viajes.confirmTrip(trip.id, companyId, exceso)
+        if (stops.length) await api.distribuidora.viajes.confirmTrip(trip.id, companyId, exceso)
       }
       await loadAll()
     } catch (e: any) {
@@ -331,7 +375,7 @@ export default function DespachoPage() {
     if (!tripForm.patente || !tripForm.cobrador_id) return
     setError(null)
     try {
-      await api.distribuidora.viajes.createTrip({
+      const nuevo = await api.distribuidora.viajes.createTrip({
         company_id: companyId,
         cobrador_id: tripForm.cobrador_id,
         patente: tripForm.patente,
@@ -343,8 +387,10 @@ export default function DespachoPage() {
         observaciones: tripForm.observaciones || undefined,
       })
       setShowNewTrip(false)
-      setTripForm({ patente: "", cobrador_id: user?.id || "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
-      await loadAll()
+      setTripForm({ patente: "", cobrador_id: "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
+      // sin recargar: lo arrastrado y todavía no confirmado se perdería
+      setTrips((prev) => [...prev, nuevo])
+      setTripStops((prev) => ({ ...prev, [nuevo.id]: [] }))
     } catch (err: any) {
       setError(err?.message || "No se pudo crear el viaje")
     }
@@ -355,7 +401,7 @@ export default function DespachoPage() {
     if (!vehicleForm.patente) return
     setError(null)
     try {
-      await api.distribuidora.viajes.createVehicle({
+      const nuevo = await api.distribuidora.viajes.createVehicle({
         company_id: companyId,
         patente: vehicleForm.patente.trim().toUpperCase(),
         descripcion: vehicleForm.descripcion || undefined,
@@ -363,7 +409,7 @@ export default function DespachoPage() {
       })
       setShowNewVehicle(false)
       setVehicleForm({ patente: "", descripcion: "", max_weight_kg: "3500" })
-      await loadAll()
+      setVehicles((prev) => [...prev, nuevo])
     } catch (err: any) {
       setError(err?.message || "No se pudo registrar el vehículo")
     }
@@ -410,6 +456,7 @@ export default function DespachoPage() {
   }
 
   const overweight = hasOverweight()
+  const sinConfirmar = trips.some((t) => (tripStops[t.id] || []).map((o) => o.id).join() !== (guardado[t.id] ?? ""))
 
   return (
     <div className="min-h-screen bg-gray-100 p-4">
@@ -461,6 +508,9 @@ export default function DespachoPage() {
         <div className="bg-green-50 border border-green-200 text-green-700 rounded-lg p-3 mb-4 text-sm">{notice}</div>
       )}
 
+      {sinConfirmar && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-800 rounded-lg p-3 mb-4 text-sm">Hay cambios sin confirmar. Confirmá el despacho antes de imprimir o facturar.</div>
+      )}
       {trips.length === 0 && (
         <div className="bg-yellow-50 border border-yellow-200 text-yellow-800 rounded-lg p-4 text-sm mb-4">
           No hay camiones asignados para esta fecha. Use <strong>+ Nuevo Viaje</strong> para crear una carga.
@@ -469,7 +519,7 @@ export default function DespachoPage() {
 
       <DndContext sensors={sensors} onDragStart={onDragStart} onDragEnd={onDragEnd}>
         <div className="flex gap-4 overflow-x-auto pb-4">
-          <PendingPanel orders={pendingOrders} />
+          <PendingPanel orders={pendingOrders} trips={trips} onPasar={pasar} />
           {trips.map((trip) => (
             <DroppableColumn
               key={trip.id}
@@ -479,6 +529,8 @@ export default function DespachoPage() {
               onRomaneo={handleOpenRomaneo}
               onInvoice={handleInvoiceTrip}
               invoicing={invoicingTripId === trip.id}
+              bloqueado={sinConfirmar}
+              cobrador={cobradores.find((c) => c.user_id === trip.cobrador_id)?.nombre}
             />
           ))}
         </div>
@@ -506,6 +558,13 @@ export default function DespachoPage() {
                 {vehicles.map((v) => (
                   <option key={v.id} value={v.patente}>{v.patente} ({v.max_weight_kg} kg)</option>
                 ))}
+              </select>
+            </div>
+            <div>
+              <label className="text-xs text-gray-600">Cobrador (rinde la caja de esta carga)</label>
+              <select name="cobrador" required value={tripForm.cobrador_id} onChange={(e) => setTripForm({ ...tripForm, cobrador_id: e.target.value })} className="w-full border rounded-lg px-3 py-1.5 text-sm mt-1">
+                <option value="">Seleccionar...</option>
+                {cobradores.map((c) => <option key={c.user_id} value={c.user_id}>{c.nombre}</option>)}
               </select>
             </div>
             <div>
@@ -559,14 +618,20 @@ export default function DespachoPage() {
         </div>
       )}
 
-      {romaneo && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <div className="bg-white rounded-xl p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl">
+      {romaneo && createPortal(
+        <div id="hoja-carga" className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+          {/* Al imprimir sale solo esta hoja y sigue en las que hagan falta */}
+          <style>{`@media print { @page { size: A4; margin: 10mm } body > *:not(#hoja-carga) { display: none !important }
+            #hoja-carga { position: static !important; display: block !important; padding: 0 !important; background: #fff !important }
+            #hoja-carga > div { max-width: none !important; max-height: none !important; overflow: visible !important; box-shadow: none !important; padding: 0 !important }
+            html, body { height: auto !important; overflow: visible !important; background: #fff !important }
+            #hoja-carga thead { display: table-header-group } #hoja-carga tr { break-inside: avoid } }`}</style>
+          <div className="bg-white text-gray-900 rounded-xl p-6 w-full max-w-4xl max-h-[90vh] overflow-y-auto shadow-2xl">
             <div className="flex justify-between items-start mb-4">
               <div>
                 <h2 className="text-lg font-bold">Orden de Carga / Romaneo — {romaneo.patente}</h2>
                 <p className="text-xs text-gray-500">
-                  Fecha: {romaneo.fecha} · Pedidos: {romaneo.total_pedidos} · Total: {formatPYG(romaneo.total_monto)} · Peso: {formatKg(romaneo.total_peso_kg)}
+                  Fecha: {formatDate(romaneo.fecha)} · Pedidos: {romaneo.total_pedidos} · Total: {formatPYG(romaneo.total_monto)} · Peso: {formatKg(romaneo.total_peso_kg)}
                   {romaneo.chofer_nombre ? ` · Chofer: ${romaneo.chofer_nombre}` : ""}
                   {romaneo.ayudante_nombre ? ` · Ayudante: ${romaneo.ayudante_nombre}` : ""}
                 </p>
@@ -640,8 +705,7 @@ export default function DespachoPage() {
               </tbody>
             </table>
           </div>
-        </div>
-      )}
+        </div>, document.body)}
     </div>
   )
 }

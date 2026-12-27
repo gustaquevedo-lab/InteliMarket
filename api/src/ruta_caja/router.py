@@ -138,6 +138,16 @@ async def cuentas_del_plan(
     return await service.buscar_cuentas(db, user["company_id"], search.strip(), bancos)
 
 
+@router.get("/documentos-por-cobrar")
+async def documentos_por_cobrar(
+    tipo: str = Query(..., max_length=30),
+    search: str = Query("", max_length=60),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    return await service.documentos_por_cobrar(db, user["company_id"], tipo, search.strip())
+
+
 @router.get("/route-sessions/{session_id}/planilla")
 async def planilla(session_id: str, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     session = await db.get(RouteSession, session_id)

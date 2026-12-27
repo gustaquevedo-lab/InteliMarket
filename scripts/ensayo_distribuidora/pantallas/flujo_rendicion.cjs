@@ -17,6 +17,12 @@ fs.mkdirSync(out, { recursive: true })
     const v = await s.evaluate((s, r) => [...s.options].find(o => new RegExp(r, "i").test(o.text))?.value, prov); if (!v) throw Error("sin proveedor " + prov); await s.selectOption(v)
     await p.getByPlaceholder(/AAAAMM/).last().fill(ciclo); await p.getByRole("button", { name: /Calcular Previa/ }).click(); await p.waitForTimeout(2500); await foto("previa")
     await bajar(/para revisar/, "previa.xlsx")
+    const notas = p.getByLabel(/^Reclamar nota/); console.log("notas propuestas", await notas.count(), "marcadas", await p.locator('input[aria-label^="Reclamar nota"]:checked').count())
+    if (await notas.count()) { // desmarcar y volver a marcar tiene que dejar el mismo total
+      const total = () => p.getByText(/^Total a recuperar:/).innerText(), a = await total(), n0 = p.locator('input[aria-label^="Reclamar nota"]:checked').first()
+      const l = await n0.getAttribute("aria-label"); await p.getByLabel(l, { exact: true }).uncheck(); const m = await total(); await p.getByLabel(l, { exact: true }).check(); const z = await total()
+      console.log(a !== m && a === z ? "BIEN" : "MAL", "marcar y desmarcar", a, "|", m)
+    }
     if (process.env.MONTO) { await p.getByLabel(/A recuperar en la cuenta/).first().fill(process.env.MONTO); await foto("monto") }
     await p.getByRole("button", { name: /Cerrar Rendición Formal/ }).click()
     await p.waitForTimeout(3000); await foto("cerrada"); await bajar(/Descargar Informe Excel/, "cerrada.xlsx")

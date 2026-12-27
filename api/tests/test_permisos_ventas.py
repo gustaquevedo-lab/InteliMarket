@@ -262,3 +262,42 @@ async def test_pedido_con_plazo_mayor_queda_en_la_bandeja(monkeypatch, credito_o
     if credito_ok:
         o = await so_service.create_order(db, datos(None))
         assert o.plazo_dias == 15 and o.estado == "aprobado"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto,cambio,estado", [
+    (True, {}, "aprobado"),                                                # pasa los controles: listo para cargar
+    (True, {"estado": "borrador"}, "borrador"),                            # guardado como borrador a propósito
+    (True, {"usar_precios_servidor": False}, "pendiente_aprobacion"),      # precio puesto a mano
+    (True, {"descuento": 100}, "pendiente_aprobacion"),                    # descuento sin actividad
+    (False, {}, "borrador"),                                               # Supermercado sigue igual
+])
+async def test_pedido_de_oficina_que_pasa_los_controles_queda_para_cargar(monkeypatch, estricto, cambio, estado):
+    from decimal import Decimal
+    monkeypatch.setattr(credito, "evaluate_credit_control", AsyncMock(return_value={"ok": True}))
+    monkeypatch.setattr(so_service.permisos, "regla_empresa", AsyncMock(return_value=estricto))
+    monkeypatch.setattr(so_service, "generate_order_number", AsyncMock(return_value="PV-1"))
+    monkeypatch.setattr(so_service, "reserve_stock_for_order", AsyncMock())
+    monkeypatch.setattr(so_service, "controlar_plazo", AsyncMock(return_value=(None, None)))
+    p, cambio = uuid.uuid4(), dict(cambio)
+    monkeypatch.setattr(so_service, "resolve_customer_product_prices", AsyncMock(return_value={p: Decimal(1000)}))
+    linea = {"product_id": p, "cantidad": 1, "precio_unitario": 1, "iva_tasa": 10, "descuento_unitario": cambio.pop("descuento", 0)}
+    db = AsyncMock()
+    db.add = MagicMock()
+    o = await so_service.create_order(db, SalesOrderCreate(
+        company_id=uuid.uuid4(), customer_id=uuid.uuid4(), warehouse_id=uuid.uuid4(), items=[linea], **cambio))
+    assert o.estado == estado
+
+
+@pytest.mark.asyncio
+async def test_no_se_cancela_un_pedido_que_esta_en_un_camion(monkeypatch):
+    _estricto(monkeypatch, permisos_usuario=["orders:manage"])
+    pedido = _pedido(estado="aprobado")
+    monkeypatch.setattr(so_service, "get_order", AsyncMock(return_value=pedido))
+    monkeypatch.setattr(so_service, "carga_del_pedido", AsyncMock(return_value="ACH 026"))
+    cambio = AsyncMock()
+    monkeypatch.setattr(so_service, "change_order_status", cambio)
+    with pytest.raises(HTTPException) as e:
+        await so_router.change_order_status(str(pedido.id), "cancelado", None, AsyncMock(), USER)
+    assert "ACH 026" in e.value.detail
+    cambio.assert_not_awaited()

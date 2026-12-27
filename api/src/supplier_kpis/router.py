@@ -87,7 +87,8 @@ async def list_indicators(period_id: uuid.UUID, db: AsyncSession = Depends(get_d
 @router.patch("/indicators/{indicator_id}", response_model=IndicatorResponse)
 async def update_indicator(indicator_id: uuid.UUID, data: IndicatorUpdate, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     indicator = await service.get_indicator(db, indicator_id)
-    if not indicator:
+    period = await service.get_period(db, indicator.period_id) if indicator else None
+    if not period or str(period.company_id) != user["company_id"]:
         raise HTTPException(status_code=404, detail="Indicador no encontrado")
     return await service.update_indicator(db, indicator, data)
 
@@ -119,6 +120,10 @@ async def recalculate_period_sales(
 
 @router.delete("/indicators/{indicator_id}")
 async def delete_indicator(indicator_id: uuid.UUID, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    indicator = await service.get_indicator(db, indicator_id)
+    period = await service.get_period(db, indicator.period_id) if indicator else None
+    if not period or str(period.company_id) != user["company_id"]:
+        raise HTTPException(status_code=404, detail="Indicador no encontrado")
     await service.delete_indicator(db, indicator_id)
     return {"ok": True}
 

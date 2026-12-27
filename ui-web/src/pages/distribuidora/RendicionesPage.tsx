@@ -126,7 +126,7 @@ export default function RendicionesPage() {
     await api.distribuidora.rutaCaja.closeSession(sid, {
       efectivo_declarado: efectivo, cheques_declarado: chequesTotal, pagares_declarado: 0, nc_aplicadas: 0, descuentos_autorizados: 0,
       diferencia_aprobada_motivo: pasada ? motivo.trim() || undefined : undefined,
-      items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined })),
+      items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined, check_id: l.check_id || undefined })),
     })
     localStorage.removeItem(clave(sid))
     await Promise.all([verCaja(sid), verCajas(sid)])

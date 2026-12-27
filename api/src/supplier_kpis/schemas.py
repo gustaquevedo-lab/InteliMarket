@@ -48,6 +48,7 @@ class IndicatorResponse(BaseModel):
     reglas_escala: Optional[Any] = None
     pct_cumplimiento: Optional[float] = None  # calculado, no persistido
     aporte_ponderado_pct: Optional[float] = None  # calculado, no persistido
+    rebate_ganado_pct: Optional[float] = None  # lo que paga el tramo alcanzado
 
     class Config:
         from_attributes = True

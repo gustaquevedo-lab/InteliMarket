@@ -76,6 +76,7 @@ class RouteLiquidationItem(Base):
     monto = Column(Numeric(18, 0), nullable=False)
     customer_id = Column(UUID(as_uuid=True), nullable=True)
     vencimiento = Column(Date, nullable=True)
+    check_id = Column(UUID(as_uuid=True), nullable=True)  # cheque o pagaré que se cobra en esta línea
 
 
 class RouteSessionAuthorization(Base):

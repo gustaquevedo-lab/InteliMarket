@@ -320,7 +320,8 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
             return existing
 
     plazo_dias, retencion_plazo = data.plazo_dias, None
-    if await permisos.regla_empresa(db, data.company_id, permisos.CONTROL_ESTRICTO):
+    estricto = await permisos.regla_empresa(db, data.company_id, permisos.CONTROL_ESTRICTO)
+    if estricto:
         plazo_dias, retencion_plazo = await controlar_plazo(
             db, data.company_id, data.customer_id, data.condicion, data.plazo_dias)
     elif data.plazo_dias is not None:
@@ -446,6 +447,15 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
                 previo = check.get("mensaje") or "Retenido por control de crédito"
                 retencion_plazo["mensaje"] = f"{previo}. {retencion_plazo['mensaje']}"
             await _retener(db, order, "plazo", retencion_plazo, check)
+
+    # Como en el legacy, el pedido que pasa los controles queda listo para cargar (01-18, 03-01).
+    # Con precio o descuento puesto a mano lo tiene que aprobar alguien.
+    if estricto and data.estado is None and order.estado == "borrador":
+        a_mano = any((i.descuento_unitario or i.descuento_pct) and not i.actividad_id for i in data.items)
+        if order.customer_id and order.warehouse_id and not a_mano and all(i.product_id in server_prices for i in data.items):
+            order.estado, order.fecha_aprobacion = "aprobado", datetime.now(timezone.utc)
+        else:
+            order.estado = "pendiente_aprobacion"
 
     await db.commit()
     await db.refresh(order)
@@ -636,6 +646,13 @@ async def change_order_status(
     await db.commit()
     await db.refresh(order)
     return order
+
+
+async def carga_del_pedido(db: AsyncSession, order_id) -> str | None:
+    """Patente del viaje activo que lleva el pedido, si hay."""
+    from api.src.viajes.models import Trip, TripStop
+    return (await db.execute(select(Trip.patente).join(TripStop, TripStop.trip_id == Trip.id)
+            .where(TripStop.sales_order_id == order_id, Trip.estado != "cancelado").limit(1))).scalar_one_or_none()
 
 
 async def approve_order(db: AsyncSession, order_id: str, aprobado_por: str) -> SalesOrder | None:

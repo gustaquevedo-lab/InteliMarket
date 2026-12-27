@@ -83,6 +83,7 @@ export default function ActividadesPage() {
   const [selectedCiclo, setSelectedCiclo] = useState(cicloActual)
   const [previaData, setPreviaData] = useState<any>(null)
   const [montos, setMontos] = useState<Record<string, number>>({})
+  const [notas, setNotas] = useState<string[]>([]) // notas de crédito por acuerdo que se le reclaman al proveedor
   const [loadingPrevia, setLoadingPrevia] = useState(false)
   const [closingRendicion, setClosingRendicion] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
@@ -125,7 +126,10 @@ export default function ActividadesPage() {
     try {
       const res = await api.actividades.rendiciones.previa(supId, ciclo)
       setPreviaData(res)
-      setMontos(Object.fromEntries((res.cuentas || []).map((c: any) => [c.cuenta, c.sugerido])))
+      const marcadas = (res.notas || []).filter((n: any) => !n.repetida)
+      const enNotas = marcadas.reduce((t: number, n: any) => t + n.valor, 0)
+      setNotas(marcadas.map((n: any) => n.id))
+      setMontos(Object.fromEntries((res.cuentas || []).map((c: any) => [c.cuenta, c.sugerido + (c.cuenta === res.cuenta_notas ? enNotas : 0)])))
     } catch (err: any) {
       toast.error("Error al calcular previa", err?.message || "No se pudo obtener la previa.")
       setPreviaData(null)
@@ -140,6 +144,11 @@ export default function ActividadesPage() {
     }
   }, [activeTab, selectedSupplier, selectedCiclo, loadPrevia])
 
+  const marcarNota = (n: any, si: boolean) => {
+    setNotas((l) => (si ? [...l, n.id] : l.filter((x) => x !== n.id)))
+    setMontos((m) => ({ ...m, [previaData.cuenta_notas]: Math.max(0, (m[previaData.cuenta_notas] ?? 0) + (si ? n.valor : -n.valor)) }))
+  }
+
   const totalRecuperar = Object.values(montos).reduce((a, b) => a + b, 0)
 
   // Cerrar formalmente la rendición
@@ -151,7 +160,7 @@ export default function ActividadesPage() {
 
     setClosingRendicion(true)
     try {
-      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo, montos)
+      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo, montos, notas)
       toast.success("Rendición cerrada", `Se generó el asiento ${res.asiento_numero} por ${formatPYG(res.total_recuperar)}`)
       // Recargar rendiciones y previa
       const rendsRes = await api.actividades.rendiciones.list()
@@ -605,6 +614,25 @@ export default function ActividadesPage() {
                     <p className="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">
                       Total a recuperar: <b className="text-slate-900 dark:text-white">{formatPYG(totalRecuperar)}</b>. Si el proveedor liquida otro importe, corregilo antes de cerrar.
                     </p>
+                  </div>
+                )}
+
+                {previaData.puede_cerrar && previaData.notas?.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-700/60 overflow-x-auto">
+                    <p className="px-4 py-2.5 text-xs font-bold">Notas de crédito por acuerdos con clientes: marcá las que se le reclaman al proveedor</p>
+                    <table className="w-full text-left text-xs">
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60">
+                        {previaData.notas.map((n: any) => (
+                          <tr key={n.id}>
+                            <td className="py-2 px-4 w-8"><input type="checkbox" aria-label={`Reclamar nota ${n.numero}`} checked={notas.includes(n.id)} onChange={(e) => marcarNota(n, e.target.checked)} /></td>
+                            <td className="py-2 px-2">{n.fecha.split("-").reverse().join("/")}</td>
+                            <td className="py-2 px-2">{n.cliente}</td>
+                            <td className="py-2 px-2 text-amber-700 dark:text-amber-400">{n.repetida ? "Mismo importe que una nota anterior: revisar" : ""}</td>
+                            <td className="py-2 px-4 text-right tabular-nums">{formatPYG(n.valor)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 )}
 

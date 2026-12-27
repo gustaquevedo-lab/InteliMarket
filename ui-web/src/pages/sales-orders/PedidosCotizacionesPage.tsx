@@ -156,6 +156,11 @@ export default function PedidosCotizacionesPage() {
 
   /* ── ACCIONES ────────────────────────────────────────────── */
   const handleOrderStatusChange = async (order: SalesOrder, target: string) => {
+    if (target !== "pendiente_aprobacion" && !(await confirm({
+      title: target === "cancelado" ? "Cancelar pedido" : "Rechazar pedido",
+      message: `El pedido ${order.numero} no se va a entregar y se libera la mercadería reservada.`,
+      confirmText: target === "cancelado" ? "Sí, cancelar" : "Sí, rechazar", variant: "danger",
+    }))) return
     setSubmitting(true)
     try {
       await api.salesOrders.changeStatus(order.id, target)
@@ -731,6 +736,13 @@ export default function PedidosCotizacionesPage() {
             </div>
 
             <div className="pt-2 flex justify-end gap-2">
+              {([
+                ["pendiente_aprobacion", "Enviar a aprobación", ["borrador"]],
+                ["rechazado", "Rechazar", ["pendiente_aprobacion"]],
+                ["cancelado", "Cancelar pedido", ["borrador", "aprobado", "en_preparacion", "listo"]],
+              ] as [string, string, string[]][]).filter(([, , desde]) => desde.includes(viewingOrder.estado || "borrador")).map(([a, texto]) => (
+                <button key={a} disabled={submitting} onClick={async () => { await handleOrderStatusChange(viewingOrder, a); setViewingOrder(null) }} className={`px-4 py-2.5 rounded-2xl text-xs font-bold disabled:opacity-50 ${a === "pendiente_aprobacion" ? "bg-blue-600 text-white" : "border border-rose-300 text-rose-600"}`}>{texto}</button>
+              ))}
               <button onClick={() => setViewingOrder(null)} className="px-4 py-2.5 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
                 Cerrar
               </button>

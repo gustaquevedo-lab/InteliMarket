@@ -37,7 +37,7 @@ s0 = stock()
 sql(f"update actividades set presupuesto=consumido+10000000 where id='{act}'")
 lineas = [dict(product_id=i[0], cantidad=i[1], precio_unitario=i[2], actividad_id=i[3] or None, iva_tasa=i[4]) for i in items]
 plazo = plazo if COND == "credito" else None
-oid = api("POST", "/api/v1/sales-orders", dict(company_id=cia, customer_id=cli, warehouse_id=dep, condicion=COND, plazo_dias=plazo and int(plazo), items=lineas))["id"]
+oid = api("POST", "/api/v1/sales-orders", dict(company_id=cia, customer_id=cli, warehouse_id=dep, condicion=COND, plazo_dias=plazo and int(plazo), estado="borrador", items=lineas))["id"]
 print("      pedido", sql(f"select numero,estado,retencion_motivo,total from sales_orders where id='{oid}'")[0])
 sql(f"update actividades set presupuesto=consumido+1000 where id='{act}'")
 o = api("PUT", f"/api/v1/sales-orders/{oid}", {"items": lineas})

@@ -97,6 +97,8 @@ async def change_order_status(
                 return order
         else:
             await permisos.exigir(db, user, order.company_id, "orders:manage")
+            if estado == "cancelado" and (patente := await service.carga_del_pedido(db, order.id)):
+                raise HTTPException(status_code=400, detail=f"El pedido está en la carga del camión {patente}: sacalo de ahí primero")
     result = await service.change_order_status(db, order_id, estado, motivo, aprobado_por=str(user["id"]))
     if not result:
         raise HTTPException(status_code=400, detail="Transición de estado no válida")

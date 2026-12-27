@@ -551,7 +551,7 @@ async def update_check_due_date(
     return {"ok": True, "id": str(check.id), "fecha_anterior": str(anterior), "fecha_vencimiento": str(fecha_vencimiento)}
 
 
-async def collect_check(
+async def aplicar_cobro(
     db: AsyncSession,
     company_id: str,
     check_id: str,
@@ -560,8 +560,10 @@ async def collect_check(
     user_id: str | None,
     route_session_id: uuid.UUID | None = None,
     observaciones: str | None = None,
+    a_plazo: bool = False,
 ) -> dict:
-    """Reglas 05-12 / 05-13: cobro parcial o total de cheque devuelto o pagaré."""
+    """Reglas 05-12 / 05-13: cobro parcial o total de cheque devuelto o pagaré. No confirma la transacción.
+    `a_plazo`: además acepta un cheque todavía en cartera; ese ya bajó la deuda del cliente al recibirse."""
     from api.src.accounts_receivable.service import _adjust_credit_balance
     res = await db.execute(
         select(Check).where(
@@ -572,7 +574,8 @@ async def collect_check(
     check = res.scalar_one_or_none()
     if not check:
         return {"error": "Documento no encontrado", "status": 404}
-    if not ((check.tipo == "cheque" and check.estado == "rechazado") or (check.tipo == "pagare" and check.estado == "cartera")):
+    en_cartera = check.tipo == "cheque" and check.estado == "cartera"
+    if not ((a_plazo and en_cartera) or (check.tipo == "cheque" and check.estado == "rechazado") or (check.tipo == "pagare" and check.estado == "cartera")):
         return {"error": "Solo se pueden cobrar cheques devueltos o pagarés en cartera", "status": 400}
 
     saldo = Decimal(str(check.monto)) - Decimal(str(check.monto_cobrado or 0))
@@ -595,12 +598,12 @@ async def collect_check(
         motivo=f"Cobro {forma_pago} Gs {monto_dec} (saldo {nuevo_saldo}). {observaciones or ''}".strip(),
         user_id=uuid.UUID(str(user_id)) if user_id else None,
     ))
-    await _adjust_credit_balance(
-        db, str(company_id), str(check.customer_id), -monto_dec,
-        f"{check.tipo}_cobro", check.id,
-        f"Cobro {check.tipo} #{check.numero} ({forma_pago})",
-    )
-    await db.commit()
+    if not en_cartera:
+        await _adjust_credit_balance(
+            db, str(company_id), str(check.customer_id), -monto_dec,
+            f"{check.tipo}_cobro", check.id,
+            f"Cobro {check.tipo} #{check.numero} ({forma_pago})",
+        )
     return {
         "ok": True,
         "id": str(check.id),
@@ -608,3 +611,11 @@ async def collect_check(
         "saldo": float(nuevo_saldo),
         "estado": check.estado,
     }
+
+
+async def collect_check(db: AsyncSession, company_id: str, check_id: str, monto: Decimal, forma_pago: str, user_id: str | None,
+                        route_session_id: uuid.UUID | None = None, observaciones: str | None = None) -> dict:
+    r = await aplicar_cobro(db, company_id, check_id, monto, forma_pago, user_id, route_session_id, observaciones)
+    if r.get("ok"):
+        await db.commit()
+    return r

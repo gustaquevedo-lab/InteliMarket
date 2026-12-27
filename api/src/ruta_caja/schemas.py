@@ -18,6 +18,7 @@ class LiquidationItemCreate(BaseModel):
     vencimiento: Optional[date] = None
     account_code: Optional[str] = None
     account_name: Optional[str] = None
+    check_id: Optional[UUID] = None
 
 
 class RouteSessionCreate(BaseModel):
@@ -41,6 +42,7 @@ class LiquidationItemResponse(BaseModel):
     vencimiento: Optional[date] = None
     account_code: Optional[str] = None
     account_name: Optional[str] = None
+    check_id: Optional[UUID] = None
 
     class Config:
         from_attributes = True
