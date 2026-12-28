@@ -536,6 +536,20 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
     return transfer_obj
 
 
+async def set_min_max(db: AsyncSession, company_id: str, data) -> None:
+    """Regla 06-12: mínimo y máximo de un producto en un depósito. Máximo 0 = no se sugiere."""
+    if data.stock_maximo and data.stock_maximo < data.stock_minimo:
+        raise ValueError("El máximo no puede ser menor que el mínimo")
+    r = await db.execute(
+        text("""UPDATE stock s SET stock_minimo = :mn, stock_maximo = :mx FROM warehouses w, products p
+                WHERE w.id = s.warehouse_id AND p.id = s.product_id AND w.company_id = :c AND p.company_id = :c AND s.warehouse_id = :w AND s.product_id = :p"""),
+        {"mn": data.stock_minimo, "mx": data.stock_maximo, "c": company_id, "w": data.warehouse_id, "p": data.product_id},
+    )
+    if not r.rowcount:
+        raise ValueError("El producto todavía no tiene existencia en ese depósito")
+    await db.commit()
+
+
 async def get_suggested_transfers(
     db: AsyncSession, company_id: str, warehouse_origen_id: str, warehouse_destino_id: str
 ) -> list[dict]:

@@ -147,6 +147,13 @@ class MovementResponse(BaseModel):
 # Transferencias
 # ---------------------------------------------------------------------------
 
+class MinMaxUpdate(BaseModel):
+    warehouse_id: UUID
+    product_id: UUID
+    stock_minimo: int = Field(ge=0)
+    stock_maximo: int = Field(ge=0)
+
+
 class TransferCreate(BaseModel):
     company_id: UUID
     warehouse_origen_id: UUID

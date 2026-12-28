@@ -1413,7 +1413,7 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
               <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800">
                 <table className="w-full text-xs">
                   <thead className="bg-slate-100 dark:bg-slate-800 text-slate-500 font-bold uppercase text-[10px]">
-                    <tr><th className="p-3 text-left">Depósito</th><th className="p-3 text-right">Físico</th><th className="p-3 text-right">Reservado</th><th className="p-3 text-right">Disponible</th><th className="p-3 text-right">Costo Unit.</th><th className="p-3 text-right">Valorizado</th></tr>
+                    <tr><th className="p-3 text-left">Depósito</th><th className="p-3 text-right">Físico</th><th className="p-3 text-right">Reservado</th><th className="p-3 text-right">Disponible</th><th className="p-3 text-center">Mínimo / Máximo</th><th className="p-3 text-right">Costo Unit.</th><th className="p-3 text-right">Valorizado</th></tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {s.por_deposito.map((dep: any) => (
@@ -1422,6 +1422,7 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
                         <td className="p-3 text-right font-mono font-bold">{dep.cantidad}</td>
                         <td className="p-3 text-right font-mono text-amber-500">{dep.cantidad_reservada}</td>
                         <td className="p-3 text-right font-mono text-emerald-600 font-bold">{dep.cantidad - dep.cantidad_reservada}</td>
+                        <td className="p-3"><MinMax dep={dep} productId={p.id} /></td>
                         <td className="p-3 text-right font-mono">{formatPYG(dep.costo_unitario)}</td>
                         <td className="p-3 text-right font-mono text-indigo-600 font-bold">{formatPYG(dep.cantidad * dep.costo_unitario)}</td>
                       </tr>
@@ -1641,5 +1642,28 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
       </div>
     </div>,
     document.body
+  )
+}
+
+/** Mínimo y máximo del producto en un depósito: de ahí sale la sugerencia de traslado (06-12). */
+function MinMax({ dep, productId }: { dep: { warehouse_id: string; warehouse_nombre: string; stock_minimo?: number; stock_maximo?: number }; productId: string }) {
+  const toast = useToast()
+  const [guardado, setGuardado] = useState([dep.stock_minimo || 0, dep.stock_maximo || 0])
+  const [v, setV] = useState(guardado)
+  const cambio = v[0] !== guardado[0] || v[1] !== guardado[1]
+  const guardar = async () => {
+    try {
+      await api.warehouses.setMinMax({ warehouse_id: dep.warehouse_id, product_id: productId, stock_minimo: v[0], stock_maximo: v[1] })
+      setGuardado(v); toast.success("Guardado", `${dep.warehouse_nombre}: mínimo ${v[0]}, máximo ${v[1]}`)
+    } catch (e: any) { toast.error("No se guardó", e?.message) }
+  }
+  return (
+    <form className="flex items-center justify-center gap-1" onSubmit={(e) => { e.preventDefault(); guardar() }}>
+      {["Mínimo", "Máximo"].map((n, i) => (
+        <input key={n} type="number" min={0} step={1} aria-label={`${n} en ${dep.warehouse_nombre}`} value={v[i]} onChange={(e) => { const x = Math.max(0, Math.trunc(Number(e.target.value) || 0)); setV(i ? [v[0], x] : [x, v[1]]) }}
+          className="w-16 rounded border border-slate-200 dark:border-slate-700 bg-transparent px-1.5 py-1 text-right font-mono" />
+      ))}
+      <button type="submit" className={`text-indigo-600 font-bold px-1 ${cambio ? "" : "invisible"}`}>Guardar</button>
+    </form>
   )
 }

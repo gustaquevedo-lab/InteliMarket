@@ -598,6 +598,8 @@ export interface Product360Response {
       cantidad: number
       cantidad_reservada: number
       costo_unitario: number
+      stock_minimo?: number
+      stock_maximo?: number
     }>
   }
   rotacion: {
@@ -2028,6 +2030,7 @@ export const api = {
     create: (data: Partial<Warehouse>) => client.post<Warehouse>("/v1/warehouses", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<Warehouse>) => client.put<Warehouse>(`/v1/warehouses/${id}`, data),
     delete: (id: string) => client.delete<{ ok: boolean; message: string }>(`/v1/warehouses/${id}`),
+    setMinMax: (d: { warehouse_id: string; product_id: string; stock_minimo: number; stock_maximo: number }) => client.put<void>("/v1/inventory/min-max", d),
     transfers: {
       list: () => client.get<any[]>(`/v1/inventory/transfers`, { company_id: COMPANY_ID } as any),
       suggested: (origenId: string, destinoId: string) =>

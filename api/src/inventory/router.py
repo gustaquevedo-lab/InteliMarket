@@ -12,7 +12,7 @@ from api.src.rbac.deps import require_permission
 from api.src.inventory.schemas import (
     WarehouseCreate, WarehouseUpdate, WarehouseResponse,
     StockResponse, MovementCreate, MovementResponse,
-    TransferCreate, TransferResponse,
+    MinMaxUpdate, TransferCreate, TransferResponse,
     AdjustmentCreate, AdjustmentResponse,
     ApproveAdjustmentBody, RejectAdjustmentBody,
     PhysicalSessionCreate, PhysicalSessionResponse,
@@ -251,6 +251,14 @@ async def get_suggested_transfers(
     user=Depends(require_auth),
 ):
     return await service.get_suggested_transfers(db, user["company_id"], warehouse_origen_id, warehouse_destino_id)
+
+
+@router.put("/inventory/min-max", status_code=status.HTTP_204_NO_CONTENT)
+async def set_min_max(body: MinMaxUpdate, db: AsyncSession = Depends(get_db), user=Depends(require_permission("inventory:adjust"))):
+    try:
+        await service.set_min_max(db, user["company_id"], body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.post("/inventory/transfers", response_model=TransferResponse, status_code=status.HTTP_201_CREATED)

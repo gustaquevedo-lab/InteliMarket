@@ -689,8 +689,11 @@ export default function ProductsPage() {
       list = list.filter(p => (p.tipo_producto || "producto") === filterTipoProducto)
     }
 
-    // Ordenación
+    // Ordenación: el código exacto que se buscó va siempre primero
+    const codigo = search.trim()
+    const exacto = (p: Product) => (codigo && (p.sku === codigo || p.codigo_barra === codigo) ? 0 : 1)
     list.sort((a, b) => {
+      if (exacto(a) !== exacto(b)) return exacto(a) - exacto(b)
       if (sortBy === "nombre") return (a.nombre || "").localeCompare(b.nombre || "")
       if (sortBy === "precio_desc") return Number(b.precio_venta || 0) - Number(a.precio_venta || 0)
       if (sortBy === "precio_asc") return Number(a.precio_venta || 0) - Number(b.precio_venta || 0)
@@ -703,7 +706,7 @@ export default function ProductsPage() {
     })
 
     return list
-  }, [products, filterStockTag, filterTipoProducto, filterEstado, sortBy])
+  }, [products, search, filterStockTag, filterTipoProducto, filterEstado, sortBy])
 
   // Paginación
   const totalPages = Math.ceil(filteredAndSortedProducts.length / pageSize) || 1

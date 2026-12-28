@@ -758,7 +758,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
     # 1. Stock por Depósito
     stock_rows = await db.execute(
         text("""
-            SELECT s.id, s.warehouse_id, s.cantidad, s.cantidad_reservada, s.costo_unitario,
+            SELECT s.id, s.warehouse_id, s.cantidad, s.cantidad_reservada, s.costo_unitario, s.stock_minimo, s.stock_maximo,
                    w.nombre as warehouse_nombre, w.codigo as warehouse_codigo
             FROM stock s
             JOIN warehouses w ON w.id = s.warehouse_id
