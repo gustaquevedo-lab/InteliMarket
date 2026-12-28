@@ -126,6 +126,7 @@ const navGroups: NavGroup[] = [
     title: "Recursos Humanos",
     items: [
       { icon: PiggyBank, label: "Nómina & Sueldos (SueldOK)", path: "/sueldok" },
+      { icon: Users, label: "Padrón del Personal", path: "/personal/padron" },
       { icon: Wallet, label: "Cuenta Corriente del Personal", path: "/personal/cuenta-corriente" },
       { icon: ClipboardList, label: "Visitas y Pedidos del Día", path: "/personal/visitas-dia" },
     ]

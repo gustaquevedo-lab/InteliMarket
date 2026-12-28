@@ -3255,10 +3255,12 @@ def sync_cta_cte_personal(pg, my, completo=True):
         desde_cc = 0 if completo else (cur.fetchone()[0] or 0) - 12000  # mas de un año de movimientos
         cur.execute("SELECT MAX(IDNOTACREDITO) FROM notacredito")
         desde_nc = 0 if completo else (cur.fetchone()[0] or 0) - 3000
-        cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO, CI_NUMERO, ACTIVO FROM funcionarios")
+        cur.execute("SELECT f.IDFUNCIONARIO, f.NOMBRE, f.APELLIDO, f.CI_NUMERO, f.ACTIVO, c.CARGO, s.SUCURSAL, f.DEPOSITO, f.CATEGORIA, "
+                    "f.TELEFONO1, f.FECHAING FROM funcionarios f LEFT JOIN cargo_funcionarios c ON c.IDCARGO = f.IDCARGO "
+                    "LEFT JOIN sucursal s ON s.ID = f.SUCURSAL")
         funcs = {}
         padron = {}
-        for fid, nom, ape, ci, activo in cur.fetchall():
+        for fid, nom, ape, ci, activo, cargo, sucursal, deposito, vinculo, tel, ingreso in cur.fetchall():
             if fid is None or not str(fid).strip():
                 continue
             f_str = str(fid).strip()
@@ -3266,7 +3268,9 @@ def sync_cta_cte_personal(pg, my, completo=True):
                 f_str = str(int(f_str))
             full_nom = f"{txt_keep(nom, 70) or ''} {txt_keep(ape, 70) or ''}".strip()
             funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30), txt_keep(ape, 70))
-            padron[f_str] = (str(fid).strip(), bool(activo))
+            ing = safe_dt(ingreso)
+            padron[f_str] = (str(fid).strip(), bool(activo), ficha(cargo, 60), ficha(sucursal, 60), uuid.uuid5(NS, f"wh:{deposito}") if deposito else None,
+                             ficha(vinculo, 30), ficha(tel, 25), ing.date() if ing and ing.year > 1950 else None)
         cur.execute(
             """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
                       NUMERO, MONTO, OBSERVACION, DEBITOCREDITO, FECHA, FECHAVENCIMIENTO,
@@ -3291,10 +3295,12 @@ def sync_cta_cte_personal(pg, my, completo=True):
     resolve = make_func_resolver(pg, my)
     with pg.cursor() as cur:
         cur.executemany(
-            """INSERT INTO employees (company_id, codigo, nombre, cedula, apellido, user_id, activo) VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """INSERT INTO employees (company_id, codigo, nombre, cedula, apellido, user_id, activo, cargo, sucursal, warehouse_id, vinculo, telefono, fecha_ingreso)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, cedula = EXCLUDED.cedula, apellido = EXCLUDED.apellido,
-                   user_id = EXCLUDED.user_id, activo = EXCLUDED.activo""",
-            [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], funcs[k][2], resolve(crudo), act) for k, (crudo, act) in padron.items() if k])
+                   user_id = EXCLUDED.user_id, activo = EXCLUDED.activo, cargo = EXCLUDED.cargo, sucursal = EXCLUDED.sucursal,
+                   warehouse_id = EXCLUDED.warehouse_id, vinculo = EXCLUDED.vinculo, telefono = EXCLUDED.telefono, fecha_ingreso = EXCLUDED.fecha_ingreso""",
+            [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], funcs[k][2], resolve(crudo), *datos) for k, (crudo, *datos) in padron.items() if k])
     pg.commit()
 
     # 1. Periodos
@@ -4147,6 +4153,25 @@ def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
     return sid_de
 
 
+def _tripulacion_viajes(pg, my, resolve, de_viaje):
+    """Chofer y ayudante de cada viaje (11-07), tambien en los ya cerrados. No pisa lo cargado en InteliMarket."""
+    with my.cursor() as cur:
+        cur.execute("SELECT IDFUNCIONARIO, NOMBRE, APELLIDO FROM funcionarios")
+        nombres = {txt_keep(i, 10): " ".join(x for x in (txt(n), txt(a)) if x)[:100] for i, n, a in cur.fetchall()}
+    filas = []
+    for tid, par in de_viaje.items():
+        chofer, ayudante = (c if c in nombres else None for c in (txt_keep(p, 10) for p in par or (None, None)))
+        if chofer or ayudante:
+            filas.append((resolve(chofer), nombres.get(chofer), resolve(ayudante), nombres.get(ayudante), tid))
+    if DRY_RUN or not filas:
+        return
+    with pg.cursor() as cur:
+        cur.executemany("UPDATE trips SET chofer_id=%s, chofer_nombre=%s, ayudante_id=%s, ayudante_nombre=%s "
+                        "WHERE id=%s AND chofer_nombre IS NULL AND ayudante_nombre IS NULL", filas)
+    pg.commit()
+    log(f"  chofer y ayudante de los viajes: {len(filas)} revisados")
+
+
 def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
     """rescamion + fac_resumen -> trips (1 por cobrador+fecha); fac_ventas.ID_CAJA -> trip_stops (1 por factura)
     con un sales_order 'facturado' por factura (trip_stops lo exige) y sus items desde sale_items."""
@@ -4154,10 +4179,12 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
         return
     lo, hi = min(cajas), max(cajas)
     res = {}
-    for (idc, cam, km_s, km_l) in _rango(
-            my, "SELECT IDCAJA, IDCAMION, KILOMSALIDA, KILOMLLEGADA FROM rescamion "
+    tripulacion = {}  # caja -> (chofer, ayudante) de su primera carga
+    for (idc, cam, km_s, km_l, chofer, ayudante) in _rango(
+            my, "SELECT IDCAJA, IDCAMION, KILOMSALIDA, KILOMLLEGADA, IDCHOFER, IDADJUDANTE FROM rescamion "
                 "WHERE IDCAJA BETWEEN %s AND %s ORDER BY Id_RESCAMION", lo, hi):
         res.setdefault(idc, []).append((cam, km_s or 0, km_l or 0))
+        tripulacion.setdefault(idc, (chofer, ayudante))
     peso = {}
     for (idc, p) in _rango(my, "SELECT IDCAJA, PESO FROM fac_resumen WHERE IDCAJA BETWEEN %s AND %s", lo, hi):
         peso[idc] = peso.get(idc, 0) + float(p or 0)
@@ -4193,6 +4220,7 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
         plan.append((tid, completo, [f for c in cs for f in facs.get(c["id"], [])]))
     n_t = upsert(pg, "trips", ["id", "company_id", "cobrador_id", "patente", "fecha", "estado", "km_salida",
                                "km_llegada", "peso_total_kg", "route_session_id", "despachante_id"], trips)
+    _tripulacion_viajes(pg, my, resolve, {tid_de[k]: next((tripulacion[c["id"]] for c in cs if c["id"] in tripulacion), None) for k, cs in grupos.items()})
 
     sale_ids = {uuid.uuid5(NS, f"fac:{f}"): f for _t, _c, fs in plan for f in fs}
     ventas = {}

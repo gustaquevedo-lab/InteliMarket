@@ -159,14 +159,58 @@ async def get_employee_by_user(db: AsyncSession, company_id: str, user_id: str) 
     return dict(r) if r else None
 
 
-async def create_employee(db: AsyncSession, company_id: str, codigo: str, nombre: str, cedula: Optional[str]) -> dict:
-    r = (await db.execute(text("""
-        INSERT INTO employees (company_id, codigo, nombre, cedula) VALUES (:cid, :cod, :nom, :ci)
-        ON CONFLICT (company_id, codigo) DO NOTHING RETURNING codigo, nombre, cedula"""),
-        {"cid": str(company_id), "cod": codigo.strip(), "nom": nombre.strip(), "ci": (cedula or "").strip() or None})).mappings().first()
+async def padron(db: AsyncSession, company_id: str) -> list[dict]:
+    """Todo el personal con su cargo, sucursal y depósito, y lo que hizo en los últimos 90 días (11-07)."""
+    rows = (await db.execute(text("""
+        SELECT e.codigo, e.nombre, e.cedula, e.activo, e.cargo, e.sucursal, e.warehouse_id, w.nombre AS deposito, e.vinculo, e.telefono, e.fecha_ingreso,
+               EXISTS (SELECT 1 FROM users u WHERE u.id = e.user_id AND u.activo) AS usuario,
+               EXISTS (SELECT 1 FROM sales_reps s WHERE s.company_id = e.company_id AND s.funcionario_codigo = e.codigo AND s.activo AND s.rol = 'vendedor') AS vendedor,
+               e.user_id IN (SELECT cobrador_id FROM route_sessions WHERE company_id = :cid AND fecha >= CURRENT_DATE - 90) AS cobrador,
+               e.user_id IN (SELECT chofer_id FROM trips WHERE company_id = :cid AND fecha >= CURRENT_DATE - 90 AND chofer_id IS NOT NULL) AS chofer,
+               e.user_id IN (SELECT ayudante_id FROM trips WHERE company_id = :cid AND fecha >= CURRENT_DATE - 90 AND ayudante_id IS NOT NULL) AS ayudante
+        FROM employees e LEFT JOIN warehouses w ON w.id = e.warehouse_id
+        WHERE e.company_id = :cid ORDER BY e.activo DESC, e.nombre"""), {"cid": str(company_id)})).mappings()
+    tareas = ("vendedor", "cobrador", "chofer", "ayudante")
+    return [{k: v for k, v in r.items() if k not in tareas} | {"tareas": [t for t in tareas if r[t]]} for r in rows]
+
+
+async def _cedula_libre(db: AsyncSession, company_id: str, cedula: Optional[str], codigo: str) -> None:
+    """Como en el legacy, dos personas activas no comparten cédula. Se compara sin puntos ni espacios."""
+    if not cedula:
+        return
+    otro = (await db.execute(text("""
+        SELECT codigo, nombre FROM employees WHERE company_id = :cid AND activo AND codigo <> :cod
+          AND regexp_replace(cedula, '\\W', '', 'g') = regexp_replace(:ci, '\\W', '', 'g') LIMIT 1"""),
+        {"cid": str(company_id), "cod": codigo, "ci": cedula})).first()
+    if otro:
+        raise ValueError(f"La cédula {cedula} ya es de {otro.nombre} (código {otro.codigo})")
+
+
+def _limpios(datos: dict) -> dict:
+    return {k: (v.strip() or None) if isinstance(v, str) else v for k, v in datos.items()}
+
+
+async def create_employee(db: AsyncSession, company_id: str, datos: dict) -> dict:
+    datos = _limpios(datos)
+    await _cedula_libre(db, company_id, datos.get("cedula"), datos["codigo"])
+    r = (await db.execute(text(f"""
+        INSERT INTO employees (company_id, {', '.join(datos)}) VALUES (:cid, {', '.join(':' + k for k in datos)})
+        ON CONFLICT (company_id, codigo) DO NOTHING RETURNING codigo, nombre, cedula"""), {"cid": str(company_id), **datos})).mappings().first()
     if not r:
-        raise ValueError(f"Ya hay un funcionario con el código {codigo.strip()}")
+        raise ValueError(f"Ya hay un funcionario con el código {datos['codigo']}")
     return dict(r)
+
+
+async def update_employee(db: AsyncSession, company_id: str, codigo: str, datos: dict) -> None:
+    datos = _limpios(datos)
+    actual = await get_employee(db, company_id, codigo, solo_activo=False)
+    if not actual:
+        raise LookupError(f"No hay un funcionario con el código {codigo}")
+    if datos.get("activo", True):
+        await _cedula_libre(db, company_id, datos.get("cedula", actual["cedula"]), codigo)
+    if datos:
+        await db.execute(text(f"UPDATE employees SET {', '.join(f'{k} = :{k}' for k in datos)} WHERE company_id = :cid AND codigo = :cod"),
+                         {"cid": str(company_id), "cod": codigo, **datos})
 
 
 async def create_movement(

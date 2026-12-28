@@ -9,6 +9,7 @@ const MODULOS: [RegExp, string[]][] = [
   [/^\/(usuarios|rbac|branches|admin|edge-agent|audit)(\/|$)/, USUARIOS],
   [/^\/sueldok(\/|$)/, ["sueldok:view", "ruta_caja:deposit"]],
   [/^\/personal\/cuenta-corriente(\/|$)/, [...CAJA, "accounting:write"]],
+  [/^\/personal\/padron(\/|$)/, [...CAJA, ...USUARIOS, "accounting:write"]],
   [/^\/personal\/visitas-dia(\/|$)/, ["ruta_caja:authorize"]],
   [/^\/(purchases|contratos-proveedores|portal\/proveedores|auto-replenish|imports)(\/|$)/, [...COMPRAS, ...INFORMES]],
   [/^\/(accounts-receivable|deuda-clientes|cheques|cheques-recibidos|credit-accounts|credit-scoring)(\/|$)/, [...CAJA, "credit:approve", ...INFORMES]],

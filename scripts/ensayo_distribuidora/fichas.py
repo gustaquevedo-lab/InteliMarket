@@ -1,4 +1,4 @@
-"""11-01 y 11-05: cada ficha de cliente y de producto contra la copia de Columbia, campo por campo. Los nombres de los
+"""11-01, 11-05 y 11-07: cada ficha de cliente, de producto y del personal contra la copia de Columbia, campo por campo. Los nombres de los
 catalogos (subramo, presentacion) se leen de sus tablas. Un vacio del legacy puede ser NULL, 0, N o un punto.   fichas.sh"""
 import collections, os, sys
 from decimal import Decimal
@@ -38,4 +38,24 @@ compara("PRODUCTOS", [("nombre", t), ("codigo de barra", t), ("activo", si), ("s
     """SELECT p.sku, p.nombre, p.codigo_barra, p.activo, p.tipo='servicio', p.iva_tasa, p.unidades_por_caja, p.cajas_por_piso, p.cajas_por_pallet, p.peso_kg, p.peso_bruto_kg, p.comision,
        p.codisap, p.referencia_proveedor, p.presentacion, p.envase_retornable, p.caja_unitaria_factor*p.unidades_por_caja, l.nombre
        FROM products p LEFT JOIN product_lines l ON l.id=p.linea_id""")
+
+def cod(v): v = t(v); return str(int(v)) if v.isdigit() else v
+compara("PERSONAL", [("nombre", t), ("cedula", t), ("activo", si), ("cargo", t), ("sucursal", t), ("deposito", t), ("vinculo", t), ("telefono", t), ("ingreso", t)],
+    """SELECT IF(f.IDFUNCIONARIO REGEXP '^[0-9]+$', CAST(f.IDFUNCIONARIO AS UNSIGNED), f.IDFUNCIONARIO), TRIM(CONCAT(TRIM(f.NOMBRE),' ',TRIM(f.APELLIDO))), f.CI_NUMERO, f.ACTIVO=1, c.CARGO, s.SUCURSAL,
+       d.DESCRIPCION, f.CATEGORIA, f.TELEFONO1, IF(f.FECHAING>'1951-01-01', DATE(f.FECHAING), NULL)
+       FROM funcionarios f LEFT JOIN cargo_funcionarios c ON c.IDCARGO=f.IDCARGO LEFT JOIN sucursal s ON s.ID=f.SUCURSAL LEFT JOIN deposito d ON d.ID_DEPOSITO=f.DEPOSITO""",
+    """SELECT e.codigo, e.nombre, e.cedula, e.activo, e.cargo, e.sucursal, w.nombre, e.vinculo, e.telefono, e.fecha_ingreso FROM employees e LEFT JOIN warehouses w ON w.id=e.warehouse_id""")
+
+# quienes trabajaron en diciembre: vendieron, cobraron o manejaron
+p.execute("SELECT codigo, cargo, sucursal, user_id FROM employees"); emp = {r[0]: r for r in p.fetchall()}
+p.execute("SELECT DISTINCT chofer_id FROM trips WHERE fecha BETWEEN '2026-12-01' AND '2026-12-23'"); choferes = {r[0] for r in p.fetchall()}
+p.execute("SELECT DISTINCT ayudante_id FROM trips WHERE fecha BETWEEN '2026-12-01' AND '2026-12-23'"); ayudantes = {r[0] for r in p.fetchall()}
+for que, sql, enlace in (("vendedores", "SELECT IDVENDEDOR, COUNT(*) FROM fac_ventas WHERE FECHA>='2026-12-01' AND FECHA<'2026-12-24' GROUP BY 1", None),
+                         ("cobradores", "SELECT IDCOBRADOR, COUNT(*) FROM cajas WHERE FECHA>='2026-12-01' AND FECHA<'2026-12-24' GROUP BY 1", None),
+                         ("choferes", "SELECT IDCHOFER, COUNT(*) FROM rescamion r JOIN cajas c ON c.IDCAJA=r.IDCAJA WHERE c.FECHA>='2026-12-01' AND c.FECHA<'2026-12-24' GROUP BY 1", choferes),
+                         ("ayudantes", "SELECT IDADJUDANTE, COUNT(*) FROM rescamion r JOIN cajas c ON c.IDCAJA=r.IDCAJA WHERE c.FECHA>='2026-12-01' AND c.FECHA<'2026-12-24' GROUP BY 1", ayudantes)):
+    c.execute(sql); usados = {cod(k): m for k, m in c.fetchall() if cod(k)}
+    sin = {k: (m, emp.get(k, ("no esta",))[1:3]) for k, m in usados.items() if k not in emp or not (emp[k][1] and emp[k][2])}
+    fuera = {k: m for k, m in usados.items() if enlace is not None and k in emp and emp[k][3] not in enlace}
+    print("DIFER" if sin or fuera else "OK   ", f"{que} de diciembre", len(usados), "sin cargo o sucursal:", sin, "sin enlazar al viaje:", fuera)
 print("COMPLETO")

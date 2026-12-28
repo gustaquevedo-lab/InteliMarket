@@ -49,3 +49,15 @@ def test_la_lista_guarda_su_precio_base():
     assert datos["price_list_id"] is None and len(db.pedidas) == 4
     with pytest.raises(ValueError):
         asyncio.run(service._con_lista(db, "c", {"precio_politica": 77}))
+
+
+def test_padron_solo_cambia_lo_enviado_y_no_borra_nombre_ni_estado():
+    import pytest
+    from pydantic import ValidationError
+    from api.src.employee_accounts.schemas import EmployeeUpdate
+    from api.src.employee_accounts.service import _limpios
+
+    assert _limpios(EmployeeUpdate(cargo=" chofer ", telefono="  ").model_dump(exclude_unset=True)) == {"cargo": "chofer", "telefono": None}
+    for campo in ("nombre", "activo"):
+        with pytest.raises(ValidationError):
+            EmployeeUpdate(**{campo: None})

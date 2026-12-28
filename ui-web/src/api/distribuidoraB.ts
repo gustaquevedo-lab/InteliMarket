@@ -11,7 +11,15 @@ export interface Movimiento {
   contramovimiento_id?: string; anulado_motivo?: string; sueldok_sync_status?: string; sueldok_error?: string
 }
 
+export interface Persona {
+  codigo: string; nombre: string; cedula: string | null; activo: boolean; cargo: string | null; sucursal: string | null; warehouse_id: string | null; deposito: string | null
+  vinculo: string | null; telefono: string | null; fecha_ingreso: string | null; usuario: boolean; tareas: string[]
+}
+
 export const personalApi = {
+  padron: () => client.get<Persona[]>(`${EA}/padron`),
+  altaPersona: (data: Partial<Persona>) => client.post<Funcionario>(`${EA}/employees`, data),
+  editarPersona: (codigo: string, data: Partial<Persona>) => client.patch<void>(`${EA}/employees/${encodeURIComponent(codigo)}`, data),
   saldos: () => client.get<{ saldo_total_gs: number; items: SaldoPersona[] }>(`${EA}/balances`),
   resumen: (periodo_ym: string, solo_pendientes: boolean) =>
     client.get<any>(`${EA}/period-summary`, { periodo_ym, solo_pendientes }),

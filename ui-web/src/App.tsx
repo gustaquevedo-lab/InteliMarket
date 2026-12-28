@@ -47,6 +47,7 @@ const LogisticsPage = lazy(() => import("./pages/logistics/LogisticsPage"))
 const RiskAgentPage = lazy(() => import("./pages/risk-agent/RiskAgentPage"))
 const SueldokPage = lazy(() => import("./pages/sueldok/SueldokPage"))
 const CuentaPersonalPage = lazy(() => import("./pages/personal/CuentaPersonalPage"))
+const PadronPage = lazy(() => import("./pages/personal/PadronPage"))
 const VisitasDiaPage = lazy(() => import("./pages/personal/VisitasDiaPage"))
 const ScalesPage = lazy(() => import("./pages/scales/ScalesPage"))
 const PedidosCotizacionesPage = lazy(() => import("./pages/sales-orders/PedidosCotizacionesPage"))
@@ -357,6 +358,7 @@ function AppRoutes() {
           ["integrations", <Navigate to="/reports?tab=medios_pago" replace />],
           ["sueldok", <SueldokPage />],
           ["personal/cuenta-corriente", <CuentaPersonalPage />],
+          ["personal/padron", <PadronPage />],
           ["personal/visitas-dia", <VisitasDiaPage />],
           ["promociones", <PromotionsPage />],
           ["cupones", <CapturaCuponesPage />],

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Optional
+from uuid import UUID
 from pydantic import BaseModel, Field
 
 
@@ -38,10 +39,24 @@ class MovementCreate(BaseModel):
     tercero_nombre: Optional[str] = None
 
 
-class EmployeeCreate(BaseModel):
+class EmployeeDatos(BaseModel):
+    cedula: Optional[str] = Field(None, max_length=30)
+    cargo: Optional[str] = Field(None, max_length=60)
+    sucursal: Optional[str] = Field(None, max_length=60)
+    warehouse_id: Optional[UUID] = None
+    vinculo: Optional[str] = Field(None, max_length=30)
+    telefono: Optional[str] = Field(None, max_length=25)
+    fecha_ingreso: Optional[date] = None
+
+
+class EmployeeCreate(EmployeeDatos):
     codigo: str = Field(..., pattern=r"^\s*\w{1,20}\s*$")
     nombre: str = Field(..., min_length=3, max_length=150)
-    cedula: Optional[str] = Field(None, max_length=30)
+
+
+class EmployeeUpdate(EmployeeDatos):
+    nombre: str = Field(None, min_length=3, max_length=150)
+    activo: bool = None
 
 
 class BatchMovementCreate(BaseModel):

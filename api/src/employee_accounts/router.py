@@ -9,11 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.auth.middleware import require_auth
 from api.src.auth.rbac import require_role
 from api.src.db import get_db
+from api.src.sales_orders.permisos import exigir
 from api.src.employee_accounts import service
 from api.src.employee_accounts.schemas import (
     BatchMovementCreate,
     CancelMovementRequest,
     EmployeeCreate,
+    EmployeeUpdate,
     MovementCreate,
 )
 
@@ -39,11 +41,29 @@ async def list_employees(db: AsyncSession = Depends(get_db), user: dict = Depend
 @router.post("/employees", status_code=201)
 async def create_employee(body: EmployeeCreate, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
     try:
-        res = await service.create_employee(db, _company_id_from_user(user), body.codigo, body.nombre, body.cedula)
+        # los nombres de columna salen del esquema, no de quien llama
+        res = await service.create_employee(db, _company_id_from_user(user), body.model_dump(exclude_unset=True))
     except ValueError as e:
         raise HTTPException(status_code=409, detail=str(e))
     await db.commit()
     return res
+
+
+@router.get("/padron")
+async def padron(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await service.padron(db, _company_id_from_user(user))
+
+
+@router.patch("/employees/{codigo}", status_code=204)
+async def update_employee(codigo: str, body: EmployeeUpdate, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    await exigir(db, user, _company_id_from_user(user), "users:manage")
+    try:
+        await service.update_employee(db, _company_id_from_user(user), codigo, body.model_dump(exclude_unset=True))
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+    await db.commit()
 
 
 @router.get("/movements")
