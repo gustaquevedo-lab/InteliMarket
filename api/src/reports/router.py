@@ -8,6 +8,8 @@ param que cualquiera podria falsificar.
 """
 
 import io
+import uuid
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from datetime import date, timedelta
@@ -17,7 +19,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
-from api.src.reports import service, export_service, pdf_reports
+from api.src.reports import comercial, service, export_service, pdf_reports
 
 from api.src.common.company import datos_empresa
 
@@ -595,3 +597,16 @@ async def export_sales_daily_consolidation_pdf(
     return _pdf_response(pdf_bytes, filename)
 
 
+@router.get("/comercial/{cual}")
+async def informe_comercial(
+    cual: Literal["descuentos", "sin_compra", "dias_stock"],
+    fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None),
+    por: Literal["vendedor", "cliente", "actividad", "nota"] = "vendedor", dias: int = Query(30, ge=1, le=730),
+    supplier_id: uuid.UUID | None = None, warehouse_id: uuid.UUID | None = None, fmt: Literal["json", "xlsx"] = "json",
+    db: AsyncSession = Depends(get_db), user=Depends(require_permission("reports:view")),
+):
+    """Descuentos dados, clientes sin compra y días de stock (08-25, 08-26)."""
+    if fecha_desde and fecha_hasta and not timedelta(0) <= fecha_hasta - fecha_desde <= timedelta(days=366):
+        raise HTTPException(status_code=400, detail="Elegí un período de hasta un año.")
+    inf = await comercial.informe(db, user["company_id"], cual, fecha_desde, fecha_hasta, por, dias, supplier_id, warehouse_id)
+    return inf if fmt == "json" else _excel_response(comercial.a_excel(inf), f"{cual}.xlsx")

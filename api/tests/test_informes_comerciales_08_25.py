@@ -1,0 +1,44 @@
+"""08-25 y 08-26: forma común de los informes comerciales."""
+import inspect
+import io
+from datetime import date
+
+import pytest
+from openpyxl import load_workbook
+
+from api.src.reports import comercial as K
+
+
+class _Db:
+    def __init__(self, filas): self.filas, self.sql = filas, []
+    async def execute(self, sql, params=None):
+        self.sql.append(str(sql)); return self
+    def mappings(self): return self
+    def all(self): return self.filas
+
+
+@pytest.mark.asyncio
+async def test_descuentos_suma_actividades_y_notas():
+    db = _Db([{"nombre": "4059 Ana", "facturas": 2, "descuento": 100, "gratis": 20, "notas": 5, "total": 125},
+              {"nombre": "3083 Luis", "facturas": 1, "descuento": 10, "gratis": 0, "notas": 0, "total": 10}])
+    r = await K.descuentos(db, "c", date(2026, 12, 1), date(2026, 12, 23), "vendedor")
+    assert r["totales"] == {"descuento": 110, "gratis": 20, "notas": 5, "total": 135}
+    assert "'completado'" in db.sql[0] and "es_descuento" in db.sql[0]
+
+
+@pytest.mark.asyncio
+async def test_por_actividad_no_mezcla_notas():
+    r = await K.descuentos(_Db([]), "c", date(2026, 12, 1), date(2026, 12, 23), "actividad")
+    assert "notas" not in [c["clave"] for c in r["columnas"]] and r["filas"] == []
+
+
+@pytest.mark.asyncio
+async def test_excel_lleva_todas_las_filas():
+    fila = {"deposito": "Central", "proveedor": "X", "categoria": "", "codigo": "1", "producto": "P", "stock": 5.0, "vendido": 0.0, "dias": None, "valor": 10}
+    ws = load_workbook(io.BytesIO(K.a_excel(await K.dias_de_stock(_Db([fila] * 3), "c")))).active
+    assert ws.cell(3, 1).value == "Depósito" and ws.max_row == 6
+
+
+def test_devoluciones_restan_y_servicios_afuera():
+    f = inspect.getsource(K.dias_de_stock)
+    assert "THEN -i.cantidad" in f and "'servicio'" in f and "p.activo" in f

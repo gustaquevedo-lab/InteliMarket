@@ -233,6 +233,7 @@ export async function downloadAuthenticated(path: string, params: Record<string,
 // ========== TYPE STUBS ==========
 export interface Product { id: string; sku: string; nombre: string; descripcion?: string | null; categoria_id?: string | null; supplier_id?: string; supplier_nombre?: string; codigo_barra?: string; unidad_medida?: string; tipo?: string; tipo_producto?: "producto" | "materia_prima" | "insumo" | "servicio"; tipo_venta?: string; iva_tasa?: number; stock_minimo?: number; stock_maximo?: number; peso_kg?: number; plu_balanza?: number | null; es_pesable?: boolean; tiene_vencimiento?: boolean; tiene_lotes?: boolean; imagen_url?: string | null; precio_venta?: number; precio_regular?: number; precio_promo?: number; en_promocion?: boolean; precio_mayorista?: number | null; precio_mayorista_min_qty?: number | null; precio_promedio_real?: number | null; costo_promedio?: number; ultimo_costo?: number; costo_landed?: number; costo_unitario?: number; precio_costo?: number; activo?: boolean; created_at?: string; updated_at?: string; precio?: number; categoria?: Category; stock?: number }
 /** Datos de la ficha del producto que solo usa la distribuidora; vienen al pedir un producto, no en la lista. */
+export interface InformeComercial { titulo: string; columnas: { clave: string; titulo: string; tipo: string }[]; filas: Record<string, string | number | null>[]; totales: Record<string, number> }
 export interface ProductFicha { unidades_por_caja: number | null; caja_unitaria_factor: number | null; cajas_por_piso: number | null; cajas_por_pallet: number | null; peso_bruto_kg: number | null; comision: number | null; codisap: string | null; referencia_proveedor: string | null; presentacion: string | null; envase_retornable: boolean }
 export interface CustomerFicha { cod_subramo: string | null; cobrador_id: string | null; precio_politica: number; credito_preventa_habilitado: boolean; canal_venta: string | null; categoria_cliente: string | null; barrio: string | null; zona: string | null; contribuyente: string | null; telefono2: string | null; observacion: string | null; latitud: number | null; longitud: number | null }
 export interface CustomerCatalogos { barrios: string[]; zonas: string[]; canales: string[]; categorias: string[]; listas: { codigo: number; nombre: string }[]; subramos: { cod_subramo: string; subramo_nombre: string; cod_ramo: string | null; ramo_nombre: string | null }[]; cobradores: { id: string; nombre: string; codigo: string; activo: boolean }[] }
@@ -2790,6 +2791,10 @@ export const api = {
       }[]>("/api/reports/sales/by-supplier/products", params),
     downloadSalesBySupplierPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; supplier_id?: string }) =>
       downloadAuthenticated("/api/reports/export/sales-by-supplier.pdf", params, `ventas_proveedor_${params?.supplier_id || "general"}_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
+    comercial: (cual: string, params?: Record<string, string | number | undefined>) =>
+      client.get<InformeComercial>(`/api/reports/comercial/${cual}`, params),
+    downloadComercial: (cual: string, params?: Record<string, string | number | undefined>) =>
+      downloadAuthenticated(`/api/reports/comercial/${cual}`, { ...params, fmt: "xlsx" }, `${cual}.xlsx`),
     downloadSalesBySupplierXlsx: (params?: { fecha_desde?: string; fecha_hasta?: string; supplier_id?: string }) =>
       downloadAuthenticated("/api/reports/export/sales-by-supplier.xlsx", params, `ventas_proveedor_${params?.supplier_id || "general"}_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
     salesDetailedDay: (params: { fecha: string; categoria_id?: string; search?: string; branch_id?: string }) =>
