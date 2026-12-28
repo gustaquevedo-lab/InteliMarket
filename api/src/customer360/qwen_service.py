@@ -35,7 +35,7 @@ async def get_customer_consumption_vector(db: AsyncSession, customer: Customer) 
             MIN(COALESCE(s.fecha, s.created_at)) as primera_compra,
             MAX(COALESCE(s.fecha, s.created_at)) as ultima_compra
         FROM sales s
-        WHERE s.customer_id = :cid AND s.estado = 'confirmado'
+        WHERE s.customer_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
     """), {"cid": cid_str})
     direct_row = direct_stats_q.fetchone()
 
@@ -75,13 +75,13 @@ async def get_customer_consumption_vector(db: AsyncSession, customer: Customer) 
     # 3. Productos más comprados (sale_items directo o vía tickets legacy)
     top_products_q = await db.execute(text("""
         WITH customer_sales AS (
-            SELECT id FROM sales WHERE customer_id = :cid AND estado = 'confirmado'
+            SELECT id FROM sales WHERE customer_id = :cid AND estado IN ('confirmado', 'completada', 'completado', 'pagado')
             UNION
             SELECT s.id 
             FROM cupon_tickets ct
             JOIN cupones_clientes cc ON ct.cliente_id = cc.id
             JOIN sales s ON s.numero = ct.nro_ticket
-            WHERE cc.documento = :doc AND s.estado = 'confirmado'
+            WHERE cc.documento = :doc AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
         )
         SELECT 
             si.product_id,

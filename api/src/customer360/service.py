@@ -4,6 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Optional
 import uuid, math, random
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.customer360.models import (
     CustomerBasketAnalysis, CustomerCategoryPenetration,
     CustomerChurnPrediction, CustomerLifecycleStage, RecoveryCampaign,
@@ -29,7 +30,7 @@ async def compute_basket_analysis(db: AsyncSession, company_id: str, customer_id
                 Sale.company_id == company_id,
                 Sale.customer_id == customer_id,
                 Sale.fecha >= cut,
-                Sale.estado.in_(["completada", "entregada", "confirmada"]),
+                Sale.estado.in_(VENTA_HECHA),
             )
         )
 
@@ -147,7 +148,7 @@ async def compute_penetration(db: AsyncSession, company_id: str, customer_id: st
     r = await db.execute(
         select(sa_func.coalesce(sa_func.sum(Sale.total), 0)).where(
             Sale.company_id == company_id, Sale.customer_id == customer_id,
-            Sale.fecha >= cut_90d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
+            Sale.fecha >= cut_90d, Sale.estado.in_(VENTA_HECHA),
         )
     )
     total_spent = float(r.scalar() or 0)
@@ -157,7 +158,7 @@ async def compute_penetration(db: AsyncSession, company_id: str, customer_id: st
         r = await db.execute(
             select(Sale).where(
                 Sale.company_id == company_id, Sale.customer_id == customer_id,
-                Sale.fecha >= cut_90d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
+                Sale.fecha >= cut_90d, Sale.estado.in_(VENTA_HECHA),
             )
         )
         sales = r.scalars().all()
@@ -237,7 +238,7 @@ async def predict_churn(db: AsyncSession, company_id: str, customer_id: str) -> 
     r = await db.execute(
         select(Sale).where(
             Sale.company_id == company_id, Sale.customer_id == customer_id,
-            Sale.fecha >= cut_180d, Sale.estado.in_(["completada", "entregada", "confirmada"]),
+            Sale.fecha >= cut_180d, Sale.estado.in_(VENTA_HECHA),
         ).order_by(Sale.fecha)
     )
     sales_180d = r.scalars().all()
@@ -491,7 +492,7 @@ async def compute_lifecycle(db: AsyncSession, company_id: str, customer_id: str)
     r = await db.execute(
         select(Sale).where(
             Sale.company_id == company_id, Sale.customer_id == customer_id,
-            Sale.estado.in_(["completada", "entregada", "confirmada"]),
+            Sale.estado.in_(VENTA_HECHA),
         ).order_by(Sale.fecha)
     )
     sales = r.scalars().all()
@@ -779,7 +780,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
             MIN(COALESCE(fecha, created_at)) as first_purchase,
             MAX(COALESCE(fecha, created_at)) as last_purchase
         FROM sales
-        WHERE customer_id = :cid AND estado = 'confirmado'
+        WHERE customer_id = :cid AND estado IN ('confirmado', 'completada', 'completado', 'pagado')
     """), {"cid": str(cid)})
     s_row = sales_stats_q.fetchone()
     total_tickets = int(s_row.total_tickets or 0)
@@ -878,7 +879,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         JOIN sales s ON si.sale_id = s.id
         LEFT JOIN products p ON si.product_id = p.id
         LEFT JOIN product_categories cat ON p.categoria_id = cat.id
-        WHERE s.customer_id = :cid AND s.estado = 'confirmado'
+        WHERE s.customer_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
         GROUP BY si.product_id, p.nombre, cat.nombre
         ORDER BY SUM(si.total) DESC
         LIMIT 10
@@ -900,7 +901,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
         SELECT s.id, s.numero, COALESCE(s.fecha, s.created_at) as fecha, s.total, s.estado,
                (SELECT COUNT(*) FROM sale_items WHERE sale_id = s.id) as items_count
         FROM sales s
-        WHERE s.customer_id = :cid AND s.estado = 'confirmado'
+        WHERE s.customer_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
         ORDER BY COALESCE(s.fecha, s.created_at) DESC
         LIMIT 10
     """), {"cid": str(cid)})

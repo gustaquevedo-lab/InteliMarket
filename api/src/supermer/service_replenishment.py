@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
 from .models import ReplenishmentRule, ReplenishmentSuggestion, CrossDockOrder
+from api.src.common.ventas import VENTA_HECHA
 from api.src.sales.models import Sale, SaleItem
 from api.src.products.models import Product
 from api.src.inventory.models import Stock, Warehouse
@@ -95,7 +96,7 @@ async def _calculate_seasonal_demand(db: AsyncSession, company_id: UUID, product
         ).where(
             SaleItem.product_id == producto_id,
             Sale.company_id == company_id,
-            Sale.estado == "confirmado",
+            Sale.estado.in_(VENTA_HECHA),
             func.date(Sale.fecha) >= inicio,
         )
     )

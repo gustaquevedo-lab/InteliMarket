@@ -11,6 +11,7 @@ from sqlalchemy import case, select, func, and_, or_, desc, asc, text
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.retail import models, schemas
 
 
@@ -122,7 +123,7 @@ async def _build_kpi_snapshot(
                 Sale.company_id == company_id,
                 Sale.fecha >= start,
                 Sale.fecha < end,
-                Sale.estado == "confirmado",
+                Sale.estado.in_(VENTA_HECHA),
             )
         )
         if branch_id:
@@ -176,7 +177,7 @@ async def _build_kpi_snapshot(
             func.count(func.distinct(Sale.customer_id)),
         ).where(
             and_(Sale.company_id == company_id, Sale.fecha >= prev_start, Sale.fecha < prev_end,
-                 Sale.estado == "confirmado")
+                 Sale.estado.in_(VENTA_HECHA))
         )
         if branch_id:
             qp = qp.where(Sale.branch_id == branch_id)
@@ -201,7 +202,7 @@ async def _build_kpi_snapshot(
             func.extract("hour", Sale.fecha).label("hora"),
             func.coalesce(func.sum(Sale.total), 0).label("ventas"),
         ).where(
-            and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end, Sale.estado == "confirmado")
+            and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end, Sale.estado.in_(VENTA_HECHA))
         )
         if branch_id:
             qh = qh.where(Sale.branch_id == branch_id)
@@ -222,7 +223,7 @@ async def _build_kpi_snapshot(
             func.coalesce(func.sum(SaleItem.total), 0),
             func.coalesce(func.sum(SaleItem.costo_unitario * case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), 0),
         ).select_from(SaleItem).join(Sale, Sale.id == SaleItem.sale_id).where(
-            and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end, Sale.estado == "confirmado")
+            and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end, Sale.estado.in_(VENTA_HECHA))
         )
         if branch_id:
             qm = qm.where(Sale.branch_id == branch_id)
@@ -291,7 +292,7 @@ async def build_dashboard(
                 Sale.company_id == company_id,
                 Sale.fecha >= semana_inicio,
                 Sale.fecha < semana_fin,
-                Sale.estado == "confirmado",
+                Sale.estado.in_(VENTA_HECHA),
             )
         )
         if branch_id:
@@ -919,7 +920,7 @@ async def quick_customer_lookup(
     try:
         from api.src.sales.models import Sale
         qt = select(func.coalesce(func.sum(Sale.total), 0)).where(
-            and_(Sale.company_id == company_id, Sale.customer_id == customer_id, Sale.estado == "confirmado")
+            and_(Sale.company_id == company_id, Sale.customer_id == customer_id, Sale.estado.in_(VENTA_HECHA))
         )
         rt = await db.execute(qt)
         total_historico = Decimal(str(rt.scalar() or 0))

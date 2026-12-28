@@ -69,7 +69,7 @@ def test_sync_notas_sets_vendedor_factura_numero_and_returns_ids(monkeypatch):
 
         def fetchall(self):
             return [
-                (293690, "C1", 200010010052210.0, 50000, date(2026, 12, 1), "DEVOLUCION", None, "4043", 2993467, 200010010280767.0),
+                (293690, "C1", 200010010052210.0, 50000, date(2026, 12, 1), "DEVOLUCION", None, "4043", 2993467, 200010010280767.0, 1),
             ]
 
     class FakeMy:
@@ -85,6 +85,7 @@ def test_sync_notas_sets_vendedor_factura_numero_and_returns_ids(monkeypatch):
     monkeypatch.setattr(sync, "get_watermark", lambda pg, entity: (0, None))
     monkeypatch.setattr(sync, "set_watermark", lambda *a, **kw: None)
     monkeypatch.setattr(sync, "legacy_id_set", lambda my, t, c: {"C1"})
+    monkeypatch.setattr(sync, "depositos_cargados", lambda pg: {str(sync.wh_uuid(1))})
     monkeypatch.setattr(sync, "upsert", fake_upsert)
 
     ids, max_id = sync.sync_notas(None, FakeMy())
@@ -95,6 +96,7 @@ def test_sync_notas_sets_vendedor_factura_numero_and_returns_ids(monkeypatch):
     assert r[idx["factura_numero"]] == "200010010052210"
     assert r[idx["vendedor_codigo"]] == "4043"
     assert "IDFAC=2993467" in r[idx["observaciones"]]
+    assert r[idx["warehouse_id"]] == sync.wh_uuid(1)  # sin depósito, la devolución no resta en los informes por depósito
 
 
 def test_sync_compras_sets_numero_factura_timbrado_fecha_documento(monkeypatch):

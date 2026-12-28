@@ -11,6 +11,7 @@ import json
 import uuid
 import math
 import logging
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -1586,7 +1587,7 @@ async def run_forecast(db: AsyncSession, rule_id: str) -> dict:
                 JOIN sale_items si ON si.sale_id = s.id
                 WHERE s.company_id = :cid
                   AND si.product_id = :pid
-                  AND s.estado = 'confirmado'
+                  AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
                   AND s.fecha >= NOW() - make_interval(days => :days)
                 GROUP BY DATE(s.fecha)
                 ORDER BY dia
@@ -1730,7 +1731,7 @@ async def generate_purchase_suggestions(db: AsyncSession, company_id: str) -> di
                     JOIN sale_items si ON si.sale_id = s.id
                     WHERE s.company_id = :cid
                       AND si.product_id = :pid
-                      AND s.estado = 'confirmado'
+                      AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
                       AND s.fecha >= NOW() - make_interval(days => :days)
                     GROUP BY DATE(s.fecha)
                 """),
@@ -3048,6 +3049,22 @@ async def award_rfq(db: AsyncSession, rfq_id: str, supplier_id: str,
 
 # ── Smart Replenishment & Demand Forecast (AI) ────────────────────────────────
 
+def pedido_por_cobertura(ventas_3m: Decimal, ventas_mes: Decimal, dias_habiles: int, dia_mes: int, dias_pedido: int,
+                        stock: Decimal, por_caja: Decimal) -> tuple[Decimal, Decimal, int]:
+    """La cuenta del pedido sugerido del sistema anterior. Devuelve (venta diaria, unidades, cajas).
+
+    La venta diaria sale de los tres meses cerrados; si no hubo, del mes en curso. Se pide lo que falta para cubrir los
+    días pedidos, siempre en cajas enteras; un producto que se vende y está en cero pide al menos una caja."""
+    vendido, dias = (ventas_3m, dias_habiles) if ventas_3m else (ventas_mes, dia_mes)
+    caja = por_caja if por_caja and por_caja > 0 else Decimal(1)
+    diaria = (vendido / Decimal(max(dias, 1))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    falta = max(Decimal(0), diaria * dias_pedido - stock)
+    if stock == 0 and vendido > 0 and falta < 1:
+        falta = Decimal(1)
+    cajas = math.ceil(falta / caja)
+    return diaria, cajas * caja, cajas
+
+
 async def calculate_smart_replenishment_preview(
     db: AsyncSession,
     company_id: str,
@@ -3063,13 +3080,22 @@ async def calculate_smart_replenishment_preview(
     solo_quiebre_o_bajo: bool = False,
     search: str | None = None,
     limit: int = 500,
+    metodo: str | None = None,
+    warehouse_id: str | None = None,
 ) -> dict:
     cid = company_id
+    # "cobertura": la cuenta del sistema anterior; "inteligente": demanda reciente con stock de seguridad y factores
+    metodo = metodo or ("cobertura" if await regla_empresa(db, company_id, CONTROL_ESTRICTO) else "inteligente")
     dias_hist = max(dias_historial_ventas, 7)
     
     # Etiquetas de los 4 meses anteriores en español (cronológico: M-4, M-3, M-2, M-1)
     month_names_es = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Set", "Oct", "Nov", "Dic"]
-    today = date.today()
+    today = datetime.now(ZoneInfo("America/Asuncion")).date()
+    # como el sistema anterior: del primer día de hace tres meses al último del mes pasado, menos 12 domingos
+    fin_mes = today.replace(day=1) - timedelta(days=1)
+    ini_3m = (fin_mes.replace(day=1) - timedelta(days=1)).replace(day=1)
+    ini_3m = (ini_3m - timedelta(days=1)).replace(day=1)
+    dias_habiles = (fin_mes - ini_3m).days - 12
     cur_year = today.year
     cur_month = today.month
     
@@ -3085,6 +3111,12 @@ async def calculate_smart_replenishment_preview(
     
     where_clauses = ["p.company_id = :cid", "p.activo = true", "p.nombre NOT LIKE 'Producto legacy #%'"]
     params: dict = {"cid": cid, "days": dias_hist, "limit": limit}
+    if metodo == "cobertura":
+        where_clauses.append("p.tipo <> 'servicio'")
+    dep_stock = dep_venta = ""
+    if warehouse_id:
+        params["wid"] = warehouse_id
+        dep_stock, dep_venta = "WHERE warehouse_id = :wid", "AND s.warehouse_id = :wid"
     
     if supplier_id:
         params["supplier_id"] = supplier_id
@@ -3135,12 +3167,15 @@ async def calculate_smart_replenishment_preview(
             COALESCE(sales_4m.v_promo_qty, 0) as v_promo_qty,
             COALESCE(promo_flag.en_promo_activa, false) as en_promo_flag,
             COALESCE(p.supplier_id, last_sup.last_sup_id) as last_sup_id,
-            COALESCE(p_sup.razon_social, last_sup.last_sup_name) as last_sup_name
+            COALESCE(p_sup.razon_social, last_sup.last_sup_name) as last_sup_name,
+            COALESCE(p.unidades_por_caja, 1) as por_caja,
+            COALESCE(stk.reservado, 0) as reservado
         FROM products p
         LEFT JOIN suppliers p_sup ON p_sup.id = p.supplier_id
         LEFT JOIN (
-            SELECT product_id, SUM(cantidad) as total_stock
+            SELECT product_id, SUM(cantidad) as total_stock, SUM(cantidad_reservada) as reservado
             FROM stock
+            {dep_stock}
             GROUP BY product_id
         ) stk ON stk.product_id = p.id
         LEFT JOIN (
@@ -3148,7 +3183,8 @@ async def calculate_smart_replenishment_preview(
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             WHERE s.company_id = :cid
-              AND s.estado = 'confirmado'
+              AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
+              {dep_venta}
               AND s.fecha >= NOW() - make_interval(days => :days)
             GROUP BY si.product_id
         ) sales ON sales.product_id = p.id
@@ -3164,7 +3200,8 @@ async def calculate_smart_replenishment_preview(
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             WHERE s.company_id = :cid
-              AND s.estado = 'confirmado'
+              AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
+              {dep_venta}
               AND s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '4 month')
             GROUP BY si.product_id
         ) sales_4m ON sales_4m.product_id = p.id
@@ -3324,6 +3361,13 @@ async def calculate_smart_replenishment_preview(
                 explicaciones.append("+50% Fiestas de Fin de Año")
 
         demanda_ajustada = (demanda_diaria_base * mult).quantize(Decimal("0.01"))
+        por_caja, cajas = Decimal(str(r[22])), None
+        if metodo == "cobertura":
+            mult, promo_info = Decimal("1.0"), None
+            explicaciones = [f"Venta de los 3 meses cerrados en {dias_habiles} días de trabajo, para {dias_cobertura} días, en cajas enteras"]
+            demanda_diaria_base, pedido, cajas = pedido_por_cobertura(
+                sum(Decimal(str(v)) for v in r[14:17]), Decimal(str(r[13])), dias_habiles, today.day, dias_cobertura, stock_actual, por_caja)
+            demanda_ajustada = demanda_diaria_base
         
         # Parámetros Estadísticos de Inventario
         lead_time_dec = Decimal(str(lead_time_dias))
@@ -3343,10 +3387,12 @@ async def calculate_smart_replenishment_preview(
         else:
             dias_restantes = Decimal("999.0") if stock_actual > 0 else Decimal("0.0")
             
-        dias_totales_objetivo = Decimal(str(dias_cobertura + lead_time_dias))
+        dias_totales_objetivo = Decimal(str(dias_cobertura + (0 if metodo == "cobertura" else lead_time_dias)))
         target_stock = (demanda_ajustada * dias_totales_objetivo).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
-        if stock_actual <= 0 or stock_actual <= (demanda_ajustada * lead_time_dec) or stock_actual <= stock_seguridad:
+        if metodo == "cobertura" and demanda_ajustada <= 0:  # nadie lo compra: que esté en cero no es un quiebre
+            autonomia_estado = "sobrestock" if stock_actual > 0 else "optimo"
+        elif stock_actual <= 0 or stock_actual <= (demanda_ajustada * lead_time_dec) or stock_actual <= stock_seguridad:
             autonomia_estado = "critico"
             total_quiebres += 1
         elif stock_actual <= punto_reorden:
@@ -3364,6 +3410,8 @@ async def calculate_smart_replenishment_preview(
         deficit = max(Decimal("0"), target_stock - stock_actual)
         cantidad_sugerida = deficit
         
+        if metodo == "cobertura":
+            cantidad_sugerida = pedido
         if cantidad_sugerida > Decimal("0"):
             total_sugeridos += 1
             
@@ -3403,6 +3451,9 @@ async def calculate_smart_replenishment_preview(
             "punto_reorden": float(punto_reorden),
             "target_stock": float(target_stock),
             "cantidad_sugerida": float(cantidad_sugerida),
+            "unidades_por_caja": float(por_caja),
+            "cajas_sugeridas": cajas,
+            "stock_reservado": float(r[23]),
             "costo_unitario_estimado": float(costo_unit),
             "subtotal_estimado": float(subtotal_item),
             "iva_tasa": float(iva_tasa or 10),
@@ -3411,6 +3462,7 @@ async def calculate_smart_replenishment_preview(
         })
         
     return {
+        "metodo": metodo,
         "total_evaluados": len(rows),
         "total_quiebres": total_quiebres,
         "total_bajos": total_bajos,

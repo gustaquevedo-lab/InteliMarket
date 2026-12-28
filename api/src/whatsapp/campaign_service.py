@@ -8,6 +8,7 @@ import re
 from sqlalchemy import select, func, and_, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.common.company import con_empresa, empresa_de
 from api.src.whatsapp.models import (
     WhatsAppCampaign, WhatsAppCampaignRecipient, WhatsAppAutomationRule,
@@ -149,7 +150,7 @@ async def _resolve_segment(db: AsyncSession, tenant_id: UUID, filters: dict) -> 
                 .where(
                     Sale.customer_id == c.id,
                     Sale.fecha >= ninety_days_ago,
-                    Sale.estado == "confirmado",
+                    Sale.estado.in_(VENTA_HECHA),
                 )
             )
             freq = r.scalar() or 0
@@ -164,7 +165,7 @@ async def _resolve_segment(db: AsyncSession, tenant_id: UUID, filters: dict) -> 
                 .where(
                     Sale.customer_id == c.id,
                     Sale.fecha >= ninety_days_ago,
-                    Sale.estado == "confirmado",
+                    Sale.estado.in_(VENTA_HECHA),
                 )
             )
             total = r.scalar() or Decimal("0")
@@ -176,7 +177,7 @@ async def _resolve_segment(db: AsyncSession, tenant_id: UUID, filters: dict) -> 
         if dias_inactivo:
             r = await db.execute(
                 select(func.max(Sale.fecha))
-                .where(Sale.customer_id == c.id, Sale.estado == "confirmado")
+                .where(Sale.customer_id == c.id, Sale.estado.in_(VENTA_HECHA))
             )
             last_date = r.scalar()
             if last_date:

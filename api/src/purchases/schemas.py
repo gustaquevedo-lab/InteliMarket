@@ -1,7 +1,7 @@
 """Purchase schemas — suppliers, orders, receipts, requisitions, contracts, forecasting, suggestions, budgets"""
 
 from pydantic import BaseModel, Field, field_validator
-from typing import Optional, List, Any
+from typing import Any, List, Literal, Optional
 from datetime import datetime, date
 from uuid import UUID
 from decimal import Decimal
@@ -984,7 +984,8 @@ class SmartReplenishmentRequest(BaseModel):
     solo_quiebre_o_bajo: bool = False
     search: Optional[str] = None
     limit: int = 500
-
+    metodo: Optional[Literal["cobertura", "inteligente"]] = None  # sin elegir, el que corresponde a la empresa
+    warehouse_id: Optional[UUID] = None
 
 
 class SmartReplenishmentItem(BaseModel):
@@ -1018,6 +1019,9 @@ class SmartReplenishmentItem(BaseModel):
     punto_reorden: Optional[float] = None
     target_stock: Optional[float] = None
     cantidad_sugerida: float
+    unidades_por_caja: float = 1.0
+    cajas_sugeridas: Optional[int] = None
+    stock_reservado: float = 0.0
     costo_unitario_estimado: float
     subtotal_estimado: float
     iva_tasa: float
@@ -1026,6 +1030,7 @@ class SmartReplenishmentItem(BaseModel):
 
 
 class SmartReplenishmentResponse(BaseModel):
+    metodo: str = "inteligente"
     total_evaluados: int
     total_quiebres: int
     total_bajos: int

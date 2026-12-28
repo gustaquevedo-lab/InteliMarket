@@ -42,7 +42,7 @@ async def compute_daily_pnl(
         text("""
             SELECT COALESCE(SUM(total), 0) AS sales_amount, COUNT(*) AS transaction_count
             FROM sales
-            WHERE company_id = :cid AND estado = 'confirmado' AND fecha::date = :fecha
+            WHERE company_id = :cid AND estado IN ('confirmado', 'completada', 'completado', 'pagado') AND fecha::date = :fecha
         """),
         {"cid": company_id, "fecha": target_date},
     )).first()
@@ -54,7 +54,7 @@ async def compute_daily_pnl(
             SELECT COALESCE(SUM(si.costo_unitario * (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) AS cost_of_sales
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
-            WHERE s.company_id = :cid AND s.estado = 'confirmado' AND s.fecha::date = :fecha
+            WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado') AND s.fecha::date = :fecha
         """),
         {"cid": company_id, "fecha": target_date},
     )).first()
@@ -88,7 +88,7 @@ async def compute_daily_pnl(
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             JOIN products p ON p.id = si.product_id
-            WHERE s.company_id = :cid AND s.estado = 'confirmado' AND s.fecha::date = :fecha
+            WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado') AND s.fecha::date = :fecha
             GROUP BY p.id, p.nombre
         """),
         {"cid": company_id, "fecha": target_date},

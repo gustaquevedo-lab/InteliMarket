@@ -1,5 +1,6 @@
 """Sales service"""
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.common.company import datos_empresa, logo_origen, rotulo, unir
 from api.src.common.money import gs, iva_incluido
 import math
@@ -1707,12 +1708,12 @@ async def list_sales(
 
 
 async def get_sales_today(db: AsyncSession, company_id: str) -> dict:
-    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    today_start = datetime.now(ZoneInfo("America/Asuncion")).replace(hour=0, minute=0, second=0, microsecond=0)
     result = await db.execute(
         select(Sale).where(
             Sale.company_id == company_id,
             Sale.fecha >= today_start,
-            Sale.estado == "confirmado",
+            Sale.estado.in_(VENTA_HECHA),
         )
     )
     sales = result.scalars().all()

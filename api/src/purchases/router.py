@@ -659,6 +659,8 @@ async def smart_replenishment_preview(body: SmartReplenishmentRequest, db: Async
         solo_quiebre_o_bajo=body.solo_quiebre_o_bajo,
         search=body.search,
         limit=body.limit,
+        metodo=body.metodo,
+        warehouse_id=str(body.warehouse_id) if body.warehouse_id else None,
     )
 
 

@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from sqlalchemy import select, func, update, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.donaciones.models import DonationCampaign, DonationRecord, DonationLiquidation
 from api.src.common.dates import end_of_day
 from api.src.donaciones.schemas import (
@@ -168,7 +169,7 @@ async def get_cajeros_ranking(
     comp_uuid = uuid.UUID(company_id)
 
     don_filter = [DonationRecord.company_id == comp_uuid, DonationRecord.estado != "anulado"]
-    sale_filter = [Sale.company_id == comp_uuid, Sale.estado == "confirmado"]
+    sale_filter = [Sale.company_id == comp_uuid, Sale.estado.in_(VENTA_HECHA)]
 
     if fecha_desde:
         don_filter.append(DonationRecord.created_at >= fecha_desde)

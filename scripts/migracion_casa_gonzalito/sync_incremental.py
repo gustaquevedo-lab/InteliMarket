@@ -1438,15 +1438,16 @@ def sync_notas(pg, my):
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDNOTACREDITO, IDCLIENTE, NUMNOTACRED, MONTO, FECHA, CONCEPTO, HORA, "
-            "IDVENDEDOR, IDFACVENTA, NUMFAC FROM notacredito WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO",
+            "IDVENDEDOR, IDFACVENTA, NUMFAC, IDDEPOSITO FROM notacredito WHERE IDNOTACREDITO > %s ORDER BY IDNOTACREDITO",
             (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
         log("  notas de crédito: sin filas nuevas")
         return set(), last_id
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    depositos = depositos_cargados(pg)
     max_id, rows, ids = last_id, [], set()
-    for (idnc, idcli, numnc, monto, fecha, concepto, hora, idvend, idfacventa, numfac) in legacy_rows:
+    for (idnc, idcli, numnc, monto, fecha, concepto, hora, idvend, idfacventa, numfac, iddep) in legacy_rows:
         max_id = max(max_id, idnc)
         ids.add(idnc)
         idc = txt_keep(idcli, 15)
@@ -1458,11 +1459,11 @@ def sync_notas(pg, my):
         rows.append((uuid.uuid5(NS, f"nc:{idnc}"), COMPANY_ID, cust, f"NC{idnc}"[:20],
                      fecha_con_hora(fecha, hora) or datetime.now(), "notacredito", "contado", "PYG",
                      "completado", total, total, 0, 0, obs[:500],
-                     str(nc_int) if nc_int > 0 else None, txt_keep(idvend, 10)))
+                     str(nc_int) if nc_int > 0 else None, txt_keep(idvend, 10), deposito_venta(iddep, depositos)))
     n = upsert(pg, "sales", ["id", "company_id", "customer_id", "numero", "fecha",
                               "tipo_comprobante", "condicion", "moneda", "estado", "subtotal",
                               "total", "total_pagado", "saldo", "observaciones",
-                              "factura_numero", "vendedor_codigo"], rows)
+                              "factura_numero", "vendedor_codigo", "warehouse_id"], rows)
     log(f"  notas de crédito: {n} filas nuevas (IDNOTACREDITO {last_id} -> {max_id})")
     set_watermark(pg, "notas", last_id=max_id)
     return ids, max_id

@@ -275,6 +275,9 @@ export interface SmartReplenishmentItem {
   punto_reorden?: number
   target_stock?: number
   cantidad_sugerida: number
+  unidades_por_caja?: number
+  cajas_sugeridas?: number | null
+  stock_reservado?: number
   costo_unitario_estimado: number
   subtotal_estimado: number
   iva_tasa: number
@@ -283,6 +286,7 @@ export interface SmartReplenishmentItem {
 }
 
 export interface SmartReplenishmentResponse {
+  metodo?: "cobertura" | "inteligente"
   total_evaluados: number
   total_quiebres: number
   total_bajos: number
@@ -397,6 +401,8 @@ export interface SmartReplenishmentRequest {
   solo_quiebre_o_bajo?: boolean
   search?: string
   limit?: number
+  metodo?: "cobertura" | "inteligente"
+  warehouse_id?: string
 }
 
 export interface FinanceAgentRun { id: string; company_id: string; started_at: string; finished_at?: string; model?: string; status: string; diagnostico?: string; error_message?: string }

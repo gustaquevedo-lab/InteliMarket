@@ -192,7 +192,7 @@ async def push_sale_anomalies(db: AsyncSession, config: dict, company_id: str) -
             FROM sales s
             LEFT JOIN customers c ON c.id = s.customer_id
             WHERE s.company_id = :company_id
-              AND s.estado = 'confirmado'
+              AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
               AND s.total > 50000000
               AND s.fecha >= CURRENT_DATE - INTERVAL '30 days'
             ORDER BY s.total DESC

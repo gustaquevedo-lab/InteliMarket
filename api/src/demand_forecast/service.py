@@ -5,6 +5,7 @@ from typing import Optional
 import uuid, math, statistics
 from collections import defaultdict
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.demand_forecast.models import (
     ForecastConfig, ForecastPrediction, ForecastOverride, AnomalyDetection,
     PurchaseSuggestion, ForecastAccuracy,
@@ -67,7 +68,7 @@ async def _get_distinct_products_with_sales(
     q = select(SaleItem.product_id).join(Sale, Sale.id == SaleItem.sale_id).where(
         Sale.company_id == company_id,
         Sale.fecha >= one_year_ago,
-        Sale.estado == "confirmado",
+        Sale.estado.in_(VENTA_HECHA),
     )
     if customer_ids:
         q = q.where(Sale.customer_id.in_([uuid.UUID(c) for c in customer_ids if c]))
@@ -955,7 +956,7 @@ async def _get_sales_history(
     ).join(Sale, Sale.id == SaleItem.sale_id).where(
         Sale.company_id == company_id,
         Sale.fecha >= one_year_ago,
-        Sale.estado == "confirmado",
+        Sale.estado.in_(VENTA_HECHA),
     )
 
     if product_ids:

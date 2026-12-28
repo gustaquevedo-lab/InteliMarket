@@ -10,6 +10,7 @@ from typing import Optional, List, Dict, Any
 from sqlalchemy import select, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.finance_agent.models import FinanceAgentRun, FinanceRecommendation
 from api.src.finance_agent.schemas import (
     LiquidityControlTower, BankBalanceItem, OverstockFlashOpportunity,
@@ -308,18 +309,20 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
     end_date = start_date + timedelta(days=30)
 
     # 1. Ventas promedio por día de la semana (PostgreSQL DOW: 0=Domingo, 1=Lunes, ..., 6=Sábado)
-    q_dow = text("""
+    estricto = await regla_empresa(db, company_id, CONTROL_ESTRICTO)
+    q_dow = text(f"""
         SELECT 
             EXTRACT(DOW FROM s.fecha) as dow,
             (SUM(s.total) / NULLIF(COUNT(DISTINCT date(s.fecha)), 0)) as prom_diario
         FROM sales s
-        WHERE s.company_id = :cid AND s.estado = 'confirmado'
+        WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
+              {"AND s.condicion = 'contado' AND s.fecha >= NOW() - INTERVAL '90 days'" if estricto else ""}
         GROUP BY EXTRACT(DOW FROM s.fecha)
     """)
     rows_dow = (await db.execute(q_dow, {"cid": company_id})).fetchall()
     # Fallback si no hay ventas: promedios típicos de supermercado
     default_dow = {0: 30274000.0, 1: 33043000.0, 2: 35958000.0, 3: 34121000.0, 4: 32188000.0, 5: 43180000.0, 6: 60347000.0}
-    dow_map = {int(r[0]): float(r[1]) for r in rows_dow} if rows_dow else default_dow
+    dow_map = {int(r[0]): float(r[1]) for r in rows_dow} if rows_dow else ({} if estricto else default_dow)
 
     # 2. Vencimientos exactos de Cuentas por Cobrar (AR) día a día
     q_ar_daily = text("""
@@ -343,6 +346,23 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
     rows_ap = (await db.execute(q_ap_daily, {"cid": company_id, "s": start_date, "e": end_date})).fetchall()
     ap_daily_map = {r[0]: float(r[1]) for r in rows_ap}
 
+    # Con control estricto nada se supone: lo que ingresa es la venta al contado promedio de 90 días más los créditos que vencen,
+    # y lo que sale, las facturas de proveedores que vencen la reposición de lo vendido al costo real
+    # del último mes cerrado y el gasto diario del libro en los tres últimos meses cerrados.
+    gasto_real_dia = costo_real = 0.0
+    if estricto:
+        from api.src.integrated_finance.service import compute_ebitda, gastos_del_libro
+        hasta = start_date.replace(day=1) - timedelta(days=1)
+        desde = (hasta.replace(day=1) - timedelta(days=32)).replace(day=1)
+        desde = desde if (hasta - desde).days > 80 else (desde - timedelta(days=1)).replace(day=1)
+        gasto_real_dia = await gastos_del_libro(db, company_id, desde, hasta, "deprecia|amortiza") / ((hasta - desde).days + 1)
+        mes = await compute_ebitda(db, company_id, hasta.strftime("%Y-%m"))
+        costo_real = mes["costo_ventas"] / mes["ingresos_netos"] if mes["ingresos_netos"] else 0.0  # reponer lo que se vende al contado
+        # lo que ya venció sigue siendo deuda: se cuenta hoy
+        vencido = await db.execute(text("""SELECT COALESCE(SUM(saldo_pendiente), 0) FROM supplier_invoices
+            WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND fecha_vencimiento < :s"""), {"cid": company_id, "s": start_date})
+        ap_daily_map[start_date] = ap_daily_map.get(start_date, 0.0) + float(vencido.scalar() or 0)
+
     dias_semana_es = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
     proyeccion = []
     dias_en_riesgo = 0
@@ -354,7 +374,7 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
         pg_dow = (current_d.weekday() + 1) % 7
         
         # A. Ingresos: Ventas estimadas de salón + Cobranzas de créditos que vencen hoy
-        ventas_dia = dow_map.get(pg_dow, 35000000.0)
+        ventas_dia = dow_map.get(pg_dow, 0.0 if estricto else 35000000.0)
         cobranzas_dia = ar_daily_map.get(current_d, 0.0)
         ingreso_dia = ventas_dia + cobranzas_dia
 
@@ -366,6 +386,9 @@ async def get_cash_flow_forecast(db: AsyncSession, company_id: str) -> CashFlowF
         # Picos de nómina / quincena / IPS / alquileres
         if current_d.day in (15, 30, 31):
             gastos_fijos_dia += 25000000.0
+
+        if estricto:
+            reposicion_mercaderia, gastos_fijos_dia = ventas_dia * costo_real, gasto_real_dia
 
         egreso_dia = facturas_ap_dia + reposicion_mercaderia + gastos_fijos_dia
 

@@ -46,6 +46,8 @@ import CurrencyInput from "../../components/CurrencyInput"
 import { gs } from "../../utils/money"
 import { PreciosDeCompra } from "../price-lists/PlanillaPrecios"
 
+const FILAS_MATRIZ = 300 // más filas a la vez traban la pantalla
+
 type MainTab = "asistente_ia" | "demandas_clientes" | "ordenes" | "recepciones" | "facturas_p2p" | "devoluciones" | "matching" | "proveedores" | "requisiciones" | "cotizaciones" | "presupuestos" | "reportes"
 
 const poStatusMap: Record<string, { label: string; bg: string; text: string }> = {
@@ -339,6 +341,11 @@ export default function PurchasesPage() {
   const [leadTimeDias, setLeadTimeDias] = useState(3)
   const [diasHistorialVentas, setDiasHistorialVentas] = useState(30)
   const [selectedSupplierIA, setSelectedSupplierIA] = useState("")
+  // La distribuidora pide como en el sistema anterior: por depósito, para N días y en cajas enteras
+  const pideEnCajas = verticalSlug === "distribuidora"
+  const [depositoElegidoIA, setDepositoElegidoIA] = useState<string | null>(null)
+  const depositosIA = useMemo(() => [...warehousesList].sort((a, b) => String(a.codigo).localeCompare(String(b.codigo), "es", { numeric: true })), [warehousesList])
+  const depositoIA = depositoElegidoIA ?? (pideEnCajas ? depositosIA[0]?.id || "" : "")
   const [filterSupplierSearchIA, setFilterSupplierSearchIA] = useState("")
   const [supplierComboboxOpen, setSupplierComboboxOpen] = useState(false)
   const supplierComboboxRef = useRef<HTMLDivElement>(null)
@@ -771,7 +778,8 @@ export default function PurchasesPage() {
         factor_evento: factorEvento,
         solo_quiebre_o_bajo: soloQuiebreIA,
         search: searchProductIA || undefined,
-        limit: selectedSupplierIA ? 5000 : 500,
+        limit: selectedSupplierIA || pideEnCajas ? 5000 : 500,
+        warehouse_id: depositoIA || undefined,
       })
       setReplenishmentData(res)
 
@@ -800,14 +808,16 @@ export default function PurchasesPage() {
     factorEvento,
     soloQuiebreIA,
     searchProductIA,
+    depositoIA,
   ])
 
   useEffect(() => {
-    if (tab === "asistente_ia") {
+    if (tab === "asistente_ia" && (!pideEnCajas || depositoIA)) {
       runReplenishmentPreview()
     }
   }, [
     tab,
+    depositoIA,
     selectedSupplierIA,
     diasCobertura,
     leadTimeDias,
@@ -2870,7 +2880,7 @@ export default function PurchasesPage() {
                   Parámetros de Reabastecimiento & Proyección de Stock
                 </h3>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
-                  Ajustá los días de cobertura deseados y activá los multiplicadores de contexto estacional para calcular la orden ideal.
+                  {pideEnCajas ? "Elegí proveedor, depósito y para cuántos días querés tener mercadería." : "Ajustá los días de cobertura deseados y activá los multiplicadores de contexto estacional para calcular la orden ideal."}
                 </p>
               </div>
 
@@ -3055,6 +3065,17 @@ export default function PurchasesPage() {
                 </div>
               </div>
 
+              {pideEnCajas ? (
+                <div>
+                  <label htmlFor="deposito-pedido" className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1.5">
+                    Depósito
+                  </label>
+                  <select id="deposito-pedido" value={depositoIA} onChange={(e) => setDepositoElegidoIA(e.target.value)} className="input-field w-full text-xs">
+                    {depositosIA.map(w => <option key={w.id} value={w.id}>{w.nombre}</option>)}
+                  </select>
+                  <p className="text-[10px] text-gray-400 mt-1">Venta de los 3 meses cerrados, menos el stock de ese depósito, en cajas enteras.</p>
+                </div>
+              ) : (
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1.5">
@@ -3088,8 +3109,10 @@ export default function PurchasesPage() {
                   </select>
                 </div>
               </div>
+              )}
             </div>
 
+            {!pideEnCajas && (<>
             {/* SECCIÓN 2: MULTIPLICADORES ESTACIONALES */}
             <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-700/60 space-y-3">
               <div className="flex items-center justify-between">
@@ -3177,6 +3200,8 @@ export default function PurchasesPage() {
                 </div>
               </div>
             </div>
+
+            </>)}
 
             {/* SECCIÓN 3: BÚSQUEDA Y RECALCULAR */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
@@ -3427,7 +3452,7 @@ export default function PurchasesPage() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
-                        {displayedReplenishmentItems.map((it: any, idx: number) => {
+                        {displayedReplenishmentItems.slice(0, FILAS_MATRIZ).map((it: any, idx: number) => {
                           const isSelected = !!selectedItemsIA[it.product_id]
                           const isEven = idx % 2 === 0
                           const qty = editedQuantities[it.product_id] !== undefined ? editedQuantities[it.product_id] : Math.max(0, Math.round(Number(it.cantidad_sugerida) || 0))
@@ -3500,6 +3525,7 @@ export default function PurchasesPage() {
                               {/* Stock Físico */}
                               <td className="p-3 text-right font-mono font-bold text-gray-800 dark:text-gray-200">
                                 {stockActual.toLocaleString()}
+                                {Number(it.stock_reservado) > 0 && <div className="text-[10px] font-normal text-gray-400">{Number(it.stock_reservado).toLocaleString()} reservado</div>}
                               </td>
 
                               {/* Columnas de Ventas Históricas */}
@@ -3586,6 +3612,7 @@ export default function PurchasesPage() {
                                   <Sparkles className="w-3 h-3 text-indigo-500" />
                                   {Math.round(Number(it.cantidad_sugerida) || 0).toLocaleString()} un.
                                 </span>
+                                {it.cajas_sugeridas ? <div className="text-[10px] text-gray-500 mt-0.5">{it.cajas_sugeridas} caja{it.cajas_sugeridas === 1 ? "" : "s"} de {Number(it.unidades_por_caja)}</div> : null}
                               </td>
 
                               {/* Tu Pedido (Un.) */}
@@ -3595,7 +3622,7 @@ export default function PurchasesPage() {
                                     type="button"
                                     onClick={() => {
                                       const cur = editedQuantities[it.product_id] !== undefined ? editedQuantities[it.product_id] : Math.round(Number(it.cantidad_sugerida) || 0)
-                                      const nxt = Math.max(0, cur - 1)
+                                      const nxt = Math.max(0, cur - (it.cajas_sugeridas != null ? Math.max(1, Number(it.unidades_por_caja) || 1) : 1))
                                       setEditedQuantities(prev => ({ ...prev, [it.product_id]: nxt }))
                                       if (nxt > 0) setSelectedItemsIA(prev => ({ ...prev, [it.product_id]: true }))
                                     }}
@@ -3619,7 +3646,7 @@ export default function PurchasesPage() {
                                     type="button"
                                     onClick={() => {
                                       const cur = editedQuantities[it.product_id] !== undefined ? editedQuantities[it.product_id] : Math.round(Number(it.cantidad_sugerida) || 0)
-                                      const nxt = cur + 1
+                                      const nxt = cur + (it.cajas_sugeridas != null ? Math.max(1, Number(it.unidades_por_caja) || 1) : 1)
                                       setEditedQuantities(prev => ({ ...prev, [it.product_id]: nxt }))
                                       setSelectedItemsIA(prev => ({ ...prev, [it.product_id]: true }))
                                     }}
@@ -3667,7 +3694,12 @@ export default function PurchasesPage() {
                             </tr>
                           )
                         })}
-                      </tbody>
+                      {displayedReplenishmentItems.length > FILAS_MATRIZ && (
+                          <tr><td colSpan={20} className="p-3 text-center text-xs text-gray-500">
+                            Se ven {FILAS_MATRIZ} de {displayedReplenishmentItems.length.toLocaleString("es-PY")}. Los totales cuentan todos; elegí un proveedor o buscá para ver el resto.
+                          </td></tr>
+                        )}
+                        </tbody>
                     </table>
                   )
                 })()}

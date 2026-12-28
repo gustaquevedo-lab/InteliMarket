@@ -7,6 +7,7 @@ import hashlib
 import io
 import csv
 
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.sifen_avanzado.models import (
     DgrVehicle, EkuatiaDocument, CdcValidationLog,
     IvaBookConfig, DgrReportGenerated,
@@ -147,7 +148,7 @@ async def get_iva_book(db: AsyncSession, company_id: str, tipo: str, periodo: st
                 FROM sales s
                 LEFT JOIN customers c ON c.id = s.customer_id
                 WHERE s.company_id = :cid
-                  AND s.estado = 'confirmado'
+                  AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
                   AND s.fecha::date >= :inicio
                   AND s.fecha::date <= :fin
                 ORDER BY s.fecha
@@ -583,19 +584,21 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
     fin = date(y, m, calendar.monthrange(y, m)[1])
 
     facturas_mes = await db.execute(
-        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND estado = 'confirmado' AND fecha::date >= :inicio AND fecha::date <= :fin"),
+        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND estado IN ('confirmado', 'completada', 'completado', 'pagado') AND fecha::date >= :inicio AND fecha::date <= :fin"),
         {"cid": cid, "inicio": inicio, "fin": fin},
     )
     total_facturas = facturas_mes.scalar() or 0
 
     pend_sifen = await db.execute(
-        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND sifen_estado IS NULL AND estado = 'confirmado'"),
-        {"cid": cid},
+        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND sifen_estado IS NULL AND cdc IS NULL AND estado IN ('confirmado', 'completada', 'completado', 'pagado')"
+             # las migradas de antes de la factura electrónica nunca van a tener estado: solo se mira el mes en curso
+             + (" AND fecha::date >= :inicio" if await regla_empresa(db, cid, CONTROL_ESTRICTO) else "")),
+        {"cid": cid, "inicio": inicio} if await regla_empresa(db, cid, CONTROL_ESTRICTO) else {"cid": cid},
     )
     pendientes = pend_sifen.scalar() or 0
 
     con_cdc = await db.execute(
-        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND cdc IS NOT NULL AND estado = 'confirmado'"),
+        text("SELECT COUNT(*) FROM sales WHERE company_id = :cid AND cdc IS NOT NULL AND estado IN ('confirmado', 'completada', 'completado', 'pagado')"),
         {"cid": cid},
     )
     con_cdc_count = con_cdc.scalar() or 0

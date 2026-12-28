@@ -48,7 +48,7 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
         JOIN sales s ON s.id = si.sale_id
-        WHERE s.company_id = :cid AND s.estado = 'confirmado'
+        WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
           AND DATE_TRUNC('month', s.fecha) = DATE_TRUNC('month', CURRENT_DATE)
     """), {"cid": company_id})
     tot_row = totales_query.mappings().first()
@@ -86,7 +86,7 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
         JOIN products p ON p.id = si.product_id
         LEFT JOIN product_categories c ON c.id = p.categoria_id
         JOIN sales s ON s.id = si.sale_id
-        WHERE s.company_id = :cid AND s.estado = 'confirmado'
+        WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
           AND DATE_TRUNC('month', s.fecha) = DATE_TRUNC('month', CURRENT_DATE)
         GROUP BY c.nombre
         ORDER BY facturacion DESC
@@ -153,7 +153,7 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
         JOIN products p ON p.id = si.product_id
         LEFT JOIN product_categories c ON c.id = p.categoria_id
         JOIN sales s ON s.id = si.sale_id
-        WHERE s.company_id = :cid AND s.estado = 'confirmado'
+        WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado')
           AND DATE_TRUNC('month', s.fecha) = DATE_TRUNC('month', CURRENT_DATE)
         GROUP BY p.id, p.nombre, c.nombre, p.precio_venta
         ORDER BY facturacion DESC

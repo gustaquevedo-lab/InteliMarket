@@ -29,7 +29,7 @@ async def _segmentos_reales(db: AsyncSession, company_id: str) -> dict:
             SUM(s.total) as gasto_total,
             MAX(s.fecha) as ultima_compra
         FROM sales s
-        WHERE s.company_id = :cid AND s.estado = 'confirmado' AND s.customer_id IS NOT NULL
+        WHERE s.company_id = :cid AND s.estado IN ('confirmado', 'completada', 'completado', 'pagado') AND s.customer_id IS NOT NULL
         GROUP BY s.customer_id
     """)
     rows = (await db.execute(q, {"cid": company_id})).mappings().all()

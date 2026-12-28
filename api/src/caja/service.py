@@ -20,6 +20,7 @@ def _to_asuncion_tz(dt: datetime | None) -> datetime | None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(TZ_ASUNCION)
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.common.company import datos_empresa, rotulo
 from api.src.caja.models import (
     CashRegister, CashSession, CashCount, CashRegisterMovement, CashHandoff,
@@ -373,7 +374,7 @@ async def get_session_with_summary(db: AsyncSession, session_id: str) -> dict | 
         ).where(
             Sale.session_id == session_obj.id,
             Sale.fecha >= session_obj.fecha_apertura,
-            Sale.estado == "confirmado",
+            Sale.estado.in_(VENTA_HECHA),
         )
     )
     row = sales_result.first()
@@ -433,7 +434,7 @@ async def get_active_user_session(db: AsyncSession, user_id: str) -> dict | None
             func.coalesce(func.sum(Sale.total), 0).label("total_cobrado"),
         ).where(
             Sale.session_id == session_obj.id,
-            Sale.estado == "confirmado",
+            Sale.estado.in_(VENTA_HECHA),
         )
     )
     sales_row = sales_res.first()

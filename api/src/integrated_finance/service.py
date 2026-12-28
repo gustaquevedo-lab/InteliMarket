@@ -4,6 +4,7 @@ from datetime import datetime, timezone, date, timedelta
 from decimal import Decimal
 import uuid
 
+from api.src.common.ventas import VENTA_HECHA
 from api.src.integrated_finance import libro
 from api.src.integrated_finance.models import (
     WithholdingConfig, WithholdingDocument,
@@ -1030,7 +1031,7 @@ async def recalculate_score(db: AsyncSession, company_id: str, customer_id: str)
         select(func.coalesce(func.sum(Sale.total), 0)).where(
             Sale.company_id == uuid.UUID(cid),
             Sale.customer_id == uuid.UUID(cuid),
-            Sale.estado == 'confirmado',
+            Sale.estado.in_(VENTA_HECHA),
         )
     )
     total_compras = float(sales_r.scalar() or 0)
@@ -1061,7 +1062,7 @@ async def recalculate_score(db: AsyncSession, company_id: str, customer_id: str)
         select(Sale.fecha).where(
             Sale.company_id == uuid.UUID(cid),
             Sale.customer_id == uuid.UUID(cuid),
-            Sale.estado == 'confirmado',
+            Sale.estado.in_(VENTA_HECHA),
         ).order_by(Sale.fecha.asc()).limit(1)
     )
     f = first_sale.scalar_one_or_none()
@@ -1122,6 +1123,17 @@ async def recalculate_score(db: AsyncSession, company_id: str, customer_id: str)
 
 # ── EBITDA ────────────────────────────────────────────────────────────────────
 
+async def gastos_del_libro(db: AsyncSession, company_id: str, desde: date, hasta: date, sin: str) -> float:
+    """Gastos del período según el libro (cuentas 4 que no son costo de ventas), salvo las que se llaman como `sin` (regex)."""
+    r = await db.execute(text("""
+        SELECT COALESCE(SUM(CASE WHEN e.tipo = 'debe' THEN e.monto ELSE -e.monto END), 0)
+        FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+        WHERE e.company_id = :c AND COALESCE(e.fecha_doc, e.fecha) BETWEEN :d AND :h AND e.origen_legacy IS DISTINCT FROM 'assientohist'
+          AND a.codigo_legacy LIKE '4%' AND a.codigo_legacy NOT LIKE '423%'
+          AND CONCAT_WS(' ', a.nombre, a.sector, a.subrubro) !~* :sin"""), {"c": company_id, "d": desde, "h": hasta, "sin": sin})
+    return float(r.scalar() or 0)
+
+
 async def compute_ebitda(db: AsyncSession, company_id: str, month: str | None = None) -> dict:
     cid = uuid.UUID(company_id)
 
@@ -1150,6 +1162,8 @@ async def compute_ebitda(db: AsyncSession, company_id: str, month: str | None = 
         )
     )
     gastos_operativos = float(gastos_r.scalar() or 0)
+    if await libro.libro_activo(db, company_id):  # un solo libro: ahí están los sueldos y todo lo que no pasa por caja chica
+        gastos_operativos = await gastos_del_libro(db, company_id, inicio, fin, "interes|deprecia|amortiza|impuesto a la renta")
 
     resultado_bruto = ingresos_netos - costo_ventas
     ebitda = resultado_bruto - gastos_operativos
@@ -1398,7 +1412,7 @@ async def get_consolidated_dashboard(db: AsyncSession, company_id: str) -> dict:
     ventas_anual_q = await db.execute(
         select(func.coalesce(func.sum(Sale.total), 0)).where(
             Sale.company_id == cid,
-            Sale.estado == 'confirmado',
+            Sale.estado.in_(VENTA_HECHA),
             func.date(Sale.fecha) >= date(today.year - 1, today.month, 1),
         )
     )
