@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react"
 import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck, COMPANY_ID } from "../../api"
+import { formatDate } from "../../utils/format"
 import { hoyPy } from "../../api/distribuidoraB"
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
