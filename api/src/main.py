@@ -42,6 +42,7 @@ from api.src.currency.router import router as currency_router
 from api.src.reports.router import router as reports_router
 from api.src.integrations.router import router as integrations_router
 from api.src.pos_terminals.router import router as pos_terminals_router
+from api.src.historial.router import router as historial_router
 from api.src.supervisor_requests.router import router as supervisor_requests_router
 from api.src.integrations.scales.router import router as scales_router
 from api.src.caja.router import router as caja_router
@@ -370,6 +371,7 @@ app.include_router(auth_router, prefix="/api")
 
 app.include_router(pos_terminals_router)
 app.include_router(supervisor_requests_router)
+app.include_router(historial_router)
 app.include_router(tenants_router)
 app.include_router(companies_router)
 app.include_router(products_router)

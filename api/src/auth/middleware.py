@@ -59,9 +59,11 @@ async def get_current_user(
                     raise HTTPException(status_code=401, detail="Sesión reemplazada por otro inicio de sesión")
                 user["rol"] = rol
                 user["is_superadmin"] = bool(is_superadmin or rol == "super_admin")
-                from api.src.sales_orders.permisos import exigir_modulo  # aca para no importar en circulo
+                from api.src.historial.service import firmar  # aca para no importar en circulo
+                from api.src.sales_orders.permisos import exigir_modulo
 
                 await exigir_modulo(db, user, request.method, request.url.path)
+                await firmar(db, user, request.method)
 
         return user
 

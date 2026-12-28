@@ -111,15 +111,13 @@ async def get_role_permissions(db: AsyncSession, role_id: uuid.UUID, tenant_id: 
 
 
 async def set_role_permissions(db: AsyncSession, role_id: uuid.UUID, permission_ids: List[uuid.UUID], tenant_id: uuid.UUID) -> bool:
-    await db.execute(
-        delete(RolePermission).where(
-            RolePermission.tenant_id == tenant_id,
-            RolePermission.role_id == role_id
-        )
-    )
-    for perm_id in permission_ids:
-        rp = RolePermission(tenant_id=tenant_id, role_id=role_id, permission_id=perm_id)
-        db.add(rp)
+    """Toca solo lo que cambia: borrar todo y volver a cargarlo llenaba el historial de altas y bajas que no eran (11-14)."""
+    del_rol = (RolePermission.tenant_id == tenant_id, RolePermission.role_id == role_id)
+    antes = set((await db.execute(select(RolePermission.permission_id).where(*del_rol))).scalars().all())
+    quedan = set(permission_ids)
+    if antes - quedan:
+        await db.execute(delete(RolePermission).where(*del_rol, RolePermission.permission_id.in_(antes - quedan)))
+    db.add_all(RolePermission(tenant_id=tenant_id, role_id=role_id, permission_id=p) for p in quedan - antes)
     await db.commit()
     return True
 

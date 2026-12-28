@@ -6,7 +6,7 @@ const COMPRAS = ["purchases:create", "purchases:approve"] // quien solo recibe u
 const USUARIOS = ["users:manage"]
 
 const MODULOS: [RegExp, string[]][] = [
-  [/^\/(usuarios|rbac|branches|admin|edge-agent|audit)(\/|$)/, USUARIOS],
+  [/^\/(usuarios|rbac|branches|admin|edge-agent|audit|historial-cambios)(\/|$)/, USUARIOS],
   [/^\/sueldok(\/|$)/, ["sueldok:view", "ruta_caja:deposit"]],
   [/^\/personal\/cuenta-corriente(\/|$)/, [...CAJA, "accounting:write"]],
   [/^\/personal\/padron(\/|$)/, [...CAJA, ...USUARIOS, "accounting:write"]],

@@ -87,7 +87,7 @@ INFORMES = ("reports:view", "accounting:write")
 CAJA = ("ruta_caja:operate", "ruta_caja:authorize", "ruta_caja:deposit")
 LECTURA = [(re.compile(r"^(?:/api)?(?:/v1)?/(?:companies/[^/]+/)?" + patron), permisos) for patron, permisos in [
     (r"(rbac/me/|fiscal/timbrados/[^/]+$)", None),   # el timbrado va impreso en cada factura: lo lee el encabezado de toda pantalla
-    (r"(rbac/(roles|users)|inteliaudit/|supplier-portal/admin/)", ("users:manage",)),
+    (r"(rbac/(roles|users)|inteliaudit/|supplier-portal/admin/|historial-cambios)", ("users:manage",)),
     (r"sueldok/", ("sueldok:view", *INFORMES)),
     (r"(purchase-|purchases/|suppliers/[^/]+/|supplier-(contracts|nc-requests|negotiations)|financial/supplier-|agreements/by-supplier|products/[^/]+/supplier-comparison"
      r"|distribuidora/(po-approvals|supplier-agreements))", (*COMPRAS, *INFORMES)),

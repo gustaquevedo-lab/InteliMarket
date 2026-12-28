@@ -139,6 +139,7 @@ const navGroups: NavGroup[] = [
       { icon: Building2, label: "Sucursales", path: "/branches" },
       { icon: Users, label: "Gestión de Usuarios", path: "/usuarios" },
       { icon: ShieldCheck, label: "Permisos & Roles (RBAC)", path: "/rbac" },
+      { icon: ClipboardList, label: "Historial de Cambios", path: "/historial-cambios" },
       { icon: Settings, label: "Configuración", path: "/settings" },
       { icon: ShieldCheck, label: "Salud del Sistema", path: "/salud-sistema", superadminOnly: true },
       { icon: Blocks, label: "Consola de Plataforma", path: "/plataforma", superadminOnly: true },

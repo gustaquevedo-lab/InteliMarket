@@ -16,6 +16,14 @@ export interface Persona {
   vinculo: string | null; telefono: string | null; fecha_ingreso: string | null; usuario: boolean; tareas: string[]
 }
 
+export interface CambioMaestro {
+  id: number; tipo: string; accion: "alta" | "cambio" | "baja"; ficha: string | null; detalle: string | null; usuario: string | null; created_at: string
+  cambios: { campo: string; antes: unknown; despues: unknown }[]
+}
+export const historialApi = {
+  listar: (p: Record<string, string | number>) => client.get<{ total: number; items: CambioMaestro[] }>("/v1/historial-cambios", p),
+}
+
 export const personalApi = {
   padron: () => client.get<Persona[]>(`${EA}/padron`),
   altaPersona: (data: Partial<Persona>) => client.post<Funcionario>(`${EA}/employees`, data),
