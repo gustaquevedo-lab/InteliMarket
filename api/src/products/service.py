@@ -458,6 +458,7 @@ async def list_products(
                     product_id, min_qty, precio_unitario
                 FROM sp_tiered_prices
                 WHERE product_id = ANY(:p_ids) AND activo = true
+                  AND (price_list_id IS NULL OR price_list_id IN (SELECT id FROM price_lists WHERE nombre = 'Precio 1'))
                 ORDER BY product_id, min_qty ASC
             """),
             {"p_ids": p_ids}

@@ -1,8 +1,9 @@
 import asyncio
 import uuid
-from datetime import date
+from datetime import date, datetime, time
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -10,10 +11,12 @@ from api.src.label_printing.models import LabelPrinterConfig, LabelTemplate
 from api.src.label_printing.schemas import (
     LabelPrinterConfigUpsert, LabelTemplateCreate, LabelSourceFilter, ResolvedLabelItem, PriceScaleTierItem,
 )
+from api.src.price_lists.models import PriceList, PriceListItem
 from api.src.products.models import Product
-from api.src.purchases.models import PurchaseReceipt, PurchaseReceiptItem, Supplier
+from api.src.purchases.models import PurchaseOrder, PurchaseOrderItem, PurchaseReceipt, PurchaseReceiptItem, Supplier
 from api.src.smart_pricing.models import TieredPrice
 
+ZONA = ZoneInfo("America/Asuncion")
 MAX_LABELS_POR_PROVEEDOR = 500  # sin esto, un proveedor con miles de productos activos generaba un lote sin tope
 
 
@@ -195,6 +198,32 @@ async def resolve_label_items(db: AsyncSession, company_id: str, filtro: LabelSo
         )
         items = [_to_resolved(p, filtro.cantidad_default) for p in result.scalars().all()]
 
+    elif filtro.purchase_order_id:
+        result = await db.execute(
+            select(Product, PurchaseOrder.fecha_documento, Supplier.razon_social)
+            .select_from(Product)
+            .join(PurchaseOrder, PurchaseOrder.id == filtro.purchase_order_id)
+            .outerjoin(Supplier, Supplier.id == PurchaseOrder.supplier_id)
+            .options(selectinload(Product.categoria))
+            .where(PurchaseOrder.company_id == cid, Product.company_id == cid, Product.id.in_(
+                select(PurchaseOrderItem.product_id).where(PurchaseOrderItem.purchase_order_id == filtro.purchase_order_id)))
+            .order_by(Product.nombre)
+        )
+        items = [_to_resolved(p, filtro.cantidad_default, proveedor_nombre=prov, fecha=f.isoformat() if f else None) for p, f, prov in result.all()]
+
+    elif filtro.precios_desde:
+        cambiados = (
+            select(PriceListItem.product_id)
+            .join(PriceList, PriceList.id == PriceListItem.price_list_id)
+            .where(PriceList.company_id == cid, PriceListItem.updated_at >= datetime.combine(filtro.precios_desde, time.min, ZONA))
+        )
+        result = await db.execute(
+            select(Product).options(selectinload(Product.categoria)).where(
+                Product.company_id == cid, Product.activo.is_(True), Product.precio_venta > 0, Product.id.in_(cambiados),
+            ).order_by(Product.nombre)
+        )
+        items = [_to_resolved(p, filtro.cantidad_default) for p in result.scalars().all()]
+
     # Cargar escalas de precios (Tiered Pricing) para los productos encontrados
     if items:
         pids = [i.product_id for i in items]
@@ -204,7 +233,9 @@ async def resolve_label_items(db: AsyncSession, company_id: str, filtro: LabelSo
                 TieredPrice.company_id == cid,
                 TieredPrice.product_id.in_(pids),
                 TieredPrice.activo.is_(True),
-                TieredPrice.price_list_id == None,
+                # El mayorista de la etiqueta es el del público: sin lista, o los tramos de Precio 1 (no los de Precio 4).
+                or_(TieredPrice.price_list_id.is_(None), TieredPrice.price_list_id.in_(
+                    select(PriceList.id).where(PriceList.company_id == cid, PriceList.nombre == "Precio 1"))),
             )
             .order_by(TieredPrice.min_qty.asc())
         )

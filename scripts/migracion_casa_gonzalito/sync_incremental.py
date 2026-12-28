@@ -854,7 +854,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
             for (slug, _n), precio in zip(ALL_PRICE_LISTS, precios_iva):
                 if precio and precio > 0:
                     rows.append((uuid.uuid5(NS, f"pp:{cod}:{slug}"), plist_id(slug), pid, precio,
-                                 "PYG", True))
+                                 "PYG", True, _valid_mod_ts(fecmod)))
                 else:
                     en_cero.append(uuid.uuid5(NS, f"pp:{cod}:{slug}"))
             # Regla 01-04: escalas por cantidad (CANTIDAD2/3 sobre pl1, CANTIDAD5 sobre pl4)
@@ -877,7 +877,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
                 hay = dict(cur.fetchall())
             distintos.extend(x[0] for x in rows if hay.get(x[0]) != x[3])
         n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
-                                             "moneda", "activo"], rows)
+                                             "moneda", "activo", "updated_at"], rows)
         if en_cero and not DRY_RUN:   # el legacy lo puso en cero: ya no se vende por esa lista
             with pg.cursor() as cur:
                 cur.execute("UPDATE price_list_items SET activo = false WHERE activo AND id = ANY(%s)", (en_cero,))
@@ -892,7 +892,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
             upsert(pg, "sp_tiered_prices", ["id", "company_id", "price_list_id", "product_id",
                                             "min_qty", "precio_unitario", "moneda", "activo"], tier_rows)
         # products.precio_venta = Precio 1 (con IVA): el mismo precio en POS, catálogo móvil y reportes.
-        p1_upd = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
+        p1_upd = [(precio, pid) for (_id, plid, pid, precio, *_r) in rows if plid == plist_id("pl1")]
         if p1_upd and not DRY_RUN:
             with pg.cursor() as cur:
                 cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s AND precio_venta IS DISTINCT FROM %s", [(p, i, p) for p, i in p1_upd])

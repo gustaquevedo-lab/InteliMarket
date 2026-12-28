@@ -357,6 +357,7 @@ async def list_purchase_orders(
         like = f"%{search.strip()}%"
         query = query.where(or_(
             PurchaseOrder.numero.ilike(like),
+            PurchaseOrder.numero_factura.ilike(like),
             PurchaseOrder.supplier_id.in_(select(Supplier.id).where(or_(Supplier.razon_social.ilike(like), Supplier.ruc.ilike(like)))),
         )).limit(500)
     elif dias:

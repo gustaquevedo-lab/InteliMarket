@@ -47,6 +47,8 @@ import { useToast } from "../../context/ToastContext"
 import { formatPYG } from "../../utils/format"
 import { renderGondola, DISENO_GONDOLA_DEFAULT, FUENTES_ETIQUETA, type DisenoGondola } from "../../utils/labelCanvas"
 import { precioEstandar } from "../../utils/precios"
+import { gs } from "../../utils/money"
+import { useFeatures } from "../../context/FeatureContext"
 // Estático: ver el comentario en GondolaPage -- el import dinámico rompía la
 // impresión en pestañas abiertas desde antes de un despliegue.
 import { printRawViaQz, listarImpresoras } from "../../utils/qzTray"
@@ -93,7 +95,7 @@ function renderCode128Svg(code: string): string {
   return `<svg viewBox="0 0 ${x} 24" preserveAspectRatio="none" style="width: 100%; height: 16px; display: block;">${bars.join("")}</svg>`
 }
 
-type Origen = "productos" | "proveedor" | "recepcion" | "categoria"
+type Origen = "productos" | "proveedor" | "recepcion" | "categoria" | "precios" | "factura"
 type TipoImpresora = "pantum_rollo" | "zebra_zpl"
 type JerarquiaPrecio = "minorista_gigante" | "mayorista_gigante" | "doble_destacado"
 
@@ -137,6 +139,8 @@ const DEFAULT_CAMPOS = {
 }
 
 const MM_TO_PX = 3.7795
+const fechaCorta = (f?: string) => (f ? f.slice(0, 10).split("-").reverse().join("/") : "")
+const hoyMenos = (dias: number) => new Date(Date.now() - dias * 86400000).toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
 
 // ── RENDERIZADOR ÚNICO DE LA ETIQUETA (HTML autocontenido) ──────────────────
 // Fuente de verdad única para TODO: el simulador en pantalla, la ventana de
@@ -152,7 +156,7 @@ function renderLabelCellHtml(item: ResolvedItem, campos: typeof DEFAULT_CAMPOS, 
 
   let priceBlock = ""
   if (campos.mostrar_precio) {
-    if (campos.jerarquia_precio === "minorista_gigante") {
+    if (campos.jerarquia_precio === "minorista_gigante" || !escalaMayorista) {
       priceBlock = `
         <div style="width:100%;background:#0f172a;color:#fff;border-radius:2px;padding:1px 0;text-align:center;display:flex;align-items:center;justify-content:center;gap:2px;">
           <span style="font-size:5.5px;font-weight:700;">Gs.</span>
@@ -166,19 +170,19 @@ function renderLabelCellHtml(item: ResolvedItem, campos: typeof DEFAULT_CAMPOS, 
         </div>` : ""}
       `
     } else if (campos.jerarquia_precio === "mayorista_gigante") {
-      const may = escalaMayorista ? escalaMayorista.precio_unitario : item.precio_venta * 0.9
+      const may = escalaMayorista.precio_unitario
       priceBlock = `
         <div style="display:flex;align-items:center;justify-content:space-between;padding:0 2px;color:#1e293b;font-size:5.5px;font-weight:700;">
           <span>Minorista (1 un):</span>
           <span style="font-weight:900;">${esc(formatPYG(item.precio_venta))}</span>
         </div>
         <div style="width:100%;background:#f59e0b;color:#0f172a;border:1px solid #b45309;border-radius:2px;padding:1px 0;text-align:center;display:flex;align-items:center;justify-content:center;gap:2px;">
-          <span style="font-weight:900;text-transform:uppercase;font-size:5px;">MAYORISTA (${escalaMayorista?.min_qty || 3}+):</span>
+          <span style="font-weight:900;text-transform:uppercase;font-size:5px;">MAYORISTA (${escalaMayorista.min_qty}+):</span>
           <span style="font-weight:900;font-size:${campos.fuente_tamano_precio}px;letter-spacing:-0.2px;">${esc(formatPYG(may).replace("₲", "").trim())}</span>
         </div>
       `
     } else {
-      const may = escalaMayorista ? escalaMayorista.precio_unitario : item.precio_venta * 0.9
+      const may = escalaMayorista.precio_unitario
       priceBlock = `
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:1px;width:100%;">
           <div style="background:#0f172a;color:#fff;border-radius:2px;padding:0.5px;text-align:center;">
@@ -186,7 +190,7 @@ function renderLabelCellHtml(item: ResolvedItem, campos: typeof DEFAULT_CAMPOS, 
             <div style="font-weight:900;font-size:${campos.fuente_tamano_precio * 0.75}px;">${esc(formatPYG(item.precio_venta).replace("₲", "").trim())}</div>
           </div>
           <div style="background:#f59e0b;color:#0f172a;border:1px solid #b45309;border-radius:2px;padding:0.5px;text-align:center;">
-            <div style="font-size:4.5px;font-weight:900;text-transform:uppercase;">${escalaMayorista?.min_qty || 3}+ Unidades</div>
+            <div style="font-size:4.5px;font-weight:900;text-transform:uppercase;">${escalaMayorista.min_qty}+ Unidades</div>
             <div style="font-weight:900;font-size:${campos.fuente_tamano_precio * 0.75}px;">${esc(formatPYG(may).replace("₲", "").trim())}</div>
           </div>
         </div>
@@ -297,7 +301,20 @@ const SAMPLE_ITEM: ResolvedItem = {
 export default function LabelsPage() {
   const toast = useToast()
 
+  const distribuidora = useFeatures().verticalSlug === "distribuidora"
   const [origen, setOrigen] = useState<Origen>("productos")
+  const [buscaFactura, setBuscaFactura] = useState("")
+  const [facturas, setFacturas] = useState<any[]>([])
+  useEffect(() => {
+    if (origen !== "factura") return
+    let vigente = true
+    const t = setTimeout(() => {
+      api.purchases.listPOs(buscaFactura.trim() ? { search: buscaFactura.trim() } : { dias: 15 })
+        .then((r) => { if (vigente) setFacturas([...r].sort((a, b) => String(b.fecha).localeCompare(String(a.fecha))).slice(0, 40)) })
+        .catch(() => { if (vigente) setFacturas([]) })
+    }, 300)
+    return () => { vigente = false; clearTimeout(t) }
+  }, [origen, buscaFactura])
   const [tipoImpresora, setTipoImpresora] = useState<TipoImpresora>("pantum_rollo")
   const [campos, setCampos] = useState(DEFAULT_CAMPOS)
   const [previewScale, setPreviewScale] = useState<number>(3.5)
@@ -497,6 +514,7 @@ export default function LabelsPage() {
     // Precio de lista, no el de la promo vigente: la etiqueta sigue en la
     // gondola mucho despues de que la oferta termino.
     const precio = precioEstandar(p)
+    const tramo = p.precio_mayorista && p.precio_mayorista_min_qty ? [{ min_qty: p.precio_mayorista_min_qty, precio_unitario: Number(p.precio_mayorista) }] : []
 
     setItems((prev) => {
       const existing = prev.find((i) => i.product_id === p.id)
@@ -514,7 +532,7 @@ export default function LabelsPage() {
           costo_unitario: Number((p as any).costo_promedio) || undefined,
           cantidad: qty,
           categoria_nombre: (p as any).categoria?.nombre || "General",
-          escalas: (p as any).escalas || [],
+          escalas: tramo,
         },
       ]
     })
@@ -922,6 +940,7 @@ export default function LabelsPage() {
                 { id: "recepcion", label: "Recepción", icon: FileText },
                 { id: "proveedor", label: "Proveedor", icon: Truck },
                 { id: "categoria", label: "Categoría", icon: Layers },
+                ...(distribuidora ? [{ id: "factura", label: "Factura de compra", icon: FileText }, { id: "precios", label: "Precios cambiados", icon: Tag }] : []),
               ].map((tab) => {
                 const Icon = tab.icon
                 const active = origen === tab.id
@@ -1060,6 +1079,45 @@ export default function LabelsPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+            )}
+
+            {origen === "factura" && (
+              <div className="space-y-2">
+                <input
+                  type="text"
+                  value={buscaFactura}
+                  onChange={(e) => setBuscaFactura(e.target.value)}
+                  placeholder="Número de factura o proveedor..."
+                  className="w-full px-3 py-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs text-slate-900 dark:text-white outline-none focus:border-amber-500"
+                />
+                <div className="max-h-64 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+                  {facturas.map((f) => (
+                    <button
+                      key={f.id}
+                      onClick={() => runResolve({ purchase_order_id: f.id, cantidad_default: 1 })}
+                      className="w-full p-2.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-900 flex justify-between gap-3 cursor-pointer"
+                    >
+                      <span className="font-bold text-slate-900 dark:text-white truncate">{f.numero_factura || f.numero} · {f.supplier_name || f.supplier?.razon_social || "Proveedor"}</span>
+                      <span className="text-slate-500 font-posMono shrink-0">{fechaCorta(f.fecha_documento || f.fecha)}</span>
+                    </button>
+                  ))}
+                  {!facturas.length && <div className="p-3 text-xs text-slate-500">No hay facturas con esa búsqueda.</div>}
+                </div>
+              </div>
+            )}
+
+            {origen === "precios" && (
+              <div className="grid grid-cols-2 gap-2">
+                {[["Hoy", 0], ["Esta semana", 7]].map(([texto, dias]) => (
+                  <button
+                    key={texto}
+                    onClick={() => runResolve({ precios_desde: hoyMenos(dias as number), cantidad_default: 1 })}
+                    className="py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-amber-500 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {texto}
+                  </button>
+                ))}
               </div>
             )}
 
@@ -2003,7 +2061,7 @@ export default function LabelsPage() {
                     <input
                       name="price1"
                       type="text"
-                      defaultValue={editingScalesItem.escalas?.[0]?.precio_unitario || Math.round(editingScalesItem.precio_venta * 0.9)}
+                      defaultValue={gs(editingScalesItem.escalas?.[0]?.precio_unitario || 0) || ""}
                       className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold font-posMono text-slate-900 dark:text-white text-center"
                     />
                   </div>
@@ -2030,7 +2088,7 @@ export default function LabelsPage() {
                     <input
                       name="price2"
                       type="text"
-                      defaultValue={editingScalesItem.escalas?.[1]?.precio_unitario || ""}
+                      defaultValue={gs(editingScalesItem.escalas?.[1]?.precio_unitario || 0) || ""}
                       placeholder="Opcional"
                       className="w-full px-3 py-2 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs font-bold font-posMono text-slate-900 dark:text-white text-center"
                     />

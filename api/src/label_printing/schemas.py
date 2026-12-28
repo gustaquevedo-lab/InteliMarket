@@ -1,7 +1,7 @@
 from pydantic import BaseModel, Field
 from typing import Optional
 from uuid import UUID
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 
@@ -97,6 +97,8 @@ class LabelSourceFilter(BaseModel):
     proveedor_id: Optional[UUID] = None
     receipt_id: Optional[UUID] = None
     categoria_id: Optional[UUID] = None
+    purchase_order_id: Optional[UUID] = None  # factura de compra
+    precios_desde: Optional[date] = None  # productos cuyo precio cambió desde ese día
     cantidad_default: int = 1
 
 
