@@ -10,7 +10,7 @@ import { api, type TvCutItem, type TvCutsResponse } from "../../api"
 
 const SLIDE_DURATION_SEC = 5
 
-// Foto protagonista de gran formato para pizarra de 2 productos
+// Foto protagonista estandarizada: mismo encuadre y recorte uniforme para todos los cortes
 function CutHeroImage({
   corte,
   isLight,
@@ -37,12 +37,16 @@ function CutHeroImage({
       }`}
     >
       {corte.imagen_url && !imgError ? (
-        <img
-          src={corte.imagen_url}
-          alt={corte.nombre}
-          onError={() => setImgError(true)}
-          className="w-full h-full object-contain p-2 sm:p-3 transition-transform duration-700 hover:scale-105"
-        />
+        <>
+          <img
+            src={corte.imagen_url}
+            alt={corte.nombre}
+            onError={() => setImgError(true)}
+            className="w-full h-full object-cover object-center scale-[1.12] transition-transform duration-700"
+          />
+          {/* Viñeta sutil para unificar contraste y legibilidad de badges */}
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/35 via-transparent to-slate-950/20 pointer-events-none" />
+        </>
       ) : (
         <div
           className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br ${
@@ -62,16 +66,16 @@ function CutHeroImage({
         </div>
       )}
 
-      {/* Badges flotantes superiores */}
+      {/* Badges flotantes superiores uniformes */}
       <div className="absolute top-2.5 left-2.5 right-2.5 flex items-start justify-between gap-2 pointer-events-none">
         <div className="flex items-center gap-1.5 flex-wrap">
           {corte.plu ? (
-            <span className="font-mono text-xs sm:text-sm font-black px-2.5 py-1 rounded-lg bg-slate-900/90 text-amber-300 border border-slate-700 shadow-lg backdrop-blur-sm">
+            <span className="font-mono text-xs sm:text-sm font-black px-2.5 py-1 rounded-lg bg-slate-950/90 text-amber-300 border border-slate-700 shadow-lg backdrop-blur-sm">
               PLU {corte.plu}
             </span>
           ) : null}
           {corte.categoria && (
-            <span className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-slate-900/80 text-white border border-slate-700/70 shadow-md backdrop-blur-sm">
+            <span className="text-[11px] sm:text-xs font-extrabold uppercase tracking-wider px-2.5 py-1 rounded-lg bg-slate-950/80 text-white border border-slate-700/70 shadow-md backdrop-blur-sm">
               {corte.categoria}
             </span>
           )}
@@ -225,7 +229,8 @@ export default function CarniceriaTvDigitalPage() {
 
   const visibleCortes = useMemo(() => tvData?.cuts?.filter((c) => c.visible_en_tv) || [], [tvData])
 
-  // Emparejar 2 productos por pantalla (1 normal + 1 promo) particionando entre TV 1 y TV 2
+  // Emparejar 2 productos por pantalla particionando entre TV 1 y TV 2:
+  // Prioriza mostrar todos los cortes normales (2 por slide) e intercala las promociones cada 3 slides
   const pages = useMemo(() => {
     const normals = visibleCortes.filter((c) => !c.en_promo)
     const promos = visibleCortes.filter((c) => c.en_promo)
@@ -247,9 +252,34 @@ export default function CarniceriaTvDigitalPage() {
     const chunks: TvCutItem[][] = []
 
     if (myNormals.length > 0 && myPromos.length > 0) {
-      const totalSlides = Math.max(myNormals.length, myPromos.length)
-      for (let i = 0; i < totalSlides; i++) {
-        chunks.push([myNormals[i % myNormals.length], myPromos[i % myPromos.length]])
+      let nIdx = 0
+      let pIdx = 0
+      let slideIdx = 0
+      // Recorrer todos los normales al menos una vez; cada 3 slides (0, 3, 6...) destaca 1 oferta + 1 normal
+      while (nIdx < myNormals.length) {
+        if (slideIdx % 3 === 0) {
+          chunks.push([myNormals[nIdx], myPromos[pIdx % myPromos.length]])
+          nIdx += 1
+          pIdx += 1
+        } else {
+          const first = myNormals[nIdx]
+          const second = myNormals[nIdx + 1]
+          if (second) {
+            chunks.push([first, second])
+            nIdx += 2
+          } else {
+            // Si queda un normal impar al final, emparejarlo con la siguiente promo o el primer normal
+            chunks.push([first, myPromos[pIdx % myPromos.length]])
+            nIdx += 1
+            pIdx += 1
+          }
+        }
+        slideIdx += 1
+      }
+      // Si quedaron promos sin mostrarse en la vuelta, agregarlas al final emparejadas con un normal
+      while (pIdx < myPromos.length) {
+        chunks.push([myNormals[pIdx % myNormals.length], myPromos[pIdx]])
+        pIdx += 1
       }
       return chunks
     }
