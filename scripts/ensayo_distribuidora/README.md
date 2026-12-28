@@ -46,3 +46,7 @@ y comparan con el legacy. Los movimientos del personal se copiaron desde octubre
 `motivos_notas.sh` (50 s) compara las notas de crédito de 2026 por motivo y repite las 18 cajas de diciembre con descuentos (autorización, devoluciones y existencia).
 
 `retenciones.sh` (30 s) repite las 178 cajas de octubre a diciembre que retuvieron IVA a proveedores y compara monto propuesto y asiento; `permisos_actividades.sh` (25 s) intenta con un vendedor cada acción de crédito y compara el cierre de actividades con los comprobantes de fin de mes.
+
+`tesoreria.sh` (50 s) registra las 291 boletas de depósito desde octubre y compara el asiento de cada cierre, vuelve a cerrar las 586 cajas con faltante o sobrante,
+e intenta con un vendedor cada ruta que escribe maestros, usuarios, empresa o tesorería (la regla está en `api/src/sales_orders/permisos.py`, tabla `ESCRITURA`).
+`rechazos.sh` (60 s) repite las cajas del 23/12 con lo devuelto rechazado al momento de la entrega. `pantallas/flujo_nota_firmada.cjs` descuenta una nota de otra factura en la rendición.
