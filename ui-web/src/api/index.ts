@@ -3084,7 +3084,7 @@ export const api = {
     get: (id: string) => client.get<Quote>(`/v1/quotes/${id}`),
     create: (data: Partial<Quote>) => client.post<Quote>("/v1/quotes", data),
     update: (id: string, data: Partial<Quote>) => client.put<Quote>(`/v1/quotes/${id}`, data),
-    convertToSale: (id: string, data?: { branch_id?: string; condicion?: string; tipo_comprobante?: string }) => client.post<{ sale: Sale; quote: Quote }>(`/v1/quotes/${id}/convert`, data),
+    convertToSale: (id: string, data?: { branch_id?: string; warehouse_id?: string; condicion?: string; tipo_comprobante?: string }) => client.post<{ sale: Sale; quote: Quote }>(`/v1/quotes/${id}/convert`, data),
     changeStatus: (id: string, estado: string) => client.post<Quote>(`/v1/quotes/${id}/status?estado=${encodeURIComponent(estado)}`),
     expire: () => client.post<{expiradas: number}>("/v1/quotes/expire"),
   },

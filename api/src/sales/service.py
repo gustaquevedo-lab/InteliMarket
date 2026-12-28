@@ -524,6 +524,8 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         if await libro.libro_activo(db, data.company_id):
             costos = {pid: gs(c or 0) for pid, c in (await db.execute(
                 select(Product.id, Product.costo_promedio).where(Product.id.in_(sin_costo)))).all()}
+            for i in data.items:  # el kardex de la salida usa el mismo costo que la venta (06-05)
+                i.costo_unitario = i.costo_unitario or costos.get(i.product_id, i.costo_unitario)
 
     sale = Sale(
         id=data.id or uuid.uuid4(),
@@ -841,6 +843,12 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
             # Regla 03-03: no truncar decimales (2,5 kg -> 3 en stock entero)
             pedido[item_data.product_id] = pedido.get(item_data.product_id, 0) + int(math.ceil(float(item_data.cantidad)))
 
+    if pedido and not data.warehouse_id:
+        # Regla 06-05: con varios depósitos no se elige uno al azar
+        from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+        if await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO):
+            raise ValueError("La venta no dice de qué depósito sale la mercadería")
+
     # Bloquea las filas en orden fijo (evita deadlocks entre ventas) y valida todo antes de tocar nada.
     filas = {}
     for pid in sorted(pedido, key=str):
@@ -919,6 +927,11 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
                 )
 
             avg_cost = (actual_cost / Decimal(str(qty_to_deduct))).quantize(Decimal("1")) if qty_to_deduct > 0 else Decimal("0")
+
+            if not lots and item_data.costo_unitario:
+                from api.src.integrated_finance import libro
+                if await libro.libro_activo(db, sale.company_id):
+                    avg_cost = Decimal(gs(item_data.costo_unitario))
 
             # Regla 06-04: si hubo salidas por lote, no duplicar el movimiento por el total completo;
             # solo registrar el remanente sin lote (evita contar dos veces la venta en el kardex).

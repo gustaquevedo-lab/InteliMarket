@@ -181,6 +181,28 @@ async def test_deduct_stock_ceils_fractional_quantity():
     assert stock.cantidad == 7  # 10 - ceil(2.5) = 7 (antes truncaba a 2 -> 8)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto", [True, False])
+async def test_sin_deposito_solo_vende_quien_no_tiene_control_estricto(estricto):
+    from api.src.sales.service import _deduct_stock_for_sale
+
+    pid = uuid.uuid4()
+    stock = Stock(id=uuid.uuid4(), product_id=pid, warehouse_id=uuid.uuid4(), cantidad=10)
+    sale = Sale(id=uuid.uuid4(), company_id=uuid.uuid4(), numero="001-001-0306461")
+    data = SaleCreate(company_id=sale.company_id, items=[SaleItemInput(product_id=pid, cantidad=Decimal("2"), precio_unitario=Decimal("1000"))])
+    db = AsyncMock()
+    db.add = MagicMock()
+    db.execute.side_effect = [_res_list([]), _res_scalar(stock), _res_list([])]
+    with patch("api.src.sales_orders.permisos.regla_empresa", AsyncMock(return_value=estricto)):
+        if estricto:
+            with pytest.raises(ValueError, match="depósito"):
+                await _deduct_stock_for_sale(db, sale, data)
+            assert stock.cantidad == 10
+        else:
+            await _deduct_stock_for_sale(db, sale, data)
+            assert stock.cantidad == 8
+
+
 # ── 03-04 / 04-02: romaneo por sector en cajas + sueltas y marca impreso ─────
 
 @pytest.mark.asyncio

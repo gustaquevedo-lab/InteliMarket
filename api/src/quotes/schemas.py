@@ -98,6 +98,7 @@ class QuoteWithItems(QuoteResponse):
 
 class QuoteConvertToSale(BaseModel):
     branch_id: Optional[UUID] = None
+    warehouse_id: Optional[UUID] = None
     emission_point_id: Optional[UUID] = None
     tipo_comprobante: str = "factura"
     condicion: str = "contado"

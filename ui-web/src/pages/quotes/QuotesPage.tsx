@@ -46,6 +46,8 @@ export default function QuotesPage() {
   const [showConvertModal, setShowConvertModal] = useState(false)
   const [convertingQuote, setConvertingQuote] = useState<Quote | null>(null)
   const [convertBranch, setConvertBranch] = useState("")
+  const [convertDeposito, setConvertDeposito] = useState("")
+  const [depositos, setDepositos] = useState<{ id: string; nombre: string }[]>([])
   const [convertCondicion, setConvertCondicion] = useState("contado")
   const [convertTipo, setConvertTipo] = useState("factura_credito")
   const [converting, setConverting] = useState(false)
@@ -69,6 +71,7 @@ export default function QuotesPage() {
   }
 
   useEffect(() => { fetchData() }, [filterStatus])
+  useEffect(() => { if (showConvertModal) api.warehouses.list().then(setDepositos).catch(() => {}) }, [showConvertModal])
 
   const filtered = quotes.filter((q) => {
     if (!search) return true
@@ -203,6 +206,7 @@ export default function QuotesPage() {
     try {
       const result = await api.quotes.convertToSale(convertingQuote.id, {
         branch_id: convertBranch || undefined,
+        warehouse_id: convertDeposito || undefined,
         condicion: convertCondicion,
         tipo_comprobante: convertTipo,
       })
@@ -212,8 +216,8 @@ export default function QuotesPage() {
       setShowConvertModal(false)
       setConvertingQuote(null)
       toast.success("Convertida", `Venta ${result.sale.numero} generada desde cotización`)
-    } catch {
-      toast.error("Error", "No se pudo convertir la cotización a venta")
+    } catch (e: any) {
+      toast.error("Error", e?.message || "No se pudo convertir la cotización a venta")
     } finally {
       setConverting(false)
     }
@@ -974,6 +978,13 @@ export default function QuotesPage() {
                 </span>
               </p>
               <div className="space-y-3">
+                <div>
+                  <label className="label-field">Depósito del que sale la mercadería</label>
+                  <select className="input-field" value={convertDeposito} onChange={(e) => setConvertDeposito(e.target.value)}>
+                    <option value="">Elegir…</option>
+                    {depositos.map((d) => <option key={d.id} value={d.id}>{d.nombre}</option>)}
+                  </select>
+                </div>
                 <div>
                   <label className="label-field">Condición</label>
                   <select

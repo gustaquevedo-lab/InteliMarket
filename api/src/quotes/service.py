@@ -263,6 +263,7 @@ async def convert_quote_to_sale(db: AsyncSession, quote_id: str, data: QuoteConv
     sale_create = SaleCreate(
         company_id=quote.company_id,
         branch_id=data.branch_id or quote.branch_id,
+        warehouse_id=data.warehouse_id,
         customer_id=quote.customer_id,
         emission_point_id=data.emission_point_id,
         tipo_comprobante=data.tipo_comprobante,
