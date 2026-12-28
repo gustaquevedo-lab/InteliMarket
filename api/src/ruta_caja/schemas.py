@@ -95,6 +95,7 @@ class RouteSessionResponse(BaseModel):
     patente: Optional[str] = None
     chofer_nombre: Optional[str] = None
     legacy_caja_id: Optional[int] = None
+    sucursal: str = "1"
     trip_id: Optional[UUID] = None
     requiere_autorizacion: bool = False
     cierre_virtual_at: Optional[datetime] = None
@@ -164,6 +165,7 @@ class BankDepositCreate(BaseModel):
     route_liquidation_ids: list[str] = []
     cash_session_ids: list[str] = []
     check_ids: list[str] = []
+    sucursal: str = "1"
     observaciones: Optional[str] = None
     created_by: str
 
@@ -198,6 +200,10 @@ class GlobalCloseRequest(BaseModel):
     route_liquidation_ids: Optional[list[str]] = None
 
 
+class SucursalRequest(BaseModel):
+    sucursal: str
+
+
 class RevertGlobalCloseRequest(BaseModel):
     motivo: str
 
@@ -224,5 +230,6 @@ class TreasuryDailySummaryResponse(BaseModel):
     totales: dict
     pending_checks_al_dia: list[dict] = []
     open_sessions_blocking: int = 0
+    abiertas_por_sucursal: dict[str, int] = {}
     bank_accounts: list[dict] = []
     deposits: list[dict] = []

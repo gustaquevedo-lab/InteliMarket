@@ -3300,11 +3300,11 @@ def sync_cta_cte_personal(pg, my, completo=True):
         cur.execute("SELECT MAX(IDNOTACREDITO) FROM notacredito")
         desde_nc = 0 if completo else (cur.fetchone()[0] or 0) - 3000
         cur.execute("SELECT f.IDFUNCIONARIO, f.NOMBRE, f.APELLIDO, f.CI_NUMERO, f.ACTIVO, c.CARGO, s.SUCURSAL, f.DEPOSITO, f.CATEGORIA, "
-                    "f.TELEFONO1, f.FECHAING FROM funcionarios f LEFT JOIN cargo_funcionarios c ON c.IDCARGO = f.IDCARGO "
+                    "f.TELEFONO1, f.FECHAING, f.SUCURSAL FROM funcionarios f LEFT JOIN cargo_funcionarios c ON c.IDCARGO = f.IDCARGO "
                     "LEFT JOIN sucursal s ON s.ID = f.SUCURSAL")
         funcs = {}
         padron = {}
-        for fid, nom, ape, ci, activo, cargo, sucursal, deposito, vinculo, tel, ingreso in cur.fetchall():
+        for fid, nom, ape, ci, activo, cargo, sucursal, deposito, vinculo, tel, ingreso, suc_cod in cur.fetchall():
             if fid is None or not str(fid).strip():
                 continue
             f_str = str(fid).strip()
@@ -3314,7 +3314,7 @@ def sync_cta_cte_personal(pg, my, completo=True):
             funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30), txt_keep(ape, 70))
             ing = safe_dt(ingreso)
             padron[f_str] = (str(fid).strip(), bool(activo), ficha(cargo, 60), ficha(sucursal, 60), uuid.uuid5(NS, f"wh:{deposito}") if deposito else None,
-                             ficha(vinculo, 30), ficha(tel, 25), ing.date() if ing and ing.year > 1950 else None)
+                             ficha(vinculo, 30), ficha(tel, 25), ing.date() if ing and ing.year > 1950 else None, str(suc_cod) if suc_cod else None)
         cur.execute(
             """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
                       NUMERO, MONTO, OBSERVACION, DEBITOCREDITO, FECHA, FECHAVENCIMIENTO,
@@ -3339,11 +3339,12 @@ def sync_cta_cte_personal(pg, my, completo=True):
     resolve = make_func_resolver(pg, my)
     with pg.cursor() as cur:
         cur.executemany(
-            """INSERT INTO employees (company_id, codigo, nombre, cedula, apellido, user_id, activo, cargo, sucursal, warehouse_id, vinculo, telefono, fecha_ingreso)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """INSERT INTO employees (company_id, codigo, nombre, cedula, apellido, user_id, activo, cargo, sucursal, warehouse_id, vinculo, telefono, fecha_ingreso, sucursal_codigo)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, cedula = EXCLUDED.cedula, apellido = EXCLUDED.apellido,
                    user_id = EXCLUDED.user_id, activo = EXCLUDED.activo, cargo = EXCLUDED.cargo, sucursal = EXCLUDED.sucursal,
-                   warehouse_id = EXCLUDED.warehouse_id, vinculo = EXCLUDED.vinculo, telefono = EXCLUDED.telefono, fecha_ingreso = EXCLUDED.fecha_ingreso""",
+                   warehouse_id = EXCLUDED.warehouse_id, vinculo = EXCLUDED.vinculo, telefono = EXCLUDED.telefono, fecha_ingreso = EXCLUDED.fecha_ingreso,
+                   sucursal_codigo = EXCLUDED.sucursal_codigo""",
             [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], funcs[k][2], resolve(crudo), *datos) for k, (crudo, *datos) in padron.items() if k])
     pg.commit()
 
@@ -4154,6 +4155,12 @@ def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
     n_s = upsert(pg, "route_sessions", ["id", "company_id", "cobrador_id", "route_id", "fecha", "estado",
                                         "fondo_inicial", "opened_at", "closed_at", "created_by", "legacy_caja_id", "sucursal", "monto_a_rendir"], sess)
     nuevas_sid = {r[0] for r in sess}
+    if not DRY_RUN:  # en Columbia la sucursal se corrige tambien en las ya cerradas (04-22)
+        with pg.cursor() as cur:
+            cur.executemany("UPDATE route_sessions s SET sucursal=%s WHERE s.id=%s AND s.sucursal<>%s AND NOT EXISTS "
+                            "(SELECT 1 FROM route_liquidations l WHERE l.route_session_id=s.id AND l.global_closing_id IS NOT NULL)",
+                            [(c["sucursal"], sid_de[i], c["sucursal"]) for i, c in cajas.items() if c.get("sucursal")])
+        pg.commit()
 
     liq_de, items = {}, []
     for i, c in cajas.items():

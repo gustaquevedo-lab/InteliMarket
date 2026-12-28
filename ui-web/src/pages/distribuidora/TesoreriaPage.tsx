@@ -24,6 +24,9 @@ export default function TesoreriaPage() {
   const [maturing, setMaturing] = useState<MaturingCheck[]>([])
   const [loading, setLoading] = useState(true)
   const [fecha, setFecha] = useState(today)
+  const [suc, setSuc] = useState("1")
+  const [sucursales, setSucursales] = useState<{ codigo: string; nombre: string }[]>([])
+  useEffect(() => { api.distribuidora.rutaCaja.sucursales().then(setSucursales).catch(() => {}) }, [])
   const [showDepositModal, setShowDepositModal] = useState(false)
   const [depositing, setDepositing] = useState(false)
   const [closingGlobal, setClosingGlobal] = useState(false)
@@ -60,6 +63,9 @@ export default function TesoreriaPage() {
 
   useEffect(() => { load() }, [companyId, fecha])
 
+  const rutas = (summary?.rutas || []).filter(r => (r.sucursal || "1") === suc)
+  const abiertas = summary?.abiertas_por_sucursal?.[suc] || 0
+  const nombreSuc = (c: string) => sucursales.find(s => s.codigo === c)?.nombre || c
   const pendingChecks = summary?.pending_checks_al_dia || []
   const selectedChecksTotal = pendingChecks
     .filter(c => selectedCheckIds.includes(c.id))
@@ -88,7 +94,7 @@ export default function TesoreriaPage() {
     }
     setDepositing(true)
     try {
-      const pendingLiqIds = (summary?.rutas || [])
+      const pendingLiqIds = rutas
         .filter(r => !r.depositado)
         .map(r => r.liquidation_id)
         .filter(Boolean)
@@ -96,6 +102,7 @@ export default function TesoreriaPage() {
       await api.distribuidora.rutaCaja.createBankDeposit({
         company_id: companyId,
         fecha,
+        sucursal: suc,
         bank_account_id: depositForm.bank_account_id || undefined,
         bank_name: depositForm.bank_name,
         account_number: depositForm.account_number,
@@ -123,7 +130,7 @@ export default function TesoreriaPage() {
   const handleGlobalClose = async () => {
     setClosingGlobal(true)
     try {
-      const res = await api.distribuidora.rutaCaja.globalClose({ fecha, sucursal: "1" })
+      const res = await api.distribuidora.rutaCaja.globalClose({ fecha, sucursal: suc })
       toast.success(`Cierre Global #${res.grupo_numero} generado`)
       load()
     } catch (e: any) {
@@ -176,15 +183,18 @@ export default function TesoreriaPage() {
     }
   }
 
-  const totales = summary?.totales
+  const sumar = (k: "efectivo" | "cheques" | "pagares") => rutas.reduce((a, r) => a + r[k], 0)
   const retail = summary?.retail
-  const latestActiveClosingId = closings.find(c => c.estado === "cerrado")?.id
+  const ultimoActivo = (c: TreasuryGlobalClosing) => closings.find(x => x.estado === "cerrado" && x.sucursal === c.sucursal)?.id === c.id
 
   return (
     <div className="max-w-6xl mx-auto p-4 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-bold">Tesorería y Cierre Global</h1>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <select name="sucursal" aria-label="Sucursal" value={suc} onChange={e => setSuc(e.target.value)} className="border rounded-lg px-3 py-1.5 text-sm">
+            {(sucursales.length ? sucursales : [{ codigo: "1", nombre: "Casa Central" }]).map(s => <option key={s.codigo} value={s.codigo}>{s.nombre}</option>)}
+          </select>
           <input
             type="date"
             value={fecha}
@@ -199,7 +209,7 @@ export default function TesoreriaPage() {
           </button>
           <button
             onClick={handleGlobalClose}
-            disabled={closingGlobal || (summary?.open_sessions_blocking || 0) > 0}
+            disabled={closingGlobal || abiertas > 0}
             className="flex items-center gap-2 bg-emerald-600 text-white px-3 py-2 rounded-lg text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
           >
             <Lock size={15} /> {closingGlobal ? "Cerrando..." : "Cierre Global"}
@@ -207,10 +217,10 @@ export default function TesoreriaPage() {
         </div>
       </div>
 
-      {(summary?.open_sessions_blocking || 0) > 0 && (
+      {abiertas > 0 && (
         <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 flex items-center gap-2 text-sm text-amber-800">
           <AlertTriangle size={16} />
-          Hay {summary?.open_sessions_blocking} caja(s) abierta(s) con movimientos en esta fecha. El cierre global está bloqueado hasta cerrarlas.
+          Hay {abiertas} caja(s) abierta(s) con movimientos en esta fecha en {nombreSuc(suc)}. El cierre global está bloqueado hasta cerrarlas.
         </div>
       )}
 
@@ -223,11 +233,11 @@ export default function TesoreriaPage() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="rounded-xl border p-4 bg-blue-50">
               <p className="text-xs text-gray-500 mb-1">Total efectivo rutas</p>
-              <p className="text-lg font-bold text-blue-700">{formatPYG(totales?.total_efectivo)}</p>
+              <p className="text-lg font-bold text-blue-700">{formatPYG(sumar("efectivo"))}</p>
             </div>
             <div className="rounded-xl border p-4 bg-purple-50">
               <p className="text-xs text-gray-500 mb-1">Cheques / pagarés</p>
-              <p className="text-lg font-bold text-purple-700">{formatPYG((totales?.total_cheques || 0) + (totales?.total_pagares || 0))}</p>
+              <p className="text-lg font-bold text-purple-700">{formatPYG(sumar("cheques") + sumar("pagares"))}</p>
             </div>
             <div className="rounded-xl border p-4 bg-amber-50">
               <p className="text-xs text-gray-500 mb-1">Cheques al día sin depositar</p>
@@ -243,9 +253,9 @@ export default function TesoreriaPage() {
             <h2 className="font-semibold text-gray-800 mb-2 flex items-center gap-2">
               <Truck size={16} className="text-gray-400" /> Resumen por cobrador
             </h2>
-            {!summary?.rutas || summary.rutas.length === 0 ? (
+            {rutas.length === 0 ? (
               <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 text-center text-gray-500 text-sm">
-                Sin liquidaciones autorizadas este día.
+                Sin liquidaciones autorizadas este día en {nombreSuc(suc)}.
               </div>
             ) : (
               <div className="rounded-lg border overflow-x-auto">
@@ -261,7 +271,7 @@ export default function TesoreriaPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y">
-                    {summary.rutas.map((r, i) => (
+                    {rutas.map((r, i) => (
                       <tr key={i} className="hover:bg-gray-50">
                         <td className="px-4 py-2 font-medium text-gray-800">{r.cobrador_nombre || r.cobrador_id}</td>
                         <td className="px-4 py-2 text-right">{formatPYG(r.efectivo)}</td>
@@ -398,7 +408,7 @@ export default function TesoreriaPage() {
                       <tr key={c.id}>
                         <td className="px-3 py-2 font-medium">#{c.grupo_numero}</td>
                         <td className="px-3 py-2">{c.fecha}</td>
-                        <td className="px-3 py-2">{c.sucursal}</td>
+                        <td className="px-3 py-2">{nombreSuc(c.sucursal)}</td>
                         <td className="px-3 py-2 text-right">{formatPYG(c.total_efectivo)}</td>
                         <td className="px-3 py-2 text-right">{formatPYG(c.total_cheques)}</td>
                         <td className="px-3 py-2 text-right">{formatPYG(c.total_depositado)}</td>
@@ -409,7 +419,7 @@ export default function TesoreriaPage() {
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           <button onClick={() => imprimirCierre(c.id)} className="mr-3 text-xs text-blue-600 hover:underline">Imprimir</button>
-                          {c.id === latestActiveClosingId && (
+                          {ultimoActivo(c) && (
                             <button onClick={() => handleRevertClosing(c.id)} className="text-xs text-red-600 hover:underline inline-flex items-center gap-1">
                               <RotateCcw size={12} /> Revertir
                             </button>

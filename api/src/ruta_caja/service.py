@@ -28,6 +28,38 @@ from api.src.ruta_caja.models import (
 from api.src.ruta_caja.schemas import BankDepositCreate, PreCloseAuthRequest
 
 
+async def sucursales(db: AsyncSession, company_id: str) -> list[dict]:
+    """Las del padrón de funcionarios; sin padrón, casa central."""
+    filas = (await db.execute(
+        text("""SELECT sucursal_codigo AS codigo, MAX(sucursal) AS nombre FROM employees
+                WHERE company_id = :c AND sucursal_codigo IS NOT NULL GROUP BY 1 ORDER BY 1"""), {"c": str(company_id)})).fetchall()
+    return [{"codigo": r.codigo, "nombre": r.nombre or r.codigo} for r in filas] or [{"codigo": "1", "nombre": "Casa Central"}]
+
+
+async def _sucursal_de(db: AsyncSession, company_id: str, *personas) -> str:
+    """Regla 04-22: la caja es de la sucursal de quien la abre; si no está en el padrón, la del cobrador."""
+    for uid in filter(None, personas):
+        cod = (await db.execute(
+            text("SELECT sucursal_codigo FROM employees WHERE company_id = :c AND user_id = :u AND sucursal_codigo IS NOT NULL ORDER BY activo DESC LIMIT 1"),
+            {"c": str(company_id), "u": str(uid)})).scalar()
+        if isinstance(cod, str) and cod:
+            return cod
+    return "1"
+
+
+async def cambiar_sucursal(db: AsyncSession, company_id: str, session_id: str, sucursal: str) -> dict:
+    ses = (await db.execute(select(RouteSession).where(RouteSession.id == session_id, RouteSession.company_id == company_id).with_for_update())).scalar_one_or_none()
+    if not ses:
+        raise HTTPException(status_code=404, detail="Caja no encontrada")
+    if sucursal not in {s["codigo"] for s in await sucursales(db, company_id)}:
+        raise HTTPException(status_code=400, detail="Esa sucursal no existe")
+    if (await db.execute(text("SELECT 1 FROM route_liquidations WHERE route_session_id = :s AND global_closing_id IS NOT NULL LIMIT 1"), {"s": session_id})).scalar():
+        raise HTTPException(status_code=409, detail="La caja ya entró en un cierre global: primero hay que revertirlo")
+    ses.sucursal = sucursal
+    await db.commit()
+    return {"id": str(ses.id), "sucursal": sucursal}
+
+
 async def open_route_session(
     db: AsyncSession,
     company_id: str,
@@ -66,6 +98,7 @@ async def open_route_session(
         observaciones=observaciones,
         estado="abierta",
         created_by=created_by,
+        sucursal=await _sucursal_de(db, company_id, created_by, cobrador_id),
     )
     db.add(session)
     await db.flush()
@@ -1075,7 +1108,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
     # Sesiones abiertas con movimientos (bloquean cierre global 04-15 / 05-22)
     open_res = await db.execute(
         text("""
-            SELECT COUNT(DISTINCT rs.id)
+            SELECT COALESCE(rs.sucursal, '1'), COUNT(*)
             FROM route_sessions rs
             WHERE rs.company_id = :company_id
               AND rs.fecha = :fecha
@@ -1084,10 +1117,11 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
                 EXISTS (SELECT 1 FROM receivable_payments rp WHERE rp.route_session_id = rs.id AND COALESCE(rp.anulado, false) = false)
                 OR EXISTS (SELECT 1 FROM route_liquidations rl JOIN route_liquidation_items rli ON rli.liquidation_id = rl.id WHERE rl.route_session_id = rs.id)
               )
+            GROUP BY 1
         """),
         {"company_id": company_id, "fecha": fecha},
     )
-    open_sessions_blocking = int(open_res.scalar() or 0)
+    abiertas = {str(r[0]): int(r[1]) for r in open_res.fetchall()}
 
     # Cuentas bancarias (05-25)
     banks_res = await db.execute(
@@ -1116,7 +1150,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
     dep_res = await db.execute(
         text("""
             SELECT id, bank_name, account_number, referencia, monto_efectivo, monto_menudo, monto_cheques,
-                   global_closing_id, journal_entry_id, created_at
+                   global_closing_id, journal_entry_id, created_at, sucursal
             FROM bank_deposits
             WHERE company_id = :company_id AND fecha = :fecha AND anulado_at IS NULL
             ORDER BY created_at DESC
@@ -1134,6 +1168,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
             "monto_cheques": int(r.monto_cheques or 0),
             "global_closing_id": str(r.global_closing_id) if r.global_closing_id else None,
             "journal_entry_id": str(r.journal_entry_id) if r.journal_entry_id else None,
+            "sucursal": r.sucursal,
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
         for r in dep_res.fetchall()
@@ -1149,7 +1184,8 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
             "total_pagares": int(total_pagares),
         },
         "pending_checks_al_dia": pending_checks_al_dia,
-        "open_sessions_blocking": open_sessions_blocking,
+        "open_sessions_blocking": sum(abiertas.values()),
+        "abiertas_por_sucursal": abiertas,
         "bank_accounts": bank_accounts,
         "deposits": deposits,
     }
@@ -1247,6 +1283,7 @@ async def create_bank_deposit(db: AsyncSession, data: BankDepositCreate) -> Bank
         route_liquidation_ids=liq_ids,
         cash_session_ids=data.cash_session_ids or [],
         check_ids=chk_ids,
+        sucursal=data.sucursal or "1",
         observaciones=data.observaciones,
         created_by=data.created_by,
     )
@@ -1418,14 +1455,13 @@ async def create_global_closing(
     dep_ids = {str(r.bank_deposit_id) for r in liqs if r.bank_deposit_id}
     # Una caja apunta a una sola boleta, pero el grupo lleva varias (efectivo y una por tanda de cheques):
     # entran también las del día que no están atadas a ninguna caja ni a otro cierre.
-    # shortcut: bank_deposits no guarda sucursal; si otra sucursal cierra el mismo día con boletas sueltas, agregar la columna.
     sueltos = await db.execute(
         text("""
             SELECT id FROM bank_deposits
-            WHERE company_id = :cid AND fecha = :fecha AND global_closing_id IS NULL AND anulado_at IS NULL
+            WHERE company_id = :cid AND fecha = :fecha AND global_closing_id IS NULL AND anulado_at IS NULL AND sucursal = :suc
               AND route_liquidation_ids = '[]'::jsonb AND cash_session_ids = '[]'::jsonb
         """),
-        {"cid": company_id, "fecha": fecha},
+        {"cid": company_id, "fecha": fecha, "suc": suc},
     )
     dep_ids = sorted(dep_ids | {str(r.id) for r in sueltos.fetchall()})
     total_ef = sum(Decimal(str(r.efectivo_declarado or 0)) for r in liqs)
@@ -1487,7 +1523,7 @@ async def list_global_closings(db: AsyncSession, company_id: str, limit: int = 5
                    revertido_motivo, revertido_at, created_at
             FROM treasury_global_closings
             WHERE company_id = :cid
-            ORDER BY grupo_numero DESC, created_at DESC
+            ORDER BY created_at DESC
             LIMIT :lim
         """),
         {"cid": company_id, "lim": limit},

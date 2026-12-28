@@ -1260,7 +1260,7 @@ export interface PlanillaCaja {
   max_diferencia: number
   descuentos: number
 }
-export interface RouteSession { id: string; company_id: string; cobrador_id: string; cobrador_nombre?: string; patente?: string; chofer_nombre?: string; route_id?: string; fecha: string; cierre_virtual_at?: string; estado: 'abierta' | 'cerrada' | 'liquidada' | 'observada'; fondo_inicial: number; fondo_sobrante?: number; opened_at: string; closed_at?: string; created_by: string; liquidation?: RouteLiquidation; ar_summary?: { total_efectivo: number; total_cheques: number; total_pagares: number; total_nc: number }; legacy_caja_id?: number; trip_id?: string; rendicion?: Record<string, number> }
+export interface RouteSession { sucursal?: string; id: string; company_id: string; cobrador_id: string; cobrador_nombre?: string; patente?: string; chofer_nombre?: string; route_id?: string; fecha: string; cierre_virtual_at?: string; estado: 'abierta' | 'cerrada' | 'liquidada' | 'observada'; fondo_inicial: number; fondo_sobrante?: number; opened_at: string; closed_at?: string; created_by: string; liquidation?: RouteLiquidation; ar_summary?: { total_efectivo: number; total_cheques: number; total_pagares: number; total_nc: number }; legacy_caja_id?: number; trip_id?: string; rendicion?: Record<string, number> }
 export interface TreasuryDailySummary {
   fecha: string
   rutas: Array<{ liquidation_id: string; cobrador_id: string; cobrador_nombre?: string; efectivo: number; cheques: number; pagares: number; diferencia?: number; depositado?: boolean; bank_deposit_id?: string | null; global_closing_id?: string | null; sucursal?: string }>
@@ -1268,6 +1268,7 @@ export interface TreasuryDailySummary {
   totales: { total_efectivo: number; total_cheques: number; total_pagares: number }
   pending_checks_al_dia?: Array<{ id: string; numero: string; banco?: string; monto: number; fecha_emision?: string; fecha_vencimiento?: string; plaza?: string; customer_name?: string }>
   open_sessions_blocking?: number
+  abiertas_por_sucursal?: Record<string, number>
   bank_accounts?: Array<{ id: string; banco: string; tipo: string; numero_cuenta: string; moneda: string; saldo_actual: number; account_code?: string }>
   deposits?: Array<{ id: string; bank_name: string; account_number: string; referencia?: string; monto_efectivo: number; monto_menudo: number; monto_cheques: number; global_closing_id?: string | null; journal_entry_id?: string | null; created_at?: string }>
 }
@@ -4167,12 +4168,14 @@ export const api = {
         client.post<RouteLiquidation>(`/v1/distribuidora/route-liquidations/${id}/reject`, { observaciones }),
       getDailySummary: (company_id: string, fecha: string) =>
         client.get<TreasuryDailySummary>('/v1/distribuidora/treasury/daily-summary', { company_id, fecha } as any),
-      createBankDeposit: (data: { company_id: string; fecha: string; bank_account_id?: string; bank_name: string; account_number: string; monto_efectivo: number; monto_menudo?: number; monto_cheques: number; referencia?: string; route_liquidation_ids: string[]; cash_session_ids: string[]; check_ids?: string[]; observaciones?: string; created_by: string }) =>
+      createBankDeposit: (data: { sucursal?: string; company_id: string; fecha: string; bank_account_id?: string; bank_name: string; account_number: string; monto_efectivo: number; monto_menudo?: number; monto_cheques: number; referencia?: string; route_liquidation_ids: string[]; cash_session_ids: string[]; check_ids?: string[]; observaciones?: string; created_by: string }) =>
         client.post<any>('/v1/distribuidora/treasury/bank-deposit', data),
       globalClose: (data: { fecha: string; sucursal?: string; route_liquidation_ids?: string[] }) =>
         client.post<TreasuryGlobalClosing>('/v1/distribuidora/treasury/global-close', data),
       listGlobalClosings: (companyId?: string) =>
         client.get<TreasuryGlobalClosing[]>('/v1/distribuidora/treasury/global-closings', companyId ? ({ company_id: companyId } as any) : undefined),
+      sucursales: () => client.get<{ codigo: string; nombre: string }[]>('/v1/distribuidora/sucursales-caja'),
+      cambiarSucursal: (id: string, sucursal: string) => client.post(`/v1/distribuidora/route-sessions/${id}/sucursal`, { sucursal }),
       planillaCierreGlobal: (closingId: string) =>
         client.get<PlanillaCierreGlobal>(`/v1/distribuidora/treasury/global-closings/${closingId}/planilla`),
       revertGlobalClosing: (closingId: string, motivo: string) =>

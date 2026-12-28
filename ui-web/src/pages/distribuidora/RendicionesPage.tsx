@@ -34,6 +34,8 @@ export default function RendicionesPage() {
   const toast = useToast()
   const { hasPermission } = usePermissions()
   const opera = hasPermission("ruta_caja:operate")
+  const [sucursales, setSucursales] = useState<{ codigo: string; nombre: string }[]>([])
+  useEffect(() => { api.distribuidora.rutaCaja.sucursales().then(setSucursales).catch(() => {}) }, [])
   const [fecha, setFecha] = useState(hoyPy())
   const [cajas, setCajas] = useState<RouteSession[]>([])
   const [sid, setSid] = useState("")
@@ -156,7 +158,7 @@ export default function RendicionesPage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold">Rendición de caja{caja?.legacy_caja_id ? ` N° ${caja.legacy_caja_id}` : ""}</h1>
-          {caja && <p className="text-sm text-slate-500">{nombreCaja({ ...caja, cobrador_nombre: cobradorNombre, patente: cajas.find((c) => c.id === sid)?.patente })} · abierta {formatDateTime(caja.opened_at)}</p>}
+          {caja && <p className="text-sm text-slate-500">{nombreCaja({ ...caja, cobrador_nombre: cobradorNombre, patente: cajas.find((c) => c.id === sid)?.patente })} · abierta {formatDateTime(caja.opened_at)} · {sucursales.find((s) => s.codigo === (caja.sucursal || "1"))?.nombre || `sucursal ${caja.sucursal || "1"}`}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <input name="fecha" type="date" value={fecha} onChange={(e) => e.target.value && setFecha(e.target.value)} className={`${CAMPO} !w-auto`} />
@@ -164,6 +166,12 @@ export default function RendicionesPage() {
             {!cajas.length && <option value="">Sin cajas</option>}
             {cajas.map((c) => <option key={c.id} value={c.id}>{nombreCaja(c)}</option>)}
           </select>
+          {caja && sucursales.length > 1 && hasPermission("ruta_caja:authorize") && (
+            <select name="sucursal" aria-label="Sucursal de la caja" title="Sucursal de la caja" value={caja.sucursal || "1"} className={`${CAMPO} !w-auto`}
+              onChange={(e) => { const n = e.target.value; hacer(async () => { await api.distribuidora.rutaCaja.cambiarSucursal(sid, n); await verCaja(sid) }, "Sucursal cambiada") }}>
+              {sucursales.map((s) => <option key={s.codigo} value={s.codigo}>{s.nombre}</option>)}
+            </select>
+          )}
           {opera && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "abrir" })}><Plus className="h-4 w-4" /> Abrir caja</button>}
           {caja && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "facturas" })}><Printer className="h-4 w-4" /> Facturas</button>}
           {caja && <button type="button" className={BOTON} onClick={() => window.print()}><Printer className="h-4 w-4" /> Imprimir</button>}

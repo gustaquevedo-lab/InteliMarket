@@ -139,6 +139,7 @@ class BankDeposit(Base):
     global_closing_id = Column(UUID(as_uuid=True), nullable=True)
     journal_entry_id = Column(UUID(as_uuid=True), nullable=True)
     observaciones = Column(Text, nullable=True)
+    sucursal = Column(String(20), nullable=False, default="1", server_default="1")
     anulado_at = Column(DateTime(timezone=True), nullable=True)
     anulado_motivo = Column(Text, nullable=True)
     created_by = Column(UUID(as_uuid=True), nullable=False)

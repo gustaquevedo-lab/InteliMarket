@@ -25,6 +25,7 @@ from api.src.ruta_caja.schemas import (
     PreCloseAuthResponse,
     RevertGlobalCloseRequest,
     RouteSessionCreate,
+    SucursalRequest,
     RouteSessionDetailResponse,
     RouteSessionResponse,
     RouteLiquidationResponse,
@@ -82,6 +83,21 @@ async def pending_authorizations(
     current_user: dict = Depends(require_auth),
 ):
     return await service.list_pending_authorizations(db, company_id or current_user["company_id"])
+
+
+@router.get("/sucursales-caja")
+async def sucursales_caja(db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return await service.sucursales(db, user["company_id"])
+
+
+@router.post("/route-sessions/{session_id}/sucursal")
+async def cambiar_sucursal(
+    session_id: str,
+    body: SucursalRequest,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("ruta_caja:authorize")),
+):
+    return await service.cambiar_sucursal(db, user["company_id"], session_id, body.sucursal)
 
 
 @router.post("/route-sessions/{session_id}/request-auth", response_model=PreCloseAuthResponse)
