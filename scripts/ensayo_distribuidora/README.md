@@ -37,5 +37,6 @@ simula cortes y cierre de la app, reconecta y compara contra la base: cantidad, 
 ## Sueldos
 
 `cierre_sueldos.sh 2026-10 2026-11` cierra esos meses y `pagos_sueldos.sh` paga sueldos, aguinaldo y liquidaciones; los dos simulan SueldOK en una base desechable
-`notas_credito.sh` rehace por el servicio todas las notas de crédito de diciembre y las compara con el legacy; `credito_estados.sh` hace lo mismo con el estado de crédito de los clientes
 y comparan con el legacy. Los movimientos del personal se copiaron desde octubre: en septiembre solo vale la provisión de aguinaldo.
+
+`notas_credito.sh` rehace por el servicio todas las notas de crédito de diciembre y las compara con el legacy; `credito_estados.sh` hace lo mismo con el estado de crédito de los clientes
