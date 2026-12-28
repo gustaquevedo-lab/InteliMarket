@@ -486,19 +486,28 @@ async def notify_ready_and_ask_billing(
         dispatch_mode = "template_reengage"
         first_name = ((cust.razon_social if cust else "") or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
         lang_code = "pt_BR" if is_pt else "es"
-        # Intentar primero la plantilla UTILITY 'pedido_listo_extra' (más barata, transaccional)
+        # Intentar primero la plantilla UTILITY 'actualizacion_pedido_extra' (más barata, transaccional)
+        used_tpl = "actualizacion_pedido_extra"
         send_res = await meta_cloud_client.send_template_message(
             phone=cust_phone,
-            template_name="pedido_listo_extra",
+            template_name="actualizacion_pedido_extra",
             language_code=lang_code,
             body_params=[first_name, order.numero],
             cfg_override=meta_cfg,
         )
-        if send_res.get("success"):
+        if not send_res.get("success"):
             used_tpl = "pedido_listo_extra"
-            logged_content = f"[Plantilla UTILITY pedido_listo_extra ({lang_code})] {first_name} · Pedido {order.numero} listo para factura y retiro"
+            send_res = await meta_cloud_client.send_template_message(
+                phone=cust_phone,
+                template_name="pedido_listo_extra",
+                language_code=lang_code,
+                body_params=[first_name, order.numero],
+                cfg_override=meta_cfg,
+            )
+        if send_res.get("success"):
+            logged_content = f"[Plantilla UTILITY {used_tpl} ({lang_code})] {first_name} · Pedido {order.numero} listo para factura y retiro"
         else:
-            # Respaldo temporal mientras Meta aprueba 'pedido_listo_extra'
+            # Respaldo temporal mientras Meta aprueba la plantilla UTILITY
             used_tpl = "ofertas_extra_mayorista"
             tpl_summary = (
                 f"seu pedido {order.numero} esta pronto! Responda esta mensagem com seu RUC ou 'Sem nome' para receber sua Nota Fiscal e QR de retirada"
