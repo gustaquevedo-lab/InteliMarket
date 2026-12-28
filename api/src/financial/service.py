@@ -2802,7 +2802,7 @@ async def get_financial_ratios(db: AsyncSession, company_id: str) -> dict:
     from api.src.sales.models import Sale
     ventas_result = await db.execute(
         select(func.coalesce(func.sum(Sale.total), 0)).where(
-            Sale.estado != "cancelado",
+            Sale.estado.notin_(["anulado", "cancelado"]),
             Sale.company_id == cid,
             Sale.fecha >= (_today() - timedelta(days=365)),
         )

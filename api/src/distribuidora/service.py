@@ -754,7 +754,7 @@ async def get_product_margins(db: AsyncSession, company_id: str, category_id: st
     r = await db.execute(
         select(SaleItem.product_id, func.sum(SaleItem.cantidad), func.sum(SaleItem.total))
         .join(Sale, SaleItem.sale_id == Sale.id)
-        .where(Sale.company_id == cid, Sale.fecha >= start, Sale.estado == "confirmado")
+        .where(Sale.company_id == cid, Sale.fecha >= start, Sale.estado.notin_(["anulado", "cancelado"]))
         .group_by(SaleItem.product_id)
     )
     ventas_mes = {row[0]: (row[1] or 0, row[2] or 0) for row in r}
@@ -812,7 +812,7 @@ async def get_route_profitability(db: AsyncSession, company_id: str):
 
         r = await db.execute(
             select(func.coalesce(func.sum(Sale.total), 0))
-            .where(Sale.company_id == cid, Sale.user_id == route.user_id, Sale.fecha >= start, Sale.estado == "confirmado")
+            .where(Sale.company_id == cid, Sale.user_id == route.user_id, Sale.fecha >= start, Sale.estado.notin_(["anulado", "cancelado"]))
         )
         monto = r.scalar() or Decimal("0")
 
@@ -847,7 +847,7 @@ async def get_customer_profitability(db: AsyncSession, company_id: str):
             func.sum(Sale.total),
             func.max(Sale.fecha),
         )
-        .where(Sale.company_id == cid, Sale.fecha >= start, Sale.estado == "confirmado")
+        .where(Sale.company_id == cid, Sale.fecha >= start, Sale.estado.notin_(["anulado", "cancelado"]))
         .group_by(Sale.customer_id)
         .limit(100)
     )

@@ -228,7 +228,7 @@ async def get_monthly_commission_base(
                 WHERE company_id = :cid AND es_descuento = true
             ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
             WHERE s.company_id = :cid
-              AND s.estado <> 'anulado'
+              AND s.estado NOT IN ('anulado', 'cancelado')
               AND s.fecha >= :ini AND s.fecha < :fin_excl
               AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
               AND trim(s.vendedor_codigo) <> ALL(:excl)
@@ -368,7 +368,7 @@ async def get_monthly_commission_base(
                 WHERE company_id = :cid AND es_descuento = true
             ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
                 WHERE s.company_id = :cid
-                  AND s.estado <> 'anulado'
+                  AND s.estado NOT IN ('anulado', 'cancelado')
                   AND s.fecha >= :ini AND s.fecha < :fin_excl
                   AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
                   AND trim(s.vendedor_codigo) <> ALL(:excl)

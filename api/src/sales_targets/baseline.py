@@ -18,16 +18,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 async def recalculate_baseline(db: AsyncSession, company_id: str) -> dict:
-    # Venta real mensual por linea, ultimos 14 anos. SIGN(si.total) sobre
-    # cantidad: mismo ajuste de notas de credito ya aplicado en el resto
-    # del modulo (sale_items.cantidad no lleva signo, solo total).
+    # Venta real mensual por linea, ultimos 14 anos. sale_items.cantidad no lleva
+    # signo: resta la nota de credito y suma la entrega sin cargo (total 0).
     sales_rows = (await db.execute(text("""
         SELECT p.linea_id, EXTRACT(year FROM s.fecha)::int AS anio, EXTRACT(month FROM s.fecha)::int AS mes,
-               SUM(si.total) AS monto, SUM(SIGN(si.total) * si.cantidad) AS unidades
+               SUM(si.total) AS monto, SUM((CASE WHEN LOWER(COALESCE(s.tipo_comprobante, '')) IN ('notacredito', 'nota_credito') OR si.total < 0 THEN -1 ELSE 1 END) * si.cantidad) AS unidades
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
-        WHERE s.company_id = :company_id AND s.estado <> 'anulado' AND p.linea_id IS NOT NULL
+        WHERE s.company_id = :company_id AND s.estado NOT IN ('anulado', 'cancelado') AND p.linea_id IS NOT NULL
         GROUP BY p.linea_id, anio, mes
     """), {"company_id": company_id})).all()
 

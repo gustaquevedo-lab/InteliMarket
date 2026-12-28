@@ -334,13 +334,13 @@ def pg_id_set(pg, table):
 # ----------------------------------------------------------------------------
 def sync_categorias(pg, my):
     with my.cursor() as cur:
-        cur.execute("SELECT ID_CATEGORIA, NOMBRE FROM categoria")
+        cur.execute("SELECT ID_CATEGORIA, NOMBRE, TON_CAJA FROM categoria")
         rows = cur.fetchall()
     out = [(uuid.uuid5(NS, f"cat:{cid}"), COMPANY_ID, (txt(nombre) or f"CAT-{cid}")[:100],
-            f"CAT{cid}", True) for (cid, nombre) in rows]
-    n = upsert(pg, "product_categories", ["id", "company_id", "nombre", "codigo", "activo"], out)
+            f"CAT{cid}", True, ton) for (cid, nombre, ton) in rows]
+    n = upsert(pg, "product_categories", ["id", "company_id", "nombre", "codigo", "activo", "medida_volumen"], out)
     log(f"  categorias: {n} filas")
-    return {str(cid): uuid.uuid5(NS, f"cat:{cid}") for (cid, _n) in rows}
+    return {str(cid): uuid.uuid5(NS, f"cat:{cid}") for (cid, *_) in rows}
 
 
 def sync_lineas(pg, my):
@@ -453,7 +453,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
             if cu_dec > 0 and cc_dec > 0:
                 caja_unitaria_factor = (cu_dec / cc_dec).quantize(Decimal("0.000001"))
             else:
-                caja_unitaria_factor = Decimal("1.000000")
+                caja_unitaria_factor = Decimal("0")  # sin CAJAUNIT el legacy cuenta 0 cajas unitarias
             pid = uuid.uuid5(NS, f"prod:{cod}")
             prod_ids.append(pid)
             # products.costo_promedio/ultimo_costo, peso_kg, unidades_por_caja, supplier_id y caja_unitaria_factor (08-11)
@@ -3016,6 +3016,15 @@ def sync_stock_fotos(pg, my, valid_wh):
     log(f"  stock_fotos: {len(fechas)} fechas, {total} lineas; {sin_producto} de productos o depositos que ya no existen")
 
 
+def _coordenadas(lat, lon):
+    """LAT/LON del legacy son texto cargado a mano. Igual que su GEOFIX: si vino sin signo se lo pone; lo que no cae en la region se descarta."""
+    try:
+        la, lo = -abs(float(str(lat).replace(",", "."))), -abs(float(str(lon).replace(",", ".")))
+    except ValueError:
+        return None, None
+    return (la, lo) if -28 < la < -19 and -63 < lo < -54 else (None, None)
+
+
 def sync_paresa_maestros(pg, my):
     """Reglas 08-01..08-09, 11-08: CODISAP, cuenta servicio, ramo/subramo/zparruta, equipos de frio y division de rutas."""
     with my.cursor() as cur:
@@ -3023,16 +3032,20 @@ def sync_paresa_maestros(pg, my):
         prod_rows = cur.fetchall()
         cur.execute("SELECT CODRAMO, RAMO FROM ramo")
         ramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
-        cur.execute("SELECT CODSUBRAMO, SUBRAMO FROM subramo")
-        subramos = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
+        cur.execute("SELECT CODSUBRAMO, SUBRAMO, CODRAMO FROM subramo")
+        filas = [r for r in cur.fetchall() if r[0] is not None]
+        subramos = {str(k).strip(): txt_keep(v, 120) for (k, v, _r) in filas}
+        ramo_de = {str(k).strip(): str(r).strip() for (k, _v, r) in filas if r is not None}
         cur.execute("SELECT CODLOC, DESCRIPCION FROM zparesalocalidad")
         locs = {str(k).strip(): txt_keep(v, 120) for (k, v) in cur.fetchall() if k is not None}
-        cur.execute("SELECT IDCLIENTES, CODRAMO, CODSUB, LOCALIDAD, NOMBRE FROM clientes")
+        cur.execute("SELECT IDCLIENTES, CODRAMO, CODSUB, NOMBRE, LAT, LON FROM clientes")
         cli_base = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
         cur.execute("SELECT CODICLIE, PARCLIE, CODFUNC, IDZONA, IDLOCALIDAD FROM zparruta WHERE IDDIVISION = 2")
         zpar = {txt_keep(r[0], 15): r[1:] for r in cur.fetchall() if txt_keep(r[0], 15)}
         cur.execute("SELECT IDMATERIALES, IDCLIENTE, CODBARRA, IDTIPOMAT, MARCA, NOSERIE, FECHAENT, CODIFUNC, LOGO FROM material")
         mats = cur.fetchall()
+        cur.execute("SELECT IDTIPOMAT, TIPOMATERIAL FROM tipomateriales")
+        tipos = {k: txt_keep(v, 80) for (k, v) in cur.fetchall()}
         cur.execute("SELECT IDRUTA, IDDIVISION FROM rutas")
         rutas_div = cur.fetchall()
 
@@ -3049,7 +3062,7 @@ def sync_paresa_maestros(pg, my):
             cur.executemany("UPDATE products SET codisap = %s, cuenta_servicio = %s WHERE id = %s", p_upd)
 
         c_upd = []
-        for idc, (c_ramo, c_sub, _loc, nombre) in cli_base.items():
+        for idc, (c_ramo, c_sub, nombre, lat, lon) in cli_base.items():
             zp = zpar.get(idc)
             parclie = txt_keep(zp[0], 20) if zp else None
             vfunc = txt_keep(zp[1], 20) if zp else None
@@ -3057,10 +3070,13 @@ def sync_paresa_maestros(pg, my):
             idloc = str(zp[3]).strip() if (zp and zp[3] is not None) else None
             cr = str(c_ramo).strip() if c_ramo is not None else None
             cs = str(c_sub).strip() if c_sub is not None else None
+            cr = ramo_de.get(cs, cr)  # el ramo es el del subramo; el de la ficha del cliente quedo viejo en muchos
+            lat, lon = _coordenadas(lat, lon)
             c_upd.append((
                 idc, cr, ramos.get(cr) if cr else None, cs, subramos.get(cs) if cs else None,
                 idloc, locs.get(idloc) if idloc else None, parclie, vfunc, idzona,
                 txt_keep(txt(nombre), 150),  # nombre comercial (NOMBRE del archivo PARESA)
+                lat, lon, lat, lon,
                 uuid.uuid5(NS, f"cli:{idc}"),
             ))
         if c_upd:
@@ -3068,7 +3084,11 @@ def sync_paresa_maestros(pg, my):
                 """UPDATE customers SET codigo_legacy=%s, cod_ramo=%s, ramo_nombre=%s,
                    cod_subramo=%s, subramo_nombre=%s, paresa_localidad_cod=%s, paresa_localidad=%s,
                    paresa_parclie=%s, paresa_vendedor_cod=%s, paresa_zona_cod=%s,
-                   nombre_fantasia=COALESCE(NULLIF(nombre_fantasia, ''), %s)
+                   nombre_fantasia=COALESCE(NULLIF(nombre_fantasia, ''), %s),
+                   lat=COALESCE(%s, lat), lng=COALESCE(%s, lng),
+                   -- la ubicacion tomada desde la app manda sobre la del legacy
+                   latitud=CASE WHEN latitud IS NULL OR longitud IS NULL THEN %s ELSE latitud END,
+                   longitud=CASE WHEN latitud IS NULL OR longitud IS NULL THEN %s ELSE longitud END
                    WHERE id = %s""",
                 c_upd,
             )
@@ -3081,14 +3101,13 @@ def sync_paresa_maestros(pg, my):
     mat_rows = []
     for (mid, idcli, cbar, tipomat, marca, serie, fent, codfunc, logo) in mats:
         idc = txt_keep(idcli, 15)
-        cod_int = f"{txt_keep(serie, 40) or ''}{txt_keep(cbar, 40) or ''}".strip()[:80] or str(mid)
+        cod_int = " ".join("0" if v is None else str(v).strip() for v in (serie, cbar))[:80]  # CONCAT(serie, ' ', barra) del legacy
         fe = safe_dt(fent)
         mat_rows.append((
             uuid.uuid5(NS, f"mat:{mid}"), COMPANY_ID, int(mid),
             uuid.uuid5(NS, f"cli:{idc}") if idc else None,
             cod_int, txt_keep(cbar, 80), txt_keep(serie, 80),
-            str(tipomat) if tipomat is not None else None,
-            txt_keep(marca, 80), txt_keep(logo, 80),
+            tipos.get(tipomat), txt_keep(marca, 80), txt_keep(logo, 80),
             fe.date() if fe else None, txt_keep(codfunc, 20), True,
         ))
     n_mat = upsert(
@@ -3097,6 +3116,10 @@ def sync_paresa_maestros(pg, my):
          "numero_serie", "tipo_equipo", "marca", "logo", "fecha_entrega", "funcionario_codigo", "activo"],
         mat_rows,
     )
+    with pg.cursor() as cur:  # el equipo que el legacy borro deja de informarse
+        cur.execute("UPDATE customer_cold_equipment SET activo = false WHERE activo AND legacy_id IS NOT NULL AND NOT legacy_id = ANY(%s)",
+                    ([int(m[0]) for m in mats],))
+    pg.commit()
     log(f"  paresa_maestros: {len(p_upd)} prod CODISAP, {len(c_upd)} clientes, {n_mat} equipos de frio, {len(r_upd)} rutas")
 
 
@@ -3165,7 +3188,7 @@ def sync_cta_cte_personal(pg, my, completo=True):
             if f_str.isdigit():
                 f_str = str(int(f_str))
             full_nom = f"{txt_keep(nom, 70) or ''} {txt_keep(ape, 70) or ''}".strip()
-            funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30))
+            funcs[f_str] = (full_nom[:150] or None, txt_keep(ci, 30), txt_keep(ape, 70))
             padron[f_str] = (str(fid).strip(), bool(activo))
         cur.execute(
             """SELECT IDCTACTEFUNCIONARIOS, IDFUNCIONARIOS, IDCONCEPTOS, ID_CAJA,
@@ -3179,7 +3202,7 @@ def sync_cta_cte_personal(pg, my, completo=True):
         cur.execute(
             """SELECT IDNOTACREDITO, DESCUENTO
                FROM notacredito
-               WHERE IDNOTACREDITO >= %s AND FECHA >= '2026-10-01' AND DESCUENTO = 1""", (desde_nc,)
+               WHERE IDNOTACREDITO >= %s AND DESCUENTO = 1""", (desde_nc,)
         )
         nc_desc_ids = cur.fetchall()
 
@@ -3191,10 +3214,10 @@ def sync_cta_cte_personal(pg, my, completo=True):
     resolve = make_func_resolver(pg, my)
     with pg.cursor() as cur:
         cur.executemany(
-            """INSERT INTO employees (company_id, codigo, nombre, cedula, user_id, activo) VALUES (%s, %s, %s, %s, %s, %s)
-               ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, cedula = EXCLUDED.cedula,
+            """INSERT INTO employees (company_id, codigo, nombre, cedula, apellido, user_id, activo) VALUES (%s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = EXCLUDED.nombre, cedula = EXCLUDED.cedula, apellido = EXCLUDED.apellido,
                    user_id = EXCLUDED.user_id, activo = EXCLUDED.activo""",
-            [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], resolve(crudo), act) for k, (crudo, act) in padron.items() if k])
+            [(COMPANY_ID, k, funcs[k][0] or k, funcs[k][1], funcs[k][2], resolve(crudo), act) for k, (crudo, act) in padron.items() if k])
     pg.commit()
 
     # 1. Periodos
@@ -3228,7 +3251,7 @@ def sync_cta_cte_personal(pg, my, completo=True):
         if ecod.isdigit():
             ecod = str(int(ecod))
         ecod = ecod or None
-        enom, ci = funcs.get(ecod, (None, None)) if ecod else (None, None)
+        enom, ci = funcs.get(ecod, (None, None))[:2] if ecod else (None, None)
         tipo = concepto_map.get(int(idconc or 0), "anticipo")
         # el legacy guarda importes negativos ("Saldo a Cobrar" en contra): cambian de lado, no de tamaño
         signo = "debito" if (int(dc or 0) == 0) == ((monto or 0) >= 0) else "credito"

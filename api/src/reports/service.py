@@ -67,7 +67,7 @@ def _tramo_cache(fecha_desde: Optional[date], fecha_hasta: Optional[date], hoy: 
 
 def _where_ventas(company_id, desde, hasta_excl, branch_id):
     params = {}
-    where = "v.estado <> 'cancelado'"
+    where = "v.estado NOT IN ('anulado', 'cancelado')"
     if company_id:
         where += " AND v.company_id = :company_id"
         params["company_id"] = company_id
@@ -165,7 +165,7 @@ async def _resumen_guardado(db: AsyncSession, company_id, ini, fin, branch_id) -
     firma = {}
     for r in (await _exec(db, f"""
         SELECT date_trunc('month', fecha)::date as mes, COALESCE(branch_id, CAST(:z AS uuid)) as b, COUNT(*) as n, SUM(total) as t
-        FROM sales WHERE company_id = :c AND estado <> 'cancelado' AND fecha < :fin {rango.replace('mes', 'fecha')}
+        FROM sales WHERE company_id = :c AND estado NOT IN ('anulado', 'cancelado') AND fecha < :fin {rango.replace('mes', 'fecha')}
         GROUP BY 1, 2""", {**p, "z": _SIN_SUCURSAL})).all():
         firma.setdefault(r["mes"], set()).add((str(r["b"]), int(r["n"]), float(r["t"] or 0)))
     guardado, filas = {}, {}
@@ -343,7 +343,7 @@ async def get_executive_sales_profitability(db: AsyncSession, company_id: str, f
 
 async def get_sales_by_period(db: AsyncSession, company_id: Optional[str] = None, agrupar_por: str = "dia", fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, branch_id: Optional[str] = None) -> list:
     params = {}
-    where = "v.estado <> 'cancelado'"
+    where = "v.estado NOT IN ('anulado', 'cancelado')"
     if company_id:
         where += " AND v.company_id = :company_id"
         params["company_id"] = company_id
@@ -391,7 +391,7 @@ async def get_sales_by_period(db: AsyncSession, company_id: Optional[str] = None
 
 async def get_sales_by_category(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
     params = {}
-    where = "v.estado <> 'cancelado'"
+    where = "v.estado NOT IN ('anulado', 'cancelado')"
     if company_id:
         where += " AND v.company_id = :company_id"
         params["company_id"] = company_id
@@ -435,7 +435,7 @@ async def get_margin_summary(db: AsyncSession, company_id: str, fecha_desde: Opt
 
 async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None, limit: int = 50) -> list:
     params = {"limit": limit}
-    where = "v.estado <> 'cancelado'"
+    where = "v.estado NOT IN ('cancelado', 'anulado')"
     if company_id:
         where += " AND v.company_id = :company_id"
         params["company_id"] = company_id
@@ -450,10 +450,10 @@ async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = Non
         SELECT
             p.nombre as producto,
             p.sku,
-            SUM(vi.cantidad) as cantidad,
+            SUM((CASE WHEN v.tipo_comprobante = 'notacredito' OR vi.total < 0 THEN -1 ELSE 1 END) * vi.cantidad) as cantidad,
             SUM(vi.total) as monto,
             SUM(COALESCE(vi.iva_monto, 0)) as iva,
-            SUM(SIGN(vi.total) * vi.costo_unitario * vi.cantidad) as costo
+            SUM({_COSTO_LINEA}) as costo
         FROM sales v
         JOIN sale_items vi ON vi.sale_id = v.id
         JOIN products p ON p.id = vi.product_id
@@ -647,7 +647,7 @@ async def get_chart_comparison(db: AsyncSession, company_id: Optional[str] = Non
 
 async def get_sales_by_client(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
     params = {"company_id": company_id}
-    where = "v.estado <> 'cancelado' AND v.company_id = :company_id"
+    where = "v.estado NOT IN ('anulado', 'cancelado') AND v.company_id = :company_id"
     if fecha_desde:
         where += " AND v.fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
@@ -775,7 +775,7 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
             COALESCE((SELECT SUM(s.cantidad) FROM stock s WHERE s.product_id = p.id), 0) as stock_actual
         FROM products p
         LEFT JOIN sale_items vi ON vi.product_id = p.id
-        LEFT JOIN sales v ON v.id = vi.sale_id AND v.estado <> 'cancelado'
+        LEFT JOIN sales v ON v.id = vi.sale_id AND v.estado NOT IN ('anulado', 'cancelado')
         WHERE p.company_id = :company_id
         GROUP BY p.id, p.nombre, p.sku
     """
@@ -809,7 +809,7 @@ def _sql_libro(tipo_libro: str, company_id, fecha_desde, fecha_hasta, resumen: b
     a = "v" if tipo_libro == "ventas" else "po"
     params = {}
     if tipo_libro == "ventas":
-        where = f"{a}.estado <> 'cancelado'"
+        where = f"{a}.estado NOT IN ('anulado', 'cancelado')"
         fecha_expr = "(v.fecha AT TIME ZONE 'America/Asuncion')::date"
     else:
         where = f"{a}.estado NOT IN ('cancelado', 'anulado') AND COALESCE({a}.total, 0) >= 0"
@@ -950,7 +950,7 @@ async def get_fiscal_summary(db: AsyncSession, company_id: Optional[str] = None,
 
 async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> dict:
     params = {"company_id": company_id}
-    where = "estado <> 'cancelado' AND company_id = :company_id"
+    where = "estado NOT IN ('anulado', 'cancelado') AND company_id = :company_id"
     if fecha_desde:
         where += " AND fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde
@@ -1004,7 +1004,7 @@ async def get_financial_summary(db: AsyncSession, company_id: Optional[str] = No
 
 async def get_financial_by_day(db: AsyncSession, company_id: Optional[str] = None, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
     params = {"company_id": company_id}
-    where = "estado <> 'cancelado' AND company_id = :company_id"
+    where = "estado NOT IN ('anulado', 'cancelado') AND company_id = :company_id"
     if fecha_desde:
         where += " AND fecha >= :fecha_desde"
         params["fecha_desde"] = fecha_desde

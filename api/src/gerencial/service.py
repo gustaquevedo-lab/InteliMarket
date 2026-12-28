@@ -110,7 +110,7 @@ async def get_dashboard(
         sa_func.coalesce(sa_func.sum(SaleItem.total), 0),
         sa_func.coalesce(sa_func.sum(sa_func.sign(SaleItem.total) * SaleItem.costo_unitario * SaleItem.cantidad), 0),
     ).join(Sale, SaleItem.sale_id == Sale.id)\
-     .where(Sale.company_id == company_id, Sale.estado != "anulado")
+     .where(Sale.company_id == company_id, Sale.estado.notin_(["anulado", "cancelado"]))
     margin_q = _apply_date_range(margin_q, Sale.fecha, desde or month_start, hasta or now)
     r = await db.execute(margin_q)
     margin_row = r.one()

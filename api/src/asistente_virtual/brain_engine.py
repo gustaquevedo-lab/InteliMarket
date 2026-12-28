@@ -314,7 +314,7 @@ async def execute_fast_business_query(q_lower: str, db: AsyncSession, company_id
             FROM customers c
             JOIN sales s ON s.customer_id = c.id
             WHERE c.company_id = :cid
-              AND s.estado <> 'cancelado'
+              AND s.estado NOT IN ('anulado', 'cancelado')
               AND s.fecha >= '2023-01-01'
             GROUP BY c.id, c.razon_social, c.ruc
             ORDER BY total_gs DESC
@@ -378,7 +378,7 @@ async def execute_fast_business_query(q_lower: str, db: AsyncSession, company_id
                 COALESCE(SUM(s.total) FILTER (WHERE s.fecha >= DATE_TRUNC('month', CURRENT_DATE)), 0) as total_mes
             FROM sales s
             WHERE s.company_id = :cid
-              AND s.estado <> 'cancelado';
+              AND s.estado NOT IN ('anulado', 'cancelado');
         """
         try:
             r = (await db.execute(text(sql), {"cid": company_id})).mappings().first()
@@ -411,7 +411,7 @@ async def execute_fast_business_query(q_lower: str, db: AsyncSession, company_id
             JOIN (
                 SELECT id FROM sales 
                 WHERE company_id = :cid 
-                  AND estado <> 'cancelado' 
+                  AND estado NOT IN ('anulado', 'cancelado') 
                   AND fecha >= DATE_TRUNC('month', CURRENT_DATE)
             ) s ON si.sale_id = s.id
             GROUP BY p.id, p.nombre, p.sku

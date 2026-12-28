@@ -159,7 +159,7 @@ async def generate_venta_txt(
         LEFT JOIN customers pn ON pn.company_id = :cid AND pn.codigo_legacy = COALESCE(c.paresa_parclie, '9999')
         LEFT JOIN product_categories pc ON pc.id = COALESCE(p.category_id, p.categoria_id)
         LEFT JOIN product_lines pl ON pl.id = p.linea_id
-        WHERE s.estado <> 'anulado'
+        WHERE s.estado NOT IN ('anulado', 'cancelado')
           AND LOWER(COALESCE(s.tipo_comprobante, '')) {tipo} ('notacredito', 'nota_credito'){sin_descuento}
           AND COALESCE(p.unidades_por_caja, 0) > 0
           AND COALESCE(p.tipo, 'producto') <> 'servicio'
@@ -213,7 +213,10 @@ async def generate_venta_txt(
                 int(desc_unit),
             ]
             if caja_unitaria:
-                cu = (cajas * Decimal(str(r.caja_unit_factor or 1))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                # 08-10: como el legacy, número sin apóstrofo, cajas sin redondear y CAJAUNIT del producto (cajas unitarias de UNA caja)
+                row[0] = row[0].lstrip("'")
+                row[4] = f"{(qty / upc * sign):.4f}"
+                cu = (Decimal(str(1 if r.caja_unit_factor is None else r.caja_unit_factor)) * upc).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 row.extend([f"{cu:.2f}", r.categoria or "", r.linea or ""])
             out_rows.append(row)
             cajas_total += cajas
@@ -277,21 +280,27 @@ async def generate_venta_txt(
     }
 
 
+def _coord(v: object) -> str:
+    """Cuatro decimales sin ceros de relleno, como sale de GEOFIX en el legacy; 0 si el cliente no tiene ubicación."""
+    return f"{float(v):.4f}".rstrip("0").rstrip(".") if v is not None else "0"
+
+
 async def generate_clientes_txt(db: AsyncSession, company_id: str) -> dict:
     """Regla 08-06: Clientes_ de rutas división 2 con CODSUB > 0."""
     rows_db = (await db.execute(
         text("""
             SELECT COALESCE(c.paresa_parclie, c.codigo_legacy, '') AS nrocuenta,
-                   c.razon_social, COALESCE(NULLIF(c.nombre_fantasia, ''), c.razon_social) AS nombrecuenta,
+                   c.razon_social,
                    c.direccion, COALESCE(c.paresa_vendedor_cod, '') AS codvendedor,
-                   COALESCE(sr.nombre, '') AS nombrevendedor,
-                   COALESCE(c.cod_ramo, '') AS codramo, COALESCE(c.ramo_nombre, '') AS ramoa,
+                   COALESCE(TRIM(CASE WHEN COALESCE(e.apellido, '') <> '' AND right(e.nombre, length(e.apellido)) = e.apellido
+                                      THEN left(e.nombre, -length(e.apellido)) ELSE e.nombre END), 'ND') AS nombrevendedor,
+                   COALESCE(c.cod_ramo, '') AS codramo, COALESCE(regexp_replace(replace(c.ramo_nombre, '|', '/'), ' ?/ ?', '/', 'g'), '') AS ramoa,
                    COALESCE(c.cod_subramo, '') AS codsubramo, COALESCE(c.subramo_nombre, '') AS subramoa,
-                   COALESCE(c.paresa_zona_cod, '') AS codzona, COALESCE(c.paresa_zona, '') AS zonaa,
-                   COALESCE(c.paresa_localidad_cod, '') AS codloc, COALESCE(c.paresa_localidad, c.ciudad, '') AS localidad,
-                   COALESCE(c.lat::text, '') AS lat, COALESCE(c.lng::text, '') AS lon
+                   COALESCE(c.paresa_zona_cod, '') AS codzona, COALESCE(e.nombre, '') AS zonaa,
+                   COALESCE(c.paresa_localidad_cod, '') AS codloc, COALESCE(c.paresa_localidad, '') AS localidad,
+                   COALESCE(c.lat, c.latitud) AS lat, COALESCE(c.lng, c.longitud) AS lon
             FROM customers c
-            LEFT JOIN sales_reps sr ON sr.company_id = c.company_id AND sr.funcionario_codigo = c.paresa_vendedor_cod
+            LEFT JOIN employees e ON e.company_id = c.company_id AND e.codigo = c.paresa_vendedor_cod
             WHERE c.company_id = :cid
               AND COALESCE(NULLIF(c.cod_subramo, ''), '0') <> '0'
               AND COALESCE(NULLIF(c.paresa_parclie, ''), '') <> ''
@@ -300,10 +309,11 @@ async def generate_clientes_txt(db: AsyncSession, company_id: str) -> dict:
         {"cid": company_id},
     )).fetchall()
     rows = [[
-        r.nrocuenta, clean_paresa_text(r.razon_social, 60), clean_paresa_text(r.nombrecuenta, 60),
-        clean_paresa_text(r.direccion, 80), r.codvendedor, r.nombrevendedor,
+        # el legacy descarta el nombre comercial (lo compara con 0) y repite la razón social como nombre de cuenta
+        r.nrocuenta, clean_paresa_text(r.razon_social, 40), clean_paresa_text(r.razon_social, 40),
+        clean_paresa_text(r.direccion or "ND", 40), r.codvendedor, clean_paresa_text(r.nombrevendedor, 40),
         r.codramo, r.ramoa, r.codsubramo, r.subramoa, r.codzona, r.zonaa,
-        r.codloc, r.localidad, r.lat, r.lon,
+        r.codloc, r.localidad, _coord(r.lat), _coord(r.lon),
     ] for r in rows_db]
     return {"filename": build_paresa_filename("Clientes_"), "filas": len(rows), "content": format_paresa_txt(rows)}
 
@@ -335,15 +345,15 @@ async def generate_vendedores_txt(db: AsyncSession, company_id: str) -> dict:
     rows_db = (await db.execute(
         text("""
             SELECT DISTINCT COALESCE(c.paresa_vendedor_cod, '') AS codigo,
-                   COALESCE(sr.nombre, '') AS nombre
+                   COALESCE(e.nombre, '') AS nombre
             FROM customers c
-            LEFT JOIN sales_reps sr ON sr.company_id = c.company_id AND sr.funcionario_codigo = c.paresa_vendedor_cod
+            LEFT JOIN employees e ON e.company_id = c.company_id AND e.codigo = c.paresa_vendedor_cod
             WHERE c.company_id = :cid AND COALESCE(NULLIF(c.paresa_vendedor_cod, ''), '') <> ''
             ORDER BY codigo
         """),
         {"cid": company_id},
     )).fetchall()
-    rows = [[r.codigo, r.nombre, ""] for r in rows_db]
+    rows = [[r.codigo, r.nombre] for r in rows_db]
     return {"filename": build_paresa_filename("Vendedores_"), "filas": len(rows), "content": format_paresa_txt(rows)}
 
 
@@ -352,19 +362,21 @@ async def generate_equipos_frio_txt(db: AsyncSession, company_id: str) -> dict:
     rows_db = (await db.execute(
         text("""
             SELECT COALESCE(e.codigo_interno, '') AS codinterno,
-                   COALESCE(c.codigo_legacy, c.paresa_parclie, '') AS cliente,
+                   COALESCE(c.codigo_legacy, '9999') AS cliente,
                    COALESCE(c.razon_social, '') AS razon_social,
                    COALESCE(e.tipo_equipo, '') AS tipo,
-                   COALESCE(e.marca, '') AS marca,
+                   COALESCE(e.marca, 'N/D') AS marca,
                    'N/D' AS nd,
-                   COALESCE(e.localidad, c.paresa_localidad, c.ciudad, '') AS localidad,
+                   COALESCE(c.ciudad, '') AS localidad,
                    COALESCE(e.logo, '') AS logo
             FROM customer_cold_equipment e
-            LEFT JOIN customers c ON c.id = e.customer_id
+            LEFT JOIN customers d ON d.id = e.customer_id
+            -- va el cliente PARESA; el que no está en sus rutas se informa como mostrador (9999)
+            LEFT JOIN customers c ON c.company_id = e.company_id AND c.codigo_legacy = COALESCE(d.paresa_parclie, '9999')
             WHERE e.company_id = :cid AND e.activo = true
             ORDER BY e.legacy_id NULLS LAST, e.created_at
         """),
         {"cid": company_id},
     )).fetchall()
-    rows = [[r.codinterno, r.cliente, clean_paresa_text(r.razon_social, 60), r.tipo, r.marca, r.nd, r.localidad, r.logo] for r in rows_db]
+    rows = [[r.codinterno, r.cliente, r.razon_social, r.tipo, r.marca, r.nd, r.localidad, r.logo] for r in rows_db]
     return {"filename": build_paresa_filename("EquipoFrio_"), "filas": len(rows), "content": format_paresa_txt(rows)}

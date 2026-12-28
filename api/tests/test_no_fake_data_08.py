@@ -116,3 +116,15 @@ def test_paresa_export_requires_permission(monkeypatch, permitido, esperado):
     res = TestClient(app).get("/api/v1/paresa/export/clientes?fmt=json")
     assert res.status_code == esperado
     assert check.await_args.args[-1] == "reports:export"
+
+
+def test_ningun_informe_excluye_solo_uno_de_los_dos_estados_de_anulacion():
+    """La factura propia anulada queda 'cancelado' y la nota de crédito anulada 'anulado': quien filtre ventas tiene que sacar las dos."""
+    import pathlib
+    import re
+    suelto = re.compile(r"""(?:\b(?:s|v|sa)\.|Sale\.|\{a\}\.)estado\s*(?:<>|!=)\s*['"](?:anulad|cancelad)[ao]['"]""")
+    permitidos = {"ruta_caja/service.py"}  # la rendición migrada suma lo cancelado, como el legacy
+    raiz = pathlib.Path(__file__).parents[1] / "src"
+    malos = [f"{f.relative_to(raiz)}:{n}" for f in raiz.rglob("*.py") if str(f.relative_to(raiz)) not in permitidos
+             for n, l in enumerate(f.read_text(encoding="utf8").splitlines(), 1) if suelto.search(l)]
+    assert not malos, malos

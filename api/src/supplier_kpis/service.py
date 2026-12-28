@@ -255,7 +255,7 @@ async def get_paresa_products(db: AsyncSession, company_id: uuid.UUID) -> list[s
             sku=p.sku,
             nombre=p.nombre,
             codigo_barra=p.codigo_barra,
-            caja_unitaria_factor=float(p.caja_unitaria_factor or 1.0),
+            caja_unitaria_factor=float(1 if p.caja_unitaria_factor is None else p.caja_unitaria_factor),
             segmento_paresa=p.segmento_paresa,
             precio_venta=float(p.precio_venta) if p.precio_venta is not None else None,
             costo_promedio=float(p.costo_promedio) if p.costo_promedio is not None else None,
@@ -287,7 +287,7 @@ async def recalculate_period_sales(db: AsyncSession, period_id: uuid.UUID) -> sc
         WHERE s.company_id = :company_id
           AND s.fecha >= :start_date 
           AND s.fecha < :end_date
-          AND s.estado != 'cancelada'
+          AND s.estado NOT IN ('anulado', 'cancelado')
           AND (p.supplier_id = :supplier_id OR p.segmento_paresa IS NOT NULL)
         GROUP BY si.product_id, p.segmento_paresa, p.nombre
     """)

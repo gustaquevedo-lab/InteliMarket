@@ -1,6 +1,6 @@
 """Product and category models"""
 
-from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, ForeignKey, text
+from sqlalchemy import Column, String, Boolean, DateTime, Numeric, Integer, Text, ForeignKey, text, SmallInteger
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
@@ -18,6 +18,7 @@ class ProductCategory(Base):
     nombre = Column(String(100), nullable=False)
     codigo = Column(String(20), unique=True)
     activo = Column(Boolean, default=True)
+    medida_volumen = Column(SmallInteger, nullable=True, comment="Medida de las metas: 0 toneladas, 1 cajas, 2 cajas unitarias")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     children = relationship("ProductCategory", backref="parent", remote_side=[id])

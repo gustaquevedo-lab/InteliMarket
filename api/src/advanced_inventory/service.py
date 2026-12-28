@@ -470,7 +470,7 @@ async def get_replenish_suggestions(db: AsyncSession, company_id: str) -> list[d
                 FROM sale_items si
                 JOIN sales sa ON sa.id = si.sale_id
                 WHERE sa.company_id = :company_id
-                  AND sa.estado <> 'cancelado'
+                  AND sa.estado NOT IN ('anulado', 'cancelado')
                   AND sa.fecha >= NOW() - INTERVAL '30 days'
                 GROUP BY si.product_id
             ) v ON v.product_id = r.product_id

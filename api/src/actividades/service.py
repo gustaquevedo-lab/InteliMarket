@@ -319,7 +319,7 @@ async def usadas_por_clientes(db: AsyncSession, company_id, customer_ids: list, 
     filas = (await db.execute(text("""
         SELECT s.customer_id, a.nombre
         FROM sales s JOIN actividad_aplicaciones p ON p.sale_id = s.id JOIN actividades a ON a.id = p.actividad_id
-        WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado <> 'cancelado'
+        WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado NOT IN ('anulado', 'cancelado')
           AND s.fecha >= CAST(:hoy AS date) - 60
         GROUP BY 1, 2 ORDER BY COUNT(DISTINCT s.id) DESC, a.nombre"""),
         {"cid": str(company_id), "clientes": [str(c) for c in customer_ids], "hoy": hoy})).fetchall()

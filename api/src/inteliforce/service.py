@@ -391,7 +391,7 @@ async def get_top_products(db: AsyncSession, company_id: str, customer_id: str, 
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
-        WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado != 'cancelado'
+        WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado NOT IN ('anulado', 'cancelado')
           AND s.fecha > now() - interval '180 days'
         GROUP BY si.product_id, p.nombre, p.sku
         ORDER BY cantidad_total DESC
@@ -405,7 +405,7 @@ async def get_top_products(db: AsyncSession, company_id: str, customer_id: str, 
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             JOIN products p ON p.id = si.product_id
-            WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado != 'cancelado'
+            WHERE s.customer_id = :customer_id AND s.company_id = :company_id AND s.estado NOT IN ('anulado', 'cancelado')
             GROUP BY si.product_id, p.nombre, p.sku
             ORDER BY cantidad_total DESC
             LIMIT :limit
@@ -429,7 +429,7 @@ async def suele_llevar(
         WITH dia AS (
             SELECT s.customer_id, si.product_id, (s.fecha AT TIME ZONE 'America/Asuncion')::date AS d, SUM(si.cantidad) AS q
             FROM sales s JOIN sale_items si ON si.sale_id = s.id
-            WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado <> 'cancelado'
+            WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado NOT IN ('anulado', 'cancelado')
               AND s.fecha >= CAST(:hoy AS date) - 180 AND si.precio_unitario > 0 AND si.product_id = ANY(:productos)
             GROUP BY 1, 2, 3),
         compras AS (SELECT customer_id, COUNT(DISTINCT d) AS compras FROM dia WHERE d < CAST(:hoy AS date) GROUP BY 1),

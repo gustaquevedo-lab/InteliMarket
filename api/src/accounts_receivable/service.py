@@ -362,7 +362,7 @@ async def get_dso(db: AsyncSession, company_id: str, dias: int = 90) -> float | 
         text("""
             SELECT COALESCE(SUM(total), 0) FROM sales
             WHERE company_id = :company_id AND condicion = 'credito'
-            AND estado <> 'anulado' AND fecha >= :desde
+            AND estado NOT IN ('anulado', 'cancelado') AND fecha >= :desde
         """),
         {"company_id": company_id, "desde": desde},
     )

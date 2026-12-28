@@ -157,7 +157,7 @@ async def list_sales_targets(db: AsyncSession, company_id: str, sales_rep_id: st
 
 # ── Motor de progreso ────────────────────────────────────────────────────
 #
-# venta_gs/unidades se calculan con SIGN(sales.total) sobre cantidad —
+# venta_gs/unidades se calculan con el signo del comprobante sobre cantidad —
 # mismo ajuste que se aplico en gerencial/service.py::get_ranking() esta
 # misma sesion: sale_items.cantidad se guarda siempre en positivo (magnitud)
 # incluso en notas de credito, que solo llevan el signo real en `total`.
@@ -189,9 +189,13 @@ async def _real_sales(
         unid_linea = "FILTER (WHERE p.linea_id = ANY(:line_ids))"
         params["line_ids"] = line_ids
 
-    unid_expr = "SIGN(si.total) * si.cantidad"
+    # el signo sale del comprobante y no del importe: la entrega sin cargo (total 0) también es volumen
+    unid_expr = "(CASE WHEN LOWER(COALESCE(s.tipo_comprobante, '')) IN ('notacredito', 'nota_credito') OR si.total < 0 THEN -1 ELSE 1 END) * si.cantidad"
     if cajas_unitarias:
-        unid_expr += " * COALESCE(p.caja_unitaria_factor, 0)"
+        # 08-23: el legacy mide cada categoría en toneladas, cajas o cajas unitarias (TON_CAJA)
+        unid_expr += """ * CASE pc.medida_volumen WHEN 0 THEN COALESCE(p.peso_kg, 0) / 1000
+                             WHEN 1 THEN 1 / NULLIF(p.unidades_por_caja, 0)
+                             ELSE COALESCE(p.caja_unitaria_factor, 0) END"""
 
     nc_filter = ""
     if exclude_discount_nc:
@@ -215,10 +219,11 @@ async def _real_sales(
         FROM sales s
         JOIN sale_items si ON si.sale_id = s.id
         JOIN products p ON p.id = si.product_id
+        LEFT JOIN product_categories pc ON pc.id = COALESCE(p.categoria_id, p.category_id)
         WHERE s.company_id = :company_id
           AND s.vendedor_codigo = :vendedor_codigo
           AND s.fecha >= :desde AND s.fecha < :hasta
-          AND s.estado <> 'anulado'
+          AND s.estado NOT IN ('anulado', 'cancelado')
           {linea_filter}
           {nc_filter}
     """)
@@ -353,7 +358,7 @@ async def suggest_targets(db: AsyncSession, company_id: str, req: SuggestTargets
     shares_result = await db.execute(text("""
         SELECT p.linea_id, s.vendedor_codigo, SUM(si.total) AS venta
         FROM sale_items si JOIN sales s ON s.id = si.sale_id JOIN products p ON p.id = si.product_id
-        WHERE s.company_id = :company_id AND s.estado <> 'anulado'
+        WHERE s.company_id = :company_id AND s.estado NOT IN ('anulado', 'cancelado')
           AND s.vendedor_codigo IS NOT NULL AND p.linea_id IS NOT NULL
         GROUP BY p.linea_id, s.vendedor_codigo
     """), {"company_id": company_id})

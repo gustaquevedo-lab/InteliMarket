@@ -265,7 +265,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
             select(Sale)
             .where(
                 Sale.company_id == data.company_id,
-                Sale.estado != "cancelado",
+                Sale.estado.notin_(["anulado", "cancelado"]),
                 Sale.created_at >= time_cutoff,
                 Sale.total == expected_sale_total,
             )

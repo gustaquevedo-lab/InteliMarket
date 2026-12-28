@@ -67,3 +67,29 @@ async def test_generate_venta_txt_applies_9999_counter_and_nc_negative():
     l1, l2 = out["content"].strip().split("\n")
     assert l1.startswith("'1112345\tSAP001\tKiosco- Norte\t2026-12-23\t2.00\t9999\tVENTAS MOSTRADOR\t120000")
     assert l2.startswith("10053500\tSAP001\tKiosco Norte\t2026-12-23\t-0.50\t777\tCliente Dos\t-30000")
+
+
+@pytest.mark.asyncio
+async def test_clientes_txt_sale_como_el_legacy():
+    db = AsyncMock()
+    fila = dict(nrocuenta="1030", razon_social="GRANOS Y ACEITES SOCIEDAD ANONIMA COMERCIAL", direccion=None, codvendedor="3331",
+                nombrevendedor="MIRTA BEATRIZ", codramo="19", ramoa="Otros", codsubramo="5", subramoa="Bar", codzona="1349",
+                zonaa="MIRTA BEATRIZ RESQUIN", codloc="205", localidad="CENTRO", lat=Decimal("-22.54448600"), lon=None)
+    r = MagicMock()
+    r.fetchall.return_value = [SimpleNamespace(**fila)]
+    db.execute.return_value = r
+    c = (await p_service.generate_clientes_txt(db, "00000000-0000-0000-0000-000000000010"))["content"].rstrip("\n").split("\t")
+    assert len(c) == 16 and c[1] == c[2] == "GRANOS Y ACEITES SOCIEDAD ANONIMA COMERC" and c[3] == "ND"
+    assert c[14:] == ["-22.5445", "0"]
+
+
+def test_coordenadas_del_legacy():
+    import pathlib
+    ruta = pathlib.Path(__file__).parents[2] / "scripts/migracion_casa_gonzalito/sync_incremental.py"
+    fuente = ruta.read_text(encoding="utf8")
+    ns: dict = {}
+    exec(fuente[fuente.index("def _coordenadas("):fuente.index("def sync_paresa_maestros(")], ns)
+    f = ns["_coordenadas"]
+    assert f("-22.5302", "-55.7424") == (-22.5302, -55.7424)
+    assert f("22.5528", "-55,7613") == (-22.5528, -55.7613)       # sin signo o con coma
+    assert f("-22563701", "-55.73") == f("-1", "-5") == f("0", "0") == f(None, "x") == (None, None)

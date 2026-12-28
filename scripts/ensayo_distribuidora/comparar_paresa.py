@@ -1,6 +1,6 @@
 """Archivo Venta_ de PARESA (08-01 a 08-05): corre la consulta ORIGINAL del Paresa.exe sobre la copia del legacy y la compara,
 linea por linea, con lo que genera InteliMarket sobre la copia.   python comparar_paresa.py base 2026-12-01 2026-12-23   (desde el codigo a probar)"""
-import asyncio, collections, os, re, sys, datetime
+import asyncio, collections, logging, os, re, sys, datetime; logging.disable(logging.INFO)
 B, d1, d2 = sys.argv[1:4]
 os.environ.update(DATABASE_URL=f"postgresql+asyncpg://intelimarket@127.0.0.1:5455/{B}", JWT_SECRET_KEY="ensayo-" + "x" * 40, APP_SECRET_KEY="ensayo-" + "y" * 40, APP_ENV="development")
 sys.path.insert(0, ".")
