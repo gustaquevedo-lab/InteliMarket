@@ -99,9 +99,10 @@ async def main():
             await libro.asentar_venta(db, v.id); await db.commit(); return N(id=v.id), (await q("SELECT id, product_id, precio_unitario FROM sale_items WHERE sale_id=:s", s=v.id)).one()
         ses = RouteSession(company_id=C, cobrador_id=usr, fecha=date.today(), created_by=usr); db.add(ses); await db.commit(); sid = ses.id
         stock = lambda: q("SELECT cantidad FROM stock WHERE product_id=:p AND warehouse_id=:d", p=prod, d=dep); s0 = (await stock()).scalar()
-        v, l = await venta("credito", sid); n1 = await nota(v.id, l, 4, route_session_id=sid)
+        deuda = lambda: q("SELECT (SELECT SUM(saldo_pendiente) FROM accounts_receivable WHERE sale_id=:s), (SELECT SUM(saldo_utilizado) FROM credit_accounts WHERE customer_id=:k), (SELECT SUM(saldo_disponible) FROM credit_accounts WHERE customer_id=:k), (SELECT string_agg(estado,',') FROM accounts_receivable WHERE sale_id=:s)", s=v.id, k=cli)
+        v, l = await venta("credito", sid); d0 = tuple((await deuda()).one()); n1 = await nota(v.id, l, 4, route_session_id=sid); d1 = tuple((await deuda()).one())
         await no("factura con nota", cancel_sale(db, str(v.id), "x", str(usr)), "notas de crédito")
-        await anular_nota(db, C, n1.id, "ensayo", usr); await db.commit(); await no("anular dos veces", anular_nota(db, C, n1.id, "x", usr), "Solo se anula")
+        await anular_nota(db, C, n1.id, "ensayo", usr); await db.commit(); d2 = tuple((await deuda()).one()); ver("la nota baja la deuda y al anularla vuelve", d0[0] == 110000 and d1[0] == 66000 and d2 == d0, f"{d0} -> {d1} -> {d2}"); await no("anular dos veces", anular_nota(db, C, n1.id, "x", usr), "Solo se anula")
         ver("la nota deja de restar lo devuelto", bool(await nota(v.id, l, 10, route_session_id=sid)), "entra otra por las 10"); n2 = (await q("SELECT id FROM returns WHERE sale_id=:s AND estado='aprobado'", s=v.id)).scalar()
         await q("UPDATE notas_credito_debito SET cdc='1', sifen_estado='aprobado' WHERE sale_id=:s", s=v.id); await db.commit(); d = (await q("SELECT nota_credito_id FROM returns WHERE id=:i", i=n2)).scalar()
         if d: await no("nota aprobada por SIFEN", anular_nota(db, C, n2, "x", usr), "SIFEN")
