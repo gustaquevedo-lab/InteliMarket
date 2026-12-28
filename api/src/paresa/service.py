@@ -105,12 +105,12 @@ async def generate_venta_txt(
                 AND (cn.numero = s.numero OR (s.numero LIKE 'NC%' AND cn.numero = substr(s.numero, 3)))
           )""" if es_nc else ""
         return text(f"""
-        WITH ses AS (
+        WITH ses AS MATERIALIZED (
             SELECT rs.id, rs.legacy_caja_id,
                    COALESCE((rs.closed_at AT TIME ZONE 'America/Asuncion')::date, rs.fecha) AS fecciere
             FROM route_sessions rs
             WHERE rs.company_id = :cid AND {sess_filter}
-        ), docs AS (
+        ), docs AS MATERIALIZED (
             SELECT ses.id AS sid, s.id AS sale_id FROM ses
             JOIN sales s ON s.legacy_caja_id = ses.legacy_caja_id
             UNION
@@ -124,9 +124,11 @@ async def generate_venta_txt(
             UNION
             -- notas propias: en la caja que las rindió o, si no tiene, en la de su factura
             SELECT ses.id, r.id FROM ses
-            JOIN returns r ON r.estado = 'aprobado'
-            LEFT JOIN sales v ON v.id = r.sale_id
-            WHERE ses.id = COALESCE(r.route_session_id, v.route_session_id)
+            JOIN returns r ON r.route_session_id = ses.id AND r.estado = 'aprobado'
+            UNION
+            SELECT ses.id, r.id FROM ses
+            JOIN sales v ON v.route_session_id = ses.id
+            JOIN returns r ON r.sale_id = v.id AND r.route_session_id IS NULL AND r.estado = 'aprobado'
         )
         SELECT
             -- numero fiscal (NUMFAC / NUMNOTACRED); en las migradas s.numero es el id interno del legacy
