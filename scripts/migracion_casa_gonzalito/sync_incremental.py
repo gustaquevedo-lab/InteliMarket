@@ -3702,14 +3702,20 @@ def recalcular_iva(pg, sale_ids, nota_ids=None, purchase_ids=None):
               [uuid.uuid5(NS, f"nc:{i}") for i in (nota_ids or set())]
         for ch in _chunks(ids, 5000):
             cur.execute("""
-                WITH a AS (
+                WITH l AS (  -- las facturas de servicio (tipo 6) traen el SUBTOTAL del renglón en 0: vale cantidad por precio
+                  SELECT sale_id, iva_tasa, CASE WHEN en_cero THEN bruto ELSE total END AS total,
+                         CASE WHEN en_cero THEN ROUND(bruto * iva_tasa / (100 + iva_tasa)) ELSE iva_monto END AS iva_monto
+                  FROM (SELECT i.sale_id, i.iva_tasa, i.total, i.iva_monto, ROUND(i.cantidad * i.precio_unitario) AS bruto,
+                               SUM(i.total) OVER f = 0 AND ABS(SUM(ROUND(i.cantidad * i.precio_unitario)) OVER f - v.total) <= 5 AS en_cero
+                        FROM sale_items i JOIN sales v ON v.id = i.sale_id WHERE i.sale_id = ANY(%s) WINDOW f AS (PARTITION BY i.sale_id)) x),
+                a AS (
                   SELECT sale_id,
                     SUM(CASE WHEN iva_tasa=10 THEN total ELSE 0 END) t10,
                     SUM(CASE WHEN iva_tasa=10 THEN iva_monto ELSE 0 END) i10,
                     SUM(CASE WHEN iva_tasa=5  THEN total ELSE 0 END) t5,
                     SUM(CASE WHEN iva_tasa=5  THEN iva_monto ELSE 0 END) i5,
                     SUM(CASE WHEN iva_tasa=0  THEN total ELSE 0 END) tex
-                  FROM sale_items WHERE sale_id = ANY(%s) GROUP BY sale_id)
+                  FROM l GROUP BY sale_id)
                 UPDATE sales s SET
                   base_gravada_10 = a.t10 - a.i10, iva_10 = a.i10,
                   base_gravada_5  = a.t5  - a.i5,  iva_5  = a.i5,
@@ -4253,6 +4259,7 @@ def main():
         "proveedores": lambda: sync_proveedores(pg, my),
         "productos": None,   # necesita cat_map, se arma abajo
         "actividades": lambda: sync_actividades(pg, my),
+        "iva_sin_desglose": None,  # facturas migradas sin IVA en la cabecera: --once=iva_sin_desglose
         "descuentos": None,  # descuento y actividad por linea; a mano desde un ID: --once=descuentos --desde-id=N
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
@@ -4351,6 +4358,14 @@ def main():
     if not ONLY or ONLY in ("ventas", "descuentos"):
         desde_id = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--desde-id=")), None)
         sync_descuentos_actividad(pg, my, desde_id)
+    if ONLY == "iva_sin_desglose":
+        with pg.cursor() as cur:
+            cur.execute("""SELECT v.numero FROM sales v WHERE v.company_id = %s AND v.tipo_comprobante = 'factura' AND v.total > 0
+                           AND COALESCE(v.iva_10, 0) + COALESCE(v.iva_5, 0) + COALESCE(v.base_exenta, 0) = 0
+                           AND v.numero ~ '^[0-9]+$' AND EXISTS (SELECT 1 FROM sale_items i WHERE i.sale_id = v.id)""", (COMPANY_ID,))
+            ids = [int(r[0]) for r in cur.fetchall()]
+        log(f"  facturas con renglones y sin desglose: {len(ids)}")
+        recalcular_iva(pg, set(ids))
     if ONLY == "reconciliar":  # a mano: --once=reconciliar --desde=AAAA-MM-DD --hasta=AAAA-MM-DD
         arg = {a.split("=", 1)[0]: a.split("=", 1)[1] for a in sys.argv if a.startswith("--") and "=" in a}
         reconciliar_ventas(pg, my, arg["--desde"], arg["--hasta"])

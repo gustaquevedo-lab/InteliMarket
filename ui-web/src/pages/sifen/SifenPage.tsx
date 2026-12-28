@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from "react"
 import { ShieldCheck, Download, RefreshCcw, Loader2 } from "lucide-react"
 import { api, COMPANY_ID } from "../../api"
-import { rg90Api } from "../../api/distribuidoraA"
+import { rg90Api, libroComprasApi } from "../../api/distribuidoraA"
 import DocumentosSinAprobar from "./DocumentosSinAprobar"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
@@ -16,6 +16,7 @@ export default function SifenPage() {
   const [desde, setDesde] = useState(() => `${getTodayAsuncion().slice(0, 7)}-01`)
   const [hasta, setHasta] = useState(getTodayAsuncion)
   const [totales, setTotales] = useState<Totales | null>(null)
+  const [compras, setCompras] = useState<Awaited<ReturnType<typeof libroComprasApi.resumen>> | null>(null)
   const [busy, setBusy] = useState(false)
 
   const cargar = useCallback(async () => {
@@ -95,8 +96,8 @@ export default function SifenPage() {
       <div className="card p-5 space-y-4">
         <h2 className="text-base font-bold text-gray-900 dark:text-white">Libro IVA Ventas (RG 90)</h2>
         <div className="flex items-end gap-3 flex-wrap text-xs">
-          <label>Desde<input type="date" className="input-field" value={desde} onChange={e => { setDesde(e.target.value); setTotales(null) }} /></label>
-          <label>Hasta<input type="date" className="input-field" value={hasta} onChange={e => { setHasta(e.target.value); setTotales(null) }} /></label>
+          <label>Desde<input type="date" className="input-field" value={desde} onChange={e => { setDesde(e.target.value); setTotales(null); setCompras(null) }} /></label>
+          <label>Hasta<input type="date" className="input-field" value={hasta} onChange={e => { setHasta(e.target.value); setTotales(null); setCompras(null) }} /></label>
           <button disabled={busy} className="btn-primary text-xs" onClick={() => run(async () => setTotales(await rg90Api.ventas(rango)), "No se pudo consultar el libro")}>Consultar</button>
           <button disabled={busy} className="btn-ghost text-xs flex items-center gap-1" onClick={() => run(() => rg90Api.descargar("xlsx", rango), "No se pudo exportar")}><Download className="w-3.5 h-3.5" /> Excel</button>
           <button disabled={busy} className="btn-ghost text-xs flex items-center gap-1" onClick={() => run(() => rg90Api.descargar("zip", rango), "No se pudo exportar")}><Download className="w-3.5 h-3.5" /> ZIP</button>
@@ -111,6 +112,42 @@ export default function SifenPage() {
             <div>IVA 5%<p className="text-lg font-bold font-mono">{formatPYG(totales.total_iva_5)}</p></div>
           </div>
         ))}
+        {!!totales?.a_revisar?.length && (
+          <div className="text-xs" data-panel="libro-a-revisar">
+            <p className="font-semibold text-amber-600 mb-1">Revisar antes de declarar: {totales.a_revisar.length} comprobantes</p>
+            <table className="w-full text-left">
+              <tbody>
+                {totales.a_revisar.map((r, i) => (
+                  <tr key={i} className="border-t border-gray-100 dark:border-gray-800">
+                    <td className="p-1">{r.fecha_emision}</td><td className="p-1">{r.tipo_comprobante_label} {r.numero_comprobante}</td>
+                    <td className="p-1">{r.nombre_comprador}</td><td className="p-1 text-right font-mono">{formatPYG(r.total)}</td><td className="p-1">{r.motivo}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div className="card p-5 space-y-4">
+        <h2 className="text-base font-bold text-gray-900 dark:text-white">Libro IVA Compras</h2>
+        <p className="text-xs text-gray-500">Mismo período, por fecha de la factura del proveedor. No incluye notas de crédito recibidas.</p>
+        <div className="flex gap-3 text-xs">
+          <button disabled={busy} className="btn-primary text-xs" onClick={() => run(async () => setCompras(await libroComprasApi.resumen(rango)), "No se pudo consultar el libro de compras")}>Consultar compras</button>
+          <button disabled={busy} className="btn-ghost text-xs flex items-center gap-1" onClick={() => run(() => libroComprasApi.descargar(rango), "No se pudo exportar")}><Download className="w-3.5 h-3.5" /> Excel compras</button>
+        </div>
+        {compras && (
+          <>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
+              <div>Facturas<p className="text-lg font-bold font-mono">{compras.total_operaciones}</p></div>
+              <div>Total<p className="text-lg font-bold font-mono">{formatPYG(compras.total_general)}</p></div>
+              <div>IVA 10%<p className="text-lg font-bold font-mono">{formatPYG(compras.total_iva_10)}</p></div>
+              <div>IVA 5%<p className="text-lg font-bold font-mono">{formatPYG(compras.total_iva_5)}</p></div>
+              <div>Exentas<p className="text-lg font-bold font-mono">{formatPYG(compras.total_exento)}</p></div>
+            </div>
+            {compras.sin_desglose > 0 && <p className="text-xs text-amber-600">{compras.sin_desglose} facturas sin desglose de IVA guardado.</p>}
+          </>
+        )}
       </div>
     </div>
   )

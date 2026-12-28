@@ -2,9 +2,17 @@ import { client, downloadAuthenticated, COMPANY_ID } from "./index"
 
 export const rg90Api = {
   ventas: (p: { fecha_desde: string; fecha_hasta: string }) =>
-    client.get<{ total_registros: number; total_iva_10: number; total_iva_5: number; total_general: number }>("/api/reports/fiscal/rg90/ventas", p),
+    client.get<{ total_registros: number; total_iva_10: number; total_iva_5: number; total_general: number; a_revisar?: { fecha_emision: string; tipo_comprobante_label: string; numero_comprobante: string; nombre_comprador: string; total: number; motivo: string }[] }>("/api/reports/fiscal/rg90/ventas", p),
   descargar: (ext: "xlsx" | "zip", p: { fecha_desde: string; fecha_hasta: string }) =>
     downloadAuthenticated(`/api/reports/export/rg90/ventas.${ext}`, p, `libro_ventas_rg90_${p.fecha_desde}_${p.fecha_hasta}.${ext}`),
+}
+
+export const libroComprasApi = {
+  resumen: (p: { fecha_desde: string; fecha_hasta: string }) =>
+    client.get<{ total_operaciones: number; total_5: number; total_10: number; total_exento: number; total_iva_5: number; total_iva_10: number; total_general: number; sin_desglose: number }>(
+      "/api/reports/fiscal/summary", { ...p, tipo_libro: "compras" }),
+  descargar: (p: { fecha_desde: string; fecha_hasta: string }) =>
+    downloadAuthenticated("/api/reports/export/fiscal-book", { ...p, tipo_libro: "compras" }, `libro_compras_${p.fecha_desde}_${p.fecha_hasta}.xlsx`),
 }
 
 export interface ParesaResumen { filename: string; filas: number; ventas_filas?: number; nc_filas?: number; cajas_total?: number; monto_total?: number }

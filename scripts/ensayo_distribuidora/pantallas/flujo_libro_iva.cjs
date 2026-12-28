@@ -1,0 +1,21 @@
+// Libros IVA de ventas y compras de noviembre de 2026 contra las cifras de Columbia (09-21)
+const { chromium } = require(process.env.PW || "playwright-core"), fs = require("fs")
+const out = process.argv[2], UI = process.env.UI || "http://127.0.0.1:5199"; fs.mkdirSync(out, { recursive: true })
+;(async () => {
+  const b = await chromium.launch(); let mal = 0; const bien = (q, ok) => { if (!ok) mal++; console.log(ok ? "OK   " : "FALLA", q) }
+  const t = await (await fetch(`${UI}/api/ensayo/entrar?rol=admin`)).json()
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 1500 }, timezoneId: "America/Asuncion", locale: "es-PY", serviceWorkers: "block" })
+  await ctx.addInitScript(t => { localStorage.setItem("access_token", t.access_token); localStorage.setItem("refresh_token", t.refresh_token) }, t)
+  const p = await ctx.newPage(); p.setDefaultTimeout(30000); p.on("pageerror", e => { mal++; console.log("ERROR de pantalla:", String(e).slice(0, 200)) })
+  p.on("response", r => { if (/reports/.test(r.url()) && r.status() >= 400) { mal++; console.log("HTTP", r.status(), r.url().slice(-90)) } })
+  await p.goto(UI + (process.env.RUTA || "/sifen")); const f = p.locator("input[type=date]"); await f.nth(0).fill("2026-11-01"); await f.nth(1).fill("2026-11-30")
+  await p.getByRole("button", { name: "Consultar", exact: true }).click(); await p.getByText("9824", { exact: true }).waitFor()
+  const v = await p.locator(".card", { hasText: "Libro IVA Ventas" }).innerText()
+  bien("ventas: IVA 508.519.414 y 48.529.562 (594.427.133 menos notas 37.378.157)", /508[.]519[.]414/.test(v) && /48[.]529[.]562/.test(v))
+  bien("avisa los números repetidos y sin código", (await p.locator("[data-panel=libro-a-revisar] tr").count()) === 4)
+  await p.getByRole("button", { name: "Consultar compras" }).click(); await p.getByText("626", { exact: true }).waitFor()
+  const c = await p.locator(".card", { hasText: "Libro IVA Compras" }).innerText()
+  bien("compras: 626 facturas, IVA 417.482.904 y 33.986.974, exentas 411.311.652", /417[.]482[.]904/.test(c) && /33[.]986[.]974/.test(c) && /411[.]311[.]652/.test(c))
+  for (const n of ["Excel", "ZIP", "Excel compras"]) { const [d] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: n, exact: true }).click()]); const a = `${out}/${d.suggestedFilename()}`; await d.saveAs(a); bien(`descarga ${n}: ${d.suggestedFilename()}`, fs.statSync(a).size > 20000) }
+  await p.screenshot({ path: out + "/libros.png", fullPage: true }); await b.close(); console.log(mal ? "CON FALLAS" : "COMPLETO")
+})().catch(e => { console.log("CORTADO", String(e).slice(0, 500)); process.exit(1) })

@@ -99,7 +99,7 @@ async def test_conciliacion_de_una_fecha_sin_foto_no_inventa_saldos():
 
 def _venta(**k):
     base = {c: 0 for c in ("base_10", "base_5", "exenta", "iva_10", "iva_5", "total")}
-    base.update({c: None for c in ("cdc", "factura_numero", "ci", "nc_monto", "nc_iva_10", "nc_iva_5", "nc_exenta", "factura_referencia")})
+    base.update({c: None for c in ("cdc", "factura_numero", "ci", "nc_monto", "nc_iva_10", "nc_iva_5", "nc_exenta", "factura_referencia", "timbrado_referencia")})
     base.update(fecha=date(2026, 11, 10), tipo_comprobante="factura", numero="1", timbrado="17090459", condicion="contado",
                 ruc="80005427-0", razon_social="X")
     return {**base, **k}
@@ -112,7 +112,7 @@ async def test_get_fiscal_rg90_ventas_exists_and_returns_totals():
     r.mappings.return_value = [
         _venta(total=110000, base_10=100000, iva_10=10000, cdc="01800054270001001030645922026122410527097444"),
         _venta(tipo_comprobante="notacredito", numero="NC294870", factura_numero="200010010053387", total=-42000,
-               nc_monto=42000, nc_iva_10=0, nc_iva_5=2000, nc_exenta=0, factura_referencia="200010010301798"),
+               nc_monto=42000, nc_iva_10=0, nc_iva_5=2000, nc_exenta=0, factura_referencia="200010010301798", timbrado_referencia="16000001"),
     ]
     db.execute.return_value = r
     out = await rep_service.get_fiscal_rg90_ventas(db, str(uuid.uuid4()), date(2026, 11, 1), date(2026, 11, 30))
@@ -121,6 +121,8 @@ async def test_get_fiscal_rg90_ventas_exists_and_returns_totals():
     assert (fac["numero_comprobante"], fac["tipo_comprobante"]) == ("001-001-0306459", 109)
     assert (nc["numero_comprobante"], nc["comprobante_asociado_numero"], nc["gravada_5"], nc["exenta"]) == (
         "001-001-0053387", "001-001-0301798", -40000, 0)
+    assert nc["comprobante_asociado_timbrado"] == "16000001"  # el de la factura, no el de la nota
+    assert [(x["numero_comprobante"], x["motivo"]) for x in out["a_revisar"]] == [("001-001-0053387", "Sin código electrónico")]
     # el archivo no puede salir vacio
     import io, zipfile
     from api.src.reports.export_service import export_fiscal_rg90_ventas_zip

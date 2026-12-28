@@ -235,6 +235,10 @@ def export_fiscal_book(data: list, tipo_libro: str, fecha_desde: Optional[date] 
          r["monto_5"], r["monto_10"], r["monto_exento"], r["iva_5"], r["iva_10"], r["total"])
         for r in data
     ]
+    if tipo_libro == "compras":
+        headers.insert(2, "Timbrado")
+        rows = [(*f[:2], r["timbrado"], *f[2:]) for f, r in zip(rows, data)]
+        rows.append(("TOTAL", *[None] * 6, *[sum(r[k] or 0 for r in data) for k in ("monto_5", "monto_10", "monto_exento", "iva_5", "iva_10", "total")]))
     _write_data(ws, headers, rows)
 
     buf = io.BytesIO()

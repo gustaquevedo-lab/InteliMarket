@@ -12,6 +12,7 @@ Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
   anulado=false → estado <> 'cancelado'.
 """
 
+from collections import Counter
 from datetime import date, timedelta
 from typing import Optional
 from sqlalchemy import text, select, func
@@ -1322,7 +1323,8 @@ async def get_fiscal_rg90_ventas(
             COALESCE(v.iva_10, 0) AS iva_10, COALESCE(v.iva_5, 0) AS iva_5,
             COALESCE(v.total, 0) AS total,
             n.monto AS nc_monto, n.iva_10 AS nc_iva_10, n.iva_5 AS nc_iva_5, n.exentas AS nc_exenta,
-            COALESCE(n.factura_referencia, fo.factura_numero, fo.numero) AS factura_referencia
+            COALESCE(n.factura_referencia, fo.factura_numero, fo.numero) AS factura_referencia,
+            COALESCE(fo.timbrado, v.timbrado) AS timbrado_referencia
         FROM sales v
         LEFT JOIN customers c ON c.id = v.customer_id
         LEFT JOIN credit_notes n ON v.tipo_comprobante = 'notacredito'
@@ -1365,7 +1367,7 @@ async def get_fiscal_rg90_ventas(
             "exenta": exenta, "total": total,
             "condicion": 2 if credito else 1, "condicion_label": "Crédito" if credito else "Contado",
             "moneda_extranjera": "N", "imputa_iva": "S", "imputa_ire": "S", "imputa_irp": "N",
-            "comprobante_asociado_timbrado": (r["timbrado"] or "") if es_nc else "",
+            "comprobante_asociado_timbrado": (r["timbrado_referencia"] or "") if es_nc else "",
             "comprobante_asociado_numero": _numero_fiscal(None, r["factura_referencia"], "") if es_nc else "",
         })
 
@@ -1377,7 +1379,14 @@ async def get_fiscal_rg90_ventas(
                "total_gravada_10": suma("gravada_10"), "total_iva_10": suma("iva_10"),
                "total_gravada_5": suma("gravada_5"), "total_iva_5": suma("iva_5"),
                "total_exenta": suma("exenta"), "total_general": suma("total")}
+    # antes de declarar: el mismo número en dos documentos, y los que quedaron sin código electrónico cuando los demás lo tienen
+    veces = Counter((x["tipo_comprobante"], x["numero_comprobante"]) for x in registros)
+    hay_cdc = any(x["cdc"] for x in registros)
+    revisar = [{k: x[k] for k in ("fecha_emision", "tipo_comprobante_label", "numero_comprobante", "nombre_comprador", "total")}
+               | {"motivo": "Número repetido" if veces[(x["tipo_comprobante"], x["numero_comprobante"])] > 1 else "Sin código electrónico"}
+               for x in registros if veces[(x["tipo_comprobante"], x["numero_comprobante"])] > 1 or (hay_cdc and not x["cdc"])]
     return {
+        "a_revisar": revisar[:200],
         "periodo": {"fecha_desde": str(fecha_desde) if fecha_desde else None,
                     "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,
                     "punto_emision": punto_emision or "todos"},
