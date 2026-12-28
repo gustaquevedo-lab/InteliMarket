@@ -4202,6 +4202,24 @@ def vincular_docs_caja(pg, my, lo, hi):
     return len(docs)
 
 
+def refrescar_a_rendir(pg, my):
+    """Lo que cada caja abierta tiene por rendir, también las anteriores a la ventana: es lo que respalda la cuenta 1127 (09-20)."""
+    with pg.cursor() as cur:
+        cur.execute("SELECT legacy_caja_id FROM route_sessions WHERE company_id = %s AND legacy_caja_id IS NOT NULL AND estado = 'abierta'", (COMPANY_ID,))
+        ids = [r[0] for r in cur.fetchall()]
+    if not ids:
+        return
+    with my.cursor() as cur:
+        cur.execute(f"SELECT IDCAJA, IF(CIERE = 0, ARENDIR, 0) FROM cajas WHERE IDCAJA IN ({','.join(['%s'] * len(ids))})", ids)
+        montos = [(money(m), COMPANY_ID, i) for i, m in cur.fetchall()]
+    if DRY_RUN:
+        return
+    with pg.cursor() as cur:
+        cur.executemany("UPDATE route_sessions SET monto_a_rendir = %s WHERE company_id = %s AND legacy_caja_id = %s", montos)
+    pg.commit()
+    log(f"  cajas_ruta: por rendir de {len(montos)} cajas abiertas")
+
+
 def sync_viajes_y_cajas(pg, my):
     last_id, _ = get_watermark(pg, "viajes")
     patente_de = sync_camiones(pg, my)
@@ -4210,6 +4228,7 @@ def sync_viajes_y_cajas(pg, my):
     recalc = "--recalc-cajas" in sys.argv
     sesiones = sync_cajas_ruta(pg, my, cajas, resolve, recalc=recalc)
     sync_viajes(pg, my, cajas, resolve, patente_de, sesiones)
+    refrescar_a_rendir(pg, my)
     if cajas:
         vincular_docs_caja(pg, my, min(cajas), max(cajas))
         set_watermark(pg, "viajes", last_id=max(max(cajas), last_id))
