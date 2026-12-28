@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from decimal import Decimal
 
@@ -107,6 +108,18 @@ async def ficha_para_decidir(customer_id: str, db: AsyncSession = Depends(get_db
     if not ficha:
         raise HTTPException(status_code=404, detail="Cliente no encontrado")
     return ficha
+
+
+@router.put("/customer/{customer_id}/preventa")
+async def habilitar_preventa(customer_id: str, habilitada: bool, db: AsyncSession = Depends(get_db),
+                             user=Depends(require_permission("customers:credit_limit"))):
+    """Regla 01-15: el vendedor puede ofrecerle crédito a este cliente (LIMAUT en el legacy)."""
+    r = await db.execute(text("UPDATE customers SET credito_preventa_habilitado = :h WHERE id = :k AND company_id = :c"),
+                         {"h": habilitada, "k": customer_id, "c": str(user["company_id"])})
+    if not r.rowcount:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    await db.commit()
+    return {"habilitada": habilitada}
 
 
 @router.get("/{account_id}", response_model=CreditAccountResponse)

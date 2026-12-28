@@ -169,7 +169,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
     from api.src.products.models import Product
     from api.src.sales_orders.models import SalesOrder
     from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate
-    from api.src.sales_orders.service import create_order as create_sales_order
+    from api.src.sales_orders.service import create_order as create_sales_order, mensaje_retencion
 
     rep = await _current_rep(db, user)
     warehouse = await db.get(Warehouse, rep.warehouse_id) if rep.warehouse_id else None
@@ -189,6 +189,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
                 "numero": existing.numero,
                 "total": float(existing.total or 0),
                 "estado": existing.estado,
+                "motivo": mensaje_retencion(existing),
             }
 
     ids = [i.product_id for i in data.items]
@@ -311,6 +312,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         customer_id=data.customer_id,
         condicion=data.condicion,
         plazo_dias=data.plazo_dias,
+        forma_pago=data.forma_pago,
         items=items,
         observaciones=data.observaciones or f"Pedido tomado en campo por {rep.nombre}",
         vendedor_id=rep.user_id,
@@ -334,6 +336,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         "numero": order.numero,
         "total": float(order.total or 0),
         "estado": order.estado,
+        "motivo": mensaje_retencion(order),
     }
 
 

@@ -1,4 +1,5 @@
 import { getEmpresa } from "../../utils/company"
+import { nombreFormaPago } from "../../utils/formaPago"
 import React, { useState, useEffect, useCallback, useMemo } from "react"
 import {
   Search, Plus, Eye, X, Loader2, CheckCircle,
@@ -711,7 +712,8 @@ export default function PedidosCotizacionesPage() {
                 <div className="flex justify-between"><span className="text-slate-400">Cliente:</span><strong className="text-slate-900 dark:text-white">{viewingOrder.customer?.razon_social || "Consumidor"}</strong></div>
                 <div className="flex justify-between"><span className="text-slate-400">RUC:</span><span className="font-mono text-slate-700 dark:text-slate-300">{viewingOrder.customer?.ruc || "-"}</span></div>
                 <div className="flex justify-between"><span className="text-slate-400">Prioridad:</span><span className="font-bold uppercase text-amber-500">{viewingOrder.prioridad}</span></div>
-                <div className="flex justify-between"><span className="text-slate-400">Condición:</span><span className="font-bold uppercase text-blue-500">{viewingOrder.condicion}</span></div>
+                <div className="flex justify-between"><span className="text-slate-400">Condición:</span><span className="font-bold uppercase text-blue-500">{viewingOrder.condicion}{viewingOrder.plazo_dias ? ` · ${viewingOrder.plazo_dias} días` : ""}</span></div>
+                {viewingOrder.forma_pago && <div className="flex justify-between"><span className="text-slate-400">Forma de pago:</span><span className="font-bold text-slate-700 dark:text-slate-300">{nombreFormaPago(viewingOrder.forma_pago)}</span></div>}
               </div>
 
               <div className="space-y-2">

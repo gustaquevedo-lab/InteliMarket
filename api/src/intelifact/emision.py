@@ -188,6 +188,13 @@ async def reintentar(base_url: str, api_key: str, cdc: str, transport=None) -> d
     return _resultado(resp.json())
 
 
+def clave_envio(prefijo: str, doc) -> str:
+    """Clave anti-duplicado. Un documento rechazado se emite de nuevo con otra clave: con la misma, Intelifact devuelve
+    el rechazo anterior sin mirar los datos corregidos. Sale del CDC rechazado, así repetir el envío tampoco duplica."""
+    base = f"{prefijo}-{doc['id']}"
+    return f"{base}-{doc['cdc']}" if doc["sifen_estado"] == "rechazado" and doc["cdc"] else base
+
+
 # ── Con la base ───────────────────────────────────────────────────────────
 
 async def config_activa(db: AsyncSession, company_id) -> dict | None:
@@ -220,7 +227,7 @@ ESTADOS_LEGACY = ("sin_respuesta", "rechazado_legacy", "cancelado_legacy")
 
 async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     venta = (await db.execute(text(
-        "SELECT id, company_id, branch_id, customer_id, fecha, condicion, total, sifen_estado, cdc "
+        "SELECT id, company_id, branch_id, customer_id, fecha, fecha_vencimiento, condicion, total, sifen_estado, cdc "
         "FROM sales WHERE id = :id"), {"id": str(sale_id)})).mappings().first()
     if not venta:
         raise ValueError("Venta no encontrada")
@@ -231,6 +238,10 @@ async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     cfg = await config_activa(db, venta["company_id"])
     if not cfg:
         raise ValueError("Intelifact no está habilitado o le falta la URL o la clave para esta empresa")
+    if venta["sifen_estado"] == "pendiente" and venta["cdc"]:
+        r = await reintentar(cfg["service_base_url"], cfg["api_key"], venta["cdc"], transport)
+        await _guardar(db, sale_id, r, cfg["timbrado"])
+        return r
 
     items = [dict(r) for r in (await db.execute(text(
         "SELECT p.sku AS codigo, COALESCE(NULLIF(i.descripcion, ''), p.nombre) AS descripcion, i.cantidad, i.precio_unitario, i.descuento_monto, i.iva_tasa, i.total "
@@ -252,7 +263,7 @@ async def emitir_venta(db: AsyncSession, sale_id, transport=None) -> dict:
     except ValueError as e:
         r = _fallo("error_datos", str(e))
     else:
-        r = await enviar(cfg["service_base_url"], cfg["api_key"], documento, f"venta-{venta['id']}", transport)
+        r = await enviar(cfg["service_base_url"], cfg["api_key"], documento, clave_envio("venta", venta), transport)
     if r["sifen_estado"] != "aprobado":
         log.warning("Factura electrónica de la venta %s quedó %s: %s", sale_id, r["sifen_estado"], r["error"])
     await _guardar(db, sale_id, r, cfg["timbrado"])
@@ -331,6 +342,10 @@ async def emitir_nota_credito(db: AsyncSession, nota_id: str, transport=None) ->
     cfg = await config_activa(db, nota["company_id"])
     if not cfg:
         raise ValueError("Intelifact no está habilitado para esta empresa")
+    if nota["sifen_estado"] == "pendiente" and nota["cdc"]:
+        r = await reintentar(cfg["service_base_url"], cfg["api_key"], nota["cdc"], transport)
+        await _guardar_nota(db, nota_id, r)
+        return r
 
     factura_orig = (await db.execute(text(
         "SELECT id, branch_id, customer_id, cdc, total FROM sales WHERE id = :id"
@@ -364,8 +379,13 @@ async def emitir_nota_credito(db: AsyncSession, nota_id: str, transport=None) ->
     except ValueError as e:
         r = _fallo("error_datos", str(e))
     else:
-        r = await enviar(cfg["service_base_url"], cfg["api_key"], documento, f"nc-{nota_id}", transport)
+        r = await enviar(cfg["service_base_url"], cfg["api_key"], documento, clave_envio("nc", nota), transport)
 
+    await _guardar_nota(db, nota_id, r)
+    return r
+
+
+async def _guardar_nota(db: AsyncSession, nota_id, r: dict) -> None:
     await db.execute(text(
         "UPDATE notas_credito_debito SET sifen_estado = :estado, cdc = COALESCE(:cdc, cdc), "
         "numero = COALESCE(:num, numero), link_qr = COALESCE(:qr, link_qr), "
@@ -375,30 +395,25 @@ async def emitir_nota_credito(db: AsyncSession, nota_id: str, transport=None) ->
         "qr": r["link_qr"], "err": r["error"], "id": str(nota_id),
     })
     await db.commit()
-    return r
 
 
 async def reintentar_pendientes(db: AsyncSession, transport=None, horas: int = 72) -> dict:
     """Tarea periódica: reintenta lo que quedó pendiente o sin enviar (SIFEN solo acepta
     hasta 72 h después de la firma)."""
     filas = (await db.execute(text(
-        "SELECT s.id, s.company_id, s.cdc, s.sifen_estado FROM sales s "
+        "SELECT * FROM (SELECT s.id, s.fecha, false AS nota FROM sales s "
         "JOIN intelifact_configs c ON c.company_id = s.company_id AND c.enabled "
-        "WHERE s.sifen_estado IN ('pendiente', 'error_envio') AND s.fecha > :desde ORDER BY s.fecha LIMIT 200"),
+        "WHERE s.sifen_estado IN ('pendiente', 'error_envio') AND s.fecha > :desde "
+        "UNION ALL SELECT n.id, n.created_at, true FROM notas_credito_debito n "
+        "JOIN intelifact_configs c ON c.company_id = n.company_id AND c.enabled "
+        "WHERE n.sifen_estado IN ('pendiente', 'error_envio') AND n.created_at > :desde) d ORDER BY fecha LIMIT 200"),
         {"desde": datetime.now(timezone.utc) - timedelta(hours=horas)})).mappings().all()
     resumen = {"revisadas": len(filas), "aprobadas": 0, "siguen": 0}
     for f in filas:
         try:
-            if f["sifen_estado"] == "pendiente" and f["cdc"]:
-                cfg = await config_activa(db, f["company_id"])
-                if not cfg:
-                    continue
-                r = await reintentar(cfg["service_base_url"], cfg["api_key"], f["cdc"], transport)
-                await _guardar(db, f["id"], r, cfg["timbrado"])
-            else:
-                r = await emitir_venta(db, f["id"], transport)
+            r = await (emitir_nota_credito if f["nota"] else emitir_venta)(db, f["id"], transport)
         except Exception:
-            log.exception("Reintento de factura electrónica falló para la venta %s", f["id"])
+            log.exception("Reintento de documento electrónico falló para %s", f["id"])
             await db.rollback()
             resumen["siguen"] += 1
             continue

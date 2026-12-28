@@ -34,6 +34,8 @@ export interface RespuestaPedido {
   numero: string;
   total: number;
   estado: string;
+  /** Por qué espera aprobación. */
+  motivo?: string | null;
 }
 
 export interface PendingMediaItem {
@@ -163,8 +165,8 @@ export const offlineDb = {
   marcarEnviado: async (id: string, r?: Partial<RespuestaPedido>) => {
     const db = await getDb();
     await db.runAsync(
-      `UPDATE offline_queue SET status = 'done', last_error = NULL, numero = ?, total_servidor = ?, estado_servidor = ? WHERE id = ?`,
-      [r?.numero ?? null, r?.total ?? null, r?.estado ?? null, id]
+      `UPDATE offline_queue SET status = 'done', last_error = ?, numero = ?, total_servidor = ?, estado_servidor = ? WHERE id = ?`,
+      [r?.motivo ?? null, r?.numero ?? null, r?.total ?? null, r?.estado ?? null, id]
     );
   },
 

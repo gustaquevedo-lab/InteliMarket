@@ -837,6 +837,7 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
 
     facturas = await filas("""
         SELECT s.id::text AS sale_id, s.numero, s.customer_id::text AS customer_id, s.condicion, s.total::bigint AS total,
+               (SELECT so.forma_pago FROM sales_orders so WHERE so.sale_id = s.id LIMIT 1) AS forma_pago,
                c.razon_social AS cliente, c.codigo_legacy AS codigo, COALESCE(c.factura_firmada_autorizada, false) AS puede_firmar,
                (SELECT a.monto_original::bigint FROM accounts_receivable a WHERE a.sale_id = s.id AND a.estado <> 'anulado'
                  AND a.tipo = 'factura_firmada' LIMIT 1) AS firmado,

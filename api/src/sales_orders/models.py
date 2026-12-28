@@ -24,6 +24,7 @@ class SalesOrder(Base):
     tipo_cambio = Column(Numeric(10, 2), server_default="1")
     condicion = Column(String(20), server_default="contado")
     plazo_dias = Column(SmallInteger)
+    forma_pago = Column(String(20))
     subtotal = Column(Numeric(15, 0))
     descuento_total = Column(Numeric(15, 0), server_default="0")
     base_gravada_10 = Column(Numeric(15, 0), server_default="0")

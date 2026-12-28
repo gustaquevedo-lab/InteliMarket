@@ -23,15 +23,60 @@ import { offlineDb } from '@/lib/offline/db';
 import { formatGS } from '@/lib/format';
 import { haptic } from '@/lib/haptics';
 
+type Condicion = 'contado' | 'credito';
+// La primera de cada condición es la habitual.
+const FORMAS: Record<Condicion, [string, string][]> = {
+  contado: [['efectivo', 'Efectivo'], ['cheque_dia', 'Cheque al día']],
+  credito: [['factura_firmada', 'Factura firmada'], ['cheque_plazo', 'Cheque a plazo']],
+};
+
+function Opciones<T extends string | number>({ valor, opciones, onElegir }: {
+  valor: T;
+  opciones: [T, string][];
+  onElegir: (v: T) => void;
+}) {
+  const { theme, isDark } = useTheme();
+  return (
+    <View style={styles.condicionRow}>
+      {opciones.map(([v, nombre]) => {
+        const elegida = v === valor;
+        return (
+          <TouchableOpacity
+            key={v}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: elegida }}
+            activeOpacity={0.8}
+            onPress={() => onElegir(v)}
+            style={[
+              styles.condicionBtn,
+              {
+                backgroundColor: elegida ? (isDark ? '#004B1E' : '#E8F5E9') : isDark ? theme.cardLow : '#FFFFFF',
+                borderColor: elegida ? theme.primary : theme.border,
+              },
+            ]}
+          >
+            <Text style={[styles.condicionText, { color: elegida ? theme.primary : theme.textSecondary }, elegida && { fontWeight: '700' }]}>
+              {nombre}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
 export default function ConfirmarPedidoScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { theme, isDark } = useTheme();
   const { customerName, tipo, endVisit, updateCartQty, removeFromCart, setActividad, pedidoConfirmado } = useVisit();
-  const { cart, customerId, lineas, bonificadas, totales, actividades, usadas, creditoHabilitado } = usePedidoActual();
+  const { cart, customerId, lineas, bonificadas, totales, actividades, usadas, creditoHabilitado, plazoCliente } = usePedidoActual();
   const simulacion = tipo === 'simulacion';
 
-  const [condicion, setCondicion] = useState<'contado' | 'credito'>('contado');
+  const [condicion, setCondicion] = useState<Condicion>('contado');
+  const [forma, setForma] = useState(FORMAS.contado[0][0]);
+  const [plazo, setPlazo] = useState<number | null>(null);
+  const plazos = [...new Set([8, 15, 30, plazoCliente])].sort((a, b) => a - b);
   const [observaciones, setObservaciones] = useState('');
   const [verTodas, setVerTodas] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -99,6 +144,9 @@ export default function ConfirmarPedidoScreen() {
     const payload = {
       customer_id: customerId,
       condicion,
+      forma_pago: forma,
+      // Sin elegir, vale el plazo registrado del cliente en el sistema.
+      plazo_dias: condicion === 'credito' && plazo ? plazo : undefined,
       items: [
         ...lineas.map((l) => ({
           product_id: l.productId,
@@ -144,8 +192,9 @@ export default function ConfirmarPedidoScreen() {
       haptic.success();
       const renglones = [`Pedido ${envio.numero}`, `Total ${formatGS(envio.total_servidor)}`];
       if (envio.total_servidor !== totales.total) renglones.push(`Atención: en el celular daba ${formatGS(totales.total)}.`);
-      if (envio.estado_servidor === 'pendiente_aprobacion') renglones.push('Queda esperando aprobación.');
-      Alert.alert('Pedido enviado', renglones.join('\n'), [{ text: 'Aceptar', onPress: volver }]);
+      const retenido = envio.estado_servidor === 'pendiente_aprobacion';
+      if (retenido) renglones.push(`Espera aprobación, todavía no se carga. ${envio.last_error ?? ''}`.trim());
+      Alert.alert(retenido ? 'Pedido retenido' : 'Pedido enviado', renglones.join('\n'), [{ text: 'Aceptar', onPress: volver }]);
     } catch (err) {
       haptic.error();
       Alert.alert('No se pudo guardar el pedido', mensajeDe(err));
@@ -171,70 +220,32 @@ export default function ConfirmarPedidoScreen() {
         contentContainerStyle={[styles.scrollContent, { paddingBottom: insets.bottom + 32 }]}
         showsVerticalScrollIndicator={false}
       >
-        {/* Selector de Condición: Contado / Crédito */}
         <Card style={styles.sectionCard}>
-          <Text style={[styles.sectionTitle, { color: theme.text }]}>Condición de Venta</Text>
-          <View style={styles.condicionRow}>
-            <TouchableOpacity
-              style={[
-                styles.condicionBtn,
-                {
-                  backgroundColor: condicion === 'contado'
-                    ? (isDark ? '#004B1E' : '#E8F5E9')
-                    : (isDark ? theme.cardLow : '#FFFFFF'),
-                  borderColor: condicion === 'contado' ? theme.primary : theme.border,
-                },
-              ]}
-              onPress={() => setCondicion('contado')}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="cash-outline"
-                size={18}
-                color={condicion === 'contado' ? theme.primary : theme.textSecondary}
-              />
-              <Text
-                style={[
-                  styles.condicionText,
-                  { color: condicion === 'contado' ? theme.primary : theme.textSecondary },
-                  condicion === 'contado' && { fontWeight: '700' },
-                ]}
-              >
-                CONTADO
-              </Text>
-            </TouchableOpacity>
-
-            {creditoHabilitado && (
-            <TouchableOpacity
-              style={[
-                styles.condicionBtn,
-                {
-                  backgroundColor: condicion === 'credito'
-                    ? (isDark ? '#004B1E' : '#E8F5E9')
-                    : (isDark ? theme.cardLow : '#FFFFFF'),
-                  borderColor: condicion === 'credito' ? theme.primary : theme.border,
-                },
-              ]}
-              onPress={() => setCondicion('credito')}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name="card-outline"
-                size={18}
-                color={condicion === 'credito' ? theme.primary : theme.textSecondary}
-              />
-              <Text
-                style={[
-                  styles.condicionText,
-                  { color: condicion === 'credito' ? theme.primary : theme.textSecondary },
-                  condicion === 'credito' && { fontWeight: '700' },
-                ]}
-              >
-                CRÉDITO
-              </Text>
-            </TouchableOpacity>
-            )}
-          </View>
+          <Text style={[styles.sectionTitle, { color: theme.text }]}>Condición de venta</Text>
+          <Opciones
+            valor={condicion}
+            opciones={creditoHabilitado ? [['contado', 'Contado'], ['credito', 'Crédito']] : [['contado', 'Contado']]}
+            onElegir={(c) => {
+              setCondicion(c);
+              setForma(FORMAS[c][0][0]);
+            }}
+          />
+          {customerId && !creditoHabilitado && (
+            <Text style={[styles.aviso, { color: theme.textSecondary }]}>Este cliente no está habilitado para comprar a crédito.</Text>
+          )}
+          {condicion === 'credito' && (
+            <>
+              <Text style={[styles.subtitulo, { color: theme.textSecondary }]}>Plazo</Text>
+              <Opciones valor={plazo ?? plazoCliente} opciones={plazos.map((d) => [d, `${d} días`])} onElegir={setPlazo} />
+              {(plazo ?? plazoCliente) > plazoCliente && (
+                <Text style={[styles.aviso, { color: theme.warning }]}>
+                  El cliente tiene {plazoCliente} días: el pedido va a esperar aprobación.
+                </Text>
+              )}
+            </>
+          )}
+          <Text style={[styles.subtitulo, { color: theme.textSecondary }]}>Paga con</Text>
+          <Opciones valor={forma} opciones={FORMAS[condicion]} onElegir={setForma} />
         </Card>
 
         {/* Lista de Ítems */}
@@ -403,6 +414,8 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     marginBottom: 10,
   },
+  subtitulo: { fontSize: 13, marginTop: 14 },
+  aviso: { fontSize: 13, marginTop: 8 },
   condicionRow: {
     flexDirection: 'row',
     gap: 10,

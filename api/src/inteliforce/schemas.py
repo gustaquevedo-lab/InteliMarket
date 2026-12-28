@@ -47,7 +47,7 @@ class RouteStopResponse(BaseModel):
     credito_limite: Optional[float] = 0.0
     credito_usado: Optional[float] = 0.0
     saldo_disponible: Optional[float] = 0.0
-    dias_plazo: Optional[int] = 30
+    dias_plazo: Optional[int] = 15
     documentos_vencidos: Optional[int] = 0
     deuda_pendiente: Optional[float] = 0.0
 
@@ -160,6 +160,7 @@ class MobileOrderCreate(BaseModel):
     customer_id: uuid.UUID
     condicion: str = "contado"
     plazo_dias: Optional[int] = None  # vacío = el registrado del cliente; uno mayor queda pendiente de aprobación
+    forma_pago: Optional[str] = None  # efectivo | cheque_dia | factura_firmada | cheque_plazo
     items: list[MobileOrderItem]
     observaciones: Optional[str] = None
     credit_authorization_id: Optional[uuid.UUID] = None

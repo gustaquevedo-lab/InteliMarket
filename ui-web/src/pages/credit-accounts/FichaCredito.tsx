@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { Loader2 } from "lucide-react"
 import { creditoControlesApi, type FichaCredito } from "../../api/distribuidoraA"
 import { formatDate, formatPYG } from "../../utils/format"
+import { useToast } from "../../context/ToastContext"
 
 const TIPOS: [keyof FichaCredito["totales"], string][] = [["factura", "Facturas"], ["cheque", "Cheques a plazo"], ["devuelto", "Cheques devueltos"], ["pagare", "Pagarés"]]
 const dias = (n: number | null) => n == null ? "Sin dato" : n > 0 ? `${n} ${n === 1 ? "día" : "días"}` : "Al día"
@@ -16,6 +17,7 @@ function Bloque({ titulo, vacio, children }: { titulo: string; vacio?: string; c
 export function FichaCreditoCliente({ customerId, pedido = 0 }: { customerId: string; pedido?: number }) {
   const [f, setF] = useState<FichaCredito | null>(null)
   const [error, setError] = useState("")
+  const toast = useToast()
   useEffect(() => {
     let vivo = true
     setF(null); setError("")
@@ -25,6 +27,13 @@ export function FichaCreditoCliente({ customerId, pedido = 0 }: { customerId: st
 
   if (error) return <p className="text-sm text-red-600">{error}</p>
   if (!f) return <Loader2 className="h-5 w-5 animate-spin text-gray-400" />
+  const habilitar = async () => {
+    try {
+      const r = await creditoControlesApi.habilitarPreventa(customerId, !f.preventa_habilitada)
+      setF((x) => x && { ...x, preventa_habilitada: r.habilitada })
+      toast.success(r.habilitada ? "El vendedor ya puede venderle a crédito" : "El vendedor ya no puede venderle a crédito")
+    } catch (e: any) { toast.error("No se pudo cambiar", e?.message) }
+  }
   const pasa = f.deuda + pedido - f.limite
   return (
     <div data-ficha={f.codigo || f.customer_id} className="space-y-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4">
@@ -35,6 +44,12 @@ export function FichaCreditoCliente({ customerId, pedido = 0 }: { customerId: st
         <span>Mayor atraso <b className={f.atraso_maximo > 0 ? "text-red-600" : ""}>{dias(f.atraso_maximo)}</b></span>
         {pasa > 0 && f.tipo_credito !== "L" && <span className="font-semibold text-red-600">{pedido ? "Con este pedido se" : "Se"} pasa del límite por {formatPYG(pasa)}</span>}
       </div>
+      {f.preventa_habilitada != null && (
+        <p className="text-sm text-gray-600 dark:text-gray-300">
+          {f.preventa_habilitada ? "El vendedor puede venderle a crédito." : "El vendedor no puede venderle a crédito: no está habilitado."}{" "}
+          <button type="button" className="font-semibold text-blue-600 hover:underline" onClick={habilitar}>{f.preventa_habilitada ? "Quitar" : "Habilitar"}</button>
+        </p>
+      )}
       <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-gray-600 dark:text-gray-300">
         {TIPOS.map(([k, n]) => <span key={k}>{n}: <span className="font-mono">{formatPYG(f.totales[k])}</span></span>)}
       </div>

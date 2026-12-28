@@ -64,6 +64,7 @@ class SalesOrderCreate(BaseModel):
     tipo_cambio: Decimal = Decimal("1")
     condicion: str = "contado"
     plazo_dias: Optional[int] = None
+    forma_pago: Optional[str] = None
     items: list[OrderItemInput]
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
@@ -91,6 +92,7 @@ class SalesOrderUpdate(BaseModel):
     fecha_entrega_solicitada: Optional[date] = None
     prioridad: Optional[str] = None
     plazo_dias: Optional[int] = None
+    forma_pago: Optional[str] = None
     items: Optional[list[OrderItemInput]] = None
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
@@ -123,6 +125,7 @@ class SalesOrderResponse(BaseModel):
     tipo_cambio: Decimal
     condicion: str
     plazo_dias: Optional[int] = None
+    forma_pago: Optional[str] = None
     subtotal: Optional[Decimal] = None
     descuento_total: Optional[Decimal] = None
     total: Optional[Decimal] = None

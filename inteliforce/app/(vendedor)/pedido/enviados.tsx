@@ -96,6 +96,9 @@ export default function MisPedidosScreen() {
               {distinto && (
                 <Text style={{ color: theme.warning, marginTop: 6 }}>En el celular daba {formatGS(e.total_local)}.</Text>
               )}
+              {e.estado_servidor === 'pendiente_aprobacion' && !!e.last_error && (
+                <Text style={{ color: theme.warning, marginTop: 6 }}>{e.last_error}.</Text>
+              )}
               {e.status === 'failed' && (
                 <View style={[styles.fila, { alignItems: 'flex-start' }]}>
                   <Text style={{ color: theme.danger, flex: 1 }}>{e.last_error}</Text>

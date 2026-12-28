@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react"
 import { ShieldCheck, Download, RefreshCcw, Loader2 } from "lucide-react"
 import { api, COMPANY_ID } from "../../api"
 import { rg90Api } from "../../api/distribuidoraA"
+import DocumentosSinAprobar from "./DocumentosSinAprobar"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
 
@@ -88,6 +89,8 @@ export default function SifenPage() {
           </div>
         )}
       </div>
+
+      <DocumentosSinAprobar />
 
       <div className="card p-5 space-y-4">
         <h2 className="text-base font-bold text-gray-900 dark:text-white">Libro IVA Ventas (RG 90)</h2>

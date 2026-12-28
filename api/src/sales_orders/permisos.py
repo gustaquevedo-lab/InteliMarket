@@ -56,6 +56,7 @@ ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permi
     (r"accounts-receivable/payments(/|$)", ("ruta_caja:operate", *FINANZAS)),
     (r"checks(/|$)", ("ruta_caja:operate", "credit:approve", *FINANZAS)),
     (r"commissions/", ("accounting:write",)),
+    (r"intelifact/(ventas|notas)/", ("sales:write", "viajes:operate", "accounting:write")),
     (r"(supermer/)?inventory/", ("inventory:adjust", "inventory:cycle_count", "inventory:transfer")),
     (r"(distribuidora/routes|distribuidora/viajes/vehicles|logistics/routes|intelientregas/(vehicles|zones|fleet)|intelientregas/routes(?!/[^/]+/(start|complete)))(/|$)",
      ("viajes:operate",)),
@@ -74,7 +75,7 @@ LECTURA = [(re.compile(r"^(?:/api)?(?:/v1)?/(?:companies/[^/]+/)?" + patron), pe
      r"|distribuidora/(po-approvals|supplier-agreements))", (*COMPRAS, *INFORMES)),
     (r"(checks|cheques|accounts-receivable|credit-accounts|credit-approval-requests|receivable-writeoff-requests)(/|$)", (*CAJA, "credit:approve", *INFORMES)),
     (r"(caja/|cash-(drop-requests|handoffs|register|sessions)|petty-cash-funds|vault/|distribuidora/treasury/)", (*CAJA, *INFORMES)),
-    (r"fiscal/", ("sales:write", "viajes:operate", "companies:write", *INFORMES)),
+    (r"(fiscal|intelifact)/", ("sales:write", "viajes:operate", "companies:write", *INFORMES)),
     (r"((marketing-agent|branches|retail|comerciales|productividad|shrinkage)/dashboard|reports/|gerencial/|finance-agent/|financial/|expenses(/|$)|integrated-finance/|pyg-diario/|commission|supplier-kpis/|benchmarking/"
      r"|risk-agent/|schedule/(cost-configs|dashboard)|intelientregas/(analytics|fleet/(dashboard|expenses))"
      r"|distribuidora/(margins|profitability|dashboard|credit-authorizations)/)", INFORMES),

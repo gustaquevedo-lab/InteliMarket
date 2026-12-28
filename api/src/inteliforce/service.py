@@ -119,7 +119,7 @@ async def _clientes_de_rutas(db: AsyncSession, rep: SalesRep, hoy: date, dow: in
                COALESCE(ca.limite_credito, c.credito_limite, 0)::float as credito_limite,
                COALESCE(ca.saldo_utilizado, c.credito_usado, 0)::float as credito_usado,
                COALESCE(ca.saldo_disponible, 0)::float as saldo_disponible,
-               COALESCE(ca.dias_plazo, 30) as dias_plazo,
+               COALESCE(NULLIF(ca.dias_plazo, 0), 15) as dias_plazo,
                COALESCE((
                    SELECT COUNT(*) 
                    FROM accounts_receivable ar 

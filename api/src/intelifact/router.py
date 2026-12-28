@@ -82,15 +82,34 @@ async def emitir_venta(sale_id: UUID, db: AsyncSession = Depends(get_db), user=D
         raise HTTPException(status_code=400, detail=str(e))
 
 
+@router.post("/notas/{nota_id}/emitir")
+async def emitir_nota(nota_id: UUID, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Emite (o reintenta) la nota de credito electronica."""
+    from sqlalchemy import text
+    from api.src.intelifact import emision
+    if not (await db.execute(text("SELECT 1 FROM notas_credito_debito WHERE id = :id AND company_id = :c"),
+                             {"id": str(nota_id), "c": str(user["company_id"])})).first():
+        raise HTTPException(status_code=404, detail="Nota de crédito no encontrada")
+    try:
+        return await emision.emitir_nota_credito(db, str(nota_id))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/ventas/con-problemas")
 async def ventas_con_problemas(dias: int = 30, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    """Facturas electronicas que no quedaron aprobadas, con el motivo."""
+    """Facturas y notas electronicas que no quedaron aprobadas, con el motivo."""
     from sqlalchemy import text
     filas = (await db.execute(text(
-        "SELECT s.id, s.numero, s.fecha, s.total, s.sifen_estado, s.cdc, s.factura_numero, "
+        "SELECT * FROM (SELECT s.id, 'factura' AS documento, s.numero, s.fecha, s.total, s.sifen_estado, s.cdc, s.factura_numero, "
         "s.sifen_xml_response AS error, s.sifen_fecha_respuesta, c.razon_social AS cliente "
         "FROM sales s LEFT JOIN customers c ON c.id = s.customer_id "
         "WHERE s.company_id = :c AND s.sifen_estado IN ('pendiente','error_envio','error_datos','rechazado') "
-        "AND s.fecha > now() - make_interval(days => :d) ORDER BY s.fecha DESC LIMIT 500"),
+        "AND s.fecha > now() - make_interval(days => :d) "
+        "UNION ALL SELECT n.id, 'nota de crédito', n.numero, n.created_at, n.total, n.sifen_estado, n.cdc, n.numero, "
+        "n.sifen_xml_response, n.updated_at, c.razon_social "
+        "FROM notas_credito_debito n LEFT JOIN sales s ON s.id = n.sale_id LEFT JOIN customers c ON c.id = s.customer_id "
+        "WHERE n.company_id = :c AND n.sifen_estado IN ('pendiente','error_envio','error_datos','rechazado') "
+        "AND n.created_at > now() - make_interval(days => :d)) d ORDER BY fecha DESC LIMIT 500"),
         {"c": str(user["company_id"]), "d": max(1, min(dias, 365))})).mappings().all()
     return [dict(f) for f in filas]

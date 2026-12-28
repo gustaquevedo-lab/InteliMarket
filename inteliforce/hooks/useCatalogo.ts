@@ -93,6 +93,8 @@ export function useCatalogo(customerId: string | null | undefined) {
     actividades: data?.actividades ?? SIN_ACTIVIDADES,
     generado: data?.generado,
     creditoHabilitado: !!cliente?.credito,
+    /** Días de crédito registrados del cliente; uno mayor lo tiene que aprobar la oficina. */
+    plazoCliente: cliente?.ficha?.dias_plazo || 15,
     /** El cliente no está en las rutas del vendedor: el celular no conoce su lista de precios. */
     clienteDesconocido: !!data && !!customerId && !cliente,
     isLoading,

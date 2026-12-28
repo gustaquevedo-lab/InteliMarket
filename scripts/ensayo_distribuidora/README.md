@@ -53,4 +53,8 @@ e intenta con un vendedor cada ruta que escribe maestros, usuarios, empresa o te
 
 `creditos.sh` (1 min) pasa por la regla de autorización los 879 cheques recibidos de octubre a diciembre, cobra con cheque sin y con autorización y anula el cobro, compara la ficha
 de crédito de 37 clientes y el Excel del diario de cinco días. Por pantalla: `node pantallas/flujo_autorizacion.cjs SALIDA codigo_cliente`.
+
+`pantallas/condiciones_pedido.py` (1 min, con `pantallas/levantar.sh` andando; se corre en el servidor desde `ensayo_pg`) compara plazo y forma de pago de los 21.061 pedidos de octubre a
+diciembre con el vencimiento de sus facturas, recorre pedido retenido → habilitar → factura con su forma de pago, y prueba rechazo y reenvío a un SIFEN simulado. Por pantalla: `condiciones_pedido.py dejar`
+y en ese minuto `node pantallas/flujo_condiciones.cjs SALIDA 1158`.
 `pantallas/usuarios_roles.py` da de alta un usuario por rol y prueba qué puede cada uno; `tesoreria.sh lecturas`, lo que el servidor le contesta a un vendedor. `recorrer.cjs "rbac:Compras" SALIDA` recorre las pantallas con ese rol.

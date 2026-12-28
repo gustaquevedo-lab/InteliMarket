@@ -185,8 +185,9 @@ export default function RendicionesPage() {
                       <td className="px-2 py-2">{f.cliente || "Sin cliente"}</td>
                       <td className="whitespace-nowrap px-2 py-2 text-right font-mono">{formatPYG(f.total)}{f.devuelto > 0 && <div className="text-xs text-orange-700">devolvió {formatPYG(f.devuelto)}</div>}{f.aplicado > 0 && <div className="text-xs text-orange-700">descontado de otras notas {formatPYG(f.aplicado)}</div>}</td>
                       <td className="whitespace-nowrap px-4 py-2 text-right">
-                        {f.condicion === "credito" ? <span className="text-xs font-semibold text-violet-700">A crédito</span> : f.firmado != null ? <span className="text-xs font-semibold text-violet-700">Firmada {formatPYG(f.firmado)}</span>
+                        {f.condicion === "credito" ? <span className="text-xs font-semibold text-violet-700">A crédito{f.forma_pago === "cheque_plazo" && ", con cheque a plazo"}</span> : f.firmado != null ? <span className="text-xs font-semibold text-violet-700">Firmada {formatPYG(f.firmado)}</span>
                           : editable && f.devuelto < f.total ? <button type="button" className="text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => setAbierto({ m: "firma", f })}>Firmó</button> : <span className="text-xs text-slate-500">Contado</span>}
+                        {f.forma_pago === "cheque_dia" && <span className="ml-2 text-xs text-slate-500">con cheque al día</span>}
                         {editable && f.devuelto < f.total && <button type="button" className="ml-3 text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => setAbierto({ m: "devolucion", f })}>Devolvió</button>}
                       </td>
                     </tr>))}</tbody>

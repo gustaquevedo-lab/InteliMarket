@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs
 from api.src.inteliforce.service import hoy_paraguay
+from api.src.sales_orders import permisos
 
 TIPOS = {"cheque": "Cheque a plazo", "devuelto": "Cheque devuelto", "pagare": "Pagaré", "factura": "Factura"}
 
@@ -20,11 +21,14 @@ async def ficha_credito(db: AsyncSession, company_id: str, customer_id: str) -> 
     p = {"c": str(company_id), "k": str(customer_id)}
     cab = await _filas(db, """
         SELECT c.id::text AS customer_id, c.razon_social, c.ruc, c.codigo_legacy AS codigo,
-               upper(COALESCE(a.tipo_credito, 'N')) AS tipo_credito, COALESCE(a.limite_credito, 0)::bigint AS limite, a.dias_plazo
+               upper(COALESCE(a.tipo_credito, 'N')) AS tipo_credito, COALESCE(a.limite_credito, 0)::bigint AS limite, a.dias_plazo,
+               c.credito_preventa_habilitado AS preventa_habilitada
         FROM customers c LEFT JOIN credit_accounts a ON a.customer_id = c.id AND a.company_id = c.company_id
         WHERE c.id = :k AND c.company_id = :c LIMIT 1""", **p)
     if not cab:
         return None
+    if not await permisos.regla_empresa(db, company_id, permisos.CONTROL_ESTRICTO):
+        cab[0]["preventa_habilitada"] = None  # solo la controla la empresa con control estricto
     documentos = await _filas(db, """
         SELECT 'factura' AS tipo, numero_documento AS numero, fecha_vencimiento AS vence, saldo_pendiente::bigint AS saldo
         FROM accounts_receivable WHERE company_id = :c AND customer_id = :k AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0

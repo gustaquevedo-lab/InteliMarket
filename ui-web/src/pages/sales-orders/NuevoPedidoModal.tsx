@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { FORMAS_PAGO } from "../../utils/formaPago"
 import { AlertTriangle, Loader2, Plus, Search, X } from "lucide-react"
 import { api, type CotizacionPedido, type Product, type Quote, type Warehouse } from "../../api"
 import CustomerSearchInput, { type CustomerOption } from "../../components/CustomerSearchInput"
@@ -23,6 +24,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
   const [deposito, setDeposito] = useState("")
   const [vendedor, setVendedor] = useState("")
   const [condicion, setCondicion] = useState("contado")
+  const [forma, setForma] = useState("efectivo")
   const [plazo, setPlazo] = useState("")
   const [fechaEntrega, setFechaEntrega] = useState("")
   const [observaciones, setObservaciones] = useState("")
@@ -112,7 +114,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
       }
       const v = vendedores.find((x) => x.funcionario_codigo === vendedor)
       const o = await api.salesOrders.create({
-        customer_id: cliente.id, warehouse_id: deposito, condicion,
+        customer_id: cliente.id, warehouse_id: deposito, condicion, forma_pago: forma,
         plazo_dias: condicion === "credito" && plazoNum ? plazoNum : undefined,
         fecha_entrega_solicitada: fechaEntrega || undefined, observaciones: observaciones || undefined,
         vendedor_codigo: v?.funcionario_codigo || undefined, vendedor_id: v?.user_id || undefined,
@@ -137,7 +139,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
         {desde ? <p className="text-sm"><span className={LABEL}>Cliente · cotización {desde.numero} por {formatPYG(Number(desde.total))}</span><b>{desde.customer?.razon_social}</b> · {desde.customer?.ruc}</p> : <CustomerSearchInput label="Cliente" required customerId={cliente?.id} onSelectCustomer={setCliente}
           onClear={() => setCliente(null)} placeholder="Nombre, RUC o código de cliente..." />}
 
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
           {!cotizacion && <label><span className={LABEL}>Vendedor</span>
             <select name="vendedor" className="input-field" value={vendedor} onChange={(e) => elegirVendedor(e.target.value)}>
               <option value="">Oficina</option>
@@ -148,9 +150,13 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
               {depositos.map((d) => <option key={d.id} value={d.id}>{d.nombre}</option>)}
             </select></label>
           {!cotizacion && <label><span className={LABEL}>Condición</span>
-            <select name="condicion" className="input-field" value={condicion} onChange={(e) => setCondicion(e.target.value)}>
+            <select name="condicion" className="input-field" value={condicion} onChange={(e) => { setCondicion(e.target.value); setForma(FORMAS_PAGO[e.target.value][0][0]) }}>
               <option value="contado">Contado</option>
               <option value="credito">Crédito</option>
+            </select></label>}
+          {!cotizacion && <label><span className={LABEL}>Forma de pago</span>
+            <select name="forma" className="input-field" value={forma} onChange={(e) => setForma(e.target.value)}>
+              {FORMAS_PAGO[condicion].map(([v, n]) => <option key={v} value={v}>{n}</option>)}
             </select></label>}
           {condicion === "credito" && (
             <label><span className={LABEL}>Plazo (días)</span>

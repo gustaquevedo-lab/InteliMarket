@@ -1,4 +1,4 @@
-"""Sistema completo sobre la COPIA, para usar las pantallas de verdad. No toca la base en uso: corta toda conexion que no sea 127.0.0.1:5455.
+"""Sistema completo sobre la COPIA, para usar las pantallas de verdad. No toca la base en uso: corta toda conexion que no sea 127.0.0.1:5455 (y :8098, el SIFEN simulado de condiciones_pedido.py).
 Se corre desde la raiz del codigo a probar:  ENSAYO_DB=pantallas python ../pantallas_api.py     (127.0.0.1:8099)"""
 import os, socket, sys
 BASE = os.getenv("ENSAYO_DB", "pantallas")
@@ -6,7 +6,7 @@ os.environ.update(DATABASE_URL=f"postgresql+asyncpg://intelimarket@127.0.0.1:545
                   APP_ENV="development", APP_DEBUG="false", REDIS_URL="redis://127.0.0.1:1/0", GEMINI_API_KEY="", SUELDOK_API_KEY="", EVOLUTION_API_URL="http://127.0.0.1:1")
 _c, _g = socket.socket.connect, socket.getaddrinfo
 def con(self, a):
-    if isinstance(a, tuple) and a[:2] != ("127.0.0.1", 5455): raise OSError(f"ensayo: red bloqueada {a}")
+    if isinstance(a, tuple) and a[:2] not in (("127.0.0.1", 5455), ("127.0.0.1", 8098)): raise OSError(f"ensayo: red bloqueada {a}")
     return _c(self, a)
 def gai(h, *a, **k):
     if h not in ("127.0.0.1", None): raise OSError(f"ensayo: red bloqueada {h}")

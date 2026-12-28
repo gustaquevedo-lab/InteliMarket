@@ -34,7 +34,7 @@ export const compraDirectaApi = {
 }
 
 export interface FichaCredito {
-  customer_id: string; razon_social: string; ruc: string | null; codigo: string | null; tipo_credito: string; limite: number; dias_plazo: number | null
+  customer_id: string; razon_social: string; ruc: string | null; codigo: string | null; tipo_credito: string; limite: number; preventa_habilitada: boolean | null; dias_plazo: number | null
   deuda: number; disponible: number; atraso_maximo: number
   totales: Record<"factura" | "cheque" | "devuelto" | "pagare", number>
   documentos: { tipo: string; nombre: string; numero: string | null; vence: string | null; saldo: number; atraso: number }[]
@@ -44,6 +44,7 @@ export interface FichaCredito {
 }
 
 export const creditoControlesApi = {
+  habilitarPreventa: (customerId: string, habilitada: boolean) => client.put<{ habilitada: boolean }>(`/v1/credit-accounts/customer/${customerId}/preventa?habilitada=${habilitada}`, {}),
   ficha: (customerId: string) => client.get<FichaCredito>(`/v1/credit-accounts/customer/${customerId}/ficha`),
   niveles: () => client.get<{ encargado_max: number; gerente_max: number }>("/v1/credit-accounts/approval-tiers/config"),
   guardarNiveles: (data: { encargado_max: number; gerente_max: number }) =>

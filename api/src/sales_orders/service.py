@@ -114,6 +114,8 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
 PLAZOS_DIAS = (8, 15, 30)
 PLAZO_MAX_OFICINA = 90
 PLAZO_DEFAULT = 15
+# Como en la preventa anterior: la primera de cada condición es la que vale si no se elige otra (01-16).
+FORMAS_PAGO = {"contado": ("efectivo", "cheque_dia"), "credito": ("factura_firmada", "cheque_plazo")}
 
 
 async def plazo_del_cliente(db: AsyncSession, company_id, customer_id) -> int:
@@ -123,6 +125,41 @@ async def plazo_del_cliente(db: AsyncSession, company_id, customer_id) -> int:
     from api.src.credit_accounts.service import get_credit_account_by_customer
     cuenta = await get_credit_account_by_customer(db, str(company_id), str(customer_id))
     return int(cuenta.dias_plazo) if cuenta and cuenta.dias_plazo and cuenta.dias_plazo > 0 else PLAZO_DEFAULT
+
+
+def forma_de_pago(condicion: str | None, forma: str | None) -> str | None:
+    """Con qué va a pagar el pedido; tiene que corresponder a la condición."""
+    permitidas = FORMAS_PAGO.get((condicion or "contado").lower())
+    if not permitidas:
+        return forma
+    if forma and forma not in permitidas:
+        raise ValueError("La forma de pago no corresponde: al contado es efectivo o cheque al día; a crédito, factura firmada o cheque a plazo")
+    return forma or permitidas[0]
+
+
+async def controlar_habilitacion(db: AsyncSession, customer_id, condicion: str | None) -> dict | None:
+    """El vendedor solo vende a crédito a los clientes habilitados (clientes.LIMAUT en el legacy, 01-15). El celular ya
+    esconde la opción; si llega igual (paquete viejo, cliente recién deshabilitado) el pedido espera aprobación."""
+    if (condicion or "").lower() != "credito" or not customer_id:
+        return None
+    cliente = await db.get(Customer, customer_id)
+    if cliente and cliente.credito_preventa_habilitado:
+        return None
+    return {"codigo": "habilitacion", "mensaje": "El vendedor no puede venderle a crédito a este cliente"}
+
+
+def mensaje_retencion(order: SalesOrder) -> str | None:
+    """Por qué espera aprobación, para contárselo al vendedor."""
+    if order.estado != "pendiente_aprobacion":
+        return None
+    det, textos = order.retencion_detalle, []
+    for d in (det if isinstance(det, list) else [det]):
+        if isinstance(d, dict):
+            textos += [x["mensaje"] for x in (d, *d.values()) if isinstance(x, dict) and x.get("mensaje")]
+    if "actividades" in (order.retencion_motivo or ""):
+        textos.insert(0, "La actividad se pasa de lo permitido")
+    textos = list(dict.fromkeys(textos))
+    return ". ".join(t for t in textos if not any(t != otro and t in otro for otro in textos)) or None
 
 
 async def controlar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None,
@@ -159,7 +196,7 @@ async def _retener(db: AsyncSession, order: SalesOrder, codigo: str, det: dict, 
     motivos = [m.strip() for m in (order.retencion_motivo or "").split(",") if m.strip()]
     if codigo not in motivos:
         order.retencion_motivo = ", ".join([*motivos, codigo])
-    clave = "plazo" if codigo == "plazo" else "credito"
+    clave = codigo if codigo in ("plazo", "habilitacion") else "credito"
     if isinstance(order.retencion_detalle, dict):
         order.retencion_detalle = {**order.retencion_detalle, clave: det}
     elif isinstance(order.retencion_detalle, list):
@@ -324,11 +361,14 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         if existing:
             return existing
 
-    plazo_dias, retencion_plazo = data.plazo_dias, None
+    plazo_dias, retencion_plazo, retencion_habilitacion = data.plazo_dias, None, None
+    forma_pago = forma_de_pago(data.condicion, data.forma_pago)
     estricto = await permisos.regla_empresa(db, data.company_id, permisos.CONTROL_ESTRICTO)
     if estricto:
         plazo_dias, retencion_plazo = await controlar_plazo(
             db, data.company_id, data.customer_id, data.condicion, data.plazo_dias)
+        if data.origen == "inteliforce":
+            retencion_habilitacion = await controlar_habilitacion(db, data.customer_id, data.condicion)
     elif data.plazo_dias is not None:
         await validar_plazo(db, data.company_id, data.customer_id, data.condicion, data.plazo_dias, plazo_libre)
 
@@ -372,6 +412,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         tipo_cambio=data.tipo_cambio,
         condicion=data.condicion,
         plazo_dias=plazo_dias,
+        forma_pago=forma_pago,
         fecha_entrega_solicitada=data.fecha_entrega_solicitada,
         observaciones=data.observaciones,
         direccion_entrega=data.direccion_entrega,
@@ -433,7 +474,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
 
     # Control único de crédito y contado (reglas 02-01, 02-04, 02-06, 02-08, 05-15)
     # Si el pedido no pasa, queda retenido con reserva de stock intacta y entra a la cola de aprobación.
-    if order.customer_id and (data.evaluar_credito or retencion_plazo):
+    if order.customer_id and (data.evaluar_credito or retencion_plazo or retencion_habilitacion):
         from api.src.credit_accounts.service import evaluate_credit_control
         check = await evaluate_credit_control(
             db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total
@@ -446,12 +487,11 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
                 "tipo_credito": check.get("tipo_credito"),
                 "condicion": order.condicion,
             }, check)
-        if retencion_plazo:
-            if data.evaluar_credito and not check.get("ok"):
-                # La bandeja muestra un solo mensaje: que se vean los dos motivos.
-                previo = check.get("mensaje") or "Retenido por control de crédito"
-                retencion_plazo["mensaje"] = f"{previo}. {retencion_plazo['mensaje']}"
-            await _retener(db, order, "plazo", retencion_plazo, check)
+        # La bandeja muestra un solo mensaje: que se vean todos los motivos.
+        mensajes = [] if check.get("ok") or not data.evaluar_credito else [check.get("mensaje") or "Retenido por control de crédito"]
+        for extra in filter(None, (retencion_habilitacion, retencion_plazo)):
+            mensajes.append(extra["mensaje"])
+            await _retener(db, order, extra["codigo"], {**extra, "mensaje": ". ".join(mensajes)}, check)
 
     # Como en el legacy, el pedido que pasa los controles queda listo para cargar (01-18, 03-01).
     # Con precio o descuento puesto a mano lo tiene que aprobar alguien.
@@ -527,6 +567,8 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
 
     if data.customer_id is not None:
         order.customer_id = data.customer_id
+    if data.forma_pago is not None:
+        order.forma_pago = forma_de_pago(order.condicion, data.forma_pago)
     retencion_plazo = None
     if data.plazo_dias is not None or data.customer_id is not None:
         if await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO):
