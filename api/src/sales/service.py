@@ -930,7 +930,8 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
 
             avg_cost = (actual_cost / Decimal(str(qty_to_deduct))).quantize(Decimal("1")) if qty_to_deduct > 0 else Decimal("0")
 
-            if not lots and item_data.costo_unitario:
+            # Con libro único el costo es el promedio, haya lotes o no (06-20): lo que no salió de un lote no se valúa a la mitad.
+            if (not lots or remaining > 0) and item_data.costo_unitario:
                 from api.src.integrated_finance import libro
                 if await libro.libro_activo(db, sale.company_id):
                     avg_cost = Decimal(gs(item_data.costo_unitario))
@@ -1837,7 +1838,7 @@ async def cancel_sale(
             select(InventoryMovement.warehouse_id).where(
                 InventoryMovement.referencia_id == sale.id,
                 InventoryMovement.product_id == item.product_id,
-                InventoryMovement.tipo == "salida_venta",
+                InventoryMovement.tipo.in_(("salida_venta", "salida_venta_lote")),
             ).limit(1)
         )).scalar()
         stock_q = select(Stock).where(Stock.product_id == item.product_id)

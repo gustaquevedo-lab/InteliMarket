@@ -1386,6 +1386,15 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
     }
 
 
+LOTES_CON_EXISTENCIA = """(
+    SELECT l.id, l.company_id, l.referencia, l.warehouse_id, l.product_id, l.cantidad, l.costo_unitario, l.fecha_ingreso, l.fecha_vencimiento,
+           GREATEST(LEAST(l.cantidad_disponible, COALESCE(h.n, 0) - COALESCE(SUM(l.cantidad_disponible) OVER (
+               PARTITION BY l.warehouse_id, l.product_id ORDER BY l.fecha_ingreso DESC, l.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0)), 0) AS cantidad_disponible
+    FROM stock_lots l
+    LEFT JOIN (SELECT warehouse_id, product_id, SUM(cantidad) AS n FROM stock GROUP BY 1, 2) h USING (warehouse_id, product_id)
+    WHERE l.company_id = :comp_id AND l.cantidad_disponible > 0)"""
+
+
 async def get_lots_expiries(
     db: AsyncSession,
     company_id: str,
@@ -1400,8 +1409,13 @@ async def get_lots_expiries(
 
     comp_id = uuid.UUID(company_id) if isinstance(company_id, str) else company_id
 
+    # 06-20: traslados y mermas mueven la existencia, no los lotes. Con libro único cada lote muestra a lo sumo lo que queda en
+    # ese depósito, dando por salido primero lo más viejo.
+    from api.src.integrated_finance import libro
+    lotes = LOTES_CON_EXISTENCIA if await libro.libro_activo(db, comp_id) else "stock_lots"
+
     # 1. Query KPIs for lots
-    kpis_q = await db.execute(text("""
+    kpis_q = await db.execute(text(f"""
         SELECT 
             COUNT(*) as total_lotes,
             COALESCE(SUM(CASE WHEN fecha_vencimiento IS NOT NULL AND fecha_vencimiento < NOW() AND cantidad_disponible > 0 THEN 1 ELSE 0 END), 0) as vencidos,
@@ -1409,13 +1423,13 @@ async def get_lots_expiries(
             COALESCE(SUM(CASE WHEN fecha_vencimiento IS NOT NULL AND fecha_vencimiento > NOW() + INTERVAL '7 days' AND fecha_vencimiento <= NOW() + INTERVAL '30 days' AND cantidad_disponible > 0 THEN 1 ELSE 0 END), 0) as alerta_30d,
             COALESCE(SUM(CASE WHEN fecha_vencimiento IS NOT NULL AND fecha_vencimiento <= NOW() + INTERVAL '30 days' AND cantidad_disponible > 0 THEN costo_unitario * cantidad_disponible ELSE 0 END), 0) as valor_en_riesgo,
             COALESCE(SUM(CASE WHEN cantidad_disponible > 0 THEN costo_unitario * cantidad_disponible ELSE 0 END), 0) as valor_total_stock
-        FROM stock_lots
+        FROM {lotes} sl
         WHERE company_id = :comp_id AND cantidad_disponible > 0
     """), {"comp_id": comp_id})
     k_row = kpis_q.fetchone()
 
     # 2. Query individual lots
-    query_str = """
+    query_str = f"""
         SELECT 
             sl.id,
             sl.referencia,
@@ -1441,7 +1455,7 @@ async def get_lots_expiries(
                 WHEN sl.fecha_vencimiento <= NOW() + INTERVAL '30 days' THEN 'alerta_30d'
                 ELSE 'vigente'
             END as estado_vencimiento
-        FROM stock_lots sl
+        FROM {lotes} sl
         LEFT JOIN products p ON sl.product_id = p.id
         LEFT JOIN product_categories cat ON p.categoria_id = cat.id
         WHERE sl.company_id = :comp_id AND sl.cantidad_disponible > 0
