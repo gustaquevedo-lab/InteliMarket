@@ -3157,6 +3157,8 @@ export const api = {
     pendingForCustomer: (customerId: string) => client.get<{ id: string; numero_documento: string; fecha_emision: string; fecha_vencimiento: string | null; moneda: string; monto_original: number; saldo_pendiente: number; dias_mora: number }[]>(`/v1/companies/${COMPANY_ID}/accounts-receivable/customers/${customerId}/pending`),
     registerPayment: (data: { route_session_id?: string; cobrador_id?: string; bank_account_id?: string; cheque_numero?: string; cheque_banco?: string; cheque_librador?: string; cheque_fecha_cobro?: string; customer_id: string; monto_total: number; moneda?: string; forma_pago?: string; referencia?: string; fecha?: string; observaciones?: string; aplica_retencion?: boolean; monto_retencion?: number; retencion_numero_comprobante?: string; retencion_fecha?: string; retencion_porcentaje?: number; monto_efectivo_recibido?: number; allocations: { accounts_receivable_id: string; monto: number }[] }) =>
       client.post<{ id: string; monto_total: number; allocations: { accounts_receivable_id: string; monto: number; nuevo_saldo: number; nuevo_estado: string }[] }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments`, data),
+    voidPayment: (paymentId: string, motivo: string) =>
+      client.post<{ ok: boolean }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/${paymentId}/void`, { motivo }),
     applyGlobalPayment: (data: { customer_id: string; monto_total: number; moneda?: string; forma_pago?: string; referencia?: string; fecha?: string; observaciones?: string; accounts_receivable_ids?: string[]; bank_account_id?: string; destino_fondos?: string; caja_session_id?: string; cheque_numero?: string; cheque_banco?: string; cheque_librador?: string; cheque_ruc?: string; cheque_fecha_emision?: string; cheque_fecha_cobro?: string; aplica_retencion?: boolean; monto_retencion?: number; retencion_numero_comprobante?: string; retencion_fecha?: string; retencion_porcentaje?: number; monto_efectivo_recibido?: number }) =>
       client.post<{ id: string; payment_id: string; numero_recibo: string; monto_total: number; documentos_afectados: number; allocations: any[]; treasury?: any }>(`/v1/companies/${COMPANY_ID}/accounts-receivable/payments/apply-global`, data),
     verifyReceipt: (paymentId: string) => client.get<any>(`/v1/accounts-receivable/receipts/${paymentId}/verify`),
@@ -4232,6 +4234,8 @@ export const api = {
     reopenAccountingPeriod: (id: string, motivo: string) => client.post<any>(`/v1/integrated-finance/accounting/periods/${id}/reopen`, { motivo }),
     listAccountingEntries: (companyId: string, periodId: string) => client.get<any[]>("/v1/integrated-finance/accounting/entries", { company_id: companyId, period_id: periodId }),
     listJournal: (params: { fecha_desde: string; fecha_hasta: string; search?: string; limit?: number; offset?: number }) => client.get<any>("/v1/integrated-finance/accounting/journal", params),
+    downloadJournal: (fecha_desde: string, fecha_hasta: string) =>
+      downloadAuthenticated("/v1/integrated-finance/accounting/diary/export", { fecha_desde, fecha_hasta }, `Asientos_${fecha_desde}_${fecha_hasta}.xlsx`),
     getJournalEntry: (clave: string) => client.get<any[]>(`/v1/integrated-finance/accounting/journal/${encodeURIComponent(clave)}`),
     postAccountingEntry: (data: any) => client.post<any>("/v1/integrated-finance/accounting/entries", data),
     createManualEntry: (companyId: string, data: { fecha: string; concepto: string; lines: { account_id: string; tipo: string; monto: number; concepto?: string }[] }) =>

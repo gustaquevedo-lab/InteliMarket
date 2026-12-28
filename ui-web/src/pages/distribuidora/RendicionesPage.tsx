@@ -91,6 +91,15 @@ export default function RendicionesPage() {
   const borrador = (l: LineaCaja[], e: number) => { setLineas(l); setEfectivo(e); localStorage.setItem(clave(sid), JSON.stringify({ lineas: l, efectivo: e })) }
   const recargar = () => { verCaja(sid).catch((e) => toast.error("No se pudo actualizar la caja", e?.message)) }
 
+  const anularCobro = async (c: PlanillaCaja["cobros"][number]) => {
+    const motivo = window.prompt(`Se anula el cobro de ${formatPYG(c.monto)} a ${c.cliente} y la deuda vuelve a quedar pendiente. ¿Por qué se anula?`)?.trim()
+    if (!motivo) return
+    setOcupado(true)
+    try { await api.accountsReceivable.voidPayment(c.id, motivo); toast.success("Cobro anulado"); recargar() }
+    catch (e: any) { toast.error("No se pudo anular el cobro", e?.message) }
+    finally { setOcupado(false) }
+  }
+
   const editable = caja?.estado === "abierta" && opera
   const abiertaAun = caja?.estado === "abierta"
   const cheques = lineas.filter((l) => l.tipo === "cheque")
@@ -195,7 +204,8 @@ export default function RendicionesPage() {
               <Seccion titulo="Cobros a clientes" total={plan.cobros.reduce((a, c) => a + c.monto, 0)} vacio={plan.cobros.length ? undefined : "Sin cobros de facturas anteriores."}
                 accion={editable && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "cobro" })}><Plus className="h-4 w-4" /> Cobro</button>}>
                 <table className="w-full text-sm"><tbody>{plan.cobros.map((c) => (
-                  <tr key={c.id} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{c.cliente}<div className="text-xs text-slate-500">{c.documentos}</div></td><td className="px-2 py-2 text-xs capitalize">{c.forma_pago}</td><td className="px-4 py-2 text-right font-mono">{formatPYG(c.monto)}</td></tr>))}</tbody></table>
+                  <tr key={c.id} className="border-t border-slate-100 dark:border-slate-800 first:border-0"><td className="px-4 py-2">{c.cliente}<div className="text-xs text-slate-500">{c.documentos}</div></td><td className="px-2 py-2 text-xs capitalize">{c.forma_pago}</td><td className="px-4 py-2 text-right font-mono">{formatPYG(c.monto)}</td>
+                    {editable && <td className="w-20 px-3 text-right print:hidden"><button type="button" disabled={ocupado} className="text-xs font-semibold text-red-600 hover:underline disabled:opacity-50" onClick={() => anularCobro(c)}>Anular</button></td>}</tr>))}</tbody></table>
               </Seccion>
 
               <Seccion titulo="Cheques recibidos por facturas de contado" total={suma(cheques)} vacio={cheques.length ? undefined : "Sin cheques."}

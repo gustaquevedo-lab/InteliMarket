@@ -135,7 +135,8 @@ async def main():
         fac = (await q("SELECT DISTINCT ON (customer_id) id, customer_id, saldo_pendiente FROM accounts_receivable WHERE company_id=:c AND saldo_pendiente>0 AND estado<>'anulado' ORDER BY customer_id, id LIMIT 60")).all()
         for r in fac: await q("UPDATE credit_accounts SET saldo_utilizado=saldo_utilizado+:m WHERE company_id=:c AND customer_id=:k", m=r[2], k=r[1])
         await db.commit(); a0 = await deudas(); err, pag = [], []
-        for r in fac:
+        for r in fac:   # 05-07: el que pasa su limite necesita la autorizacion de Creditos
+            await q("INSERT INTO cheque_authorizations(id,company_id,customer_id,numero,monto,estado,autorizado_por,created_at) VALUES(gen_random_uuid(),:c,:k,'777',:m,'pendiente',:u,now())", k=r[1], m=r[2], u=usr)
             x = await create_receivable_payment(db, CID, ReceivablePaymentCreate(customer_id=r[1], monto_total=r[2], forma_pago="cheque", cheque_numero="777", cheque_banco="BANCO", cheque_fecha_emision=datetime.date(2026, 12, 23), cheque_fecha_cobro=datetime.date(2027, 1, 22), allocations=[dict(accounts_receivable_id=r[0], monto=r[2])]), str(usr))
             await db.commit()
             if x.get("error"): err.append(x["error"]); continue

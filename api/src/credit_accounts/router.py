@@ -9,6 +9,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.credit_accounts import service
+from api.src.credit_accounts.ficha import ficha_credito
 from api.src.sales_orders import permisos
 from api.src.credit_accounts.schemas import (
     CreditAccountCreate,
@@ -97,6 +98,15 @@ async def get_account_by_customer(
 ):
     account = await service.get_credit_account_by_customer(db, user["company_id"], customer_id)
     return account
+
+
+@router.get("/customer/{customer_id}/ficha")
+async def ficha_para_decidir(customer_id: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Regla 02-14: lo que debe, lo que pagó y lo que compra el cliente, para aprobar un crédito o un cheque."""
+    ficha = await ficha_credito(db, user["company_id"], customer_id)
+    if not ficha:
+        raise HTTPException(status_code=404, detail="Cliente no encontrado")
+    return ficha
 
 
 @router.get("/{account_id}", response_model=CreditAccountResponse)

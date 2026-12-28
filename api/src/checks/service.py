@@ -17,6 +17,46 @@ TRANSICIONES_VALIDAS = {
 }
 
 
+async def pide_autorizacion(db: AsyncSession, company_id, customer_id, monto) -> bool:
+    """Reglas 05-07 / 02-15 (GESTION sub_82f1b0): el cheque a plazo necesita autorización previa cuando la deuda del
+    cliente más el cheque pasa su límite. Al cliente tipo L no se le pide. Solo en empresas con control estricto."""
+    from api.src.sales_orders import permisos
+    if not await permisos.regla_empresa(db, company_id, permisos.CONTROL_ESTRICTO):
+        return False
+    r = (await db.execute(text("""
+        SELECT upper(trim(COALESCE(tipo_credito, 'N'))) AS tipo, COALESCE(limite_credito, 0) AS limite, COALESCE(saldo_utilizado, 0) AS deuda
+        FROM credit_accounts WHERE company_id = :c AND customer_id = :k LIMIT 1"""),
+        {"c": str(company_id), "k": str(customer_id)})).first()
+    if r is None:
+        return True
+    return r.tipo != "L" and Decimal(r.deuda) + Decimal(str(monto)) > Decimal(r.limite)
+
+
+async def buscar_autorizacion(db: AsyncSession, company_id, customer_id, numero: str | None) -> ChequeAuthorization | None:
+    return (await db.execute(
+        select(ChequeAuthorization).where(
+            ChequeAuthorization.company_id == uuid.UUID(str(company_id)),
+            ChequeAuthorization.customer_id == uuid.UUID(str(customer_id)),
+            ChequeAuthorization.numero == (numero or "").strip(),
+            ChequeAuthorization.estado == "pendiente",
+        ).order_by(ChequeAuthorization.created_at.desc()).limit(1).with_for_update()
+    )).scalar_one_or_none()
+
+
+async def exigir_autorizacion(db: AsyncSession, company_id, customer_id, numero: str | None, monto) -> ChequeAuthorization | None:
+    """La autorización que cubre este cheque a plazo, o None si no hace falta. ValueError si falta o es por menos."""
+    if not await pide_autorizacion(db, company_id, customer_id, monto):
+        return None
+    auth = await buscar_autorizacion(db, company_id, customer_id, numero)
+    n = (numero or "").strip() or "sin número"
+    if auth is None:
+        raise ValueError(f"El cliente supera su límite de crédito y el cheque {n} no está autorizado. "
+                         "Pedí la autorización en Créditos, con el número y el monto del cheque.")
+    if Decimal(str(monto)) > Decimal(str(auth.monto)):
+        raise ValueError(f"El cheque {n} está autorizado por Gs. {int(auth.monto):,} y se cargó por Gs. {int(monto):,}".replace(",", "."))
+    return auth
+
+
 async def create_cheque_authorization(
     db: AsyncSession, company_id: str, data: ChequeAuthorizationCreate, user_id: str
 ) -> ChequeAuthorization:
@@ -25,6 +65,15 @@ async def create_cheque_authorization(
         raise ValueError("El número de cheque es obligatorio")
     if Decimal(str(data.monto or 0)) <= 0:
         raise ValueError("El monto de la autorización debe ser mayor a 0")
+    ya = (await db.execute(text("""
+        SELECT 'ya está autorizado y sin usar' FROM cheque_authorizations
+        WHERE company_id = :c AND customer_id = :k AND numero = :n AND estado = 'pendiente'
+        UNION ALL
+        SELECT 'ya fue recibido' FROM checks
+        WHERE company_id = :c AND customer_id = :k AND tipo = 'cheque' AND estado <> 'anulado' AND ltrim(numero, '0') = ltrim(:n, '0')
+        LIMIT 1"""), {"c": str(company_id), "k": str(data.customer_id), "n": numero})).scalar()
+    if ya:
+        raise ValueError(f"El cheque {numero} de este cliente {ya}")
     auth = ChequeAuthorization(
         company_id=uuid.UUID(str(company_id)),
         customer_id=data.customer_id,
@@ -105,18 +154,15 @@ async def record_check(
     event_motivo = None
     obs = data.observaciones
     if require_authorization and (data.tipo or "cheque").strip().lower() == "cheque":
-        numero_clean = (data.numero or "").strip()
-        auth_res = await db.execute(
-            select(ChequeAuthorization).where(
-                ChequeAuthorization.company_id == uuid.UUID(str(data.company_id)),
-                ChequeAuthorization.customer_id == data.customer_id,
-                ChequeAuthorization.numero == numero_clean,
-                ChequeAuthorization.estado == "pendiente",
-            ).with_for_update()
-        )
-        auth = auth_res.scalar_one_or_none()
-        monto_exacto = auth is not None and Decimal(str(auth.monto)) == Decimal(str(data.monto))
-        if not monto_exacto:
+        from api.src.sales_orders import permisos
+        auth = await buscar_autorizacion(db, data.company_id, data.customer_id, data.numero)
+        cubre = auth is not None and Decimal(str(auth.monto)) >= Decimal(str(data.monto))
+        # con control estricto solo el cheque a plazo del cliente pasado de su limite la necesita (05-07)
+        if not cubre and await permisos.regla_empresa(db, data.company_id, permisos.CONTROL_ESTRICTO):
+            a_plazo = data.fecha_vencimiento > (data.fecha_emision or data.fecha_vencimiento)
+            if not (a_plazo and await pide_autorizacion(db, data.company_id, data.customer_id, data.monto)):
+                auth, cubre = None, True
+        if not cubre:
             if exception_by and exception_motivo:
                 nota = f"Excepción sin autorización previa ({exception_by}): {exception_motivo}"
                 event_motivo = nota
@@ -124,7 +170,7 @@ async def record_check(
                 auth = None
             else:
                 raise ValueError(
-                    "El cheque requiere autorización previa por el mismo cliente, número y monto exacto"
+                    "El cheque requiere autorización previa por el mismo cliente, número y monto"
                 )
 
     check = Check(

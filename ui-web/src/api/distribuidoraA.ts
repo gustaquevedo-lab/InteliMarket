@@ -33,7 +33,18 @@ export const compraDirectaApi = {
   registrar: (data: Record<string, unknown>) => client.post<{ numero_factura: string; total: number }>("/v1/purchases/direct-invoice", data),
 }
 
+export interface FichaCredito {
+  customer_id: string; razon_social: string; ruc: string | null; codigo: string | null; tipo_credito: string; limite: number; dias_plazo: number | null
+  deuda: number; disponible: number; atraso_maximo: number
+  totales: Record<"factura" | "cheque" | "devuelto" | "pagare", number>
+  documentos: { tipo: string; nombre: string; numero: string | null; vence: string | null; saldo: number; atraso: number }[]
+  cobrados: { numero: string | null; monto: number; vence: string | null; pagado: string | null; atraso: number | null }[]
+  trimestres: { anho: number; trimestre: number; total: number; facturas: number; devuelto: number; promedio_mes: number }[]
+  productos: { sku: string; nombre: string; cantidad: number; total: number }[]
+}
+
 export const creditoControlesApi = {
+  ficha: (customerId: string) => client.get<FichaCredito>(`/v1/credit-accounts/customer/${customerId}/ficha`),
   niveles: () => client.get<{ encargado_max: number; gerente_max: number }>("/v1/credit-accounts/approval-tiers/config"),
   guardarNiveles: (data: { encargado_max: number; gerente_max: number }) =>
     client.put<{ encargado_max: number; gerente_max: number }>("/v1/credit-accounts/approval-tiers/config", data),

@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from "react"
-import { Loader2, Plus, Trash2 } from "lucide-react"
+import { Download, Loader2, Plus, Trash2 } from "lucide-react"
 import { api } from "../../api"
 import { Modal } from "../../components/Modal"
 import { useToast } from "../../context/ToastContext"
@@ -22,6 +22,9 @@ export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string
   const [datos, setDatos] = useState<{ total: number; items: Comprobante[] } | null>(null)
   const [error, setError] = useState("")
   const [abierto, setAbierto] = useState("")
+  const [bajando, setBajando] = useState(false)
+  const [rango, setRango] = useState({ desde, hasta })
+  useEffect(() => setRango({ desde, hasta }), [desde, hasta])
   const [lineas, setLineas] = useState<Linea[] | null>(null)
 
   useEffect(() => { setPagina(0) }, [desde, hasta, buscar])
@@ -49,12 +52,25 @@ export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string
     } catch (e: any) { toast.error("No se pudo reversar", e?.message) }
   }
 
+  const exportar = async () => {
+    setBajando(true)
+    try { await api.integratedFinance.downloadJournal(rango.desde, rango.hasta) }
+    catch (e: any) { toast.error("No se pudo exportar el diario", e?.message) }
+    finally { setBajando(false) }
+  }
+
   const paginas = Math.ceil((datos?.total || 0) / POR_PAGINA)
   return (
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
       <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <h3 className="text-sm font-bold text-slate-900 dark:text-white">Libro diario {datos && <span className="font-normal text-slate-500">· {datos.total.toLocaleString("es-PY")} asientos</span>}</h3>
+        <div className="flex flex-wrap items-center gap-2">
+        <input type="date" name="diario-desde" aria-label="Exportar desde" className="input-field text-sm w-40" value={rango.desde} onChange={(e) => setRango({ ...rango, desde: e.target.value })} />
+        <input type="date" name="diario-hasta" aria-label="Exportar hasta" className="input-field text-sm w-40" value={rango.hasta} onChange={(e) => setRango({ ...rango, hasta: e.target.value })} />
+        <button type="button" name="exportar-diario" disabled={bajando || !rango.desde || !rango.hasta || rango.desde > rango.hasta} className="btn-secondary text-sm inline-flex items-center gap-2 disabled:opacity-50" onClick={exportar}>
+          {bajando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />} Exportar a Excel</button>
         <input name="buscar-asiento" className="input-field text-sm w-72" placeholder="Concepto, número o cuenta" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+        </div>
       </div>
       {error && <p className="p-4 text-sm text-red-600">{error}</p>}
       {!datos && !error && <Loader2 className="m-6 h-5 w-5 animate-spin text-slate-400" />}

@@ -671,6 +671,19 @@ async def _record_treasury_ingress(
     }
 
 
+async def _cheque_a_plazo_autorizado(db: AsyncSession, company_id: str, data) -> tuple[object | None, str | None]:
+    """Regla 05-07: el cobro con cheque a plazo de un cliente pasado de su límite necesita la autorización de Créditos."""
+    from api.src.checks.service import exigir_autorizacion
+    emision = getattr(data, "cheque_fecha_emision", None) or data.fecha or date.today()
+    cobro = getattr(data, "cheque_fecha_cobro", None) or emision
+    if (data.forma_pago or "").lower() != "cheque" or cobro <= emision:
+        return None, None
+    try:
+        return await exigir_autorizacion(db, company_id, data.customer_id, getattr(data, "cheque_numero", None), data.monto_total), None
+    except ValueError as e:
+        return None, str(e)
+
+
 async def create_receivable_payment(db: AsyncSession, company_id: str, data, registrado_por: str | None) -> dict:
     """Registra un pago de un cliente y lo reparte entre los documentos que
     indique — a diferencia de apply_payment_to_receivable (atado 1 a 1 a una
@@ -714,6 +727,10 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
     cust_row = cust_res.first()
     customer_name = (cust_row.razon_social or cust_row.nombre_fantasia or "Cliente") if cust_row else "Cliente"
     customer_ruc = (cust_row.ruc or "—") if cust_row else "—"
+
+    autorizacion, error = await _cheque_a_plazo_autorizado(db, company_id, data)
+    if error:
+        return {"error": error}
 
     payment_id = uuid.uuid4()
     p_date = data.fecha or date.today()
@@ -826,6 +843,8 @@ async def create_receivable_payment(db: AsyncSession, company_id: str, data, reg
         registrado_por=registrado_por,
         numero_recibo=numero_recibo,
     )
+    if autorizacion is not None:
+        autorizacion.estado, autorizacion.check_id = "usado", uuid.UUID(treasury_res["cheque_id"])
 
     await _post_ar_payment_accounting(
         db=db,
@@ -1070,6 +1089,10 @@ async def apply_global_payment(
     customer_name = (cust_row.razon_social or cust_row.nombre_fantasia or "Cliente") if cust_row else "Cliente"
     customer_ruc = (cust_row.ruc or "—") if cust_row else "—"
 
+    autorizacion, error = await _cheque_a_plazo_autorizado(db, company_id, data)
+    if error:
+        return {"error": error}
+
     payment_id = uuid.uuid4()
     fecha_pago = data.fecha or date.today()
     p_date_str = fecha_pago.strftime("%Y%m%d")
@@ -1205,6 +1228,8 @@ async def apply_global_payment(
         registrado_por=registrado_por,
         numero_recibo=numero_recibo,
     )
+    if autorizacion is not None:
+        autorizacion.estado, autorizacion.check_id = "usado", uuid.UUID(treasury_res["cheque_id"])
 
     await _post_ar_payment_accounting(
         db=db,
@@ -2142,6 +2167,11 @@ async def void_receivable_payment(
         await db.execute(
             text("UPDATE cheques SET estado = 'anulado', motivo_rechazo = :motivo, updated_at = NOW() WHERE id = :chid"),
             {"chid": str(pay.cheque_id), "motivo": motivo},
+        )
+        # el cobro se va a cargar de nuevo: la autorizacion del cheque vuelve a estar disponible (05-07)
+        await db.execute(
+            text("UPDATE cheque_authorizations SET estado = 'pendiente', check_id = NULL WHERE check_id = :chid AND estado = 'usado'"),
+            {"chid": str(pay.cheque_id)},
         )
 
     await db.execute(

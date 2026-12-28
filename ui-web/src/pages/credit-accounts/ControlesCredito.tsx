@@ -5,6 +5,7 @@ import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate } from "../../utils/format"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { gs } from "../../utils/money"
+import { FichaCreditoCliente } from "./FichaCredito"
 
 const VACIO = { customer_id: "", numero: "", banco: "", monto: "", fecha_cheque: "" }
 
@@ -59,6 +60,7 @@ export default function ControlesCredito() {
             <button className="btn-primary text-xs" disabled={busy}>Autorizar</button>
           </form>
         )}
+        {puede && cheque.customer_id && <FichaCreditoCliente customerId={cheque.customer_id} />}
         {autorizaciones.length === 0 ? <p className="text-gray-400">No hay autorizaciones pendientes.</p> : (
           <table className="w-full text-left">
             <thead className="text-gray-500 uppercase text-[10px]"><tr><th className="p-2">Fecha</th><th className="p-2">Cliente</th><th className="p-2">Cheque</th><th className="p-2 text-right">Monto</th><th /></tr></thead>

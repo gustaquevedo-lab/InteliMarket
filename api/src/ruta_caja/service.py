@@ -567,6 +567,7 @@ async def close_session(
     await _validar_documentos(db, session.company_id, items)
     cuentas_proveedor = await _validar_pagos(db, session.company_id, items)
     await _validar_anticipos(db, session, items)
+    await _validar_cheques(db, session, items)
 
     if session.legacy_caja_id is None:
         descuentos_autorizados = max(Decimal(str(descuentos_autorizados or 0)), Decimal(await descuentos_sesion(db, session.id)))
@@ -723,6 +724,25 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
         await libro.asentar_cierre_caja(db, liq.id)
     await db.commit()
     return liq
+
+
+async def _validar_cheques(db: AsyncSession, session: RouteSession, items: list) -> None:
+    """Regla 05-07: el cheque a plazo de un cliente pasado de su límite no entra a la caja sin autorización de Créditos."""
+    if session.legacy_caja_id is not None:
+        return
+    from api.src.checks.service import exigir_autorizacion
+    faltan = []
+    for item in items:
+        d = item if isinstance(item, dict) else item.model_dump()
+        vence = d.get("vencimiento")
+        if d.get("tipo") != "cheque" or not d.get("customer_id") or not vence or str(vence)[:10] <= str(session.fecha):
+            continue
+        try:
+            await exigir_autorizacion(db, session.company_id, d["customer_id"], d.get("numero"), d["monto"])
+        except ValueError as e:
+            faltan.append(str(e))
+    if faltan:
+        raise HTTPException(status_code=400, detail=" / ".join(faltan))
 
 
 async def _cheques_a_cartera(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:

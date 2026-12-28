@@ -13,6 +13,7 @@ import { formatPYG } from "../../utils/format"
 type TabType = "cuentas" | "mora" | "dunning" | "anticipos" | "aprobaciones"
 
 import ControlesCredito from "./ControlesCredito"
+import { FichaCreditoCliente } from "./FichaCredito"
 
 const ESTADOS: Record<string, [string, string, string]> = {
   L: ["Libre", "Compra a crédito sin control de límite.", "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"],
@@ -30,6 +31,7 @@ export default function CreditAccountsPage() {
   const [accounts, setAccounts] = useState<CreditAccount[]>([])
   const [resumen, setResumen] = useState<Awaited<ReturnType<typeof api.creditAccounts.resumen>> | null>(null)
   const [approvalRequests, setApprovalRequests] = useState<any[]>([])
+  const [fichaDe, setFichaDe] = useState("")
   const [approvalRequestsVisible, setApprovalRequestsVisible] = useState(false)
   const [approvingId, setApprovingId] = useState<string | null>(null)
   const [search, setSearch] = useState("")
@@ -883,13 +885,17 @@ export default function CreditAccountsPage() {
                 ) : (
                   <div className="space-y-3">
                     {approvalRequests.map(req => (
-                      <div key={req.id} className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/30 bg-amber-50/20 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div key={req.id} data-pedido-credito={req.id} className="p-4 rounded-xl border border-amber-200 dark:border-amber-900/30 bg-amber-50/20">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                           <div className="font-bold text-sm text-gray-900 dark:text-white">{req.customer_nombre || "Cliente"}</div>
                           <div className="text-xs text-gray-500 mt-0.5">Monto de la Venta: <span className="font-mono font-bold text-amber-600">{formatPYG(req.monto)}</span></div>
                           {req.motivo && <div className="text-xs text-amber-700 dark:text-amber-300 mt-1">{req.motivo}</div>}
                         </div>
                         <div className="flex gap-2">
+                          <button onClick={() => setFichaDe(f => f === req.id ? "" : req.id)} className="btn-ghost text-xs">
+                            {fichaDe === req.id ? "Ocultar ficha" : "Ver ficha"}
+                          </button>
                           <button onClick={() => handleApprove(req.id)} disabled={approvingId === req.id} className="btn-primary text-xs">
                             Aprobar
                           </button>
@@ -897,6 +903,8 @@ export default function CreditAccountsPage() {
                             Rechazar
                           </button>
                         </div>
+                      </div>
+                      {fichaDe === req.id && <div className="mt-4"><FichaCreditoCliente customerId={req.customer_id} pedido={Number(req.monto)} /></div>}
                       </div>
                     ))}
                   </div>

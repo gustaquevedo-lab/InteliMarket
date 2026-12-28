@@ -50,3 +50,7 @@ y comparan con el legacy. Los movimientos del personal se copiaron desde octubre
 `tesoreria.sh` (50 s) registra las 291 boletas de depósito desde octubre y compara el asiento de cada cierre, vuelve a cerrar las 586 cajas con faltante o sobrante,
 e intenta con un vendedor cada ruta que escribe maestros, usuarios, empresa o tesorería (la regla está en `api/src/sales_orders/permisos.py`, tabla `ESCRITURA`).
 `rechazos.sh` (60 s) repite las cajas del 23/12 con lo devuelto rechazado al momento de la entrega. `pantallas/flujo_nota_firmada.cjs` descuenta una nota de otra factura en la rendición.
+
+`creditos.sh` (1 min) pasa por la regla de autorización los 879 cheques recibidos de octubre a diciembre, cobra con cheque sin y con autorización y anula el cobro, compara la ficha
+de crédito de 37 clientes y el Excel del diario de cinco días. Por pantalla: `node pantallas/flujo_autorizacion.cjs SALIDA codigo_cliente`.
+`pantallas/usuarios_roles.py` da de alta un usuario por rol y prueba qué puede cada uno; `tesoreria.sh lecturas`, lo que el servidor le contesta a un vendedor. `recorrer.cjs "rbac:Compras" SALIDA` recorre las pantallas con ese rol.
