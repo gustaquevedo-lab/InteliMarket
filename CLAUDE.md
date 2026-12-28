@@ -26,4 +26,8 @@ bitácora. Se maneja con `python3 docs/legacy-gonzalito/tablero/centro.py` (`--h
   pruebas con simulaciones es solo «programado». Si el proceso tiene prueba automática, el estado lo pone ella.
 - Fases y decisiones están en `estado.json`. No editar el HTML ni `bitacora.jsonl` a mano.
 
-Antes de trabajar en Distribuidora, leer `PLAN_CASA_GONZALITO.md` (raíz del repo): tareas en orden, reglas, accesos y rutas al análisis del legacy.
+- `cola` lista todo lo que falta en orden; `espera`, lo que depende de una persona. El orden y las anotaciones por tarea están en
+  `docs/legacy-gonzalito/tablero/guias.md` (se edita a mano): anotar ahí lo aprendido.
+
+Antes de trabajar en Distribuidora, leer `PLAN_CASA_GONZALITO.md` (raíz del repo: objetivo, reglas, decisiones, hoja de ruta) y
+`docs/legacy-gonzalito/GUIA_DE_TRABAJO.md` (accesos, pruebas, copia, migraciones, despliegue y trampas).
