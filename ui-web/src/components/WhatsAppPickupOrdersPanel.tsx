@@ -466,7 +466,7 @@ export default function WhatsAppPickupOrdersPanel({
           order: updated,
         })
       }
-      setQueueFilter("listos_retiro")
+      setQueueFilter("pagados")
     } catch (err: any) {
       console.error("Error en facturación manual 001-020:", err)
       toast.error("Error al facturar en 001-020", err?.message || "Verificá los datos.")
@@ -493,7 +493,7 @@ export default function WhatsAppPickupOrdersPanel({
           order: updated,
         })
       }
-      setQueueFilter("listos_retiro")
+      setQueueFilter("pagados")
     } catch (err: any) {
       console.error("Error facturando pedido WhatsApp:", err)
       toast.error(
@@ -515,7 +515,7 @@ export default function WhatsAppPickupOrdersPanel({
         `Se avisó al cliente por WhatsApp que pase por caja para abonar y retirar ${o.numero}.`
       )
       await fetchWaOrders(true)
-      setQueueFilter("listos_retiro")
+      setQueueFilter("por_cobrar")
     } catch (err: any) {
       toast.error("No se pudo notificar", err?.message || "Intentá de nuevo.")
     } finally {
