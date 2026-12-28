@@ -445,7 +445,8 @@ async def invoice_trip_batch(
 
     val = await validate_trip_batch(db, str(trip.id), company_id)
     if not val["ok"]:
-        raise HTTPException(status_code=400, detail=val)
+        falta = [f"{f['nombre']} ({f['sku']}): faltan {f['faltante']}" for f in val["faltantes"]]
+        raise HTTPException(status_code=400, detail={**val, "mensaje": "No se facturó nada. " + ". ".join(val["errores"] + falta)})
 
     # Abrir caja de reparto ligada al viaje (permite varias por cobrador — 04-03)
     session_obj = None

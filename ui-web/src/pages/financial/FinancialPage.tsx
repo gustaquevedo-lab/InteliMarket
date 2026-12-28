@@ -20,7 +20,7 @@ import {
 
 const FALLBACK_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
-type Tab = "dashboard" | "ap" | "pagos" | "cashflow" | "presupuestos" | "credit_notes" | "pnl"
+type Tab = "dashboard" | "ap" | "pagos" | "cashflow" | "presupuestos" | "credit_notes"
 
 const MOTIVOS_NC = [
   { id: "devolucion_rotura", label: "Devolución por Rotura / Daño Físico", defaultImpact: "recuperacion_merma" },
@@ -45,7 +45,7 @@ const RUBROS_SUPERMERCADO = [
 ]
 
 export default function FinancialPage() {
-  const [tab, setTab] = useState<Tab>("pnl")
+  const [tab, setTab] = useState<Tab>("dashboard")
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [dashboard, setDashboard] = useState<any>(null)

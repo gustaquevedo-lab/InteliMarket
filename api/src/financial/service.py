@@ -615,7 +615,16 @@ async def _get_ap_approval(db: AsyncSession, request_id: str) -> APPaymentApprov
     return result.scalar_one_or_none()
 
 
-async def approve_ap_payment(db: AsyncSession, request_id: str, user_id: str, tenant_id: str) -> dict:
+async def _aprueba_por_permiso(db: AsyncSession, request: APPaymentApprovalRequest, user: dict) -> bool | None:
+    """Con control estricto manda el permiso payments:approve, no el nombre del rol. None: la empresa sigue con Supervisor y Gerente."""
+    from api.src.rbac.service import is_administrador
+    from api.src.sales_orders import permisos
+    if not await permisos.regla_empresa(db, request.company_id, permisos.CONTROL_ESTRICTO):
+        return None
+    return await permisos.tiene_permiso(db, user, "payments:approve") or await is_administrador(db, uuid.UUID(str(user["id"])), uuid.UUID(str(user["tenant_id"])))
+
+
+async def approve_ap_payment(db: AsyncSession, request_id: str, user_id: str, tenant_id: str, user: dict | None = None) -> dict:
     from api.src.rbac.service import get_user_roles
 
     request = await _get_ap_approval(db, request_id)
@@ -630,6 +639,13 @@ async def approve_ap_payment(db: AsyncSession, request_id: str, user_id: str, te
     # bank_balance_correction_requests, para que Supervisor y Gerente sean
     # dos personas reales aprobando, no una sola dos veces.
     filled_now = None
+    puede = await _aprueba_por_permiso(db, request, user or {"id": user_id, "tenant_id": tenant_id})
+    if puede is not None:   # dos personas distintas con el permiso, en cualquier orden
+        if not puede:
+            return {"error": "No autorizado: falta el permiso para aprobar pagos"}
+        if request.aprobado_supervisor_id == uuid.UUID(user_id):
+            return {"error": "Ya aprobaste este pago: falta otra persona"}
+        roles = {"Gerente"} if request.aprobado_supervisor_id else {"Supervisor"}
     if "Supervisor" in roles and not request.aprobado_supervisor_id:
         request.aprobado_supervisor_id = uuid.UUID(user_id)
         request.aprobado_supervisor_at = _now()
@@ -666,7 +682,7 @@ async def approve_ap_payment(db: AsyncSession, request_id: str, user_id: str, te
     return {"success": True, "request": request, "completo": completo}
 
 
-async def reject_ap_payment(db: AsyncSession, request_id: str, user_id: str, tenant_id: str, motivo: str | None) -> dict:
+async def reject_ap_payment(db: AsyncSession, request_id: str, user_id: str, tenant_id: str, motivo: str | None, user: dict | None = None) -> dict:
     from api.src.rbac.service import get_user_roles
 
     request = await _get_ap_approval(db, request_id)
@@ -676,7 +692,10 @@ async def reject_ap_payment(db: AsyncSession, request_id: str, user_id: str, ten
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
 
     roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user_id), uuid.UUID(tenant_id))}
-    if "Supervisor" not in roles and "Gerente" not in roles:
+    puede = await _aprueba_por_permiso(db, request, user or {"id": user_id, "tenant_id": tenant_id})
+    if puede is False:
+        return {"error": "No autorizado: falta el permiso para aprobar pagos"}
+    if puede is None and "Supervisor" not in roles and "Gerente" not in roles:
         return {"error": "No autorizado: se requiere rol Supervisor o Gerente"}
 
     request.estado = "rechazado"
@@ -833,11 +852,11 @@ async def get_ap_dashboard(db: AsyncSession, company_id: str) -> dict:
     cid = uuid.UUID(company_id)
     today = _today()
 
-    query = select(SupplierInvoice).where(SupplierInvoice.company_id == cid)
+    query = select(SupplierInvoice).where(SupplierInvoice.company_id == cid, SupplierInvoice.estado.in_(("pendiente", "aprobada", "parcial")))
     result = await db.execute(query)
     invoices = list(result.scalars().all())
 
-    pendientes = [i for i in invoices if i.estado in ("pendiente", "aprobada", "parcial")]
+    pendientes = invoices
     vencidas = [i for i in pendientes if i.fecha_vencimiento < today]
     por_vencer = [i for i in pendientes if i.fecha_vencimiento >= today]
 

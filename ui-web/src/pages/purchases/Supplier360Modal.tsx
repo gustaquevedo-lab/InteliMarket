@@ -746,7 +746,7 @@ export default function Supplier360Modal({ supplierId, supplierNombre, onClose }
                                       {f.fecha_vencimiento}
                                     </span>
                                     <span className="block text-[9px] font-medium">
-                                      {f.es_vencida ? `+${f.dias_vencido}d vencida` : `${Math.abs(f.dias_vencido)}d restantes`}
+                                      {f.es_vencida ? `+${f.dias_vencido}d vencida` : f.fase_pago === "liquidada" ? "" : `${Math.abs(f.dias_vencido)}d restantes`}
                                     </span>
                                   </td>
                                   <td className="p-3 text-right font-mono font-bold text-slate-700 dark:text-slate-300">

@@ -2,6 +2,7 @@
 
 from api.src.common.company import datos_empresa, logo_origen, rotulo, unir
 from api.src.common.money import gs, iva_incluido
+import math
 import logging
 import base64
 import os
@@ -834,7 +835,6 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
     servicios = set((await db.execute(
         select(Product.id).where(Product.id.in_(ids), Product.tipo == "servicio")
     )).scalars().all())
-    import math
     pedido: dict = {}
     for item_data in data.items:
         if item_data.product_id not in servicios:
@@ -1828,7 +1828,7 @@ async def cancel_sale(
             stock_q = stock_q.where(Stock.warehouse_id == origin_wh)
         stock = (await db.execute(stock_q.limit(1).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
         if stock:
-            qty = int(item.cantidad)
+            qty = math.ceil(item.cantidad)   # lo mismo que descontó la venta
             stock.cantidad += qty
             stock.updated_at = datetime.now(timezone.utc)
 

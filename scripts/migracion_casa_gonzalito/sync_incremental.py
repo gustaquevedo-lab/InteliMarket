@@ -1327,6 +1327,38 @@ def purgar_borrados(pg, my, dias=30, tope=20):
         log(f"  borrados en legacy ({tipo}): {sorted(borrar)} eliminados (respaldo {respaldo}.*)")
 
 
+def purgar_cobros_pagos(pg, my):
+    """Quita los cobros y pagos deshechos en el legacy despues de sincronizados (el incremental solo trae altas).
+    El id sale del numero del legacy: se revisan los ultimos `VENTANA_COBROS` numeros, sin tocar lo cargado en InteliMarket."""
+    ventana, tope = int(os.environ.get("VENTANA_COBROS", 5000)), int(os.environ.get("TOPE_COBROS", 60))
+    for tipo, tabla, col, destino in (("cobro", "cobros", "IDCOBROS", "accounts_receivable_payments"), ("pago", "pagos", "IDPAGOS", "supplier_invoice_payments")):
+        hasta, _ = get_watermark(pg, tabla)
+        desde = max(0, hasta - ventana)
+        with my.cursor() as cur:
+            cur.execute(f"SELECT {col} FROM {tabla} WHERE {col} > %s AND {col} <= %s", (desde, hasta))
+            vivos = {r[0] for r in cur.fetchall()}
+        ids = {str(uuid.uuid5(NS, f"{tipo}:{n}")): n for n in range(desde + 1, hasta + 1) if n not in vivos}
+        with pg.cursor() as cur:
+            cur.execute(f"SELECT * FROM {destino} WHERE id = ANY(%s::uuid[])", (list(ids),))
+            cols, filas = [d[0] for d in cur.description], cur.fetchall()
+        sobran = [str(f[cols.index("id")]) for f in filas]
+        if not sobran:
+            log(f"  {tabla} deshechos en el legacy: ninguno en los ultimos {hasta - desde}")
+            continue
+        monto = sum(int(f[cols.index("monto")]) for f in filas)
+        if not vivos or len(sobran) > tope or DRY_RUN:
+            log(f"  {tabla} deshechos en el legacy: {len(sobran)} por {monto}, NO se borra nada ({'DRY RUN' if DRY_RUN else f'tope {tope}'})")
+            continue
+        respaldo = os.path.expanduser(f"~/casa-gonzalito/reconciliacion/deshechos_{tabla}_{datetime.now():%Y%m%d_%H%M%S}.tsv")
+        os.makedirs(os.path.dirname(respaldo), exist_ok=True)
+        with open(respaldo, "w") as f:
+            f.write("\t".join(cols) + "\n" + "".join("\t".join("" if v is None else str(v) for v in r) + "\n" for r in filas))
+        with pg.cursor() as cur:
+            cur.execute(f"DELETE FROM {destino} WHERE id = ANY(%s::uuid[])", (sobran,))
+        pg.commit()
+        log(f"  {tabla} deshechos en el legacy: {len(sobran)} por {monto} eliminados (respaldo {respaldo})")
+
+
 def sync_notas(pg, my):
     last_id, _ = get_watermark(pg, "notas")
     with my.cursor() as cur:
@@ -4309,6 +4341,7 @@ def main():
     if not ONLY or ONLY == "pagos_cobros":
         sync_cobros(pg, my)
         sync_pagos(pg, my)
+        purgar_cobros_pagos(pg, my)
 
     log("\n[4d] Liquidacion de caja por cobrador/ruta")
     if not ONLY or ONLY == "cajas":

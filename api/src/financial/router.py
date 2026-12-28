@@ -133,8 +133,8 @@ async def approve_invoice(invoice_id: str, user_id: str | None = Query(None), db
 
 
 @router.post("/invoices/{invoice_id}/pay", response_model=dict)
-async def pay_invoice(invoice_id: str, body: SupplierInvoicePaymentCreate, user_id: str | None = Query(None), db: AsyncSession = Depends(get_db)):
-    result = await service.register_payment_gated(db, invoice_id, body, user_id)
+async def pay_invoice(invoice_id: str, body: SupplierInvoicePaymentCreate, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    result = await service.register_payment_gated(db, invoice_id, body, str(user["id"]))
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
     if result["pending_approval"]:
@@ -750,7 +750,7 @@ async def list_ap_approvals(company_id: str = Query(), estado: str | None = Quer
 
 @router.post("/ap/approvals/{request_id}/approve")
 async def approve_ap_payment(request_id: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    result = await service.approve_ap_payment(db, request_id, user["id"], user["tenant_id"])
+    result = await service.approve_ap_payment(db, request_id, user["id"], user["tenant_id"], user=user)
     if "error" in result:
         raise HTTPException(status_code=403 if "No autorizado" in result["error"] else 400, detail=result["error"])
     return {"success": True, "completo": result["completo"]}
@@ -758,7 +758,7 @@ async def approve_ap_payment(request_id: str, db: AsyncSession = Depends(get_db)
 
 @router.post("/ap/approvals/{request_id}/reject")
 async def reject_ap_payment(request_id: str, body: APPaymentRejectRequest, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    result = await service.reject_ap_payment(db, request_id, user["id"], user["tenant_id"], body.motivo)
+    result = await service.reject_ap_payment(db, request_id, user["id"], user["tenant_id"], body.motivo, user=user)
     if "error" in result:
         raise HTTPException(status_code=403 if "No autorizado" in result["error"] else 400, detail=result["error"])
     return {"success": True}

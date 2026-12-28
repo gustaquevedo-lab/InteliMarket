@@ -160,6 +160,8 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
           .join(", ")
       : typeof error.detail === "string"
       ? error.detail
+      : typeof (error.detail?.mensaje ?? error.detail?.message) === "string"
+      ? error.detail.mensaje ?? error.detail.message
       : typeof error.message === "string"
       ? error.message
       : JSON.stringify(error.detail || error)
@@ -5174,13 +5176,6 @@ export const api = {
   },
 
   // ===== Cuentas por Pagar (Distribuidora) =====
-  accountsPayable: {
-    list: (params?: { estado?: string; supplier_id?: string; company_id?: string }) => client.get<any[]>("/v1/accounts-payable", params),
-    aging: (params?: { company_id?: string }) => client.get<any>("/v1/accounts-payable/aging", params),
-    summary: (params?: { company_id?: string }) => client.get<any>("/v1/accounts-payable/summary", params),
-    documentDetail: (id: string) => client.get<any>(`/v1/accounts-payable/${id}`),
-    createPaymentOrder: (data: any) => client.post<any>("/v1/accounts-payable/payment-orders", data),
-  },
 
   // ===== Cheques =====
   checks: {
