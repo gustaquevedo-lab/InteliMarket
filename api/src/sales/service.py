@@ -542,6 +542,7 @@ async def create_sale(db: AsyncSession, data: SaleCreate) -> Sale:
         trip_id=getattr(data, "trip_id", None),
         route_session_id=getattr(data, "route_session_id", None),
         fecha_vencimiento=getattr(data, "fecha_vencimiento", None),
+        vendedor_codigo=getattr(data, "vendedor_codigo", None),
         user_id=data.user_id,
         session_id=effective_session_id,
         recibo_html=data.recibo_html,

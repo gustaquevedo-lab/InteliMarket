@@ -148,6 +148,12 @@ class CorporateRemissionPayInput(BaseModel):
     titular_cheque: Optional[str] = None
 
 
+class CambioDeCobrador(BaseModel):
+    documentos: list[UUID] = Field(min_length=1, max_length=2000)
+    cobrador_id: UUID
+    clientes: bool = False  # también lo que se facture de ahora en más a esos clientes
+
+
 class SignedInvoiceCreate(BaseModel):
     sale_id: UUID
     monto: Optional[Decimal] = None

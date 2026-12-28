@@ -535,6 +535,7 @@ async def invoice_trip_batch(
                 trip_id=trip.id,
                 route_session_id=trip.route_session_id,
                 fecha_vencimiento=fvto,
+                vendedor_codigo=order.vendedor_codigo,
                 skip_credit_check=True,
             ),
         )

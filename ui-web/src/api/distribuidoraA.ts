@@ -55,3 +55,18 @@ export const creditoControlesApi = {
   autorizar: (data: Record<string, unknown>) => client.post<any>("/v1/checks/authorizations", { company_id: COMPANY_ID, ...data }),
   anular: (id: string) => client.delete<any>(`/v1/checks/authorizations/${id}`),
 }
+
+export type ModoCartera = "cobrador" | "vendedor" | "ruta"
+export interface CarteraGrupo { id: string | null; codigo: string | null; nombre: string | null; activo: boolean; documentos: number; clientes: number; saldo: number; vencido: number }
+export interface CarteraDocumento { id: string; tipo: string; nombre: string; numero: string; customer_id: string; cliente: string | null; cliente_codigo: string | null; telefono: string | null; fecha: string | null; vence: string | null; monto: number; saldo: number; atraso: number; cobrador: string | null }
+
+const deQuien = (por: ModoCartera, quien: string | null) => ({ por, ...(quien ? { quien } : {}) })
+export const carteraApi = {
+  resumen: (por: ModoCartera) => client.get<CarteraGrupo[]>("/v1/accounts-receivable/cartera", { por }),
+  documentos: (por: ModoCartera, quien: string | null) => client.get<CarteraDocumento[]>("/v1/accounts-receivable/cartera/documentos", deQuien(por, quien)),
+  excel: (por: ModoCartera, quien: string | null, nombre: string) =>
+    downloadAuthenticated("/v1/accounts-receivable/cartera/documentos.xlsx", deQuien(por, quien), `cartera_${nombre.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.xlsx`),
+  cobradores: () => client.get<{ id: string; codigo: string; nombre: string }[]>("/v1/accounts-receivable/cartera/cobradores"),
+  cambiarCobrador: (data: { documentos: string[]; cobrador_id: string; clientes: boolean }) =>
+    client.put<{ documentos: number; clientes: number }>("/v1/accounts-receivable/cartera/cobrador", data),
+}

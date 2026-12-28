@@ -62,6 +62,7 @@ class SaleCreate(BaseModel):
     trip_id: Optional[UUID] = None
     route_session_id: Optional[UUID] = None
     fecha_vencimiento: Optional[date] = None
+    vendedor_codigo: Optional[str] = None  # de ahí salen las metas y las comisiones
     skip_credit_check: bool = False
 
 

@@ -57,4 +57,7 @@ de crédito de 37 clientes y el Excel del diario de cinco días. Por pantalla: `
 `pantallas/condiciones_pedido.py` (1 min, con `pantallas/levantar.sh` andando; se corre en el servidor desde `ensayo_pg`) compara plazo y forma de pago de los 21.061 pedidos de octubre a
 diciembre con el vencimiento de sus facturas, recorre pedido retenido → habilitar → factura con su forma de pago, y prueba rechazo y reenvío a un SIFEN simulado. Por pantalla: `condiciones_pedido.py dejar`
 y en ese minuto `node pantallas/flujo_condiciones.cjs SALIDA 1158`.
+
+`pantallas/cartera_cobrador.py` (20 s, igual que el anterior) compara la cartera de cada cobrador y de cada vendedor con el legacy y pasa documentos a otro cobrador. Después,
+por pantalla: `node pantallas/flujo_cartera.cjs SALIDA`.
 `pantallas/usuarios_roles.py` da de alta un usuario por rol y prueba qué puede cada uno; `tesoreria.sh lecturas`, lo que el servidor le contesta a un vendedor. `recorrer.cjs "rbac:Compras" SALIDA` recorre las pantallas con ese rol.

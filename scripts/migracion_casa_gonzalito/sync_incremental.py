@@ -1664,7 +1664,7 @@ def sync_cuentas(pg, my):
 # documento con fecha de vencimiento real (FECHA_VENCIMIENTO / FECHAVEN) —
 # se recalculan saldos de documentos abiertos y cobros aplicados en cada corrida.
 # ----------------------------------------------------------------------------
-def _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos):
+def _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos, cobrador=None, vendedor=None):
     idc = txt_keep(idcli, 15)
     if not idc or idc not in clientes_validos:
         return None
@@ -1678,7 +1678,7 @@ def _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos)
         uuid.uuid5(NS, f"ar:{iid}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
         txt_keep(str(int(numero)) if numero else None, 50),
         safe_dt(fecha) or datetime.now(), fv_dt.date() if fv_dt else None,
-        "PYG", m, saldo, "factura", estado,
+        "PYG", m, saldo, "factura", estado, cobrador, vendedor,
     )
 
 
@@ -1687,20 +1687,21 @@ def sync_ctas_a_cobrar_docs(pg, my, full=FULL_RELOAD):
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     cols = ["id", "company_id", "customer_id", "numero_documento",
             "fecha_emision", "fecha_vencimiento", "moneda",
-            "monto_original", "saldo_pendiente", "tipo", "estado"]
+            "monto_original", "saldo_pendiente", "tipo", "estado", "cobrador_id", "vendedor_id"]
+    persona = persona_resolver(pg, my)  # IDCODICUENT es el cobrador e IDFUNCIONARIOS el vendedor (05-18)
 
     if full:
         sql = (
             "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
-            "CANCELADO, FECHA FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s "
+            "CANCELADO, FECHA, IDCODICUENT, IDFUNCIONARIOS FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s "
             "ORDER BY IDCTA_A_COBRAR LIMIT %s"
         )
         max_id, total, saltados = 0, 0, 0
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
             rows = []
-            for (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha) in batch:
+            for (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha, cobr, vend) in batch:
                 max_id = max(max_id, iid)
-                row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos)
+                row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos, persona(cobr), persona(vend))
                 if row is None:
                     saltados += 1
                 else:
@@ -1716,13 +1717,13 @@ def sync_ctas_a_cobrar_docs(pg, my, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
-            "CANCELADO, FECHA FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s ORDER BY IDCTA_A_COBRAR",
+            "CANCELADO, FECHA, IDCODICUENT, IDFUNCIONARIOS FROM ctas_a_cobrar WHERE IDCTA_A_COBRAR > %s ORDER BY IDCTA_A_COBRAR",
             (last_id,))
         for r in cur.fetchall():
             merged[r[0]] = r
         cur.execute(
             "SELECT IDCTA_A_COBRAR, IDCLIENTES, FECHA_VENCIMIENTO, NUMERO, MONTO, COBRO, "
-            "CANCELADO, FECHA FROM ctas_a_cobrar WHERE MONTO - COBRO <> 0"
+            "CANCELADO, FECHA, IDCODICUENT, IDFUNCIONARIOS FROM ctas_a_cobrar WHERE MONTO - COBRO <> 0"
         )
         open_rows = cur.fetchall()
         for r in open_rows:
@@ -1731,9 +1732,9 @@ def sync_ctas_a_cobrar_docs(pg, my, full=FULL_RELOAD):
     open_uuids = {uuid.uuid5(NS, f"ar:{r[0]}") for r in open_rows}
     max_id, rows, saltados = last_id, [], 0
     for r in merged.values():
-        (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha) = r
+        (iid, idcli, fechaven, numero, monto, cobro, _canc, fecha, cobr, vend) = r
         max_id = max(max_id, iid)
-        row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos)
+        row = _ar_row(iid, idcli, fechaven, numero, monto, cobro, fecha, clientes_validos, persona(cobr), persona(vend))
         if row is None:
             saltados += 1
         else:
@@ -2605,6 +2606,7 @@ def sync_cheques_deuda(pg, my):
     ABIERTOS (VALOR-COBRO <> 0 / MONTO-COBRO <> 0) desde el legacy.
     No se ejecuta en la corrida por defecto hasta que se limpie el historico viejo de `checks`."""
     bancos = {}
+    persona = persona_resolver(pg, my)
     with my.cursor() as cur:
         cur.execute("SELECT IDBANCO, NOMBRE FROM bancos")
         for (bid, bnom) in cur.fetchall():
@@ -2613,19 +2615,19 @@ def sync_cheques_deuda(pg, my):
         plazas = {pid: txt_keep(pnom, 80) for (pid, pnom) in cur.fetchall()}
 
         cur.execute(
-            "SELECT IDCHEQUESRECIBIDOS, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, FECVEN, IDLOCALIDAD "
+            "SELECT IDCHEQUESRECIBIDOS, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, FECVEN, IDLOCALIDAD, CODCOB "
             "FROM cheques_recibidos WHERE VALOR - COBRO <> 0"
         )
         recibidos = cur.fetchall()
 
         cur.execute(
-            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, IDLOCALIDAD "
+            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, IDLOCALIDAD, CODCOB "
             "FROM chequesdevuelta WHERE VALOR - COBRO <> 0"
         )
         devueltos = cur.fetchall()
 
         cur.execute(
-            "SELECT IDPAGARES, IDCLIENTES, NUMERO, MONTO, COBRO, FECHA, FECHA_VENCIMIENTO "
+            "SELECT IDPAGARES, IDCLIENTES, NUMERO, MONTO, COBRO, FECHA, FECHA_VENCIMIENTO, IDFUNCIONARIOS "
             "FROM pagares WHERE MONTO - COBRO <> 0"
         )
         pagares = cur.fetchall()
@@ -2640,7 +2642,7 @@ def sync_cheques_deuda(pg, my):
     rows = []
     open_ids = []
 
-    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, fecven, plaza) in recibidos:
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, fecven, plaza, cobr) in recibidos:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2653,10 +2655,10 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHR-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", True, f"LEGACY:chk_rec:{iid}", plazas.get(plaza),
+            "cartera", True, f"LEGACY:chk_rec:{iid}", plazas.get(plaza), persona(cobr),
         ))
 
-    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, plaza) in devueltos:
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, plaza, cobr) in devueltos:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2668,10 +2670,10 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHD-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
-            "rechazado", False, f"LEGACY:chk_dev:{iid}", plazas.get(plaza),
+            "rechazado", False, f"LEGACY:chk_dev:{iid}", plazas.get(plaza), persona(cobr),
         ))
 
-    for (iid, idcli, numero, monto, cobro, fecha, fecven) in pagares:
+    for (iid, idcli, numero, monto, cobro, fecha, fecven, cobr) in pagares:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2684,7 +2686,7 @@ def sync_cheques_deuda(pg, my):
             txt_keep(numero, 50) or f"PAG-{iid}", None,
             money(monto) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", False, f"LEGACY:pagare:{iid}", None,
+            "cartera", False, f"LEGACY:pagare:{iid}", None, persona(cobr),
         ))
 
     for (iid, idcli, idbanco, nocheque, valor, fecha, plaza) in al_dia:
@@ -2699,13 +2701,13 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CH-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
-            "cartera", False, f"LEGACY:chk_dia:{iid}", plazas.get(plaza),
+            "cartera", False, f"LEGACY:chk_dia:{iid}", plazas.get(plaza), None,
         ))
 
     n = upsert(
         pg, "checks",
         ["id", "company_id", "customer_id", "tipo", "numero", "banco",
-         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones", "plaza"],
+         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones", "plaza", "cobrador_id"],
         rows,
     )
     closed = 0
@@ -3681,6 +3683,29 @@ def make_func_resolver(pg, my):
     return resolve
 
 
+def persona_resolver(pg, my):
+    """Como make_func_resolver, pero 0 es «sin asignar»."""
+    resolve = make_func_resolver(pg, my)
+    return lambda code: resolve(code) if str(code or "0").strip() != "0" else None
+
+
+def sync_cobradores(pg, my):
+    """Regla 05-18: cobrador de la ficha del cliente (CODCOBRADOR); lo heredan sus documentos nuevos."""
+    persona = persona_resolver(pg, my)
+    with my.cursor() as cur:
+        cur.execute("SELECT IDCLIENTES, CODCOBRADOR FROM clientes")
+        filas = [(uuid.uuid5(NS, f"cli:{txt_keep(c, 15)}"), persona(q)) for c, q in cur.fetchall() if txt_keep(c, 15)]
+    if DRY_RUN:
+        return
+    with pg.cursor() as cur:
+        cur.execute("CREATE TEMP TABLE _cobr (id uuid PRIMARY KEY, q uuid) ON COMMIT DROP")
+        cur.executemany("INSERT INTO _cobr VALUES (%s, %s) ON CONFLICT DO NOTHING", filas)
+        cur.execute("UPDATE customers c SET cobrador_id = t.q FROM _cobr t WHERE c.id = t.id AND c.company_id = %s AND c.cobrador_id IS DISTINCT FROM t.q", (COMPANY_ID,))
+        n = cur.rowcount
+    pg.commit()
+    log(f"  cobrador de los clientes: {n} cambios de {len(filas)}")
+
+
 # Carga sin cobrador (IDCOBRADOR=0 en el legacy). cobrador_id es NOT NULL en route_sessions/trips y no es FK:
 # el uuid nulo no corresponde a ningun usuario (la pantalla muestra el nombre vacio) y no exige tocar el esquema.
 SIN_COBRADOR = uuid.UUID(int=0)
@@ -4092,6 +4117,7 @@ def main():
         "descuentos": None,  # descuento y actividad por linea; a mano desde un ID: --once=descuentos --desde-id=N
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
+        "cobradores": lambda: sync_cobradores(pg, my),
         "facfirmclie": lambda: sync_facfirmclie(pg, my),
         "timbrados_prov": lambda: sync_timbrados_prov(pg, my),
         "precios_especiales": None,
@@ -4212,6 +4238,7 @@ def main():
 
     log("\n[4b] Cuentas por cobrar/pagar a nivel documento (con vencimiento real)")
     if not ONLY or ONLY == "cuentas_docs":
+        sync_cobradores(pg, my)
         sync_ctas_a_cobrar_docs(pg, my)
         sync_ctas_a_pagar_docs(pg, my, sup_map)
 

@@ -27,6 +27,7 @@ class Account(Base):
     notas_cobranza = Column(Text)
     user_id = Column(UUID(as_uuid=True))
     cobrador_id = Column(UUID(as_uuid=True), nullable=True)
+    vendedor_id = Column(UUID(as_uuid=True), nullable=True)
     route_id = Column(UUID(as_uuid=True), nullable=True)
     corporate_remission_id = Column(UUID(as_uuid=True), ForeignKey("ar_corporate_remissions.id"))
     remitido_empresa_at = Column(DateTime(timezone=True))

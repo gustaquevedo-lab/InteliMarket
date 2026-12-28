@@ -32,6 +32,7 @@ class Customer(Base):
     price_list_id = Column(UUID(as_uuid=True))
     precio_politica = Column(SmallInteger, nullable=False, default=0, server_default=text("0"))
     credito_preventa_habilitado = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    cobrador_id = Column(UUID(as_uuid=True))  # employees.user_id de quien le cobra; lo heredan sus documentos
     credito_limite = Column(Numeric(15, 0), default=0)
     limite_credito = Column(Numeric(15, 0), default=0)
     credito_usado = Column(Numeric(15, 0), default=0, server_default=text("0"))

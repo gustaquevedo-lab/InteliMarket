@@ -10,10 +10,12 @@ import {
 } from "lucide-react"
 import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount, type Pagare, type DeliveryNote, type RouteCobranzaClient, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
+import { useFeatures } from "../../context/FeatureContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, formatPercentage, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
+import CarteraPorCobrador from "./CarteraPorCobrador"
 
 
 type TabType = "documentos" | "aging" | "scoring" | "recibos" | "empresas_vinculadas" | "reportes" | "pagares" | "notas_credito" | "por_ruta"
@@ -103,6 +105,7 @@ interface CollectionAction {
 
 export default function AccountsReceivablePage() {
   const { user } = useAuth()
+  const { verticalSlug } = useFeatures()
   const companyId = COMPANY_ID
 
   const [tab, setTab] = useState<TabType>("documentos")
@@ -1315,7 +1318,7 @@ export default function AccountsReceivablePage() {
           { key: "reportes", label: "Centro de Reportes", icon: Layers },
           { key: "pagares", label: "Pagarés", icon: FileText },
           { key: "notas_credito", label: "Notas de Crédito", icon: FileText },
-          { key: "por_ruta", label: "Por Ruta", icon: Phone },
+          { key: "por_ruta", label: verticalSlug === "distribuidora" ? "Cartera por cobrador" : "Por Ruta", icon: Phone },
         ].map((t) => {
           const Icon = t.icon
           const active = tab === t.key
@@ -2735,7 +2738,8 @@ export default function AccountsReceivablePage() {
           )}
 
           {/* TAB 8: POR RUTA */}
-          {tab === "por_ruta" && (
+          {tab === "por_ruta" && verticalSlug === "distribuidora" && <CarteraPorCobrador />}
+          {tab === "por_ruta" && verticalSlug !== "distribuidora" && (
             <div className="space-y-4">
               <div className="flex flex-wrap gap-3 p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm items-end">
                 <div className="flex flex-col gap-1">

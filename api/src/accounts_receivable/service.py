@@ -291,10 +291,12 @@ async def create_accounts_receivable_for_sale(
         text("""
             INSERT INTO accounts_receivable
                 (company_id, customer_id, sale_id, numero_documento, fecha_emision,
-                 fecha_vencimiento, moneda, monto_original, saldo_pendiente, tipo, estado)
+                 fecha_vencimiento, moneda, monto_original, saldo_pendiente, tipo, estado, cobrador_id, vendedor_id)
             VALUES
                 (:company_id, :customer_id, :sale_id, :numero_documento, COALESCE(:fecha_emision, NOW()),
-                 :fecha_vencimiento, 'PYG', :monto, :monto, :tipo, 'pendiente')
+                 :fecha_vencimiento, 'PYG', :monto, :monto, :tipo, 'pendiente',
+                 (SELECT cobrador_id FROM customers WHERE id = :customer_id),
+                 (SELECT e.user_id FROM sales s JOIN employees e ON e.company_id = s.company_id AND e.codigo = s.vendedor_codigo WHERE s.id = :sale_id LIMIT 1))
         """),
         {
             "company_id": company_id,
@@ -2262,10 +2264,12 @@ async def create_signed_invoice(
         text("""
             INSERT INTO accounts_receivable
                 (id, company_id, customer_id, sale_id, numero_documento, fecha_emision, fecha_vencimiento,
-                 moneda, monto_original, saldo_pendiente, tipo, estado, cobrador_id, notas_cobranza, user_id, created_at, updated_at)
+                 moneda, monto_original, saldo_pendiente, tipo, estado, cobrador_id, vendedor_id, notas_cobranza, user_id, created_at, updated_at)
             VALUES
                 (:id, :cid, :cust_id, :sale_id, :num, :f_em, :f_venc,
-                 'PYG', :monto, :monto, 'factura_firmada', 'pendiente', :cobrador_id, :notas, :uid, NOW(), NOW())
+                 'PYG', :monto, :monto, 'factura_firmada', 'pendiente',
+                 COALESCE((SELECT cobrador_id FROM customers WHERE id = :cust_id), :cobrador_id),
+                 (SELECT e.user_id FROM sales s JOIN employees e ON e.company_id = s.company_id AND e.codigo = s.vendedor_codigo WHERE s.id = :sale_id LIMIT 1), :notas, :uid, NOW(), NOW())
         """),
         {
             "id": ar_id,

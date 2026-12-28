@@ -1,6 +1,7 @@
 from __future__ import annotations
 from datetime import date
 import os
+from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from fastapi.responses import StreamingResponse
@@ -8,10 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import text
 
 from api.src.db import get_db
-from api.src.accounts_receivable import service
+from api.src.accounts_receivable import cartera, service
 from api.src.accounts_receivable import export_service as ar_export_service
 from api.src.accounts_receivable import pdf_reports as ar_pdf_reports
 from api.src.accounts_receivable.schemas import (
+    CambioDeCobrador,
     ReceivablePaymentCreate,
     ReceivableGlobalPaymentCreate,
     CorporateRemissionCreate,
@@ -539,6 +541,43 @@ async def pay_corporate_remission_endpoint(
     return result
 
 
+
+
+def _modo(por: str) -> str:
+    if por not in cartera.MODOS:
+        raise HTTPException(status_code=422, detail="La cartera se ve por cobrador, vendedor o ruta")
+    return por
+
+
+@router.get("/accounts-receivable/cartera")
+async def cartera_resumen(por: str = Query("cobrador"), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Lo pendiente de cada cobrador, vendedor o ruta (05-18)."""
+    return await cartera.resumen(db, user["company_id"], _modo(por))
+
+
+@router.get("/accounts-receivable/cartera/documentos")
+async def cartera_documentos(por: str = Query("cobrador"), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await cartera.detalle(db, user["company_id"], _modo(por), str(quien) if quien else None)
+
+
+@router.get("/accounts-receivable/cartera/documentos.xlsx")
+async def cartera_excel(por: str = Query("cobrador"), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    xlsx = await cartera.excel(db, user["company_id"], _modo(por), str(quien) if quien else None)
+    return StreamingResponse(iter([xlsx]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": "attachment; filename=cartera.xlsx"})
+
+
+@router.get("/accounts-receivable/cartera/cobradores")
+async def cartera_cobradores(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await cartera.cobradores(db, user["company_id"])
+
+
+@router.put("/accounts-receivable/cartera/cobrador")
+async def cartera_cambiar_cobrador(body: CambioDeCobrador, db: AsyncSession = Depends(get_db), user=Depends(require_permission("customers:credit_limit"))):
+    try:
+        return await cartera.cambiar_cobrador(db, user["company_id"], body.documentos, body.cobrador_id, body.clientes)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/companies/{company_id}/accounts-receivable/by-route")
