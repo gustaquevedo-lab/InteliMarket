@@ -1,5 +1,5 @@
 from sqlalchemy import Boolean, Column, String, DateTime, Numeric, Text, ForeignKey
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 from api.src.db import Base
@@ -32,6 +32,7 @@ class Return(Base):
     es_descuento = Column(Boolean, nullable=False, default=False, server_default="false")
     route_session_id = Column(UUID(as_uuid=True))
     aplicar_a_sale_id = Column(UUID(as_uuid=True))  # factura de esa caja cuya deuda baja (05-03)
+    deshacer = Column(JSONB(none_as_null=True))  # deudas que bajó y estado previo de la factura: con eso se anula (03-22)
     observaciones = Column(Text)
     user_id = Column(UUID(as_uuid=True))
     aprobado_por = Column(UUID(as_uuid=True))

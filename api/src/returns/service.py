@@ -104,10 +104,12 @@ def _extract_punto_emision_from_sale(sale) -> str | None:
 
 async def generate_return_number(db: AsyncSession, company_id: str) -> str:
     date_part = datetime.now(ZoneInfo("America/Asuncion")).strftime("%Y%m%d")
+    # Dos a la vez no pueden tomar el mismo número: la segunda espera a que termine la primera
+    await db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"devolucion:{company_id}"})
     # Solo las propias: las del sistema anterior son "NC288268" y no tienen correlativo.
     result = await db.execute(
         select(Return).where(Return.company_id == company_id, Return.numero.like("DEV-%"))
-        .order_by(Return.created_at.desc()).limit(1)
+        .order_by(Return.numero.desc()).limit(1)
     )
     last = result.scalar_one_or_none()
     seq = int(last.numero.split("-")[-1]) + 1 if last else 1
@@ -470,7 +472,7 @@ async def get_returns_kpi(db: AsyncSession, company_id: str) -> dict:
                count(*) FILTER (WHERE estado = 'pendiente') AS pendientes,
                count(*) FILTER (WHERE fecha >= :d AND estado = 'aprobado') AS aprobadas,
                count(*) FILTER (WHERE fecha >= :d AND estado = 'rechazado') AS rechazadas,
-               COALESCE(sum(total) FILTER (WHERE fecha >= :d AND estado <> 'rechazado'), 0) AS monto_total,
+               COALESCE(sum(total) FILTER (WHERE fecha >= :d AND estado NOT IN ('rechazado', 'anulado')), 0) AS monto_total,
                count(*) FILTER (WHERE fecha >= :d AND estado = 'aprobado' AND impacto_stock = 'reingreso_disponible') AS reingresadas,
                COALESCE(sum(total) FILTER (WHERE fecha >= :d AND estado = 'aprobado'
                                            AND impacto_stock = 'reingreso_disponible'), 0) AS monto_reingresado
@@ -556,14 +558,15 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     items_result = await db.execute(select(ReturnItem).where(ReturnItem.return_id == return_obj.id))
     return_items = list(items_result.scalars().all())
     if not es_descuento:
-        for item in return_items:
+        # en orden fijo, como las ventas: dos notas a la vez no se traban entre sí
+        for item in sorted(return_items, key=lambda i: str(i.product_id)):
             # Regla 03-21: no truncar decimales (2,5 kg -> 3 en stock entero)
             qty = int(math.ceil(float(item.cantidad)))
             stock_result = await db.execute(
                 select(Stock).where(
                     Stock.product_id == item.product_id,
                     Stock.warehouse_id == warehouse_id,
-                ).limit(1)
+                ).limit(1).with_for_update().execution_options(populate_existing=True)
             )
             stock = stock_result.scalar_one_or_none()
             if stock:
@@ -679,6 +682,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     # bajara la deuda se le acreditaria dos veces. Salvo que se descuente de otra factura que firma en esa caja: baja esa deuda.
     rinde_otra_caja = bool(sale and return_obj.route_session_id and return_obj.route_session_id != sale.route_session_id)
     deudora = destino or (None if rinde_otra_caja else sale)
+    deudas: dict[str, int] = {}
     if deudora:
         monto_dev = Decimal(str(return_obj.total or 0))
         ar_result = await db.execute(select(Account).where(Account.sale_id == deudora.id))
@@ -691,6 +695,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                 if (ar.saldo_pendiente or Decimal(0)) > Decimal(0) and rem_dev > Decimal(0):
                     rebaja = min(Decimal(str(ar.saldo_pendiente)), rem_dev)
                     ar.saldo_pendiente -= rebaja
+                    deudas[str(ar.id)] = int(rebaja)
                     if ar.saldo_pendiente == Decimal(0):
                         ar.estado = "pagado"
                     ar.updated_at = datetime.now(timezone.utc)
@@ -746,6 +751,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     # cancelacion en sales/service.py) pero nada lo asignaba nunca -- la
     # factura original quedaba visualmente intacta aunque se le hubiera
     # devuelto todo.
+    return_obj.deshacer = {"deudas": deudas, "estado_venta": sale.estado if sale else None}
     if sale and not es_descuento:
         ya_devuelto = await get_returned_quantities(db, sale.id)
         sale_items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == sale.id))
@@ -775,3 +781,76 @@ async def reject_return(db: AsyncSession, return_id: str, motivo: str) -> Return
     await db.flush()
     await db.refresh(return_obj)
     return return_obj
+
+
+async def anular_nota(db: AsyncSession, company_id, return_id, motivo: str, user_id) -> Return:
+    """Deshace una nota de crédito aprobada (03-22). Como en el legacy, solo mientras su caja sigue abierta; a diferencia
+    del legacy no se borra: queda anulada, con quién y por qué, y su número no se vuelve a usar."""
+    nota = (await db.execute(
+        select(Return).where(Return.id == return_id, Return.company_id == company_id).with_for_update())).scalar_one_or_none()
+    if not nota:
+        raise ValueError("No se encontró la nota")
+    if nota.estado != "aprobado":
+        raise ValueError("Solo se anula una nota aprobada")
+    if libro.es_migrado(nota.id) or not nota.deshacer:
+        raise ValueError("La nota es del sistema anterior: no se puede anular acá")
+    if not (motivo or "").strip():
+        raise ValueError("Indicá el motivo de la anulación")
+    sale = (await db.execute(select(Sale).where(Sale.id == nota.sale_id))).scalar_one_or_none() if nota.sale_id else None
+    if sale and sale.estado in ("cancelado", "anulado"):
+        raise ValueError("La factura de esta nota está anulada")
+    cerrada = (await db.execute(text(
+        "SELECT 1 FROM route_sessions WHERE estado <> 'abierta' AND (id = :propia OR (id = :venta AND closed_at >= :aprobada))"),
+        {"propia": nota.route_session_id, "aprobada": nota.fecha_aprobacion,
+         "venta": sale.route_session_id if sale and not nota.route_session_id else None})).scalar()
+    if cerrada:
+        raise ValueError("La caja donde se rindió la nota ya se cerró")
+    doc = (await db.execute(select(NotaCreditoDebito).where(NotaCreditoDebito.id == nota.nota_credito_id))).scalar_one_or_none() \
+        if nota.nota_credito_id else None
+    if doc and doc.cdc and doc.sifen_estado != "rechazado":
+        raise ValueError("La nota ya se envió a SIFEN: primero hay que cancelarla ahí")
+
+    for m in (await db.execute(select(InventoryMovement).where(
+            InventoryMovement.referencia_id == nota.id, InventoryMovement.tipo == "entrada_devolucion").order_by(InventoryMovement.product_id))).scalars().all():
+        stock = (await db.execute(select(Stock).where(
+            Stock.product_id == m.product_id, Stock.warehouse_id == m.warehouse_id).limit(1).with_for_update().execution_options(populate_existing=True))).scalar_one()
+        stock.cantidad -= m.cantidad
+        stock.updated_at = datetime.now(timezone.utc)
+        db.add(InventoryMovement(company_id=nota.company_id, warehouse_id=m.warehouse_id, product_id=m.product_id, variant_id=m.variant_id,
+                                 tipo="salida_anulacion_nota", cantidad=m.cantidad, referencia_type="return", referencia_id=nota.id,
+                                 user_id=user_id, motivo=f"Nota {nota.numero} anulada"))
+
+    for ar_id, monto in (nota.deshacer.get("deudas") or {}).items():
+        ar = (await db.execute(select(Account).where(Account.id == uuid.UUID(ar_id)).with_for_update())).scalar_one()
+        ar.saldo_pendiente = Decimal(str(ar.saldo_pendiente or 0)) + monto
+        ar.estado = "pendiente" if ar.saldo_pendiente >= Decimal(str(ar.monto_original or 0)) else "parcial"
+        ar.notas_cobranza = f"{ar.notas_cobranza or ''}\n[Nota {nota.numero} anulada] +₲ {monto:,.0f}".strip()
+        ar.updated_at = datetime.now(timezone.utc)
+
+    for m in (await db.execute(select(CreditMovement).where(
+            CreditMovement.referencia_id == nota.id, CreditMovement.tipo == "devolucion"))).scalars().all():
+        cuenta = (await db.execute(select(CreditAccount).where(CreditAccount.id == m.credit_account_id).with_for_update())).scalar_one()
+        # lo que de verdad liberó: la baja pudo quedar topeada en cero
+        antes, monto = Decimal(str(cuenta.saldo_utilizado or 0)), Decimal(str(m.saldo_anterior)) - Decimal(str(m.saldo_nuevo))
+        cuenta.saldo_utilizado = antes + monto
+        cuenta.saldo_disponible = Decimal(str(cuenta.limite_credito or 0)) - cuenta.saldo_utilizado
+        db.add(CreditMovement(company_id=nota.company_id, credit_account_id=cuenta.id, customer_id=m.customer_id, tipo="ajuste", monto=monto,
+                              saldo_anterior=antes, saldo_nuevo=cuenta.saldo_utilizado, referencia_type="return", referencia_id=nota.id,
+                              observaciones=f"Nota {nota.numero} anulada"))
+
+    if sale and sale.estado == "devuelto":
+        sale.estado = nota.deshacer.get("estado_venta") or "confirmado"
+    if doc:
+        doc.estado = "anulado"
+        if doc.sifen_estado:
+            doc.sifen_estado = "anulado"  # que el reintento automático no la mande
+    nombre = (await db.execute(text("SELECT nombre FROM users WHERE id = :u"), {"u": user_id})).scalar() or str(user_id)
+    cuando = datetime.now(ZoneInfo("America/Asuncion")).strftime("%d/%m/%Y %H:%M")
+    nota.estado = "anulado"
+    nota.observaciones = f"{nota.observaciones or ''}\n[ANULADA {cuando} por {nombre}] {motivo.strip()}".strip()
+    nota.updated_at = datetime.now(timezone.utc)
+    await db.flush()
+    if await libro.libro_activo(db, nota.company_id):
+        await libro.revertir(db, nota.company_id, "devolucion", nota.id)
+    await db.refresh(nota)
+    return nota

@@ -512,7 +512,9 @@ async def asentar_cierre_caja(db, liquidation_id):
                          UNION ALL SELECT id, COALESCE(aplicar_a_sale_id, sale_id) FROM returns WHERE route_session_id = :s
                          UNION ALL SELECT r.id, r.sale_id FROM sales v JOIN returns r ON r.sale_id = v.id
                                    WHERE v.route_session_id = :s AND r.route_session_id IS NULL) x ON x.id = e.doc_id
-                   WHERE e.company_id = :c AND a.codigo_legacy = :k AND e.doc_tipo IN ('venta','devolucion')""",
+                   WHERE e.company_id = :c AND a.codigo_legacy = :k AND e.doc_tipo IN ('venta','devolucion')
+                     AND NOT EXISTS (SELECT 1 FROM general_ledger_entries n WHERE n.company_id = e.company_id AND n.doc_id = e.doc_id
+                                     AND n.doc_tipo = 'anulacion_' || e.doc_tipo)""",
             s=sid, c=cid, k=transito)
         asentadas = {str(d.doc_id) for d in docs if d.doc_tipo == "venta"}
         faltan = [v for v in ventas if str(v.id) not in asentadas and gs(v.total)]

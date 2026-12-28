@@ -1727,12 +1727,30 @@ async def cancel_sale(
 
     # Regla 03-22: una factura aprobada por SIFEN no se anula sin su evento de cancelación.
     # "sin_respuesta" = firmada por el sistema anterior: puede estar aprobada, se trata igual.
-    if sale.cdc and sale.sifen_estado in ("aprobado", "sin_respuesta"):
-        from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
-        if await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO):
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    estricto = await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO)
+    if estricto:
+        if sale.cdc and sale.sifen_estado in ("aprobado", "sin_respuesta"):
             raise ValueError(
                 "La factura tiene CDC aprobado: cancelala primero en SIFEN o emití una nota de crédito (devolución)"
             )
+        if sale.cdc and sale.sifen_estado in ("pendiente", "error_envio"):
+            raise ValueError("La factura se envió a SIFEN y falta su respuesta: reenviala antes de anularla")
+        traba = (await db.execute(text("""
+            SELECT CASE
+              WHEN EXISTS (SELECT 1 FROM route_sessions r WHERE r.id = s.route_session_id AND r.estado <> 'abierta')
+                THEN 'La caja de esta factura ya se cerró: corresponde una nota de crédito'
+              WHEN EXISTS (SELECT 1 FROM returns r WHERE r.estado IN ('pendiente', 'aprobado') AND s.id IN (r.sale_id, r.aplicar_a_sale_id))
+                THEN 'La factura tiene notas de crédito: anulalas primero'
+              WHEN EXISTS (SELECT 1 FROM accounts_receivable a JOIN receivable_payment_allocations x ON x.accounts_receivable_id = a.id
+                           JOIN receivable_payments p ON p.id = x.receivable_payment_id
+                           WHERE a.sale_id = s.id AND COALESCE(p.anulado, false) = false)
+                THEN 'La factura ya tiene cobros: anulalos primero' END
+            FROM sales s WHERE s.id = :i"""), {"i": sale.id})).scalar()
+        if traba:
+            raise ValueError(traba)
+        if sale.sifen_estado in ("pendiente", "error_envio", "error_datos", "rechazado"):
+            sale.sifen_estado = "anulado"  # que el reintento automático no la mande
 
     if motivo:
         from zoneinfo import ZoneInfo
@@ -1794,8 +1812,11 @@ async def cancel_sale(
             """),
             {"sale_id": str(sale.id)},
         )
+    elif estricto:  # de contado que el cliente firmó (05-03): también quedó una deuda
+        await db.execute(text("UPDATE accounts_receivable SET estado = 'cancelado', saldo_pendiente = 0 WHERE sale_id = :i AND estado IN ('pendiente', 'parcial')"),
+                         {"i": sale.id})
 
-    items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == sale.id))
+    items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == sale.id).order_by(SaleItem.product_id))
     for item in items_result.scalars().all():
         # Devolver al depósito de donde salió (queda en el kardex de la venta).
         origin_wh = (await db.execute(
@@ -1808,7 +1829,7 @@ async def cancel_sale(
         stock_q = select(Stock).where(Stock.product_id == item.product_id)
         if origin_wh:
             stock_q = stock_q.where(Stock.warehouse_id == origin_wh)
-        stock = (await db.execute(stock_q.limit(1))).scalar_one_or_none()
+        stock = (await db.execute(stock_q.limit(1).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
         if stock:
             qty = int(item.cantidad)
             stock.cantidad += qty

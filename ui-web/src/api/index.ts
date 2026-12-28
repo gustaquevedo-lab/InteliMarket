@@ -3063,6 +3063,7 @@ export const api = {
       client.post<Return>(`/v1/returns/${id}/approve`, warehouse_id ? { warehouse_id } : {}),
     reject: (id: string, motivo?: string) =>
       client.post<Return>(`/v1/returns/${id}/reject?motivo=${encodeURIComponent(motivo || "")}`, { motivo }),
+    anular: (id: string, motivo: string) => client.post<Return>(`/v1/returns/${id}/anular`, { motivo }),
   },
   salesOrders: {
     list: (params?: { estado?: string }) => client.get<SalesOrder[]>(`/v1/companies/${COMPANY_ID}/sales-orders`, params as any),

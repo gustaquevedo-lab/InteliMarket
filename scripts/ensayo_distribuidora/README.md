@@ -60,4 +60,7 @@ y en ese minuto `node pantallas/flujo_condiciones.cjs SALIDA 1158`.
 
 `pantallas/cartera_cobrador.py` (20 s, igual que el anterior) compara la cartera de cada cobrador y de cada vendedor con el legacy y pasa documentos a otro cobrador. Después,
 por pantalla: `node pantallas/flujo_cartera.cjs SALIDA`.
+
+`anulaciones.sh` (1 min) rehace, aprueba y anula las notas de diciembre y comprueba que todo queda como antes; qué facturas y notas no se pueden anular; y 24 notas a la vez.
+Por pantalla: `node pantallas/flujo_anular.cjs SALIDA`.
 `pantallas/usuarios_roles.py` da de alta un usuario por rol y prueba qué puede cada uno; `tesoreria.sh lecturas`, lo que el servidor le contesta a un vendedor. `recorrer.cjs "rbac:Compras" SALIDA` recorre las pantallas con ese rol.

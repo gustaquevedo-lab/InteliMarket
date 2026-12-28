@@ -8,6 +8,7 @@ import {
 } from "lucide-react"
 import { api, type ReturnType, type ReturnItemType, type Sale, type Warehouse, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
+import { useFeatures } from "../../context/FeatureContext"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
@@ -63,12 +64,14 @@ const STATUS_META: Record<string, { label: string; class: string }> = {
   pendiente: { label: "Pendiente RMA", class: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20" },
   aprobado:  { label: "Aprobada", class: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20" },
   rechazado: { label: "Rechazada", class: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20" },
+  anulado:   { label: "Anulada", class: "bg-slate-500/10 text-slate-600 dark:text-slate-300 border border-slate-500/20" },
 }
 
 export default function ReturnsPage() {
   const toast = useToast()
   const confirm = useConfirm()
   const { user } = useAuth()
+  const { verticalSlug } = useFeatures()
   const companyId = COMPANY_ID
 
   // Pestaña Principal
@@ -474,15 +477,16 @@ export default function ReturnsPage() {
       toast.error("Error", "Ingresá el motivo del rechazo")
       return
     }
+    const anular = rejectModal.estado === "aprobado"
     setProcessing(rejectModal.id)
     try {
-      await api.returns.reject(rejectModal.id, rejectReason.trim())
-      toast.success("Devolución Rechazada", `Devolución ${rejectModal.numero} rechazada`)
+      await (anular ? api.returns.anular : api.returns.reject)(rejectModal.id, rejectReason.trim())
+      toast.success(anular ? "Nota anulada" : "Devolución Rechazada", `${rejectModal.numero} ${anular ? "anulada" : "rechazada"}`)
       setRejectModal(null)
       setRejectReason("")
       fetchCustomerReturns()
-    } catch {
-      toast.error("Error", "No se pudo rechazar la devolución")
+    } catch (err: any) {
+      toast.error("Error", err?.message || "No se pudo completar")
     } finally {
       setProcessing(null)
     }
@@ -780,6 +784,12 @@ export default function ReturnsPage() {
                                 <Eye className="w-4 h-4" />
                               </button>
 
+                              {r.estado === "aprobado" && verticalSlug === "distribuidora" && (
+                                <button type="button" onClick={() => setRejectModal(r)} disabled={processing === r.id}
+                                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-rose-600 border border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition">
+                                  Anular
+                                </button>
+                              )}
                               {r.estado === "pendiente" && (
                                 <>
                                   <button
@@ -1355,6 +1365,7 @@ export default function ReturnsPage() {
                 <span>Total Reintegrado:</span>
                 <span className="font-mono text-rose-600 dark:text-rose-400">{formatPYG(Number(viewingReturn.total || 0))}</span>
               </div>
+              {viewingReturn.estado === "anulado" && <p className="whitespace-pre-line text-xs text-slate-600 dark:text-slate-300">{viewingReturn.observaciones}</p>}
             </div>
 
             <div className="pt-2 flex justify-end">
@@ -1426,13 +1437,13 @@ export default function ReturnsPage() {
             <div className="flex items-center gap-2.5 text-rose-600">
               <AlertCircle className="w-6 h-6 shrink-0" />
               <div>
-                <h3 className="font-black text-base text-slate-900 dark:text-white">Rechazar Devolución {rejectModal.numero}</h3>
-                <p className="text-[11px] text-slate-400">La mercadería no reingresará al stock comercial</p>
+                <h3 className="font-black text-base text-slate-900 dark:text-white">{rejectModal.estado === "aprobado" ? "Anular nota" : "Rechazar Devolución"} {rejectModal.numero}</h3>
+                <p className="text-[11px] text-slate-400">{rejectModal.estado === "aprobado" ? "Se descuenta del stock lo que había vuelto y el cliente vuelve a deber lo acreditado" : "La mercadería no reingresará al stock comercial"}</p>
               </div>
             </div>
 
             <div>
-              <label className="text-[10px] font-bold text-slate-400 mb-1 block">Motivo del Rechazo *</label>
+              <label className="text-[10px] font-bold text-slate-400 mb-1 block">{rejectModal.estado === "aprobado" ? "Motivo de la anulación *" : "Motivo del Rechazo *"}</label>
               <textarea
                 value={rejectReason}
                 onChange={e => setRejectReason(e.target.value)}
@@ -1447,7 +1458,7 @@ export default function ReturnsPage() {
                 Cancelar
               </button>
               <button onClick={handleReject} disabled={!rejectReason.trim()} className="px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs shadow-md shadow-rose-600/20 transition">
-                Confirmar Rechazo
+                {rejectModal.estado === "aprobado" ? "Anular nota" : "Confirmar Rechazo"}
               </button>
             </div>
           </div>

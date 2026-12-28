@@ -68,6 +68,7 @@ async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, ite
     res = await db.execute(
         select(Stock)
         .where(Stock.warehouse_id == warehouse_id, Stock.product_id.in_(product_ids))
+        .order_by(Stock.product_id)  # mismo orden siempre: dos a la vez no se traban
         .with_for_update()
     )
     stock_by_prod = {s.product_id: s for s in res.scalars().all()}
@@ -104,6 +105,7 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
     res = await db.execute(
         select(Stock)
         .where(Stock.warehouse_id == order.warehouse_id, Stock.product_id.in_(list(qty_by_prod.keys())))
+        .order_by(Stock.product_id)  # mismo orden siempre: dos a la vez no se traban
         .with_for_update()
     )
     for st in res.scalars().all():

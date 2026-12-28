@@ -133,3 +133,20 @@ async def reject_return(
         raise HTTPException(status_code=400, detail="No se pudo rechazar la devolución")
     await db.commit()
     return result
+
+
+@router.post("/returns/{return_id}/anular", response_model=ReturnResponse)
+async def anular_nota(return_id: uuid.UUID, body: RejectReturnBody, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Solo en empresas con control estricto: en las demás la nota se corrige con otro documento."""
+    from api.src.sales_orders import permisos
+
+    if not await permisos.regla_empresa(db, user["company_id"], permisos.CONTROL_ESTRICTO):
+        raise HTTPException(status_code=404, detail="No disponible")
+    await permisos.exigir(db, user, user["company_id"], "sales:cancel")
+    try:
+        nota = await service.anular_nota(db, uuid.UUID(str(user["company_id"])), return_id, body.motivo, uuid.UUID(str(user["id"])))
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.commit()
+    return nota
