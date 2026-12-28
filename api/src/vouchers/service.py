@@ -224,7 +224,6 @@ async def seed_convenio_up(
             monto_inicial=monto_por_vale,
             saldo_disponible=monto_por_vale,
             estado="ACTIVO",
-            fecha_emision=date.today(),
             fecha_vencimiento=fecha_vencimiento,
             factura_emision_numero=factura_numero,
         )

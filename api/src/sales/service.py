@@ -1462,9 +1462,7 @@ async def reopen_sale_payment(
         "forma_pago": nueva_forma_pago.upper(),
         "moneda": moneda or "PYG",
     }
-    if voucher:
-        values_to_update["referencia"] = voucher.strip()
-
+    # el voucher queda en la nota de auditoría de la venta: sale_payments no tiene dónde guardarlo
     if existing_payments:
         await db.execute(
             update(SalePayment)
@@ -1478,7 +1476,6 @@ async def reopen_sale_payment(
             forma_pago=nueva_forma_pago.upper(),
             monto=sale.total,
             moneda=moneda or "PYG",
-            referencia=voucher.strip() if voucher else None,
             fecha=sale.fecha or datetime.now(timezone.utc),
         ))
 

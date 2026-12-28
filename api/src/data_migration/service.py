@@ -123,7 +123,7 @@ async def import_data(
                         sku=sku,
                         nombre=nombre.strip()[:200],
                         descripcion=row[mapping.get("descripcion", 0)] if "descripcion" in mapping else None,
-                        category_id=category_id,
+                        categoria_id=category_id,
                         activo=True,
                     )
                     db.add(product)

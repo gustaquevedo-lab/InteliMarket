@@ -167,7 +167,10 @@ async def update_supplier_contract(contract_id: str, body: ContractUpdate, db: A
 
 @router.post("/purchase-orders", response_model=POResponse, status_code=status.HTTP_201_CREATED)
 async def create_purchase_order(body: POCreate, db: AsyncSession = Depends(get_db)):
-    return await service.create_purchase_order(db, body)
+    try:
+        return await service.create_purchase_order(db, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.get("/companies/{company_id}/purchase-orders", response_model=list[POResponse])
@@ -192,7 +195,10 @@ async def get_purchase_order(po_id: str, db: AsyncSession = Depends(get_db)):
 
 @router.put("/purchase-orders/{po_id}", response_model=POResponse)
 async def update_purchase_order(po_id: str, body: POUpdate, db: AsyncSession = Depends(get_db)):
-    result = await service.update_purchase_order(db, po_id, body)
+    try:
+        result = await service.update_purchase_order(db, po_id, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
         raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
     return result
@@ -335,7 +341,10 @@ async def convert_requisition_to_po(
 
 @router.post("/purchase-receipts", response_model=ReceiptResponse, status_code=status.HTTP_201_CREATED)
 async def create_receipt(body: ReceiptCreate, db: AsyncSession = Depends(get_db), _=Depends(require_permission("purchases:receive"))):
-    receipt = await service.create_receipt(db, body)
+    try:
+        receipt = await service.create_receipt(db, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if receipt.purchase_order_id and not receipt.requiere_revision:
         try:
             async with db.begin_nested():

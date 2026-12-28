@@ -210,6 +210,7 @@ class POUpdate(BaseModel):
     otros_costos: Optional[Decimal] = None
     updated_by_name: Optional[str] = None
     update_default_supplier: bool = False
+    total_factura_proveedor: Optional[Decimal] = None
 
 
 class POResponse(BaseModel):
@@ -283,6 +284,7 @@ class POItemResponse(BaseModel):
     sku: Optional[str] = None
     codigo_barra: Optional[str] = None
     unidad_medida: Optional[str] = "UN"
+    unidades_por_caja: Optional[Decimal] = None
 
     class Config:
         from_attributes = True

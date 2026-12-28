@@ -552,6 +552,52 @@ async def compras(h, D):
     print("diferencia acumulada por cuenta (Gs.):", {k: round(v) for k, v in tot.items() if abs(v) >= 1})
 
 
+async def recepciones(h, D):
+    """Las compras reales de mercaderia por el otro camino (06-03, 07-09, 07-13, 07-20): orden, recepcion, deuda, costo, asiento, y anulacion que deja todo como antes."""
+    como("adm"); por = grupo(D["items"], lambda x: x["ID"]); deu = {d["U"]: d for d in D["deudas"]}; cos = grupo(D["costos"], lambda x: x["U"]); asi = grupo(D["asientos"], lambda x: x["NUMERDOC"]); n_ = 0
+    for f in D["facturas"]:
+        its = por.get(f["ID"], []); total = round(f["DEXENT"] + f["DGRAB"] + f["IVA"]); prods = [u5(f"prod:{cod(i['IDPRODUCTO'])}") for i in its]
+        if f["TIPOOPER"] == 5 or total <= 0 or not its or any(i["SERVICIO"] or i["CANTIDAD"] % 1 or i["CANTIDAD"] <= 0 for i in its) or len(set(prods)) < len(prods): continue
+        et = f"{f['ID']} {f['NUMFAC']}"; sup = u5(f"prov:{f['PROV']}"); w = u5(f"wh:{f['IDDEPOSITO']}"); h_ = {u5(f"prod:{cod(c['IDPROD'])}"): c for c in cos.get(f["U"], [])}; n_ += 1
+        for p, i in zip(prods, its):
+            c = h_.get(p); await q("UPDATE stock SET cantidad=0 WHERE product_id=:p", p=p); await fijar_stock(w, p, int(round(float(c["EXISTTOT"]))) if c else 1000)
+            await q("UPDATE products SET costo_promedio=:c, ultimo_costo=:c, activo=true WHERE id=:p", c=float(c["PREPANT"]) if c else 1000, p=p); await q("DELETE FROM product_cost_history WHERE product_id=:p", p=p)
+        foto = lambda: q("SELECT p.id, ceil(p.costo_promedio), ceil(p.ultimo_costo), (SELECT SUM(cantidad) FROM stock WHERE product_id=p.id) FROM products p WHERE p.id = ANY(CAST(:p AS uuid[])) ORDER BY 1", p=prods); antes = await foto()
+        lineas = [dict(product_id=p, cantidad=i["CANTIDAD"], precio_unitario=math.ceil(round(i["SUBTOTAL"] / i["CANTIDAD"], 4)), iva_tasa=i["IMPUESTO"]) for p, i in zip(prods, its)]
+        cu = dict(company_id=CID, supplier_id=sup, items=lineas, total_factura_proveedor=total, update_default_supplier=True)
+        if n_ == 1: r = await h.post("/api/v1/purchase-orders", json=cu | dict(total_factura_proveedor=total * 2)); cierto("un total que no es redondeo no entra", r.status_code == 400, f"{r.status_code} {r.text[:200]}")
+        r = await h.post("/api/v1/purchase-orders", json=cu)
+        if not cierto("orden creada", r.status_code == 201, f"{et}: {r.status_code} {r.text[:200]}"): continue
+        o = r.json(); igual("total de la orden", int(float(o["total"])), total, et); igual("pedir no cambia costos", await foto(), antes, et)
+        r = await h.get(f"/api/v1/purchase-orders/{o['id']}/items"); igual("la orden conserva la tasa de IVA", sorted(int(float(x["iva_tasa"])) for x in r.json()), sorted(i["IMPUESTO"] for i in its), et)
+        await h.post(f"/api/v1/purchase-orders/{o['id']}/confirm")
+        rec = dict(purchase_order_id=o["id"], warehouse_id=w, proveedor_ref=str(f["NUMFAC"]), items=[dict(product_id=x["product_id"], cantidad_recibida=x["cantidad"], costo_unitario=x["precio_unitario"], lote="L1" if n_ % 2 else None) for x in lineas])
+        r = await h.post("/api/v1/purchase-receipts", json=rec)
+        if not cierto("recepcion registrada", r.status_code == 201, f"{et}: {r.status_code} {r.text[:200]}"): continue
+        rid = r.json()["id"]; inv = await q("SELECT id,total,saldo_pendiente,iva_10+iva_5,fecha_vencimiento=fecha_emision FROM supplier_invoices WHERE receipt_id=:r", r=rid)
+        if not igual("una sola deuda", len(inv), 1, et): continue
+        inv = inv[0]; igual("deuda con el proveedor", (int(inv[1]), int(inv[2])), (total, int(deu[f["U"]]["MONTO"]) if f["U"] in deu else total), et); cierto("sin plazo vence el mismo dia", inv[4], et); cerca("IVA de la recepcion", int(inv[3]), int(f["IVA"]), sum(int(i["CANTIDAD"]) for i in its) // 11 + len(its), et)
+        for x, a in zip(await foto(), antes):
+            c = h_.get(str(x[0])); i = its[prods.index(str(x[0]))]; igual("existencia sube en unidades", int(x[3]), int(a[3]) + int(i["CANTIDAD"]), et)
+            if c: cerca("costo promedio", int(x[1]), round(float(c["PPNUEVO"])), 2, f"{et} {x[0]}")   # la orden lleva el precio por unidad ya redondeado hacia arriba
+        g = {k: int(m) for k, m in await q("SELECT a.codigo_legacy,SUM(CASE WHEN e.tipo='debe' THEN e.monto ELSE -e.monto END) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i GROUP BY 1", i=inv[0])}
+        lg = collections.Counter()
+        for a in asi.get(str(f["NUMFAC"]), []): lg[str(a["IDCODICUENT"])] += a["MONTO"] * (1 if a["DH"] == 0 else -1)
+        tol = sum(int(i["CANTIDAD"]) for i in its) // 11 + len(its)
+        if lg and sum(1 for y in D["facturas"] if y["NUMFAC"] == f["NUMFAC"]) == 1: mal = {k: (g.get(k, 0), round(lg[k])) for k in set(g) | set(lg) if abs(g.get(k, 0) - lg[k]) > tol}; cierto("asiento por cuenta", not mal, f"{et} {mal}")
+        if n_ % 3 == 0:   # con un pago, o con parte ya vendida, no se anula
+            await q("UPDATE supplier_invoices SET saldo_pendiente=total-1 WHERE id=:i", i=inv[0]); r = await h.post(f"/api/v1/purchase-receipts/{rid}/cancel"); cierto("con pagos no se anula", r.status_code == 400 and "pagos" in r.text, f"{r.status_code} {r.text[:200]}"); await q("UPDATE supplier_invoices SET saldo_pendiente=total WHERE id=:i", i=inv[0])
+            await q("UPDATE stock_lots SET cantidad_disponible=cantidad_disponible-1 WHERE product_id=:p AND referencia LIKE :r", p=prods[0], r="%" + (await q("SELECT numero FROM purchase_receipts WHERE id=:i", i=rid))[0][0]); r = await h.post(f"/api/v1/purchase-receipts/{rid}/cancel"); cierto("con mercaderia ya vendida no se anula", r.status_code == 400 and "ya se vendio" in r.text, f"{r.status_code} {r.text[:200]}")
+            await q("UPDATE stock_lots SET cantidad_disponible=cantidad WHERE product_id=:p", p=prods[0])
+        r = await h.post(f"/api/v1/purchase-receipts/{rid}/cancel")
+        if any(int(a[3]) < 0 for a in antes): cierto("si dejaria existencia negativa no se anula", r.status_code == 400 and "quedan" in r.text, f"{et}: {r.status_code} {r.text[:200]}"); continue
+        if not cierto("recepcion anulada", r.status_code == 200, f"{et}: {r.status_code} {r.text[:200]}"): continue
+        igual("anular deja existencia y costos como antes", await foto(), antes, et); z = (await q("SELECT estado,saldo_pendiente FROM supplier_invoices WHERE id=:i", i=inv[0]))[0]; igual("anular deja la deuda en cero", (z[0], int(z[1])), ("anulada", 0), et)
+        g = await q("SELECT a.codigo_legacy,SUM(CASE WHEN e.tipo='debe' THEN e.monto ELSE -e.monto END) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i GROUP BY 1 HAVING SUM(CASE WHEN e.tipo='debe' THEN e.monto ELSE -e.monto END)<>0", i=inv[0]); cierto("anular revierte el asiento", not g, f"{et} {g}")
+        igual("kardex de ida y vuelta", int((await q("SELECT COALESCE(SUM(cantidad),0) FROM inventory_movements WHERE referencia_id=:r", r=rid))[0][0]), 0, et); igual("la orden queda para recibir de nuevo", (await q("SELECT estado FROM purchase_orders WHERE id=:i", i=o["id"]))[0][0], "confirmado", et)
+    print("       facturas reales por orden y recepcion:", n_)
+
+
 async def diferencias(h, D):
     """04-09, 04-10, 04-14: las cajas del legacy con diferencia grande, el tope justo, la caja vacia y la lista de liquidaciones de cada dia."""
     B = "/api/v1/distribuidora"; cob = U["vend"]["id"]; codigo = lambda c: q("UPDATE employees SET user_id=CASE WHEN codigo=:k THEN CAST(:u AS uuid) END WHERE codigo=:k OR user_id=:u", k=c, u=cob)
@@ -787,7 +833,7 @@ async def main():
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "lecturas": lecturas, "actividades": actividades}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "recepciones": recepciones, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "lecturas": lecturas, "actividades": actividades}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

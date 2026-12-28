@@ -41,6 +41,7 @@ from api.src.inventory.models import Stock, StockLot, InventoryMovement
 from api.src.financial.models import SupplierInvoice
 from api.src.integrated_finance import libro
 from api.src.products.models import Product
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -190,6 +191,20 @@ async def delete_supplier(db: AsyncSession, supplier_id: str) -> bool:
 
 # ── Purchase Orders ───────────────────────────────────────────────────────────
 
+def _ajustar_al_proveedor(order, landed: Decimal, data) -> None:
+    if data.total_factura_proveedor is None:
+        return
+    ajuste = gs(Decimal(str(data.total_factura_proveedor))) - landed
+    tope = sum(Decimal(str(i.cantidad)) for i in data.items) + len(data.items)  # máximo que explica el redondeo
+    if abs(ajuste) > tope:
+        raise ValueError(
+            f"La factura del proveedor difiere en {ajuste:,.0f} Gs. de la suma de líneas: es demasiado para "
+            f"ser redondeo (máx. {tope:,.0f} Gs.). Revisá precios y cantidades.".replace(",", ".")
+        )
+    order.ajuste_redondeo = ajuste
+    order.total = landed + ajuste
+
+
 async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrder:
     numero = await generate_po_number(db)
     subtotal = Decimal("0")
@@ -225,7 +240,7 @@ async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrd
 
     items_with_base: list[tuple[PurchaseOrderItem, Decimal]] = []
     for item_data in data.items:
-        iva_tasa = item_data.iva_tasa or Decimal("10")
+        iva_tasa = item_data.iva_tasa if item_data.iva_tasa is not None else Decimal("10")
         taxes = calculate_taxes(
             item_data.precio_unitario,
             item_data.cantidad,
@@ -267,16 +282,7 @@ async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrd
     order.costo_landed_total = landed
     order.total = landed
     # Manda el total de la factura del proveedor: la diferencia de redondeo va al final de la factura.
-    if data.total_factura_proveedor is not None:
-        ajuste = gs(Decimal(str(data.total_factura_proveedor))) - landed
-        tope = sum(Decimal(str(i.cantidad)) for i in data.items) + len(data.items)  # máximo que explica el redondeo
-        if abs(ajuste) > tope:
-            raise ValueError(
-                f"La factura del proveedor difiere en {ajuste:,.0f} Gs. de la suma de líneas: es demasiado para "
-                f"ser redondeo (máx. {tope:,.0f} Gs.). Revisá precios y cantidades.".replace(",", ".")
-            )
-        order.ajuste_redondeo = ajuste
-        order.total = landed + ajuste
+    _ajustar_al_proveedor(order, landed, data)
 
     # Distribuye el costo landed (flete + seguro + aduana + otros) proporcionalmente
     # al peso de cada linea sobre el neto de la orden, para tener un costo unitario
@@ -292,6 +298,7 @@ async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrd
             item.costo_unitario_estimado = item.precio_unitario
 
     # Registrar automáticamente en SupplierPriceHistory para alimentar la comparativa de precios
+    estricto = await regla_empresa(db, data.company_id, CONTROL_ESTRICTO) if data.update_default_supplier else False
     for item, _base in items_with_base:
         if item.product_id and item.precio_unitario:
             ph = SupplierPriceHistory(
@@ -310,6 +317,8 @@ async def create_purchase_order(db: AsyncSession, data: POCreate) -> PurchaseOrd
                 prod = await db.get(Product, item.product_id)
                 if prod:
                     prod.supplier_id = data.supplier_id
+                    if estricto:   # pedir no cambia el costo: cambia al recibir, y va sin IVA
+                        continue
                     prod.ultimo_costo = item.precio_unitario
                     prod.costo_unitario = item.precio_unitario
 
@@ -424,7 +433,7 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate) ->
             detail=f"No se puede modificar la orden {order.numero}: ya tiene recepciones activas en muelle."
         )
 
-    update_fields = data.model_dump(exclude_unset=True, exclude={"items"})
+    update_fields = data.model_dump(exclude_unset=True, exclude={"items", "total_factura_proveedor", "update_default_supplier"})
     for key, value in update_fields.items():
         setattr(order, key, value)
 
@@ -437,7 +446,7 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate) ->
 
         subtotal = descuento_total = iva_10 = iva_5 = Decimal("0")
         for item_data in data.items:
-            iva_tasa = item_data.iva_tasa or Decimal("10")
+            iva_tasa = item_data.iva_tasa if item_data.iva_tasa is not None else Decimal("10")
             taxes = calculate_taxes(item_data.precio_unitario, item_data.cantidad, item_data.descuento_pct, iva_tasa)
             if iva_tasa == Decimal("10"):
                 iva_10 += taxes["iva_monto"]
@@ -467,10 +476,13 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate) ->
         order.iva_10 = iva_10
         order.iva_5 = iva_5
         landed = shipping + subtotal - descuento_total
-        order.costo_landed_total = landed.quantize(Decimal("1"))
-        order.total = landed.quantize(Decimal("1"))
+        order.costo_landed_total = gs(landed)
+        order.total = gs(landed)
+        order.ajuste_redondeo = Decimal("0")
+        _ajustar_al_proveedor(order, gs(landed), data)
 
         # Registrar historial de precios y actualizar proveedor habitual si solicitado
+        estricto = await regla_empresa(db, order.company_id, CONTROL_ESTRICTO) if getattr(data, "update_default_supplier", False) else False
         for item_data in data.items:
             if item_data.product_id and item_data.precio_unitario and order.supplier_id:
                 ph = SupplierPriceHistory(
@@ -489,6 +501,8 @@ async def update_purchase_order(db: AsyncSession, po_id: str, data: POUpdate) ->
                     prod = await db.get(Product, item_data.product_id)
                     if prod:
                         prod.supplier_id = order.supplier_id
+                        if estricto:
+                            continue
                         prod.ultimo_costo = item_data.precio_unitario
                         prod.costo_unitario = item_data.precio_unitario
 
@@ -508,6 +522,8 @@ async def delete_purchase_order(db: AsyncSession, po_id: str, force: bool = Fals
     order = (await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == order_uuid))).scalar_one_or_none()
     if not order:
         raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
+    if order.estado not in ("borrador", "confirmado", "enviado", "enviada", "cancelado") and await regla_empresa(db, order.company_id, CONTROL_ESTRICTO):
+        raise HTTPException(status_code=400, detail=f"La compra {order.numero} ya entró: es parte del stock y del libro de compras. Se anula la recepción, no se borra.")
 
     # 1. Verificar si tiene recepciones activas
     recs = (await db.execute(select(PurchaseReceipt).where(PurchaseReceipt.purchase_order_id == order_uuid))).scalars().all()
@@ -654,6 +670,7 @@ async def get_po_items(db: AsyncSession, po_id: str) -> list[dict]:
             Product.sku,
             Product.codigo_barra,
             Product.unidad_medida,
+            Product.unidades_por_caja,
         )
         .outerjoin(Product, Product.id == PurchaseOrderItem.product_id)
         .where(PurchaseOrderItem.purchase_order_id == uuid.UUID(po_id))
@@ -661,7 +678,7 @@ async def get_po_items(db: AsyncSession, po_id: str) -> list[dict]:
     )
     result = await db.execute(stmt)
     items = []
-    for poi, sku, barcode, unidad in result.all():
+    for poi, sku, barcode, unidad, por_caja in result.all():
         items.append({
             "id": poi.id,
             "purchase_order_id": poi.purchase_order_id,
@@ -682,6 +699,7 @@ async def get_po_items(db: AsyncSession, po_id: str) -> list[dict]:
             "sku": sku or "—",
             "codigo_barra": barcode or "—",
             "unidad_medida": unidad or "UN",
+            "unidades_por_caja": por_caja,
         })
     return items
 
@@ -761,6 +779,8 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
         warehouse_id = po_item_wh.scalars().first()
 
     if not warehouse_id:
+        if await regla_empresa(db, company_id, CONTROL_ESTRICTO):
+            raise ValueError("Elegí el depósito al que entra la mercadería")
         from api.src.inventory.models import Warehouse
         wh_res = await db.execute(
             select(Warehouse.id)
@@ -775,7 +795,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
             raise ValueError("No se encontró ningún depósito activo para ingresar el stock recibido")
 
     numero = await generate_receipt_number(db)
-    total = sum((item.cantidad_recibida * item.costo_unitario for item in data.items), Decimal("0"))
+    total = sum((gs(item.cantidad_recibida * item.costo_unitario) for item in data.items), Decimal("0"))
 
     po_price_map: dict[str, Decimal] = {}
     if data.purchase_order_id:
@@ -833,7 +853,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
             cantidad_recibida=item_data.cantidad_recibida,
             precio_unitario=cost,
             costo_unitario=cost,
-            total=(cost * item_data.cantidad_recibida).quantize(Decimal("1")),
+            total=gs(cost * item_data.cantidad_recibida),
             batch_id=getattr(item_data, "batch_id", None),
             cantidad_rechazada=item_data.cantidad_rechazada,
             motivo_rechazo=item_data.motivo_rechazo,
@@ -873,11 +893,12 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
                 {"pid": item_data.product_id},
             )
             exist_total = Decimal(str(exist_total_res.scalar() or 0))
-            iva_tasa = Decimal(str(getattr(prod_row, "iva_tasa", 10) or 10))
-            divisor = (Decimal("100") + iva_tasa) / Decimal("100")
-            costo_neto_sin_iva = gs(cost / divisor) if iva_tasa > 0 else gs(cost)
+            tasa_prod = getattr(prod_row, "iva_tasa", None)
+            iva_tasa = Decimal(str(tasa_prod if tasa_prod is not None else 10))
+            costo_exacto = round(cost / (1 + iva_tasa / 100), 4)   # el promedio pondera el exacto y redondea una sola vez
+            costo_neto_sin_iva = gs(costo_exacto)
             pp_ant = Decimal(str(prod_row.costo_promedio or 0))
-            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty)), costo_neto_sin_iva)
+            pp_nuevo = compute_weighted_average_cost(exist_total, pp_ant, Decimal(str(qty)), costo_exacto)
             prod_row.ultimo_costo = costo_neto_sin_iva
             prod_row.costo_promedio = pp_nuevo
             await db.execute(
@@ -976,6 +997,10 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
                         }
                     )
 
+    if po and po.ajuste_redondeo and {i.product_id: Decimal(str(i.cantidad)) for i in po_items} == {i.product_id: i.cantidad_recibida for i in data.items} \
+            and all(i.costo_unitario == po_price_map.get(str(i.product_id)) for i in data.items):
+        receipt.total += po.ajuste_redondeo   # entró entera y al precio pedido: la deuda es la de la factura del proveedor
+
     if review_reasons:
         receipt.requiere_revision = True
         receipt.motivo_revision = "; ".join(review_reasons)
@@ -991,7 +1016,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
     iva_10_tot = Decimal("0")
     iva_5_tot = Decimal("0")
     for item_data in data.items:
-        linea_tot = (item_data.costo_unitario * item_data.cantidad_recibida).quantize(Decimal("1"))
+        linea_tot = gs(item_data.costo_unitario * item_data.cantidad_recibida)
         prod_row = await db.get(Product, item_data.product_id)
         tasa = Decimal(str(getattr(prod_row, "iva_tasa", 10) if prod_row and getattr(prod_row, "iva_tasa", None) is not None else 10))
         if tasa == Decimal("10"):
@@ -1081,6 +1106,13 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
     if receipt.estado == "cancelado":
         raise ValueError("La recepcion ya esta cancelada")
 
+    estricto = await regla_empresa(db, receipt.company_id, CONTROL_ESTRICTO)
+    if estricto and (pago := (await db.execute(
+        text("SELECT numero_factura FROM supplier_invoices WHERE receipt_id = :rid AND estado <> 'anulada' AND saldo_pendiente <> total LIMIT 1"),
+        {"rid": str(receipt.id)},
+    )).scalar()):
+        raise ValueError(f"La factura {pago} ya tiene pagos: revertí el pago antes de anular la recepción")
+
     if await libro.libro_activo(db, receipt.company_id):
         for (inv_id,) in (await db.execute(
             text("SELECT id FROM supplier_invoices WHERE receipt_id = :rid"), {"rid": str(receipt.id)}
@@ -1090,29 +1122,32 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
     for item in receipt.items:
         qty = round(float(item.cantidad_recibida))
 
-        lot_result = await db.execute(
+        # Con lote cargado la referencia es "lote - recepción"
+        lots = (await db.execute(
             select(StockLot).where(
                 StockLot.warehouse_id == receipt.warehouse_id,
                 StockLot.product_id == item.product_id,
-                StockLot.referencia == receipt.numero,
+                StockLot.referencia.like(f"%{receipt.numero}") if estricto else StockLot.referencia == receipt.numero,
             )
-        )
-        lot = lot_result.scalar_one_or_none()
-        if lot and lot.cantidad_disponible != lot.cantidad:
-            raise ValueError(
-                "No se puede anular: parte del stock de esta recepcion ya se vendio o se uso "
-                f"(disponible {lot.cantidad_disponible} de {lot.cantidad})"
-            )
+        )).scalars().all()
+        for lot in lots:
+            if lot.cantidad_disponible != lot.cantidad:
+                raise ValueError(
+                    "No se puede anular: parte del stock de esta recepcion ya se vendio o se uso "
+                    f"(disponible {lot.cantidad_disponible} de {lot.cantidad})"
+                )
 
         stock_result = await db.execute(
-            select(Stock).where(Stock.warehouse_id == receipt.warehouse_id, Stock.product_id == item.product_id)
+            select(Stock).where(Stock.warehouse_id == receipt.warehouse_id, Stock.product_id == item.product_id).with_for_update()
         )
         stock_obj = stock_result.scalar_one_or_none()
+        if estricto and (stock_obj.cantidad if stock_obj else 0) < qty:
+            raise ValueError(f"No se puede anular: entraron {qty} y quedan {stock_obj.cantidad if stock_obj else 0} en el depósito")
         if stock_obj:
             stock_obj.cantidad = max(0, stock_obj.cantidad - qty)
             stock_obj.updated_at = datetime.now(timezone.utc)
 
-        if lot:
+        for lot in lots:
             await db.delete(lot)
 
         db.add(InventoryMovement(
@@ -1127,6 +1162,16 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
             referencia_id=receipt.id,
             motivo=f"Anulacion de recepcion {receipt.numero}",
         ))
+
+    if estricto:   # el costo vuelve al de antes, salvo que otra compra ya lo haya cambiado
+        await db.execute(text("""
+            UPDATE products p SET costo_promedio = h.costo_promedio_anterior,
+                   ultimo_costo = COALESCE((SELECT a.ultimo_costo_nuevo FROM product_cost_history a
+                       WHERE a.product_id = p.id AND a.referencia_id IS DISTINCT FROM :rid ORDER BY a.fecha DESC LIMIT 1), h.costo_promedio_anterior)
+            FROM (SELECT DISTINCT ON (product_id) product_id, costo_promedio_anterior FROM product_cost_history
+                  WHERE referencia_id = :rid ORDER BY product_id, existencia_anterior) h
+            WHERE p.id = h.product_id AND NOT EXISTS (SELECT 1 FROM product_cost_history x WHERE x.product_id = p.id
+                  AND x.fecha > (SELECT MAX(fecha) FROM product_cost_history WHERE referencia_id = :rid))"""), {"rid": receipt.id})
 
     if receipt.purchase_order_id:
         po_result = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == receipt.purchase_order_id))

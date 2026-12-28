@@ -13,6 +13,8 @@ import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 
 import { useTheme } from "../../context/ThemeContext"
+import { useFeatures } from "../../context/FeatureContext"
+import { gs } from "../../utils/money"
 import { formatPYG, formatDate } from "../../utils/format"
 import { soundAlerts } from "../../utils/audioAlerts"
 
@@ -86,6 +88,11 @@ export default function DepositoRecepcionPage() {
   const { user, login, logout } = useAuth()
   const toast = useToast()
   const { dark, toggle: toggleTheme } = useTheme()
+  // En Distribuidora se elige el depósito y no se inventan vencimientos: vacío es "sin dato"
+  const distri = useFeatures().verticalSlug === "distribuidora"
+  const [depositos, setDepositos] = useState<any[]>([])
+  const [depositoId, setDepositoId] = useState("")
+  useEffect(() => { if (distri && user) api.warehouses.list().then(setDepositos).catch(() => {}) }, [distri, user])
 
   // ── ESTADOS DE AUTENTICACIÓN LOCAL MÓVIL ───────────────────────────────────
   const [loginEmail, setLoginEmail] = useState("")
@@ -361,7 +368,7 @@ export default function DepositoRecepcionPage() {
           cantidad_recibir: pendiente > 0 ? pendiente : 0,
           precio_unitario: Number(it.precio_unitario || 0),
           lote: `L-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${String(prodId).slice(-4)}`,
-          fecha_vencimiento: defaultExpiry.toISOString().split("T")[0],
+          fecha_vencimiento: distri ? "" : defaultExpiry.toISOString().split("T")[0],
           cantidad_rechazada: 0,
           motivo_rechazo: "Ninguno",
           es_extraordinario: false,
@@ -635,9 +642,9 @@ export default function DepositoRecepcionPage() {
       sku: selectedExtraProduct.sku,
       cantidad_ordenada: 0,
       cantidad_recibir: extraCantidad,
-      precio_unitario: Number(selectedExtraProduct.costo_promedio || (selectedExtraProduct as any).costo || 0),
+      precio_unitario: distri ? gs(Number(selectedExtraProduct.ultimo_costo || selectedExtraProduct.costo_promedio || 0) * (1 + Number(selectedExtraProduct.iva_tasa ?? 10) / 100)) : Number(selectedExtraProduct.costo_promedio || (selectedExtraProduct as any).costo || 0),
       lote: extraLote.trim() || `L-EXTRA-${Date.now().toString().slice(-4)}`,
-      fecha_vencimiento: extraVencimiento || defaultExpiry.toISOString().split("T")[0],
+      fecha_vencimiento: extraVencimiento || (distri ? "" : defaultExpiry.toISOString().split("T")[0]),
       cantidad_rechazada: 0,
       motivo_rechazo: "Ninguno",
       es_extraordinario: true,
@@ -666,6 +673,11 @@ export default function DepositoRecepcionPage() {
       return
     }
 
+    if (distri && !depositoId) {
+      toast.error("Falta el depósito", "Elegí a qué depósito entra la mercadería.")
+      return
+    }
+
     setConfirmingReceipt(true)
     try {
       const todayISO = new Date().toISOString().slice(2, 10).replace(/-/g, "")
@@ -674,7 +686,7 @@ export default function DepositoRecepcionPage() {
       const defaultExpiryStr = defaultExpiry.toISOString().split("T")[0]
 
       const firstItemWh = selectedPO.items && selectedPO.items.length > 0 ? (selectedPO.items[0] as any)?.warehouse_id : undefined
-      const targetWarehouseId = (selectedPO as any)?.warehouse_id || firstItemWh || undefined
+      const targetWarehouseId = (selectedPO as any)?.warehouse_id || firstItemWh || depositoId || undefined
 
       const payload: any = {
         purchase_order_id: selectedPO.id,
@@ -690,7 +702,7 @@ export default function DepositoRecepcionPage() {
               : `L-${todayISO}-${String(it.product_id).slice(-4)}`
             const safeExpiry = it.fecha_vencimiento && it.fecha_vencimiento.trim()
               ? it.fecha_vencimiento.trim()
-              : defaultExpiryStr
+              : distri ? "" : defaultExpiryStr
 
             return {
               product_id: it.product_id,
@@ -699,7 +711,7 @@ export default function DepositoRecepcionPage() {
               costo_unitario: Number(it.precio_unitario || 0),
               total: Number(it.cantidad_recibir || 0) * Number(it.precio_unitario || 0),
               lote: safeLote,
-              fecha_vencimiento: safeExpiry.includes("T") ? safeExpiry : `${safeExpiry}T00:00:00Z`,
+              fecha_vencimiento: !safeExpiry ? undefined : safeExpiry.includes("T") ? safeExpiry : `${safeExpiry}T00:00:00Z`,
               cantidad_rechazada: Number(it.cantidad_rechazada || 0),
               motivo_rechazo: it.motivo_rechazo && it.motivo_rechazo !== "Ninguno" ? it.motivo_rechazo.trim() : undefined,
               es_extraordinario: Boolean(it.es_extraordinario),
@@ -1451,6 +1463,15 @@ export default function DepositoRecepcionPage() {
 
               {/* Campos Remito & Observaciones */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                {distri && (
+                  <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block uppercase sm:col-span-2">
+                    Depósito al que entra *
+                    <select value={depositoId} onChange={(e) => setDepositoId(e.target.value)} className="mt-1 w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-2 text-sm text-slate-900 dark:text-white font-semibold">
+                      <option value="">Elegir depósito...</option>
+                      {depositos.map(d => <option key={d.id} value={d.id}>{d.nombre}</option>)}
+                    </select>
+                  </label>
+                )}
                 <div>
                   <label className="text-xs font-bold text-slate-600 dark:text-slate-400 block uppercase mb-1">
                     Remito / Factura Proveedor *

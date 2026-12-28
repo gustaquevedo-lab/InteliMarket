@@ -419,6 +419,7 @@ export default function PurchasesPage() {
   const [showReceiptModal, setShowReceiptModal] = useState(false)
   const [receiptForm, setReceiptForm] = useState<{
     purchase_order_id: string
+    warehouse_id?: string
     proveedor_ref: string
     observaciones: string
     es_br?: boolean
@@ -1086,7 +1087,7 @@ export default function PurchasesPage() {
         descripcion: it.nombre,
         cantidad: Number(editedQuantities[it.product_id] !== undefined ? editedQuantities[it.product_id] : it.cantidad_sugerida),
         precio_unitario: Number(editedCosts[it.product_id] !== undefined ? editedCosts[it.product_id] : (it.costo_unitario_estimado || 0)),
-        iva_tasa: Number(it.iva_tasa || 10),
+        iva_tasa: Number(it.iva_tasa ?? 10),
       })
     }
 
@@ -1167,6 +1168,11 @@ export default function PurchasesPage() {
         list.push(pb)
         byProduct.set(pb.product_id, list)
       }
+      if (verticalSlug === "distribuidora") for (const it of (items || []) as any[]) {
+        const upc = Number(it.unidades_por_caja)
+        if (upc > 1 && !(byProduct.get(it.product_id) || []).some(x => Number(x.unidades_por_paquete) === upc))
+          byProduct.set(it.product_id, [...(byProduct.get(it.product_id) || []), { id: "caja", product_id: it.product_id, etiqueta: "Caja", unidades_por_paquete: upc, activo: true } as PackBarcode])
+      }
       setPackBarcodesByProduct(byProduct)
 
       const sup = suppliers.find(s => s.id === targetPO.supplier_id)
@@ -1184,7 +1190,7 @@ export default function PurchasesPage() {
           return {
             product_id: (it as any).product_id || (it as any).producto_id || (it as any).id || "",
             nombre: (it as any).producto?.nombre || (it as any).descripcion || "Producto",
-            sku: (it as any).producto?.sku || "",
+            sku: (it as any).producto?.sku || (it as any).sku || "",
             cantidad_ordenada: Number(it.cantidad || 0),
             cantidad_recibir: cantidadRecibir,
             presentacion_id: "",
@@ -1256,6 +1262,7 @@ export default function PurchasesPage() {
     try {
       const created = await api.purchases.createReceipt({
         purchase_order_id: receiptForm.purchase_order_id,
+        warehouse_id: receiptForm.warehouse_id || undefined,
         proveedor_ref: receiptForm.proveedor_ref || undefined,
         observaciones: receiptForm.observaciones || undefined,
         total_brl: (receiptForm.es_br && receiptForm.total_brl) ? Number(receiptForm.total_brl) : undefined,
@@ -1281,6 +1288,17 @@ export default function PurchasesPage() {
       toast.error("Error al registrar recepción", e.message)
     } finally {
       setSavingReceipt(false)
+    }
+  }
+
+  const handleAnularRecepcion = async (r: PurchaseReceipt) => {
+    if (!window.confirm(`¿Anular la recepción ${r.numero || ""}?\n\nLa mercadería sale del depósito, la factura a pagar queda anulada y el costo vuelve al anterior.`)) return
+    try {
+      await api.purchases.cancelReceipt(r.id)
+      toast.success("Recepción anulada", "La orden queda para recibir de nuevo.")
+      fetchAll()
+    } catch (e: any) {
+      toast.error("No se pudo anular", e?.message)
     }
   }
 
@@ -1416,6 +1434,7 @@ export default function PurchasesPage() {
     setManualPOPrioridad(po.prioridad || "normal")
     setManualPOCondiciones(po.condiciones_pago || "30 Días")
     setManualPOObservaciones(po.observaciones || "")
+    setManualPOTotalFactura(Number((po as any).ajuste_redondeo) ? String(Number(po.total)) : "")
     setSearchProductPO("")
     setProductSearchResultsPO([])
     setShowManualPOModal(true)
@@ -1436,7 +1455,8 @@ export default function PurchasesPage() {
           es_pesable: isPesable,
           cantidad: cant,
           precio_unitario: prec,
-          iva_tasa: Number(it.iva_tasa || 10),
+          iva_tasa: Number(it.iva_tasa ?? 10),
+          upc: verticalSlug === "distribuidora" ? Number(it.unidades_por_caja) || 1 : 1,
           subtotal: Number(it.total || (cant * prec)),
         }
       }))
@@ -1472,10 +1492,14 @@ export default function PurchasesPage() {
       toast.info("Producto ya agregado", "Modifique la cantidad o el precio en la tabla.")
       return
     }
-    const cost = customPrice !== undefined ? customPrice : Number(p.costo_unitario || (p as any).precio_costo || p.ultimo_costo || 0)
+    // En Distribuidora el costo se guarda sin IVA y el pedido se carga como lo cobra el proveedor: con IVA y por caja
+    const distri = verticalSlug === "distribuidora"
+    const iva = distri ? Number(p.iva_tasa ?? 10) : 10
+    const upc = distri ? Number((p as any).unidades_por_caja) || 1 : 1
+    const cost = customPrice !== undefined ? customPrice : distri ? gs(Number(p.ultimo_costo || 0) * (1 + iva / 100)) : Number(p.costo_unitario || (p as any).precio_costo || p.ultimo_costo || 0)
     const supName = (p as any).supplier_nombre || (p as any).supplier?.razon_social || (suppliers.find(s => s.id === p.supplier_id)?.razon_social) || ""
     const isPesable = Boolean(p.es_pesable || (p as any).tipo_venta === "peso" || (p as any).tipo_venta === "pesable" || p.unidad_medida?.toUpperCase() === "KG")
-    const defCant = isPesable ? 1 : 10
+    const defCant = isPesable ? 1 : upc > 1 ? upc : 10
     setManualPOItems(prev => [
       ...prev,
       {
@@ -1487,11 +1511,12 @@ export default function PurchasesPage() {
         es_pesable: isPesable,
         cantidad: defCant,
         precio_unitario: cost,
-        iva_tasa: 10,
+        iva_tasa: iva,
+        upc,
         subtotal: defCant * cost,
         habitual_supplier_id: p.supplier_id,
         habitual_supplier_nombre: p.supplier_id ? supName : "Sin asignar",
-        habitual_costo: Number(p.ultimo_costo || p.costo_unitario || cost),
+        habitual_costo: distri ? cost : Number(p.ultimo_costo || p.costo_unitario || cost),
       }
     ])
     setSearchProductPO("")
@@ -1545,12 +1570,12 @@ export default function PurchasesPage() {
             descripcion: it.nombre,
             cantidad: Number(it.cantidad),
             precio_unitario: Number(it.precio_unitario),
-            iva_tasa: Number(it.iva_tasa || 10),
+            iva_tasa: Number(it.iva_tasa ?? 10),
             total: Number(it.subtotal),
           })) as any,
         } as any)
 
-        if (manualPOUpdateDefaultSupplier && manualPOSupplierId) {
+        if (verticalSlug !== "distribuidora" && manualPOUpdateDefaultSupplier && manualPOSupplierId) {
           for (const it of manualPOItems) {
             api.products.update(it.product_id, {
               supplier_id: manualPOSupplierId as any,
@@ -1576,17 +1601,18 @@ export default function PurchasesPage() {
           user_id: user?.id as any,
           created_by_name: user?.nombre || "Comprador",
           update_default_supplier: manualPOUpdateDefaultSupplier,
+          total_factura_proveedor: manualPOTotalFactura ? gs(Number(manualPOTotalFactura)) : undefined,
           items: manualPOItems.map(it => ({
             product_id: it.product_id,
             descripcion: it.nombre,
             cantidad: Number(it.cantidad),
             precio_unitario: Number(it.precio_unitario),
-            iva_tasa: Number(it.iva_tasa || 10),
+            iva_tasa: Number(it.iva_tasa ?? 10),
             total: Number(it.subtotal),
           })) as any,
         } as any)
 
-        if (manualPOUpdateDefaultSupplier && manualPOSupplierId) {
+        if (verticalSlug !== "distribuidora" && manualPOUpdateDefaultSupplier && manualPOSupplierId) {
           for (const it of manualPOItems) {
             api.products.update(it.product_id, {
               supplier_id: manualPOSupplierId as any,
@@ -3694,10 +3720,10 @@ export default function PurchasesPage() {
             <div className="flex items-center gap-2">
               <button
                 onClick={handleExportOrdersToExcel}
-                className="btn-secondary text-xs flex items-center gap-1.5 px-3 py-2 shrink-0 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 font-bold"
+                className="btn-secondary text-xs flex items-center gap-1.5 px-3 py-2 shrink-0 font-bold"
                 title="Descargar listado filtrado de órdenes de compra en formato .xlsx"
               >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-600" /> Exportar a Excel
+                <FileSpreadsheet className="w-4 h-4" /> Exportar a Excel
               </button>
               <button
                 onClick={handleOpenManualPOModal}
@@ -3872,7 +3898,7 @@ export default function PurchasesPage() {
                                 </button>
                               )}
 
-                              {po.id && (
+                              {po.id && (verticalSlug !== "distribuidora" || ["borrador", "confirmado", "enviado", "enviada", "cancelado"].includes(po.estado || "")) && (
                                 <button
                                   onClick={() => { setPoToDelete(po); setForceDeletePO(false); }}
                                   className="p-1.5 rounded-lg bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors"
@@ -3977,6 +4003,7 @@ export default function PurchasesPage() {
                       <th className="p-3">N° Remisión / Factura</th>
                       <th className="p-3">Estado</th>
                       <th className="p-3 text-right">Total Recibido</th>
+                      <th className="p-3" />
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-700/50">
@@ -3986,10 +4013,10 @@ export default function PurchasesPage() {
                           {r.numero || r.id.slice(0, 8)}
                         </td>
                         <td className="p-3 font-bold text-gray-900 dark:text-white">
-                          {r.supplier?.razon_social || r.orden?.supplier?.razon_social || "Proveedor"}
+                          {r.supplier?.razon_social || r.orden?.supplier?.razon_social || suppliers.find(s => s.id === r.supplier_id)?.razon_social || "Proveedor"}
                         </td>
                         <td className="p-3 font-mono text-gray-700 dark:text-gray-300">
-                          {r.orden?.numero || "—"}
+                          {r.orden?.numero || orders.find(o => o.id === r.purchase_order_id)?.numero || "—"}
                         </td>
                         <td className="p-3 text-gray-500">
                           {r.fecha ? formatDate(r.fecha) : formatDate(r.created_at || "")}
@@ -4004,6 +4031,9 @@ export default function PurchasesPage() {
                         </td>
                         <td className="p-3 text-right font-mono font-extrabold text-gray-900 dark:text-white">
                           {formatPYG(r.total || 0)}
+                        </td>
+                        <td className="p-3 text-right">
+                          {r.estado !== "cancelado" && <button type="button" onClick={() => handleAnularRecepcion(r)} className="text-red-600 font-bold hover:underline">Anular</button>}
                         </td>
                       </tr>
                     ))}
@@ -6107,7 +6137,7 @@ export default function PurchasesPage() {
                                 {formatPYG(prec)}
                               </td>
                               <td className="p-2.5 text-center font-mono text-gray-500">
-                                {it.iva_tasa || 10}%
+                                {it.iva_tasa ?? 10}%
                               </td>
                               <td className="p-2.5 text-right font-mono font-black text-gray-900 dark:text-white">
                                 {formatPYG(sub)}
@@ -6314,7 +6344,16 @@ export default function PurchasesPage() {
                 </select>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className={`grid grid-cols-1 gap-4 ${verticalSlug === "distribuidora" ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+                {verticalSlug === "distribuidora" && (
+                  <label className="text-xs font-bold text-gray-500 uppercase tracking-wider block">
+                    Depósito al que entra
+                    <select required className="input-field w-full text-xs mt-1" value={receiptForm.warehouse_id || ""} onChange={(e) => setReceiptForm(prev => ({ ...prev, warehouse_id: e.target.value }))}>
+                      <option value="">Seleccionar...</option>
+                      {warehousesList.map(w => <option key={w.id} value={w.id}>{w.nombre}</option>)}
+                    </select>
+                  </label>
+                )}
                 <div>
                   <label className="text-xs font-bold text-gray-500 uppercase tracking-wider block mb-1">
                     N° de Remisión / Factura Chofer
@@ -7166,7 +7205,7 @@ export default function PurchasesPage() {
                       Buscar y Agregar Productos a la Orden
                     </label>
                     <span className="text-[11px] text-gray-500">
-                      Podés comprar cualquier producto del supermercado al proveedor que venda más barato.
+                      Podés comprar cualquier producto al proveedor que venda más barato.
                     </span>
                   </div>
                   <div className="flex items-center gap-1 bg-white dark:bg-slate-800 p-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px]">
@@ -7208,7 +7247,7 @@ export default function PurchasesPage() {
                     placeholder={
                       manualPOFilterBySupplier
                         ? "Buscar productos habitualmente comprados a este proveedor..."
-                        : "Buscar en TODO el catálogo del supermercado (nombre, código de barras o SKU)..."
+                        : "Buscar en TODO el catálogo (nombre, código de barras o SKU)..."
                     }
                     value={searchProductPO}
                     onChange={(e) => handleSearchProductsPO(e.target.value)}
@@ -7333,6 +7372,14 @@ export default function PurchasesPage() {
                               )}
                             </td>
                             <td className="p-2.5 text-right">
+                              {Number(it.upc) > 1 && (
+                                <label className="flex items-center justify-end gap-1 mb-1 text-[10px] font-bold text-slate-500">
+                                  Cajas de {it.upc}
+                                  <input type="number" min="0" step="any" aria-label="cajas" className="input-field w-16 p-1 text-right font-mono text-xs"
+                                    value={it.cantidad === "" ? "" : Number((Number(it.cantidad) / Number(it.upc)).toFixed(3))}
+                                    onChange={(e) => handleManualPOItemChange(idx, "cantidad", e.target.value === "" ? "" : Math.round(Number(e.target.value) * Number(it.upc)))} />
+                                </label>
+                              )}
                               <div className="flex items-center justify-end gap-1">
                                 <input
                                   type="number"
@@ -7359,7 +7406,7 @@ export default function PurchasesPage() {
                               />
                             </td>
                             <td className="p-2.5 text-right font-mono text-gray-500">
-                              {it.iva_tasa || 10}%
+                              {it.iva_tasa ?? 10}%
                             </td>
                             <td className="p-2.5 text-right font-mono font-extrabold text-gray-900 dark:text-white">
                               {formatPYG(it.subtotal || 0)}
