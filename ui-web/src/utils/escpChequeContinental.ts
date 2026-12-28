@@ -49,11 +49,12 @@ export type ChequeFieldKey =
   | "talonFecha"
   | "talonOrden"
   | "talonConcepto"
+  | "talonConceptoL2"
   | "talonMonto"
 
 export interface CampoPosicion {
-  y: number // Línea en la regla (L00..L16, admite decimales ej. 3.5)
-  x: number // Marca en la regla (0.0..9.6, admite decimales ej. 0.1, 7.5, 9.3)
+  y: number // Línea en la regla (L00..L16, admite decimales y negativos ej. -0.5, 2.5, 3.5)
+  x: number // Marca en la regla (-0.5..9.6, admite decimales ej. -0.5, 0, 7.5, 9.3)
   style: EscpFontStyle
 }
 
@@ -61,6 +62,7 @@ export interface ChequeContinentalLayout {
   offsetX: number // Ajuste global horizontal en unidades de la regla (default 0)
   offsetY: number // Ajuste global vertical en líneas L (default 0)
   talonMaxX: number // Tope derecho máximo del talón izquierdo (default 1.8)
+  talonConceptoMaxX: number // Tope derecho máximo del campo Concepto en talón (default 1.3)
   chequeMaxX: number // Tope derecho del cuerpo del cheque (default 9.2)
   alturaChequeLineas: number // Avance exacto al siguiente cheque (default 17 = L00..L16 completos)
   antiWrap80Col: boolean // Evita salto automático al borde físico de 8.0" (480/60") de la LX-300+
@@ -71,28 +73,30 @@ export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
   offsetX: 0,
   offsetY: 0,
   talonMaxX: 1.8,
+  talonConceptoMaxX: 1.3,
   chequeMaxX: 9.2,
   alturaChequeLineas: 17,
   antiWrap80Col: true,
   fields: {
     // ── CUERPO DEL CHEQUE ──
-    montoNum: { y: 0, x: 7.5, style: "grande_negrita" },
-    emiDia: { y: 3, x: 5.6, style: "grande_negrita" },
-    emiMes: { y: 3, x: 6.1, style: "grande_negrita" },
-    emiAnio: { y: 3, x: 6.8, style: "grande_negrita" },
-    pagoDia: { y: 3, x: 8.0, style: "grande_negrita" },
-    pagoMes: { y: 3, x: 8.6, style: "grande_negrita" },
-    pagoAnio: { y: 3, x: 9.3, style: "grande_negrita" },
+    montoNum: { y: -0.5, x: 7.5, style: "grande_negrita" },
+    emiDia: { y: 2.5, x: 5.6, style: "grande_negrita" },
+    emiMes: { y: 2.5, x: 6.1, style: "grande_negrita" },
+    emiAnio: { y: 2.5, x: 6.8, style: "grande_negrita" },
+    pagoDia: { y: 2.5, x: 8.0, style: "grande_negrita" },
+    pagoMes: { y: 2.5, x: 8.6, style: "grande_negrita" },
+    pagoAnio: { y: 2.5, x: 9.3, style: "grande_negrita" },
     orden: { y: 5, x: 3.1, style: "normal" },
     letrasL1: { y: 6, x: 3.1, style: "normal" },
     letrasL2: { y: 8, x: 1.7, style: "normal" },
     cruzado: { y: 0, x: 2.0, style: "grande_negrita" },
-    // ── TALÓN IZQUIERDO (tope derecho 1.8) ──
-    talonVenc: { y: 1, x: 0.1, style: "condensed" },
-    talonFecha: { y: 2, x: 0.1, style: "condensed" },
+    // ── TALÓN IZQUIERDO (tope derecho 1.8; concepto tope 1.3 -> L2 en -0.5) ──
+    talonVenc: { y: 1, x: 0, style: "condensed" },
+    talonFecha: { y: 2, x: 0, style: "condensed" },
     talonOrden: { y: 3.5, x: 0.1, style: "condensed" },
-    talonConcepto: { y: 5, x: 0.1, style: "condensed" },
-    talonMonto: { y: 13, x: 0.1, style: "condensed_bold" },
+    talonConcepto: { y: 5, x: 0, style: "condensed" },
+    talonConceptoL2: { y: 6, x: -0.5, style: "condensed" },
+    talonMonto: { y: 13, x: 0, style: "condensed_bold" },
   },
 }
 
@@ -112,6 +116,7 @@ export function cloneLayoutContinental(layout: ChequeContinentalLayout): ChequeC
     offsetX: layout.offsetX,
     offsetY: layout.offsetY,
     talonMaxX: layout.talonMaxX,
+    talonConceptoMaxX: layout.talonConceptoMaxX,
     chequeMaxX: layout.chequeMaxX,
     alturaChequeLineas: layout.alturaChequeLineas,
     antiWrap80Col: layout.antiWrap80Col,
@@ -128,6 +133,7 @@ export function mergeLayoutContinental(
   base.offsetX = toFiniteNumber(saved.offsetX, base.offsetX)
   base.offsetY = toFiniteNumber(saved.offsetY, base.offsetY)
   base.talonMaxX = toFiniteNumber(saved.talonMaxX, base.talonMaxX)
+  base.talonConceptoMaxX = toFiniteNumber(saved.talonConceptoMaxX, base.talonConceptoMaxX)
   base.chequeMaxX = toFiniteNumber(saved.chequeMaxX, base.chequeMaxX)
   base.alturaChequeLineas = Math.max(
     1,
@@ -174,10 +180,38 @@ export interface ChequeContinentalData {
  * Calcula cuántos caracteres entran entre dos marcas X de la regla (a 12 CPI = 10/12" por unidad)
  * para un estilo de fuente ESC/P dado.
  */
-export function maxCharsEntreX(xInicio: number, xFin: number, style: EscpFontStyle): number {
-  const anchoPulgadas = Math.max(0, ((xFin - xInicio) * 10) / 12)
-  const cpi = ESCP_FONT_STYLE_META[style].cpi
-  return Math.max(1, Math.floor(anchoPulgadas * cpi))
+export function maxCharsEntreX(
+  xInicio: number,
+  xFin: number,
+  style: EscpFontStyle,
+  offsetX = 0
+): number {
+  const start60 = rulerXTo60(xInicio, offsetX)
+  const end60 = rulerXTo60(xFin, offsetX)
+  const width60 = Math.max(0, end60 - start60)
+  return Math.max(1, Math.floor(width60 / ESCP_FONT_STYLE_META[style].width60PerChar))
+}
+
+function dividirTextoEnDosLineas(
+  texto: string,
+  cap1: number,
+  cap2: number
+): { l1: string; l2: string } {
+  const clean = texto.trim()
+  if (clean.length <= cap1) {
+    return { l1: clean, l2: "" }
+  }
+  const lastSpace = clean.lastIndexOf(" ", cap1)
+  if (lastSpace > 0) {
+    return {
+      l1: clean.slice(0, lastSpace).trim(),
+      l2: clean.slice(lastSpace + 1).trim().slice(0, cap2),
+    }
+  }
+  return {
+    l1: clean.slice(0, cap1),
+    l2: clean.slice(cap1).trim().slice(0, cap2),
+  }
 }
 
 /**
@@ -412,7 +446,7 @@ function rulerXTo60(x: number, offsetX: number): number {
 }
 
 function rulerYTo216(y: number, offsetY: number): number {
-  return Math.max(0, Math.round((y + offsetY) * 36))
+  return Math.round((y + offsetY) * 36)
 }
 
 interface PrintItem {
@@ -449,7 +483,7 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
     const field = layout.fields[key]
     let cleanText = text
     if (typeof maxX === "number") {
-      const cap = maxCharsEntreX(field.x, maxX, field.style)
+      const cap = maxCharsEntreX(field.x, maxX, field.style, layout.offsetX)
       if (cleanText.length > cap) {
         cleanText = cleanText.slice(0, cap)
       }
@@ -502,12 +536,14 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
   const maxLetrasL1 = maxCharsEntreX(
     layout.fields.letrasL1.x,
     layout.chequeMaxX,
-    layout.fields.letrasL1.style
+    layout.fields.letrasL1.style,
+    layout.offsetX
   )
   const maxLetrasL2 = maxCharsEntreX(
     layout.fields.letrasL2.x,
     layout.chequeMaxX,
-    layout.fields.letrasL2.style
+    layout.fields.letrasL2.style,
+    layout.offsetX
   )
   const { linea1: letrasL1, linea2: letrasL2 } = formatearLetrasSeguridad(
     data.monto,
@@ -519,7 +555,7 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
     addItem("letrasL2", letrasL2)
   }
 
-  // ── 2. TALÓN IZQUIERDO DE CONTROL (solo valores, truncados estrictamente a talonMaxX) ──
+  // ── 2. TALÓN IZQUIERDO DE CONTROL (solo valores, truncados estrictamente a talonMaxX / talonConceptoMaxX) ──
   if (imprimirTalon) {
     if (data.esDiferido) {
       addItem("talonVenc", `${fPago.dd}/${fPago.mm}/${fPago.aaaa}`, layout.talonMaxX)
@@ -531,13 +567,32 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
       addItem("talonOrden", beneUpper, layout.talonMaxX)
     }
     if (conceptoUpper) {
-      addItem("talonConcepto", conceptoUpper, layout.talonMaxX)
+      const capC1 = maxCharsEntreX(
+        layout.fields.talonConcepto.x,
+        layout.talonConceptoMaxX,
+        layout.fields.talonConcepto.style,
+        layout.offsetX
+      )
+      const capC2 = maxCharsEntreX(
+        layout.fields.talonConceptoL2.x,
+        layout.talonConceptoMaxX,
+        layout.fields.talonConceptoL2.style,
+        layout.offsetX
+      )
+      const { l1: cL1, l2: cL2 } = dividirTextoEnDosLineas(conceptoUpper, capC1, capC2)
+      addItem("talonConcepto", cL1, layout.talonConceptoMaxX)
+      if (cL2) {
+        addItem("talonConceptoL2", cL2, layout.talonConceptoMaxX)
+      }
     }
     addItem("talonMonto", montoNumStr, layout.talonMaxX)
   }
 
   // ── 3. ORDENAMIENTO Y EMISIÓN BINARIA ESC/P ──
   items.sort((a, b) => (a.yDots !== b.yDots ? a.yDots - b.yDots : a.x60 - b.x60))
+  // Si algún campo tiene y < 0 (ej. montoNum en -0.5), desplazamos el origen para imprimir
+  // siempre hacia adelante con ESC J preservando las distancias relativas exactas.
+  const baseYDots = items.length > 0 ? Math.min(0, items[0].yDots) : 0
 
   const out: number[] = []
   // Inicializar impresora
@@ -546,14 +601,15 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
   let currentYDots = 0
   let idx = 0
   while (idx < items.length) {
-    const rowY = items[idx].yDots
-    if (rowY > currentYDots) {
+    const rawRowY = items[idx].yDots
+    const targetY = rawRowY - baseYDots
+    if (targetY > currentYDots) {
       out.push(CR)
-      pushVerticalFeed(out, rowY - currentYDots)
-      currentYDots = rowY
+      pushVerticalFeed(out, targetY - currentYDots)
+      currentYDots = targetY
     }
 
-    while (idx < items.length && items[idx].yDots === rowY) {
+    while (idx < items.length && items[idx].yDots === rawRowY) {
       const item = items[idx]
       const xL = item.x60 & 0xFF
       const xH = (item.x60 >> 8) & 0xFF
@@ -640,7 +696,7 @@ export function generarEscpPruebaAlineacionBytes(
     fechaPago: "2026-11-25",
     cruzado,
     noALaOrden: true,
-    concepto: "OP 1042 FAC 1520",
+    concepto: "OP 1042 FAC 1520 PROVEEDOR",
     plaza: "Pedro Juan Caballero",
     imprimirTalon,
     layout: mergeLayoutContinental(layout),

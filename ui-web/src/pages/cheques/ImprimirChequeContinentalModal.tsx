@@ -51,7 +51,7 @@ const STORAGE_KEYS = {
   PRINTER: "intelimarket_cheque_printer",
   IMPRIMIR_TALON: "intelimarket_cheque_imprimir_talon",
   PLAZA: "intelimarket_cheque_plaza",
-  LAYOUT_V2: "intelimarket_cheque_continental_layout_v2",
+  LAYOUT_V3: "intelimarket_cheque_continental_layout_v3",
 }
 
 const CUERPO_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
@@ -72,7 +72,8 @@ const TALON_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
   { key: "talonVenc", label: "Vencimiento / Pago" },
   { key: "talonFecha", label: "Fecha Emisión" },
   { key: "talonOrden", label: "Orden (Beneficiario)" },
-  { key: "talonConcepto", label: "Concepto" },
+  { key: "talonConcepto", label: "Concepto — Línea 1" },
+  { key: "talonConceptoL2", label: "Concepto — Línea 2" },
   { key: "talonMonto", label: "Monto Este Cheque" },
 ]
 
@@ -99,12 +100,30 @@ function StepNumberControl({
   decTitle?: string
   incTitle?: string
 }) {
+  const [draft, setDraft] = useState(String(value))
+
+  useEffect(() => {
+    setDraft(String(value))
+  }, [value])
+
   const clamp = (n: number) => {
     let v = round1(Number.isFinite(n) ? n : 0)
     if (typeof min === "number" && v < min) v = min
     if (typeof max === "number" && v > max) v = max
     return v
   }
+
+  const commitDraft = () => {
+    const parsed = parseFloat(draft.replace(",", "."))
+    if (Number.isFinite(parsed)) {
+      const clamped = clamp(parsed)
+      setDraft(String(clamped))
+      onChange(clamped)
+    } else {
+      setDraft(String(value))
+    }
+  }
+
   return (
     <div className="flex items-center gap-1">
       <button
@@ -120,8 +139,22 @@ function StepNumberControl({
         step={step}
         min={min}
         max={max}
-        value={value}
-        onChange={e => onChange(clamp(parseFloat(e.target.value)))}
+        value={draft}
+        onChange={e => {
+          const raw = e.target.value
+          setDraft(raw)
+          if (raw === "" || raw === "-" || raw.endsWith(".") || raw.endsWith(",")) return
+          const parsed = parseFloat(raw.replace(",", "."))
+          if (Number.isFinite(parsed)) {
+            onChange(clamp(parsed))
+          }
+        }}
+        onBlur={commitDraft}
+        onKeyDown={e => {
+          if (e.key === "Enter") {
+            e.currentTarget.blur()
+          }
+        }}
         className="input text-[11px] text-center font-bold font-mono bg-slate-900 border-slate-700 text-white w-14 py-1 px-1"
       />
       <button
@@ -172,7 +205,7 @@ export default function ImprimirChequeContinentalModal({
     const savedPrinter = localStorage.getItem(STORAGE_KEYS.PRINTER) || ""
     const savedTalon = localStorage.getItem(STORAGE_KEYS.IMPRIMIR_TALON)
     const savedPlaza = localStorage.getItem(STORAGE_KEYS.PLAZA) || "Pedro Juan Caballero"
-    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V2)
+    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V3)
 
     if (savedPrinter) setSelectedPrinter(savedPrinter)
     if (savedTalon !== null) setImprimirTalon(savedTalon === "true")
@@ -253,7 +286,7 @@ export default function ImprimirChequeContinentalModal({
 
   const persistLayout = (next: ChequeContinentalLayout) => {
     setLayout(next)
-    localStorage.setItem(STORAGE_KEYS.LAYOUT_V2, JSON.stringify(next))
+    localStorage.setItem(STORAGE_KEYS.LAYOUT_V3, JSON.stringify(next))
   }
 
   const updateLayoutGlobal = <K extends Exclude<keyof ChequeContinentalLayout, "fields">>(
@@ -294,13 +327,25 @@ export default function ImprimirChequeContinentalModal({
   }, [monto])
 
   const maxLetrasL1 = useMemo(
-    () => maxCharsEntreX(layout.fields.letrasL1.x, layout.chequeMaxX, layout.fields.letrasL1.style),
-    [layout.fields.letrasL1.x, layout.fields.letrasL1.style, layout.chequeMaxX]
+    () =>
+      maxCharsEntreX(
+        layout.fields.letrasL1.x,
+        layout.chequeMaxX,
+        layout.fields.letrasL1.style,
+        layout.offsetX
+      ),
+    [layout.fields.letrasL1.x, layout.fields.letrasL1.style, layout.chequeMaxX, layout.offsetX]
   )
 
   const maxLetrasL2 = useMemo(
-    () => maxCharsEntreX(layout.fields.letrasL2.x, layout.chequeMaxX, layout.fields.letrasL2.style),
-    [layout.fields.letrasL2.x, layout.fields.letrasL2.style, layout.chequeMaxX]
+    () =>
+      maxCharsEntreX(
+        layout.fields.letrasL2.x,
+        layout.chequeMaxX,
+        layout.fields.letrasL2.style,
+        layout.offsetX
+      ),
+    [layout.fields.letrasL2.x, layout.fields.letrasL2.style, layout.chequeMaxX, layout.offsetX]
   )
 
   const letrasConSeguridad = useMemo(() => {
@@ -653,6 +698,16 @@ export default function ImprimirChequeContinentalModal({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-700/60 text-xs text-slate-300">
                   <div className="flex flex-wrap items-center gap-4">
                     <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-slate-300">Tope Concepto (X máx):</span>
+                      <StepNumberControl
+                        value={layout.talonConceptoMaxX}
+                        onChange={v => updateLayoutGlobal("talonConceptoMaxX", v)}
+                        step={0.1}
+                        min={0.5}
+                        max={4}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
                       <span className="text-[10px] font-bold text-slate-300">Avance Cheque (Líneas):</span>
                       <StepNumberControl
                         value={layout.alturaChequeLineas}
@@ -705,6 +760,15 @@ export default function ImprimirChequeContinentalModal({
                   </span>
                 </div>
 
+                {CUERPO_FIELD_ROWS.some(row => layout.fields[row.key].y + layout.offsetY < 0) && (
+                  <div className="p-2 bg-sky-950/50 border border-sky-500/40 rounded-lg text-[10px] text-sky-200 flex items-start gap-2">
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
+                    <span>
+                      Hay campos con <strong>L &lt; 0</strong> (ej. Monto en <code>-0.5</code>). La LX-300+ solo avanza hacia adelante, así que el motor desplaza el origen automáticamente conservando la distancia exacta entre líneas. Si la primera línea cae ~2 mm debajo del recuadro ₲, subí 1 toque el papel con Micro-Feed (<strong>PAUSE 3s ➔ Load/Eject ➔ PAUSE</strong>).
+                    </span>
+                  </div>
+                )}
+
                 {layout.antiWrap80Col &&
                   CUERPO_FIELD_ROWS.some(
                     row => layout.fields[row.key].x + layout.offsetX >= 9.1
@@ -750,7 +814,7 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={0}
+                                min={-2}
                                 max={17}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
@@ -761,7 +825,7 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.x}
                                 onChange={v => updateLayoutField(row.key, { x: v })}
                                 step={0.1}
-                                min={0}
+                                min={-1}
                                 max={10.5}
                                 decTitle="Mover campo a la izquierda"
                                 incTitle="Mover campo a la derecha"
@@ -796,7 +860,7 @@ export default function ImprimirChequeContinentalModal({
               <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/60 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] font-black uppercase tracking-wider text-sky-300">
-                    3. Talón Izquierdo (truncado automático hasta X = {layout.talonMaxX})
+                    3. Talón Izquierdo (tope general X = {layout.talonMaxX} · concepto X = {layout.talonConceptoMaxX})
                   </span>
                   <span className="text-[10px] text-slate-400">
                     Solo valores (sin repetir etiquetas preimpresas)
@@ -817,7 +881,16 @@ export default function ImprimirChequeContinentalModal({
                     <tbody className="divide-y divide-slate-800/80">
                       {TALON_FIELD_ROWS.map(row => {
                         const field = layout.fields[row.key]
-                        const maxChars = maxCharsEntreX(field.x, layout.talonMaxX, field.style)
+                        const fieldMaxX =
+                          row.key === "talonConcepto" || row.key === "talonConceptoL2"
+                            ? layout.talonConceptoMaxX
+                            : layout.talonMaxX
+                        const maxChars = maxCharsEntreX(
+                          field.x,
+                          fieldMaxX,
+                          field.style,
+                          layout.offsetX
+                        )
                         return (
                           <tr key={row.key} className="hover:bg-slate-800/60">
                             <td className="py-1.5 pr-2 font-semibold text-slate-200 whitespace-nowrap">
@@ -828,7 +901,7 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={0}
+                                min={-2}
                                 max={17}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
@@ -839,8 +912,8 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.x}
                                 onChange={v => updateLayoutField(row.key, { x: v })}
                                 step={0.1}
-                                min={0}
-                                max={layout.talonMaxX}
+                                min={-1}
+                                max={fieldMaxX}
                                 decTitle="Mover campo a la izquierda"
                                 incTitle="Mover campo a la derecha"
                               />
