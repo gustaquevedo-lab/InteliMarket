@@ -5239,15 +5239,6 @@ export const api = {
     chat: (text: string, userName?: string) => client.post<any>("/v1/commercial-agent/chat", { text, user_name: userName }),
   },
 
-  // ===== Liquidaciones de Ruta =====
-  routeCashSettlements: {
-    list: (params?: { company_id?: string; estado?: string; cobrador_codigo?: string; fecha_desde?: string; fecha_hasta?: string; limit?: number }) => client.get<any[]>("/v1/route-cash-settlements", params),
-    summary: (params?: { company_id?: string; fecha_desde?: string; fecha_hasta?: string }) => client.get<any>("/v1/route-cash-settlements/summary", params),
-    create: (data: any) => client.post<any>("/v1/route-cash-settlements", data),
-    get: (id: string) => client.get<any>(`/v1/route-cash-settlements/${id}`),
-    approve: (id: string, data?: any) => client.post<any>(`/v1/route-cash-settlements/${id}/approve`, data),
-  },
-
   // ===== Metas de Ventas (Inteliforce) =====
   salesTargets: {
     listReps: (params?: { company_id?: string }) => client.get<any[]>(`/v1/companies/${params?.company_id || COMPANY_ID}/sales-reps`),

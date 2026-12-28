@@ -2080,30 +2080,42 @@ def sync_pagos(pg, my):
 # el desglose del cierre (efectivo, anticipo, descuentos, etc.) por IDCAJA;
 # si hay mas de una autorizacion para el mismo IDCAJA se toma la ultima.
 # ----------------------------------------------------------------------------
+def cajas_a_releer(last_id: int, abiertas: set, recientes: int = 1500, alcance: int = 20000) -> list[int]:
+    """Cajas ya copiadas que hay que volver a leer: las del ultimo mes y las que aca siguen abiertas (04-18)."""
+    return [i for i in range(max(1, last_id - alcance), last_id + 1)
+            if i > last_id - recientes or uuid.uuid5(NS, f"caja:{i}") in abiertas]
+
+
 def sync_cajas(pg, my):
     last_id, _ = get_watermark(pg, "cajas")
+    with pg.cursor() as cur:
+        cur.execute("SELECT id FROM route_cash_settlements WHERE NOT COALESCE(cerrado, FALSE)")
+        abiertas = {r[0] for r in cur.fetchall()}
+    columnas = ("SELECT IDCAJA, IDFUNCIONARIO, IDCOBRADOR, FECHA, CIERE, FECCIERE, "
+                "ARENDIR, OBSERVACION, SNRO, USRCIERRE FROM cajas ")
     with my.cursor() as cur:
-        cur.execute(
-            "SELECT IDCAJA, IDFUNCIONARIO, IDCOBRADOR, FECHA, CIERE, FECCIERE, "
-            "ARENDIR, OBSERVACION, SNRO, USRCIERRE FROM cajas "
-            "WHERE IDCAJA > %s ORDER BY IDCAJA", (last_id,))
-        legacy_rows = cur.fetchall()
+        cur.execute(columnas + "WHERE IDCAJA > %s ORDER BY IDCAJA", (last_id,))
+        legacy_rows = list(cur.fetchall())
+        nuevas = len(legacy_rows)
+        releer = cajas_a_releer(last_id, abiertas)
+        for k in range(0, len(releer), 1000):
+            cur.execute(columnas + "WHERE IDCAJA IN %s ORDER BY IDCAJA", (tuple(releer[k:k + 1000]),))
+            legacy_rows += cur.fetchall()
     if not legacy_rows:
         log("  cajas: sin filas nuevas")
         return last_id
 
-    # Fetch completo de cajaautoriza (solo ~80K filas, barato) en vez de un
-    # WHERE IDCAJA IN (...) con hasta 262K IDs en la primera corrida.
     autoriza_by_caja = {}
+    ids = sorted({r[0] for r in legacy_rows})
     with my.cursor() as cur:
-        cur.execute(
-            "SELECT ID, TOTAL, ANTICIPO, DESCUENTOS, OTROEGRESO, OTROINGRESO, "
-            "PAGARES, EFECTIVO, USUARIO, IDCAJA FROM cajaautoriza ORDER BY ID"
-        )
-        for (aid, total, anticipo, descuentos, otroegreso, otroingreso,
-             pagares, efectivo, usuario, idcaja) in cur.fetchall():
-            autoriza_by_caja[idcaja] = (total, anticipo, descuentos, otroegreso,
-                                         otroingreso, pagares, efectivo, usuario)
+        for k in range(0, len(ids), 1000):
+            cur.execute(
+                "SELECT ID, TOTAL, ANTICIPO, DESCUENTOS, OTROEGRESO, OTROINGRESO, "
+                "PAGARES, EFECTIVO, USUARIO, IDCAJA FROM cajaautoriza WHERE IDCAJA IN %s ORDER BY ID", (tuple(ids[k:k + 1000]),))
+            for (aid, total, anticipo, descuentos, otroegreso, otroingreso,
+                 pagares, efectivo, usuario, idcaja) in cur.fetchall():
+                autoriza_by_caja[idcaja] = (total, anticipo, descuentos, otroegreso,
+                                             otroingreso, pagares, efectivo, usuario)
 
     max_id, rows = last_id, []
     for (idcaja, idfunc, idcobr, fecha, ciere, feccierre, arendir, obs, snro, usrcierre) in legacy_rows:
@@ -2126,7 +2138,7 @@ def sync_cajas(pg, my):
         "anticipo", "descuentos", "otro_egreso", "otro_ingreso", "pagares",
         "observaciones", "usuario_cierre",
     ], rows)
-    log(f"  cajas: {n} filas nuevas (ID {last_id} -> {max_id})")
+    log(f"  cajas: {nuevas} nuevas (ID {last_id} -> {max_id}), {n - nuevas} releidas")
     set_watermark(pg, "cajas", last_id=max_id)
     return max_id
 

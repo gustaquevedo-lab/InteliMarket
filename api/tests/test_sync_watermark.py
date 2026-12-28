@@ -77,3 +77,12 @@ def test_texto_de_cada_renglon_de_servicio():
     assert f(["0", "Internet setiembre"], 2) == ["Internet setiembre"] * 2  # no se sabe de cuál es: va en los dos
     assert f(["Introducción", "5 % desde 5 cajas"], 1) == ["Introducción / 5 % desde 5 cajas"]
     assert f([], 1) == [None]
+
+
+def test_cajas_copiadas_abiertas_se_vuelven_a_leer():
+    """04-18: una caja copiada abierta se cierra dias despues; antes nunca se volvia a leer."""
+    import uuid
+    abierta = uuid.uuid5(sync_mod.NS, "caja:90000")
+    ids = sync_mod.cajas_a_releer(100000, {abierta}, recientes=10, alcance=20000)
+    assert ids == [90000, *range(99991, 100001)]
+    assert sync_mod.cajas_a_releer(0, set()) == []
