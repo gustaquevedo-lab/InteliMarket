@@ -65,7 +65,7 @@ class SalesOrderCreate(BaseModel):
     condicion: str = "contado"
     plazo_dias: Optional[int] = None
     forma_pago: Optional[str] = None
-    items: list[OrderItemInput]
+    items: list[OrderItemInput] = Field(min_length=1)
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
     vendedor_id: Optional[UUID] = None
@@ -93,7 +93,7 @@ class CotizacionPedido(BaseModel):
     company_id: UUID
     customer_id: UUID
     warehouse_id: Optional[UUID] = None
-    items: list[OrderItemInput]
+    items: list[OrderItemInput] = Field(min_length=1)
 
 
 class SalesOrderUpdate(BaseModel):
@@ -102,7 +102,7 @@ class SalesOrderUpdate(BaseModel):
     prioridad: Optional[str] = None
     plazo_dias: Optional[int] = None
     forma_pago: Optional[str] = None
-    items: Optional[list[OrderItemInput]] = None
+    items: Optional[list[OrderItemInput]] = Field(None, min_length=1)
     observaciones: Optional[str] = None
     direccion_entrega: Optional[str] = None
 

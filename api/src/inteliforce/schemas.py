@@ -161,7 +161,7 @@ class MobileOrderCreate(BaseModel):
     condicion: str = "contado"
     plazo_dias: Optional[int] = None  # vacío = el registrado del cliente; uno mayor queda pendiente de aprobación
     forma_pago: Optional[str] = None  # efectivo | cheque_dia | factura_firmada | cheque_plazo
-    items: list[MobileOrderItem]
+    items: list[MobileOrderItem] = Field(min_length=1)
     observaciones: Optional[str] = None
     credit_authorization_id: Optional[uuid.UUID] = None
     client_op_id: Optional[str] = None  # generado una vez en el celular; reenvíos devuelven la misma venta

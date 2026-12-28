@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from api.src.credit_accounts import service as credito
 from api.src.customers import router as cust_router
@@ -96,10 +97,13 @@ async def test_crear_pedido_no_permite_nacer_aprobado_ni_saltar_el_credito(monke
     _estricto(monkeypatch)
     crear = AsyncMock(return_value="ok")
     monkeypatch.setattr(so_service, "create_order", crear)
-    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=[], estado="aprobado")
+    linea = [{"product_id": uuid.uuid4(), "cantidad": 1, "precio_unitario": 1000}]
+    with pytest.raises(ValidationError):  # 02-19: un pedido sin productos no entra
+        SalesOrderCreate(company_id=uuid.uuid4(), items=[])
+    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=linea, estado="aprobado")
     with pytest.raises(HTTPException):
         await so_router.create_order(cuerpo, AsyncMock(), USER)
-    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=[], evaluar_credito=False)
+    cuerpo = SalesOrderCreate(company_id=uuid.uuid4(), items=linea, evaluar_credito=False)
     assert await so_router.create_order(cuerpo, AsyncMock(), USER) == "ok"
     assert crear.await_args.args[1].evaluar_credito is True
     assert str(cuerpo.user_id) == USER["id"]
