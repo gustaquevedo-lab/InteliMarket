@@ -284,7 +284,7 @@ async def send_sale_to_sifen(db: AsyncSession, sale_id: str) -> dict:
 
 
 async def query_cdc(db: AsyncSession, cdc: str) -> dict:
-    sale_res = await db.execute(select(Sale).where(Sale.cdc == cdc))
+    sale_res = await db.execute(select(Sale).where(Sale.cdc == cdc).order_by(Sale.fecha.desc()).limit(1))
     sale = sale_res.scalar_one_or_none()
     if sale:
         return {

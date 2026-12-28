@@ -3364,6 +3364,12 @@ def sync_puntos_emision(pg, my):
             continue
         proximo = int(r[0]) - base + 1
         est, punto = pref[3:6], pref[6:9]
+        # El numero aprobado por la DNIT (dentro del CDC) puede adelantarse al del legacy: nunca repetir uno usado
+        with pg.cursor() as cur:
+            cur.execute("SELECT max(substr(cdc, 18, 7)::int) FROM sales WHERE company_id = %s AND fecha >= now() - interval '90 days' "
+                        "AND cdc ~ '^[0-9]{44}$' AND substr(cdc, 1, 2) = %s AND substr(cdc, 12, 6) = %s",
+                        (COMPANY_ID, "05" if tipo == "nota_credito" else "01", est + punto))
+            proximo = max(proximo, (cur.fetchone()[0] or 0) + 1)
         log(f"  puntos_emision: {est}-{punto} {tipo} proximo {proximo}{' [DRY RUN]' if DRY_RUN else ''}")
         n += 1
         if DRY_RUN:

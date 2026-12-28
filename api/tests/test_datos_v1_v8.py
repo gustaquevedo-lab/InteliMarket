@@ -130,13 +130,14 @@ def test_rol_contable_repetido_se_queda_con_el_que_tiene_cuenta():
 
 def test_puntos_de_emision_solo_en_uso_y_solo_avanzan():
     hoy = date.today()
-    my, _ = _db([[("Factura", "020001001", "17090459"), ("Factura", "020001002", "17090459")],
-                 [(200010010306459.0, hoy)], [(200010020038673.0, date(2024, 4, 18))]])
-    pg, sqls = _db([])
-    assert sync.sync_puntos_emision(pg, my) == 1
-    assert len(sqls) == 1  # actualiza el existente; no inserta
-    assert "GREATEST(numero_actual, %s)" in sqls[0][0]
-    assert sqls[0][1][:4] == (306460, sync.COMPANY_ID, "001", "001")
+    for aprobado_dnit, proximo in ((306459, 306460), (None, 306460), (306470, 306471)):   # nunca repite uno aprobado
+        my, _ = _db([[("Factura", "020001001", "17090459"), ("Factura", "020001002", "17090459")],
+                     [(200010010306459.0, hoy)], [(200010020038673.0, date(2024, 4, 18))]])
+        pg, sqls = _db([[(aprobado_dnit,)]])
+        assert sync.sync_puntos_emision(pg, my) == 1
+        assert len(sqls) == 2 and sqls[0][1][1:] == ("01", "001001")  # lee el CDC y actualiza el existente; no inserta
+        assert "GREATEST(numero_actual, %s)" in sqls[1][0]
+        assert sqls[1][1][:4] == (proximo, sync.COMPANY_ID, "001", "001")
 
 
 def test_enlace_de_documentos_con_su_caja():
