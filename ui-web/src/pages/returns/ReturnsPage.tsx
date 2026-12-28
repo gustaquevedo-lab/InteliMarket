@@ -78,6 +78,7 @@ export default function ReturnsPage() {
   const [returns, setReturns] = useState<ReturnType[]>([])
   const [sales, setSales] = useState<Sale[]>([])
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
+  const deClientes = mainTab === "customer_returns" || mainTab === "por_motivo"
   const { para: motivosPara, nombre: motivoLabel, error: errorMotivos } = useMotivosNota()
   const [search, setSearch] = useState("")
   const [filterStatus, setFilterStatus] = useState<string>("todos")
@@ -578,27 +579,27 @@ export default function ReturnsPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Devuelto por Clientes (mes)" : "Crédito a Favor Total"}
+                {deClientes ? "Devuelto por Clientes (mes)" : "Crédito a Favor Total"}
               </span>
               <span className="text-[10px] font-bold text-rose-400">Total</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
-              {formatPYG(mainTab === "customer_returns" ? returnKpis.montoTotal : ncKpis.montoTotal)}
+              {formatPYG(deClientes ? returnKpis.montoTotal : ncKpis.montoTotal)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {mainTab === "customer_returns" ? `${returnKpis.total} devoluciones este mes` : `${ncKpis.total} notas registradas`}
+              {deClientes ? `${returnKpis.total} devoluciones este mes` : `${ncKpis.total} notas registradas`}
             </p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Pendientes RMA" : "Proveedores con NC"}
+                {deClientes ? "Pendientes RMA" : "Proveedores con NC"}
               </span>
               <span className="text-[10px] font-bold text-amber-400">Revisión</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
-              {mainTab === "customer_returns" ? returnKpis.pendientes : ncKpis.proveedoresUnicos}
+              {deClientes ? returnKpis.pendientes : ncKpis.proveedoresUnicos}
             </p>
             <p className="text-[11px] text-slate-400">Requieren firma o aplicación</p>
           </div>
@@ -606,27 +607,27 @@ export default function ReturnsPage() {
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Volvió al Stock (mes)" : "Promedio por Nota"}
+                {deClientes ? "Volvió al Stock (mes)" : "Promedio por Nota"}
               </span>
               <span className="text-[10px] font-bold text-emerald-400">Repuesto</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {mainTab === "customer_returns" ? returnKpis.reingresadas : formatPYG(ncKpis.avgMonto)}
+              {deClientes ? returnKpis.reingresadas : formatPYG(ncKpis.avgMonto)}
             </p>
             <p className="text-[11px] text-slate-400">
-              {mainTab === "customer_returns" ? `${formatPYG(returnKpis.montoReingresado)} reingresado` : "Ticket promedio NC"}
+              {deClientes ? `${formatPYG(returnKpis.montoReingresado)} reingresado` : "Ticket promedio NC"}
             </p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                {mainTab === "customer_returns" ? "Rechazadas (mes)" : "Notas Registradas"}
+                {deClientes ? "Rechazadas (mes)" : "Notas Registradas"}
               </span>
               <span className="text-[10px] font-mono text-cyan-400">Auditado</span>
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-cyan-300">
-              {mainTab === "customer_returns" ? returnKpis.rechazadas : ncKpis.total}
+              {deClientes ? returnKpis.rechazadas : ncKpis.total}
             </p>
             <p className="text-[11px] text-slate-400">Sin impacto contable negativo</p>
           </div>

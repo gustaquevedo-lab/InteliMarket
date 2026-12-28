@@ -36,7 +36,7 @@ export function NotasPorMotivo({ nombre }: { nombre: (codigo: string) => string 
         return !!grupo.length && (
           <table key={String(d)} className="w-full text-sm">
             <thead className="text-xs text-slate-500"><tr>
-              <th className="p-2 text-left">{d ? "Descuentos" : "Devolución de mercadería"}</th><th className="p-2 text-right">Notas</th><th className="p-2 text-right">Monto</th>
+              <th className="p-2 text-left">{d ? "Descuentos" : "Devolución de mercadería"}</th><th className="w-32 p-2 text-right">Notas</th><th className="w-48 p-2 text-right">Monto</th>
             </tr></thead>
             <tbody>{grupo.map((f) => (
               <tr key={f.codigo} data-motivo={f.codigo} className="border-t border-slate-100 dark:border-slate-800">
