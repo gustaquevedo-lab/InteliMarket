@@ -47,7 +47,7 @@ export default function PendientesModal({ onClose, onCambio }: { onClose: () => 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="text-gray-600 dark:text-gray-300">Lo que los vendedores pidieron y no había. Se guarda 30 días.</p>
           <label className="flex items-center gap-2 text-gray-700 dark:text-gray-200">
-            <input type="checkbox" name="solo_hay" checked={soloHay} onChange={(e) => setSoloHay(e.target.checked)} /> Solo lo que ya hay
+            <input type="checkbox" name="solo_hay" checked={soloHay} onChange={(e) => { setSoloHay(e.target.checked); setElegidas([]) }} /> Solo lo que ya hay
           </label>
         </div>
         {error && <p className="text-red-600">{error}</p>}
