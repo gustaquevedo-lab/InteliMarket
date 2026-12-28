@@ -54,7 +54,8 @@ async def main():
         muestra = sorted(gente, key=lambda k: -deuda.get(k, 0))[:120] + [k for k in gente if limite[k] > 1 and not deuda.get(k)][:80]
         for k in muestra:
             for v, n in (await vistas(u(k))).items():
-                if n != limite[k] - deuda.get(k, 0): dif.setdefault(v, []).append((k, n, limite[k] - deuda.get(k, 0)))
+                esp = limite[k] - deuda.get(k, 0); esp = max(0, esp) if v == "celular" else esp   # al vendedor se le muestra 0, no negativo
+                if n != esp: dif.setdefault(v, []).append((k, n, esp))
         igual(f"disponible en las cinco pantallas, {len(muestra)} clientes ({sum(limite[k] < deuda.get(k, 0) for k in muestra)} pasados de su limite): distintos", {v: len(x) for v, x in dif.items()}, {}); print("      ", {v: x[:3] for v, x in dif.items()})
 
         prod, dep = (await q("SELECT s.product_id, s.warehouse_id FROM stock s JOIN products p ON p.id=s.product_id WHERE p.company_id=:c AND p.activo AND s.cantidad-COALESCE(s.cantidad_reservada,0)>300 ORDER BY (SELECT count(*) FROM price_list_items i WHERE i.product_id=p.id AND i.precio>0) DESC LIMIT 1")).one()

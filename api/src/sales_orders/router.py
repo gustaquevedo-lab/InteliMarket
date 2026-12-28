@@ -129,3 +129,10 @@ async def approve_order(
 @router.get("/companies/{company_id}/sales-orders/kpi")
 async def orders_kpi(company_id: str, db: AsyncSession = Depends(get_db)):
     return await service.get_orders_kpi(db, company_id)
+
+
+@router.get("/companies/{company_id}/sales-orders/faltantes")
+async def faltantes(company_id: str, warehouse_id: str | None = Query(None), todo: bool = Query(False),
+                    db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
+    """Regla 02-18: mercadería pedida que no alcanza, por producto y depósito, con los pedidos afectados."""
+    return await service.list_faltantes(db, company_id, warehouse_id, todo)

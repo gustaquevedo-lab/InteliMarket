@@ -17,6 +17,7 @@ import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
 import NuevoPedidoModal from "./NuevoPedidoModal"
 import { Modal } from "../../components/Modal"
+import FaltantesModal from "./FaltantesModal"
 
 /* ═══════════════════════════════════════════════════════════════════════
    METADATOS DE ESTADOS (ESTILO FACTURACIÓN)
@@ -67,6 +68,7 @@ export default function PedidosCotizacionesPage() {
   const [viewingOrder, setViewingOrder] = useState<SalesOrder | null>(null)
   const [showCreateOrder, setShowCreateOrder] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [verFaltantes, setVerFaltantes] = useState(false)
 
   // ── COTIZACIONES ──────────────────────────────────────────────────────
   const [quotes, setQuotes] = useState<Quote[]>([])
@@ -279,6 +281,16 @@ export default function PedidosCotizacionesPage() {
               Recargar
             </button>
 
+            {tab === "orders" && (
+              <button
+                onClick={() => setVerFaltantes(true)}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-750 border border-slate-700/80 backdrop-blur-md transition flex items-center gap-2 shadow-sm"
+              >
+                <AlertTriangle className="w-3.5 h-3.5" />
+                Faltantes
+              </button>
+            )}
+
             {tab === "orders" ? (
               <button
                 onClick={() => setShowCreateOrder(true)}
@@ -395,6 +407,8 @@ export default function PedidosCotizacionesPage() {
       </div>
 
       {/* ══════════════════════ TAB 1: PEDIDOS DE VENTA ══════════════════════ */}
+      {verFaltantes && <FaltantesModal onClose={() => setVerFaltantes(false)} />}
+
       {tab === "orders" && (
         <div className="space-y-4">
           <div className="bg-white dark:bg-slate-900 p-4 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-3">

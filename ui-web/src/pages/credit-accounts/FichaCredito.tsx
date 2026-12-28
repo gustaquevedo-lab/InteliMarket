@@ -41,7 +41,7 @@ export function FichaCreditoCliente({ customerId, pedido = 0, yaContado = false 
         <span>Debe <b className="font-mono text-base">{formatPYG(f.deuda)}</b></span>
         {f.pedidos_abiertos > 0 && <span>Pedidos sin facturar <b className="font-mono">{formatPYG(f.pedidos_abiertos)}</b></span>}
         <span>Límite <b className="font-mono">{formatPYG(f.limite)}</b></span>
-        <span>Disponible <b className={`font-mono ${f.disponible < 0 ? "text-red-600" : ""}`}>{formatPYG(f.disponible)}</b></span>
+        {f.tipo_credito !== "L" && <span>Disponible <b className={`font-mono ${f.disponible < 0 ? "text-red-600" : ""}`}>{formatPYG(f.disponible)}</b></span>}
         <span>Plazo <b>{f.dias_plazo ? `${f.dias_plazo} días` : "sin cargar"}</b></span>
         <span>Mayor atraso <b className={f.atraso_maximo > 0 ? "text-red-600" : ""}>{dias(f.atraso_maximo)}</b></span>
         {pasa > 0 && f.tipo_credito !== "L" && <span className="font-semibold text-red-600">{pedido ? "Con este pedido se" : "Se"} pasa del límite por {formatPYG(pasa)}</span>}

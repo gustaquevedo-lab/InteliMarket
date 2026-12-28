@@ -717,6 +717,36 @@ async def approve_order(db: AsyncSession, order_id: str, aprobado_por: str) -> S
     return order
 
 
+async def list_faltantes(db: AsyncSession, company_id: str, warehouse_id: str | None = None, todo: bool = False) -> list[dict]:
+    """Regla 02-18: lo pedido y sin facturar contra la existencia de cada depósito. Con `todo`, también lo que alcanza."""
+    filas = (await db.execute(text("""
+        WITH pedido AS (
+            SELECT o.warehouse_id, i.product_id, SUM(CEIL(i.cantidad))::bigint AS pedido, COUNT(DISTINCT o.id)::int AS pedidos
+            FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id
+            WHERE o.company_id = :c AND o.estado = ANY(:e) AND o.warehouse_id IS NOT NULL AND (CAST(:w AS uuid) IS NULL OR o.warehouse_id = CAST(:w AS uuid))
+            GROUP BY 1, 2)
+        SELECT p.warehouse_id::text, w.nombre AS deposito, p.product_id::text, pr.sku, pr.nombre, p.pedido, p.pedidos,
+               COALESCE(s.cantidad, 0)::bigint AS existencia, COALESCE(s.cantidad_reservada, 0)::bigint AS reservado,
+               GREATEST(p.pedido - GREATEST(COALESCE(s.cantidad, 0), 0), 0)::bigint AS faltante
+        FROM pedido p JOIN products pr ON pr.id = p.product_id JOIN warehouses w ON w.id = p.warehouse_id
+        LEFT JOIN stock s ON s.product_id = p.product_id AND s.warehouse_id = p.warehouse_id
+        ORDER BY faltante DESC, p.pedido DESC, pr.sku"""),
+        {"c": str(company_id), "e": list(RESERVED_STATES), "w": warehouse_id or None})).mappings().all()
+    filas = [dict(f) for f in filas if todo or f["faltante"] > 0]
+    cortos = [f["product_id"] for f in filas if f["faltante"] > 0]
+    quien: dict[tuple, list] = {}
+    if cortos:
+        for r in (await db.execute(text("""
+            SELECT o.warehouse_id::text AS w, i.product_id::text AS p, o.numero, o.estado, k.razon_social AS cliente, SUM(CEIL(i.cantidad))::bigint AS cantidad
+            FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id LEFT JOIN customers k ON k.id = o.customer_id
+            WHERE o.company_id = :c AND o.estado = ANY(:e) AND i.product_id = ANY(CAST(:p AS uuid[]))
+            GROUP BY 1, 2, 3, 4, 5, o.created_at ORDER BY o.created_at"""), {"c": str(company_id), "e": list(RESERVED_STATES), "p": cortos})).mappings():
+            quien.setdefault((r["w"], r["p"]), []).append({k: r[k] for k in ("numero", "estado", "cliente", "cantidad")})
+    for f in filas:
+        f["detalle"] = quien.get((f["warehouse_id"], f["product_id"]), []) if f["faltante"] > 0 else []
+    return filas
+
+
 async def get_orders_kpi(db: AsyncSession, company_id: str) -> dict:
     """Totales del mes en curso; lo pendiente y lo que esta en curso se cuenta sin limite de fecha."""
     ahora = datetime.now(ZoneInfo("America/Asuncion"))

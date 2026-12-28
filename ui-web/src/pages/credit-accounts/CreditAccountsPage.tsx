@@ -619,8 +619,8 @@ export default function CreditAccountsPage() {
                             <td className="p-3.5 font-mono font-semibold text-amber-600">
                               {formatPYG(a.saldo_utilizado || 0)}
                             </td>
-                            <td className={`p-3.5 font-mono font-semibold ${Number(a.saldo_disponible || 0) - Number(a.pedidos_abiertos || 0) < 0 ? "text-red-600" : "text-emerald-600"}`}>
-                              {formatPYG(Number(a.saldo_disponible || 0) - Number(a.pedidos_abiertos || 0))}
+                            <td className={`p-3.5 font-mono font-semibold ${a.tipo_credito !== "L" && Number(a.saldo_disponible || 0) - Number(a.pedidos_abiertos || 0) < 0 ? "text-red-600" : "text-emerald-600"}`}>
+                              {a.tipo_credito === "L" ? "Sin tope" : formatPYG(Number(a.saldo_disponible || 0) - Number(a.pedidos_abiertos || 0))}
                               {Number(a.pedidos_abiertos || 0) > 0 && <div className="text-[11px] font-normal text-gray-500">pedidos sin facturar {formatPYG(a.pedidos_abiertos)}</div>}
                             </td>
                             <td className="p-3.5 w-44">

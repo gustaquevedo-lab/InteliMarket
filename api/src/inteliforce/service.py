@@ -119,7 +119,7 @@ async def _clientes_de_rutas(db: AsyncSession, rep: SalesRep, hoy: date, dow: in
                c.latitud::float as latitud, c.longitud::float as longitud,
                COALESCE(ca.limite_credito, c.credito_limite, 0)::float as credito_limite,
                COALESCE(ca.saldo_utilizado, c.credito_usado, 0)::float as credito_usado,
-               (COALESCE(ca.saldo_disponible, 0) - {pedidos_abiertos_sql('ca')})::float as saldo_disponible,
+               GREATEST(COALESCE(ca.saldo_disponible, 0) - {pedidos_abiertos_sql('ca')}, 0)::float as saldo_disponible,
                COALESCE(NULLIF(ca.dias_plazo, 0), 15) as dias_plazo,
                COALESCE((
                    SELECT COUNT(*) 
@@ -455,7 +455,7 @@ async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) 
     # 1. Datos consolidados de cliente, crédito, cuentas por cobrar y cheques en una sola pasada
     cust_query = text(f"""
         SELECT c.*,
-               ca.limite_credito, ca.saldo_utilizado, ca.saldo_disponible - {pedidos_abiertos_sql('ca')} as saldo_disponible, ca.dias_plazo,
+               ca.limite_credito, ca.saldo_utilizado, GREATEST(ca.saldo_disponible - {pedidos_abiertos_sql('ca')}, 0) as saldo_disponible, ca.dias_plazo,
                COALESCE(ar.pendiente, 0) as ar_pendiente,
                COALESCE(ar.vencidos, 0) as ar_vencidos,
                COALESCE(ch.cartera, 0) as checks_cartera,
