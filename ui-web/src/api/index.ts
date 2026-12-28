@@ -1234,6 +1234,7 @@ export interface PlanillaCaja {
   items: LineaCaja[]
   autorizacion: { id: string; estado: string; montos: Record<string, number>; autorizado_por?: string } | null
   max_diferencia: number
+  descuentos: number
 }
 export interface RouteSession { id: string; company_id: string; cobrador_id: string; cobrador_nombre?: string; patente?: string; chofer_nombre?: string; route_id?: string; fecha: string; cierre_virtual_at?: string; estado: 'abierta' | 'cerrada' | 'liquidada' | 'observada'; fondo_inicial: number; fondo_sobrante?: number; opened_at: string; closed_at?: string; created_by: string; liquidation?: RouteLiquidation; ar_summary?: { total_efectivo: number; total_cheques: number; total_pagares: number; total_nc: number }; legacy_caja_id?: number; trip_id?: string; rendicion?: Record<string, number> }
 export interface TreasuryDailySummary {
@@ -5165,6 +5166,7 @@ export const api = {
     create: (data: any) => client.post<any>("/v1/checks", data),
     changeStatus: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/status`, data),
     replace: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/replace`, data),
+    bounce: (id: string, data: { motivo: string; bank_account_id?: string }) => client.post<any>(`/v1/checks/${id}/bounce`, data),
     events: (id: string) => client.get<any[]>(`/v1/checks/${id}/events`),
   },
 

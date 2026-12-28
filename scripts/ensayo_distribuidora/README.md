@@ -40,3 +40,5 @@ simula cortes y cierre de la app, reconecta y compara contra la base: cantidad, 
 y comparan con el legacy. Los movimientos del personal se copiaron desde octubre: en septiembre solo vale la provisión de aguinaldo.
 
 `notas_credito.sh` rehace por el servicio todas las notas de crédito de diciembre y las compara con el legacy; `credito_estados.sh` hace lo mismo con el estado de crédito de los clientes
+
+`cheques.sh` repite con datos del legacy los cheques a plazo del 14 al 23 de diciembre, los 52 devueltos de 2026, las 3.672 autorizaciones de caja y las seis cajas con diferencia mayor a 100.000 (30 s). Las pantallas: `pantallas/flujo_cheques.cjs`.

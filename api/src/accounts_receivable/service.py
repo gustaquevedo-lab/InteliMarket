@@ -2104,7 +2104,8 @@ async def void_receivable_payment(
         )
         ch_row = ch_res.first()
         if ch_row:
-            was_deferred = bool(ch_row.es_diferido and ch_row.estado == "cartera")
+            # el devuelto tambien es deuda todavia: se anula el cheque y vuelve la factura, la deuda no cambia
+            was_deferred = bool((ch_row.es_diferido and ch_row.estado == "cartera") or ch_row.estado == "rechazado")
 
     allocs = (await db.execute(
         text("SELECT accounts_receivable_id, monto FROM receivable_payment_allocations WHERE receivable_payment_id = :pid"),
@@ -2310,12 +2311,14 @@ async def update_signed_invoice_customer(
 
 
 async def bounce_client_cheque(
-    db: AsyncSession, company_id: str, cheque_id: str, motivo: str, user_id: str | None
+    db: AsyncSession, company_id: str, cheque_id: str, motivo: str, user_id: str | None, bank_account_id: str | None = None
 ) -> dict:
-    """Regla 05-11: marca un cheque como devuelto y reabre deuda del cliente si no estaba ya contada."""
+    """Regla 05-11: marca un cheque como devuelto y reabre deuda del cliente si no estaba ya contada.
+    `bank_account_id`: el banco que lo devolvió, cuando el cheque se depositó en el sistema anterior y no trae su boleta."""
     ch_res = await db.execute(
         text("""
-            SELECT id, customer_id, tipo, numero, monto, estado, COALESCE(es_diferido, false) AS es_diferido
+            SELECT id, customer_id, tipo, numero, monto, estado, COALESCE(es_diferido, false) AS es_diferido,
+                   COALESCE(monto_cobrado, 0) AS monto_cobrado, bank_deposit_id, observaciones
             FROM checks
             WHERE id = :chid AND company_id = :cid
             FOR UPDATE
@@ -2327,14 +2330,25 @@ async def bounce_client_cheque(
         return {"error": "Cheque no encontrado", "status": 404}
     if check.estado in ("rechazado", "anulado"):
         return {"error": f"El cheque ya se encuentra en estado '{check.estado}'", "status": 400}
+    # "acreditado" es tanto el depositado como el que se cobro en la caja o, en lo migrado, el que ya se cancelo
+    obs = check.observaciones or ""
+    if check.tipo != "cheque" or check.estado == "reemplazado" or (check.estado == "acreditado" and (
+            Decimal(str(check.monto_cobrado or 0)) > 0 or (obs.startswith("LEGACY:") and not obs.startswith("LEGACY:chk_dia:")))):
+        return {"error": "Ese documento no está depositado: no se puede marcar como devuelto", "status": 400}
+
+    from api.src.integrated_finance import libro
+    con_libro = await libro.libro_activo(db, company_id)
+    if con_libro and check.estado in ("depositado", "acreditado") and not check.bank_deposit_id and not bank_account_id:
+        return {"error": "Elegí la cuenta del banco que devolvió el cheque", "status": 400}
 
     estado_anterior = check.estado
+    evento_id = uuid.uuid4()
     was_deferred_cartera = bool(check.es_diferido and check.estado == "cartera")
 
     await db.execute(
         text("""
             UPDATE checks
-            SET estado = 'rechazado', es_diferido = false,
+            SET estado = 'rechazado',
                 observaciones = CONCAT(COALESCE(observaciones, ''), '\n[rechazado] ', CAST(:motivo AS varchar)),
                 updated_at = NOW()
             WHERE id = :chid
@@ -2344,9 +2358,9 @@ async def bounce_client_cheque(
     await db.execute(
         text("""
             INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
-            VALUES (gen_random_uuid(), :chid, :ant, 'rechazado', :motivo, :uid, NOW())
+            VALUES (:eid, :chid, :ant, 'rechazado', :motivo, :uid, NOW())
         """),
-        {"chid": cheque_id, "ant": estado_anterior, "motivo": motivo or "Cheque devuelto", "uid": user_id},
+        {"eid": str(evento_id), "chid": cheque_id, "ant": estado_anterior, "motivo": motivo or "Cheque devuelto", "uid": user_id},
     )
     await db.execute(
         text("UPDATE cheques SET estado = 'devuelto', motivo_rechazo = :motivo, updated_at = NOW() WHERE id = :chid AND company_id = :cid"),
@@ -2361,6 +2375,8 @@ async def bounce_client_cheque(
             f"Cheque devuelto #{check.numero}: {motivo}",
         )
 
+    if con_libro:
+        await libro.asentar_cheque_rechazado(db, evento_id, bank_account_id)
     await db.commit()
     return {
         "ok": True,

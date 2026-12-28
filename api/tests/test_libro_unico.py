@@ -52,7 +52,7 @@ bank_deposits(id, company_id, fecha, referencia, bank_account_id, monto_efectivo
 route_sessions(id, company_id, fecha, legacy_caja_id, closed_at)
 route_liquidations(id, route_session_id, cheques_declarado, efectivo_declarado, efectivo_esperado, estado)
 route_liquidation_items(liquidation_id, tipo, monto, account_code, vencimiento)
-check_events(id, check_id, estado_anterior, estado_nuevo, created_at)
+check_events(id, check_id, estado_anterior, estado_nuevo, motivo, created_at)
 checks(id, company_id, numero, monto, tipo, es_diferido, bank_deposit_id)
 """
 
@@ -388,4 +388,20 @@ def test_debe_sin_haber_se_rechaza_y_lo_de_un_documento_no_se_reversa_a_mano():
         except ValueError as e:
             assert "anulando el documento" in str(e)
 
+    correr(p)
+
+
+def test_cheque_a_plazo_pasa_al_dia_y_el_devuelto_sale_del_banco_elegido():
+    """Legacy, cajas TRANSFERENCIA CHEQUE (1116 contra 1121) y CHEQUE DEVUELTO (1125 contra el banco)."""
+    async def p(db):
+        ch, pasa, vuelve, banco = nuevo(), nuevo(), nuevo(), nuevo()
+        await _insert(db, "checks", id=ch, company_id=EMPRESA, numero="989161", monto=13088457, tipo="cheque", es_diferido=False)
+        await _insert(db, "check_events", id=pasa, check_id=ch, estado_anterior="cartera", estado_nuevo="cartera", motivo=libro.TRANSFERIDO, created_at="2026-12-21")
+        assert await libro.asentar_cheque_al_dia(db, pasa) is True
+        assert await saldos(db) == {"1116": 13088457, "1121": -13088457}
+        await _insert(db, "bank_accounts", id=banco, company_id=EMPRESA, account_code="11117")
+        await _insert(db, "check_events", id=vuelve, check_id=ch, estado_anterior="acreditado", estado_nuevo="rechazado", created_at="2026-12-22")
+        assert await libro.asentar_cheque_rechazado(db, vuelve) is False  # sin banco queda pendiente, a la vista
+        assert await libro.asentar_cheque_rechazado(db, vuelve, banco) is True
+        assert await saldos(db, "cheque_rechazado") == {"1125": 13088457, "11117": -13088457}
     correr(p)

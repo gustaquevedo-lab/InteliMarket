@@ -13,9 +13,9 @@ from api.src.ruta_caja.service import _validar_documentos
 CIA = uuid.uuid4()
 
 
-def _doc(tipo, estado, monto=1000, cobrado=0):
+def _doc(tipo, estado, monto=1000, cobrado=0, a_plazo=True):
     return Check(id=uuid.uuid4(), company_id=CIA, customer_id=uuid.uuid4(), tipo=tipo, numero="77", monto=Decimal(monto),
-                 monto_cobrado=Decimal(cobrado), estado=estado)
+                 monto_cobrado=Decimal(cobrado), estado=estado, es_diferido=a_plazo)
 
 
 def _db(ch):
@@ -26,7 +26,7 @@ def _db(ch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tipo,estado,a_plazo,baja_deuda", [
-    ("cheque", "cartera", True, False),    # ya bajó la deuda del cliente cuando se recibió
+    ("cheque", "cartera", True, True),     # a plazo: es deuda del cliente hasta cobrarse (05-06)
     ("cheque", "rechazado", False, True),
     ("pagare", "cartera", False, True),
 ])

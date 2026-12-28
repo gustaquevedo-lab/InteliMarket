@@ -86,7 +86,7 @@ async def list_checks(
     vigente_only: bool = Query(False),
     fecha_desde: date | None = Query(None),
     fecha_hasta: date | None = Query(None),
-    limit: int = Query(100, le=500),
+    limit: int = Query(100, le=2000),
     offset: int = Query(0, ge=0),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
@@ -175,7 +175,8 @@ async def bounce_check_alias(
     user=Depends(require_permission("ruta_caja:operate")),
 ):
     from api.src.accounts_receivable.service import bounce_client_cheque
-    res = await bounce_client_cheque(db, user["company_id"], check_id, (body or {}).get("motivo", ""), user.get("id"))
+    res = await bounce_client_cheque(db, user["company_id"], check_id, (body or {}).get("motivo", ""), user.get("id"),
+                                     bank_account_id=(body or {}).get("bank_account_id"))
     if "error" in res:
         raise HTTPException(status_code=res.get("status", 400), detail=res["error"])
     return res
@@ -198,7 +199,10 @@ async def get_events(check_id: str, db: AsyncSession = Depends(get_db), user=Dep
 async def change_status(
     check_id: str, data: CheckChangeStatus, db: AsyncSession = Depends(get_db), user=Depends(require_auth),
 ):
-    result = await service.change_check_status(db, check_id, data)
+    try:
+        result = await service.change_check_status(db, check_id, data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not result:
         raise HTTPException(status_code=400, detail="Transicion de estado invalida")
     return result

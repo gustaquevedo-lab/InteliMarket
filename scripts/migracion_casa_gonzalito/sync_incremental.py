@@ -2579,15 +2579,17 @@ def sync_cheques_deuda(pg, my):
         cur.execute("SELECT IDBANCO, NOMBRE FROM bancos")
         for (bid, bnom) in cur.fetchall():
             bancos[bid] = txt_keep(bnom, 100) or f"BANCO {bid}"
+        cur.execute("SELECT IDLOCALIDAD, NOMBRE FROM localidad")
+        plazas = {pid: txt_keep(pnom, 80) for (pid, pnom) in cur.fetchall()}
 
         cur.execute(
-            "SELECT IDCHEQUESRECIBIDOS, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, FECVEN "
+            "SELECT IDCHEQUESRECIBIDOS, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, FECVEN, IDLOCALIDAD "
             "FROM cheques_recibidos WHERE VALOR - COBRO <> 0"
         )
         recibidos = cur.fetchall()
 
         cur.execute(
-            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA "
+            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, COBRO, FECHA, IDLOCALIDAD "
             "FROM chequesdevuelta WHERE VALOR - COBRO <> 0"
         )
         devueltos = cur.fetchall()
@@ -2599,7 +2601,7 @@ def sync_cheques_deuda(pg, my):
         pagares = cur.fetchall()
 
         cur.execute(
-            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, FECHA "
+            "SELECT ID, IDCLIENTES, IDBANCO, NOCHEQUE, VALOR, FECHA, IDLOCALIDAD "
             "FROM cheques_al_dia WHERE DEPOSITADO = 0 AND FECHA >= '2026-01-01'"
         )
         al_dia = cur.fetchall()
@@ -2608,7 +2610,7 @@ def sync_cheques_deuda(pg, my):
     rows = []
     open_ids = []
 
-    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, fecven) in recibidos:
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, fecven, plaza) in recibidos:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2621,10 +2623,10 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHR-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", True, f"LEGACY:chk_rec:{iid}",
+            "cartera", True, f"LEGACY:chk_rec:{iid}", plazas.get(plaza),
         ))
 
-    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha) in devueltos:
+    for (iid, idcli, idbanco, nocheque, valor, cobro, fecha, plaza) in devueltos:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2636,7 +2638,7 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CHD-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor) - money(cobro), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
-            "rechazado", False, f"LEGACY:chk_dev:{iid}",
+            "rechazado", False, f"LEGACY:chk_dev:{iid}", plazas.get(plaza),
         ))
 
     for (iid, idcli, numero, monto, cobro, fecha, fecven) in pagares:
@@ -2652,10 +2654,10 @@ def sync_cheques_deuda(pg, my):
             txt_keep(numero, 50) or f"PAG-{iid}", None,
             money(monto) - money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", False, f"LEGACY:pagare:{iid}",
+            "cartera", False, f"LEGACY:pagare:{iid}", None,
         ))
 
-    for (iid, idcli, idbanco, nocheque, valor, fecha) in al_dia:
+    for (iid, idcli, idbanco, nocheque, valor, fecha, plaza) in al_dia:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2667,13 +2669,13 @@ def sync_cheques_deuda(pg, my):
             txt_keep(nocheque, 50) or f"CH-{iid}", bancos.get(idbanco, "SIN BANCO"),
             money(valor), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
-            "cartera", False, f"LEGACY:chk_dia:{iid}",
+            "cartera", False, f"LEGACY:chk_dia:{iid}", plazas.get(plaza),
         ))
 
     n = upsert(
         pg, "checks",
         ["id", "company_id", "customer_id", "tipo", "numero", "banco",
-         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones"],
+         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones", "plaza"],
         rows,
     )
     closed = 0

@@ -342,6 +342,7 @@ export default function TesoreriaPage() {
                         <th className="p-2"></th>
                         <th className="text-left p-2">Vence</th>
                         <th className="text-left p-2">Número / Banco</th>
+                        <th className="text-left p-2">Cliente</th>
                         <th className="text-right p-2">Monto</th>
                       </tr>
                     </thead>
@@ -351,8 +352,9 @@ export default function TesoreriaPage() {
                           <td className="p-2">
                             <input type="checkbox" checked={selectedMaturingIds.includes(c.id)} onChange={() => toggleMaturing(c.id)} />
                           </td>
-                          <td className="p-2">{c.fecha_vencimiento}</td>
+                          <td className="p-2 whitespace-nowrap">{formatDate(c.fecha_vencimiento)}</td>
                           <td className="p-2 font-medium">{c.numero} · {c.banco}</td>
+                          <td className="p-2">{c.customer_name || "—"}</td>
                           <td className="p-2 text-right">{formatPYG(c.monto)}</td>
                         </tr>
                       ))}

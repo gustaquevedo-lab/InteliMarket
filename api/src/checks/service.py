@@ -178,6 +178,13 @@ async def get_check(db: AsyncSession, check_id: str) -> Check | None:
     return result.scalar_one_or_none()
 
 
+async def _vigentes(db: AsyncSession, company_id: str, t: str = "") -> str:
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    desde = f"{t}fecha_vencimiento >= '2026-01-01'"
+    # lo que todavia se debe se muestra aunque venciera antes
+    return f"({desde} OR {t}estado IN ('cartera', 'depositado', 'rechazado'))" if await regla_empresa(db, company_id, CONTROL_ESTRICTO) else desde
+
+
 async def list_checks(
     db: AsyncSession,
     company_id: str,
@@ -204,7 +211,7 @@ async def list_checks(
         where_clauses.append("ch.tipo = :tipo")
         params["tipo"] = tipo
     if vigente_only:
-        where_clauses.append("ch.fecha_vencimiento >= '2026-01-01'")
+        where_clauses.append(await _vigentes(db, company_id, "ch."))
     if fecha_desde:
         where_clauses.append("ch.fecha_vencimiento >= :f_desde")
         params["f_desde"] = fecha_desde
@@ -225,7 +232,7 @@ async def list_checks(
             ch.id, ch.company_id, ch.customer_id, c.razon_social as customer_name, c.ruc as customer_ruc,
             ch.tipo, ch.numero, ch.banco, ch.titular, ch.monto, ch.moneda,
             ch.fecha_emision, ch.fecha_vencimiento, ch.payment_id, ch.accounts_receivable_id,
-            ch.reemplaza_check_id, ch.estado, ch.observaciones, ch.created_at, ch.updated_at,
+            ch.reemplaza_check_id, ch.es_diferido, ch.plaza, ch.monto_cobrado, ch.bank_deposit_id, ch.estado, ch.observaciones, ch.created_at, ch.updated_at,
             CASE 
                 WHEN ch.fecha_vencimiento IS NOT NULL AND ch.fecha_vencimiento < CURRENT_DATE THEN (CURRENT_DATE - ch.fecha_vencimiento)::int 
                 ELSE 0 
@@ -252,7 +259,7 @@ async def get_checks_summary(db: AsyncSession, company_id: str, vigente_only: bo
     where_extra = ""
     params: dict = {"cid": uuid.UUID(company_id)}
     if vigente_only:
-        where_extra += " AND fecha_vencimiento >= '2026-01-01'"
+        where_extra += " AND " + await _vigentes(db, company_id)
     if fecha_desde:
         where_extra += " AND fecha_vencimiento >= :f_desde"
         params["f_desde"] = fecha_desde
@@ -388,6 +395,18 @@ async def change_check_status(db: AsyncSession, check_id: str, data: CheckChange
     if not check:
         return None
 
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    if data.estado in ("rechazado", "depositado") and await regla_empresa(db, check.company_id, CONTROL_ESTRICTO):
+        if data.estado == "depositado":
+            raise ValueError("Los cheques se depositan desde Tesorería, con su boleta")
+        # el cheque devuelto queda como deuda propia; la factura que pago no se reabre (05-11)
+        from api.src.accounts_receivable.service import bounce_client_cheque
+        res = await bounce_client_cheque(db, str(check.company_id), check_id, data.motivo or "", str(data.user_id) if data.user_id else None)
+        if res.get("error"):
+            raise ValueError(res["error"])
+        await db.refresh(check)
+        return check
+
     validas = TRANSICIONES_VALIDAS.get(check.estado, set())
     if data.estado not in validas:
         return None
@@ -490,6 +509,8 @@ async def transfer_matured_checks(
 ) -> dict:
     """Regla 05-08: transfiere cheques a plazo vencidos a cheques al día y baja la deuda diferida."""
     from api.src.accounts_receivable.service import _adjust_credit_balance
+    from api.src.integrated_finance import libro
+    con_libro = await libro.libro_activo(db, company_id)
     transferred = []
     for cid in check_ids:
         res = await db.execute(
@@ -501,22 +522,30 @@ async def transfer_matured_checks(
         check = res.scalar_one_or_none()
         if not check or check.tipo != "cheque" or check.estado != "cartera" or not check.es_diferido:
             continue
+        cobrado = Decimal(str(check.monto_cobrado or 0))
+        if cobrado:  # lo ya cobrado en la caja no se deposita: queda como cheque al dia solo el saldo
+            check.monto, check.monto_cobrado = Decimal(str(check.monto)) - cobrado, Decimal(0)
         check.es_diferido = False
         if route_session_id:
             check.route_session_id = route_session_id
         check.updated_at = datetime.now(timezone.utc)
-        db.add(CheckEvent(
+        evento = CheckEvent(
+            id=uuid.uuid4(),
             check_id=check.id,
             estado_anterior="cartera",
             estado_nuevo="cartera",
-            motivo="Transferido de cheque a plazo a cheque al día",
+            motivo=libro.TRANSFERIDO + (f" (saldo; cobrado antes {cobrado})" if cobrado else ""),
             user_id=uuid.UUID(str(user_id)) if user_id else None,
-        ))
+        )
+        db.add(evento)
         await _adjust_credit_balance(
             db, str(company_id), str(check.customer_id), -Decimal(str(check.monto)),
             "check_transfer_al_dia", check.id,
             f"Vencimiento cheque #{check.numero} transferido a cheque al día",
         )
+        if con_libro:
+            await db.flush()
+            await libro.asentar_cheque_al_dia(db, evento.id)
         transferred.append(str(check.id))
     await db.commit()
     return {"transferred": len(transferred), "check_ids": transferred}
@@ -563,7 +592,8 @@ async def aplicar_cobro(
     a_plazo: bool = False,
 ) -> dict:
     """Reglas 05-12 / 05-13: cobro parcial o total de cheque devuelto o pagaré. No confirma la transacción.
-    `a_plazo`: además acepta un cheque todavía en cartera; ese ya bajó la deuda del cliente al recibirse."""
+    `a_plazo`: además acepta un cheque todavía en cartera. El cheque a plazo es deuda hasta cobrarse (05-06);
+    el que ya está al día la bajó antes."""
     from api.src.accounts_receivable.service import _adjust_credit_balance
     res = await db.execute(
         select(Check).where(
@@ -598,7 +628,7 @@ async def aplicar_cobro(
         motivo=f"Cobro {forma_pago} Gs {monto_dec} (saldo {nuevo_saldo}). {observaciones or ''}".strip(),
         user_id=uuid.UUID(str(user_id)) if user_id else None,
     ))
-    if not en_cartera:
+    if not en_cartera or check.es_diferido:
         await _adjust_credit_balance(
             db, str(company_id), str(check.customer_id), -monto_dec,
             f"{check.tipo}_cobro", check.id,

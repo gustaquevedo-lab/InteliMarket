@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from datetime import date
 import uuid
@@ -149,7 +149,8 @@ async def test_sesion_propia_usa_cobros_de_ar_con_zona_asuncion():
     db.get.return_value = _sesion(legacy_caja_id=None)
     db.execute.side_effect = [_filas(), MagicMock(fetchone=MagicMock(return_value=(0, 0))), _filas(),
                               MagicMock(scalar=MagicMock(return_value=120000))]
-    await service.close_session(db, str(uuid.uuid4()), 120000, 0, 0, 0, 0, [])
+    with patch.object(service, "descuentos_sesion", AsyncMock(return_value=0)):
+        await service.close_session(db, str(uuid.uuid4()), 120000, 0, 0, 0, 0, [])
     assert "AT TIME ZONE" in str(db.execute.call_args_list[3][0][0])
     liq_obj = db.add.call_args_list[0][0][0]
     assert liq_obj.efectivo_esperado == 120000

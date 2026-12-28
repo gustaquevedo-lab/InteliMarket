@@ -307,6 +307,12 @@ def compute_auth_snapshot(
     return snap, digest, requiere
 
 
+async def descuentos_sesion(db: AsyncSession, session_id) -> int:
+    """Lo acreditado por descuento en las notas de esta caja: tambien lo autoriza el supervisor (04-09)."""
+    return int(gs((await db.execute(text("""SELECT COALESCE(SUM(total), 0) FROM returns
+        WHERE route_session_id = :s AND es_descuento AND estado = 'aprobado'"""), {"s": str(session_id)})).scalar() or 0))
+
+
 async def request_preclose_authorization(
     db: AsyncSession,
     company_id: str,
@@ -323,7 +329,7 @@ async def request_preclose_authorization(
         "gastos": int(abs(Decimal(str(data.gastos or 0)))),
         "otros_ingresos": int(abs(Decimal(str(data.otros_ingresos or 0)))),
         "pagos_proveedores": int(abs(Decimal(str(data.pagos_proveedores or 0)))),
-        "descuentos": int(abs(Decimal(str(data.descuentos or 0)))),
+        "descuentos": max(int(abs(Decimal(str(data.descuentos or 0)))), await descuentos_sesion(db, session.id)),
         "efectivo_negativo": int(abs(Decimal(str(data.efectivo_negativo or 0)))),
     }
     digest = hashlib.sha256(json.dumps(snap, sort_keys=True).encode("utf-8")).hexdigest()
@@ -554,6 +560,8 @@ async def close_session(
     cuentas_proveedor = await _validar_pagos(db, session.company_id, items)
     await _validar_anticipos(db, session, items)
 
+    if session.legacy_caja_id is None:
+        descuentos_autorizados = max(Decimal(str(descuentos_autorizados or 0)), Decimal(await descuentos_sesion(db, session.id)))
     # Reglas 04-09 / 02-16: autorización previa y hash exacto de montos sensibles.
     _snap, snap_hash, requiere_auth = compute_auth_snapshot(
         items, efectivo_declarado, pagares_declarado, descuentos_autorizados
@@ -627,6 +635,12 @@ async def close_session(
     rendicion = calcular_rendicion(await movimientos_sesion(db, session))
     liq.efectivo_esperado = rendicion["total"]
     liq.total_cobrado_ar = rendicion["cobros"]
+
+    # Regla 04-10: la caja vacia la cierra un nivel autorizado, y el faltante necesita a quien descontarselo.
+    if not override_supervisor_id and not items and not efectivo_declarado and not cheques_declarado and not any(rendicion.values()):
+        raise HTTPException(status_code=400, detail="La caja no tiene movimientos: la cierra un gerente, con motivo")
+    if diferencia_liquidacion(liq) < 0 and not await employee_accounts.get_employee_by_user(db, session.company_id, session.cobrador_id):
+        raise HTTPException(status_code=400, detail="La caja tiene un faltante y el cobrador no está en el padrón de funcionarios: no hay a quién descontárselo")
 
     # Reglas 04-10 / 05-26: tope configurable de diferencia (default Gs 100.000).
     diff = abs(diferencia_liquidacion(liq))
@@ -722,6 +736,10 @@ async def _cheques_a_cartera(db: AsyncSession, session: RouteSession, liq: Route
             require_authorization=True, exception_by=UUID(str(supervisor_id)), exception_motivo="autorizado con la rendición de caja")
         ch.es_diferido = vence > session.fecha
         ch.cobrador_id, ch.route_session_id = session.cobrador_id, session.id
+        if ch.es_diferido:  # la mercaderia salio y el cheque aun no se cobro: es deuda del cliente (05-06)
+            from api.src.accounts_receivable.service import _adjust_credit_balance
+            await _adjust_credit_balance(db, str(session.company_id), str(it.customer_id), Decimal(str(it.monto)),
+                                         "check_a_plazo", ch.id, f"Cheque a plazo #{ch.numero} recibido en la caja")
 
 
 async def _documentos_cobrados(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:
@@ -824,7 +842,7 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
         WHERE a.route_session_id = :sid ORDER BY a.created_at DESC LIMIT 1""")
     tope = (await db.execute(text("SELECT config->>'caja_max_diferencia' FROM companies WHERE id = :c"), {"c": str(session.company_id)})).scalar()
     return {"facturas": facturas, "cobros": cobros, "devoluciones": devoluciones, "items": items,
-            "autorizacion": aut[0] if aut else None, "max_diferencia": int(gs(tope)) if tope else 100000}
+            "autorizacion": aut[0] if aut else None, "descuentos": await descuentos_sesion(db, session.id), "max_diferencia": int(gs(tope)) if tope else 100000}
 
 
 async def buscar_cuentas(db: AsyncSession, company_id: str, search: str, bancos: bool) -> list[dict]:

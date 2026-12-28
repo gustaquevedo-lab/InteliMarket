@@ -73,6 +73,7 @@ async def test_close_session_requires_account_code_for_gasto_and_otro_ingreso():
 # ── 04-09 & 02-16: autorización previa y hash invalidado si cambia monto ─────
 
 @pytest.mark.asyncio
+@patch("api.src.ruta_caja.service.descuentos_sesion", AsyncMock(return_value=0))
 async def test_close_session_preclose_auth_required_and_invalidated_on_change():
     from api.src.ruta_caja.service import close_session, compute_auth_snapshot
 
@@ -110,9 +111,25 @@ async def test_close_session_preclose_auth_required_and_invalidated_on_change():
     db2.commit.assert_called_once()
 
 
+@pytest.mark.asyncio
+@patch("api.src.ruta_caja.service.descuentos_sesion", AsyncMock(return_value=229030))
+async def test_una_nota_por_descuento_pide_autorizacion_aunque_la_pantalla_no_la_declare():
+    from api.src.ruta_caja.service import close_session
+
+    ses = RouteSession(id=uuid.uuid4(), company_id=uuid.uuid4(), cobrador_id=uuid.uuid4(),
+                       fecha=date(2026, 12, 25), estado="abierta", created_by=uuid.uuid4())
+    db = _mock_db()
+    db.get.return_value = ses
+    db.execute.return_value = _scalar(None)
+    with pytest.raises(HTTPException) as exc:
+        await close_session(db, str(ses.id), Decimal(0), Decimal(0), Decimal(0), Decimal(0), Decimal(0), [])
+    assert "autorización previa" in exc.value.detail
+
+
 # ── 04-10 & 05-26: tope Gs 100.000 ──────────────────────────────────────────
 
 @pytest.mark.asyncio
+@patch("api.src.employee_accounts.service.get_employee_by_user", AsyncMock(return_value={"codigo": "1"}))
 async def test_close_session_blocks_diff_over_100k_without_supervisor():
     from api.src.ruta_caja.service import close_session
 

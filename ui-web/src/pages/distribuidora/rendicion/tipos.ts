@@ -40,8 +40,8 @@ export const COMPONENTES: [string, string, 1 | -1][] = [
 export const suma = (l: LineaCaja[], tipo?: string) => l.filter((x) => !tipo || x.tipo === tipo).reduce((a, x) => a + gs(x.monto), 0)
 
 /** Mismos montos y nombres que compara el servidor al cerrar: si cambian después de autorizar, hay que pedirla de nuevo. */
-export const montosAutorizables = (l: LineaCaja[], efectivo: number): Record<string, number> => ({
+export const montosAutorizables = (l: LineaCaja[], efectivo: number, descuentos = 0): Record<string, number> => ({
   ...Object.fromEntries(MOVIMIENTOS.filter((m) => m.aut).map((m) => [m.aut!, Math.abs(suma(l, m.tipo))])),
-  descuentos: 0,
+  descuentos,
   efectivo_negativo: efectivo < 0 ? -efectivo : 0,
 })

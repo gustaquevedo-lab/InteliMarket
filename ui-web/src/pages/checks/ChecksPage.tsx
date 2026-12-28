@@ -6,7 +6,7 @@ import {
   CreditCard, DollarSign, Wallet, ArrowDownRight, User, Building2,
   FileCheck, AlertOctagon, Scale, Eye
 } from "lucide-react"
-import { api, type Check as CheckType, type CheckEvent, type Customer } from "../../api"
+import { api, COMPANY_ID, type Check as CheckType, type CheckEvent, type Customer } from "../../api"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 
@@ -73,6 +73,20 @@ export default function ChecksPage() {
 
   const [submitting, setSubmitting] = useState(false)
   const toast = useToast()
+  // Con control estricto (Distribuidora) se reciben y cobran en la caja y se depositan en Tesorería: acá solo se consultan y se devuelven
+  const [estricto, setEstricto] = useState(false)
+  const [bancos, setBancos] = useState<any[]>([])
+  const [bancoId, setBancoId] = useState("")
+  useEffect(() => {
+    api.companies.get(COMPANY_ID).then((c: any) => {
+      if (String(c?.config?.ventas_control_estricto) !== "true") return
+      setEstricto(true)
+      api.distribuidora.rutaCaja.getDailySummary(COMPANY_ID, getTodayAsuncion()).then((s: any) => setBancos(s?.bank_accounts || [])).catch(() => {})
+    }).catch(() => {})
+  }, [])
+  const depositado = (c: any) => c.tipo === "cheque" && (c.estado === "depositado" || (estricto && c.estado === "acreditado"
+    && !Number(c.monto_cobrado || 0) && !/^LEGACY:(?!chk_dia:)/.test(c.observaciones || "")))
+  const pideBanco = (c: any) => estricto && depositado(c) && !c.bank_deposit_id
 
   const handleUniverseChange = (preset: "vigentes" | "30days" | "month" | "all") => {
     setUniversePreset(preset)
@@ -98,7 +112,7 @@ export default function ChecksPage() {
       const isVigente = universePreset === "vigentes"
       const params: any = {
         vigente_only: isVigente,
-        limit: 300,
+        limit: 2000,
       }
       if (dateFrom && !isVigente) params.fecha_desde = dateFrom
       if (dateTo && !isVigente) params.fecha_hasta = dateTo
@@ -182,13 +196,15 @@ export default function ChecksPage() {
     if (!selected) return
     setSubmitting(true)
     try {
-      await api.checks.changeStatus(selected.id, { estado: "rechazado", motivo: motivo || undefined })
+      if (estricto) await api.checks.bounce(selected.id, { motivo, bank_account_id: pideBanco(selected) ? bancoId : undefined })
+      else await api.checks.changeStatus(selected.id, { estado: "rechazado", motivo: motivo || undefined })
       toast.success("Cheque Rechazado", "El documento fue marcado como rechazado y se reabrió la deuda del cliente.")
       setShowReject(false)
       setMotivo(REJECTION_REASONS[0])
+      setBancoId("")
       fetchData()
-    } catch {
-      toast.error("Error", "No se pudo rechazar el cheque")
+    } catch (e: any) {
+      toast.error("Error", e?.message || "No se pudo rechazar el cheque")
     } finally {
       setSubmitting(false)
     }
@@ -289,10 +305,10 @@ export default function ChecksPage() {
           <button onClick={fetchData} className="btn-ghost p-2" title="Recargar datos">
             <RefreshCw className={`w-4 h-4 text-gray-500 ${loading ? "animate-spin" : ""}`} />
           </button>
-          <button onClick={() => setShowCreateModal(true)} className="btn-primary flex items-center gap-1.5 text-xs">
+          {!estricto && <button onClick={() => setShowCreateModal(true)} className="btn-primary flex items-center gap-1.5 text-xs">
             <Plus className="w-4 h-4" />
             <span>Nuevo Cheque / Pagaré</span>
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -583,7 +599,7 @@ export default function ChecksPage() {
                             <Eye className="w-3.5 h-3.5" />
                           </button>
 
-                          {c.estado === "cartera" && (
+                          {c.estado === "cartera" && !estricto && (
                             <button
                               onClick={() => handleAdvanceStatus(c, "depositado")}
                               className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded font-bold text-[10px] flex items-center gap-1 shadow-sm"
@@ -594,16 +610,22 @@ export default function ChecksPage() {
                             </button>
                           )}
 
-                          {c.estado === "depositado" && (
+                          {estricto && (c.estado === "rechazado" || c.estado === "cartera") && (
+                            <span className="text-[10px] text-gray-500 whitespace-nowrap">
+                              {c.tipo === "cheque" && c.estado === "cartera" ? (c.es_diferido ? "A plazo" : "Al día: depositar en Tesorería") : "Se cobra en la caja"}
+                            </span>
+                          )}
+
+                          {depositado(c) && (
                             <>
-                              <button
+                              {c.estado === "depositado" && <button
                                 onClick={() => handleAdvanceStatus(c, "acreditado")}
                                 className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[10px] flex items-center gap-1 shadow-sm"
                                 title="Confirmar fondos cobrados"
                               >
                                 <Check className="w-3 h-3" />
                                 <span>Acreditar</span>
-                              </button>
+                              </button>}
                               <button
                                 onClick={() => {
                                   setSelected(c)
@@ -618,7 +640,7 @@ export default function ChecksPage() {
                             </>
                           )}
 
-                          {c.estado === "rechazado" && (
+                          {c.estado === "rechazado" && !estricto && (
                             <>
                               <button
                                 onClick={() => {
@@ -778,11 +800,21 @@ export default function ChecksPage() {
                 </select>
               </div>
 
+              {pideBanco(selected) && (
+                <div>
+                  <label className="block text-gray-700 dark:text-gray-300 font-bold mb-1">Banco que devolvió el cheque</label>
+                  <select className="input-field text-xs w-full" value={bancoId} onChange={(e) => setBancoId(e.target.value)}>
+                    <option value="">Elegí la cuenta...</option>
+                    {bancos.map(b => <option key={b.id} value={b.id}>{b.banco} · {b.numero_cuenta}</option>)}
+                  </select>
+                </div>
+              )}
+
               <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-gray-700">
                 <button onClick={() => setShowReject(false)} className="btn-ghost">Cancelar</button>
                 <button 
                   onClick={handleReject} 
-                  disabled={submitting}
+                  disabled={submitting || (pideBanco(selected) && !bancoId)}
                   className="btn-primary bg-red-600 hover:bg-red-700 flex items-center gap-1.5"
                 >
                   <XCircle className="w-4 h-4" />

@@ -108,12 +108,14 @@ export default function RendicionesPage() {
 
   const chequesTotal = abiertaAun ? suma(cheques) + (plan?.cobros || []).filter((c) => c.forma_pago === "cheque").reduce((a, c) => a + c.monto, 0) : Number(caja?.liquidation?.cheques_declarado || 0)
   const diferencia = efectivo + chequesTotal - cuenta.debe
-  const montos = montosAutorizables(movs, efectivo)
+  const montos = montosAutorizables(movs, efectivo, plan?.descuentos)
   const pideAut = Object.values(montos).some((m) => m > 0)
   const aut = plan?.autorizacion
   const coincide = !!aut && Object.keys(montos).every((k) => Number(aut.montos?.[k] || 0) === montos[k])
   const autorizada = !pideAut || (aut?.estado === "autorizada" && coincide)
   const pasada = Math.abs(diferencia) > (plan?.max_diferencia ?? 100000)
+  const vacia = abiertaAun && !lineas.length && !efectivo && !chequesTotal && !Object.values(cuenta.r).some(Number)
+  const conMotivo = pasada || vacia
 
   const hacer = async (f: () => Promise<unknown>, listo: string) => {
     setOcupado(true)
@@ -127,7 +129,7 @@ export default function RendicionesPage() {
   const enviar = () => hacer(async () => {
     await api.distribuidora.rutaCaja.closeSession(sid, {
       efectivo_declarado: efectivo, cheques_declarado: chequesTotal, pagares_declarado: 0, nc_aplicadas: 0, descuentos_autorizados: 0,
-      diferencia_aprobada_motivo: pasada ? motivo.trim() || undefined : undefined,
+      diferencia_aprobada_motivo: conMotivo ? motivo.trim() || undefined : undefined,
       items: lineas.map(({ cliente: _c, ...l }) => ({ ...l, numero: l.numero || "", banco: l.banco || undefined, customer_id: l.customer_id || undefined, vencimiento: l.vencimiento || undefined, account_code: l.account_code || undefined, account_name: l.account_name || undefined, concepto: l.concepto || undefined, check_id: l.check_id || undefined, supplier_invoice_id: l.supplier_invoice_id || undefined })),
     })
     localStorage.removeItem(clave(sid))
@@ -230,8 +232,8 @@ export default function RendicionesPage() {
                     : aut?.estado === "pendiente" && coincide ? <div className="text-sm text-amber-800">Esperando que un supervisor autorice los movimientos. <button type="button" className="font-semibold text-blue-600 hover:underline" onClick={recargar}>Actualizar</button></div>
                     : <div className="space-y-2"><p className="text-sm text-slate-600 dark:text-slate-300">{aut && !coincide ? "Los montos cambiaron desde el último pedido de autorización." : "Los gastos, anticipos, ingresos y pagos los autoriza otra persona antes de cerrar."}</p>
                         <button type="button" disabled={ocupado} onClick={pedirAut} className="w-full rounded-lg border border-amber-400 bg-amber-50 py-2 text-sm font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50">Pedir autorización</button></div>)}
-                  {pasada && <div><label className="mb-1 block text-xs font-bold text-red-700">La diferencia pasa de {formatPYG(plan.max_diferencia)}: la cierra un gerente, con motivo</label><input name="motivo" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)} /></div>}
-                  <button type="button" disabled={ocupado || !autorizada || (pasada && !motivo.trim())} onClick={enviar} className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">{ocupado && <Loader2 className="h-4 w-4 animate-spin" />} Enviar rendición</button>
+                  {conMotivo && <div><label className="mb-1 block text-xs font-bold text-red-700">{vacia ? "La caja no tiene movimientos" : `La diferencia pasa de ${formatPYG(plan.max_diferencia)}`}: la cierra un gerente, con motivo</label><input name="motivo" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)} /></div>}
+                  <button type="button" disabled={ocupado || !autorizada || (conMotivo && !motivo.trim())} onClick={enviar} className="flex w-full items-center justify-center gap-2 rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">{ocupado && <Loader2 className="h-4 w-4 animate-spin" />} Enviar rendición</button>
                   <button type="button" disabled={ocupado} className={`${BOTON} w-full justify-center`} onClick={() => hacer(async () => { await api.distribuidora.rutaCaja.virtualClose(sid); await verCaja(sid); setTimeout(() => window.print(), 300) }, "Cierre virtual registrado")}>Cierre virtual e imprimir</button>
                 </div>
               )}

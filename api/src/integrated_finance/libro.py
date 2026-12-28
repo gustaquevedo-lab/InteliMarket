@@ -609,7 +609,24 @@ async def asentar_cobro_pagare(db, payment_id):
     return await contabilizar(db, p.company_id, "cobro_pagare", payment_id, construir)
 
 
-async def asentar_cheque_rechazado(db, event_id):
+TRANSFERIDO = "Transferido de cheque a plazo a cheque al día"
+
+
+async def asentar_cheque_al_dia(db, event_id):
+    """05-08: el cheque a plazo que vence pasa a cheque al dia (en el legacy, la caja TRANSFERENCIA CHEQUE)."""
+    e = await _fila(db, """SELECT c.company_id, c.numero, c.monto, e.created_at FROM check_events e JOIN checks c ON c.id = e.check_id
+                           WHERE e.id = :i AND e.motivo LIKE :m""", i=event_id, m=TRANSFERIDO + "%")
+    if not e or es_migrado(event_id):
+        return False
+
+    async def construir():
+        return await asentar(db, e.company_id, "cheque_al_dia", event_id, e.created_at, f"Cheque a plazo {e.numero} pasa al día",
+                             [("cheques_al_dia", "debe", e.monto), ("cobros_cheques_a_plazo", "haber", e.monto)], numero=e.numero)
+
+    return await contabilizar(db, e.company_id, "cheque_al_dia", event_id, construir)
+
+
+async def asentar_cheque_rechazado(db, event_id, bank_account_id=None):
     e = await _fila(db, """SELECT c.company_id, c.numero, c.monto, c.tipo, c.es_diferido, e.estado_anterior, e.created_at,
                                   d.bank_account_id
                            FROM check_events e JOIN checks c ON c.id = e.check_id
@@ -619,8 +636,8 @@ async def asentar_cheque_rechazado(db, event_id):
         return False
 
     async def construir():
-        if e.estado_anterior == "depositado":
-            haber = await _banco(db, e.company_id, e.bank_account_id)
+        if e.estado_anterior in ("depositado", "acreditado"):
+            haber = await _banco(db, e.company_id, e.bank_account_id or bank_account_id)
         else:
             haber = "cheques_a_plazo" if e.es_diferido else "cheques_al_dia"
         return await asentar(db, e.company_id, "cheque_rechazado", event_id, e.created_at, f"Cheque devuelto {e.numero}",
@@ -651,6 +668,9 @@ async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> d
         ("cheque_rechazado", asentar_cheque_rechazado,
          f"""SELECT e.id FROM check_events e JOIN checks k ON k.id = e.check_id
              WHERE k.company_id = :c AND e.estado_nuevo = 'rechazado' AND {dia.format('e.created_at')} BETWEEN :d AND :h"""),
+        ("cheque_al_dia", asentar_cheque_al_dia,
+         f"""SELECT e.id FROM check_events e JOIN checks k ON k.id = e.check_id
+             WHERE k.company_id = :c AND e.motivo LIKE '{TRANSFERIDO}%' AND {dia.format('e.created_at')} BETWEEN :d AND :h"""),
         ("cierre_caja", asentar_cierre_caja,
          """SELECT l.id FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
             WHERE s.company_id = :c AND l.estado = 'autorizada' AND s.fecha BETWEEN :d AND :h"""),

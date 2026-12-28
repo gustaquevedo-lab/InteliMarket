@@ -269,6 +269,7 @@ async def test_bounce_cheque_reopens_debt_only_if_not_deferred_in_cartera():
             return _first_result(SimpleNamespace(
                 id=ch_id, customer_id=cust_id, tipo="cheque", numero="123",
                 monto=Decimal("750000"), estado="depositado", es_diferido=False,
+                monto_cobrado=0, bank_deposit_id=None, observaciones=None,
             ))
         if "SELECT id, saldo_utilizado FROM credit_accounts" in sql:
             return _first_result(SimpleNamespace(id=uuid.uuid4(), saldo_utilizado=Decimal("750000")))
@@ -288,6 +289,7 @@ async def test_bounce_cheque_reopens_debt_only_if_not_deferred_in_cartera():
             return _first_result(SimpleNamespace(
                 id=ch_id, customer_id=cust_id, tipo="cheque", numero="124",
                 monto=Decimal("750000"), estado="cartera", es_diferido=True,
+                monto_cobrado=0, bank_deposit_id=None, observaciones=None,
             ))
         return MagicMock()
 
@@ -430,3 +432,43 @@ async def test_global_close_blocks_open_sessions_and_revert_restores():
     assert rev["estado"] == "revertido"
     assert any("UPDATE checks SET estado = 'cartera'" in s for s in executed)
     assert any("UPDATE route_liquidations SET global_closing_id = NULL" in s for s in executed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("campos", [
+    dict(estado="acreditado", monto_cobrado=1000),                                                # se cobro en la caja
+    dict(estado="acreditado", observaciones="LEGACY:chk_rec:9"),                                  # a plazo que ya se cancelo
+    dict(estado="cartera", tipo="pagare"),
+])
+async def test_no_se_devuelve_lo_que_no_se_deposito(campos):
+    ch = dict(id=uuid.uuid4(), customer_id=uuid.uuid4(), tipo="cheque", numero="1", monto=Decimal(1000), es_diferido=False,
+              monto_cobrado=0, bank_deposit_id=None, observaciones=None) | campos
+    db = AsyncMock(); db.execute.return_value = _first_result(SimpleNamespace(**ch))
+    r = await ar_service.bounce_client_cheque(db, "00000000-0000-0000-0000-000000000010", str(ch["id"]), "x", None)
+    assert r["status"] == 400
+    db.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_transferir_un_cheque_cobrado_en_parte_pasa_solo_el_saldo():
+    ch = SimpleNamespace(id=uuid.uuid4(), customer_id=uuid.uuid4(), tipo="cheque", numero="7", monto=Decimal(1000), monto_cobrado=Decimal(400),
+                         estado="cartera", es_diferido=True, route_session_id=None, updated_at=None)
+    db = AsyncMock(add=MagicMock()); db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=ch))
+    with patch("api.src.accounts_receivable.service._adjust_credit_balance", new=AsyncMock()) as adj, \
+            patch("api.src.integrated_finance.libro.libro_activo", new=AsyncMock(return_value=False)):
+        await checks_service.transfer_matured_checks(db, "00000000-0000-0000-0000-000000000010", [ch.id], None)
+    assert (ch.monto, ch.monto_cobrado, adj.call_args.args[3]) == (600, 0, Decimal(-600))
+
+
+@pytest.mark.asyncio
+async def test_control_estricto_no_deposita_ni_reabre_la_factura_por_estado():
+    from api.src.checks.schemas import CheckChangeStatus
+    ch = SimpleNamespace(id=uuid.uuid4(), company_id=uuid.uuid4(), estado="cartera")
+    db = AsyncMock()
+    with patch.object(checks_service, "get_check", new=AsyncMock(return_value=ch)), \
+            patch("api.src.sales_orders.permisos.regla_empresa", new=AsyncMock(return_value=True)), \
+            patch("api.src.accounts_receivable.service.bounce_client_cheque", new=AsyncMock(return_value={"ok": True})) as bounce:
+        with pytest.raises(ValueError):
+            await checks_service.change_check_status(db, str(ch.id), CheckChangeStatus(estado="depositado"))
+        await checks_service.change_check_status(db, str(ch.id), CheckChangeStatus(estado="rechazado", motivo="Sin fondos"))
+    bounce.assert_awaited_once()
