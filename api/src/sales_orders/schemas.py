@@ -77,7 +77,12 @@ class SalesOrderCreate(BaseModel):
     retencion_detalle: Optional[Any] = None
     usar_precios_servidor: bool = True
     evaluar_credito: bool = True
+    faltantes_a_pendientes: bool = False
     user_id: Optional[UUID] = None
+
+
+class LineasPendientes(BaseModel):
+    ids: list[UUID] = Field(min_length=1, max_length=200)
 
 
 class CotizacionPedido(BaseModel):

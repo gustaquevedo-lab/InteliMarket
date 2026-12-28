@@ -108,3 +108,20 @@ def test_inteliforce_uses_sales_orders_and_sales_dedup_checks_id_and_customer():
     id1 = uuid.uuid5(uuid.NAMESPACE_URL, f"inteliforce_order:{cid}:op-cli-A")
     id2 = uuid.uuid5(uuid.NAMESPACE_URL, f"inteliforce_order:{cid}:op-cli-B")
     assert id1 != id2
+
+
+@pytest.mark.asyncio
+async def test_la_linea_que_no_alcanza_espera_entera():
+    """01-09: como en el legacy, la línea entra entera o queda pendiente entera, con el precio y descuento de lo pedido."""
+    from api.src.sales_orders.schemas import OrderItemInput
+
+    a, b, sin_stock = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    filas = [SimpleNamespace(product_id=a, cantidad=10, cantidad_reservada=4), SimpleNamespace(product_id=b, cantidad=5, cantidad_reservada=0)]
+    db = AsyncMock()
+    db.execute.return_value = MagicMock(scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=filas))))
+    linea = lambda p, c: OrderItemInput(product_id=p, cantidad=Decimal(c), precio_unitario=Decimal("1000"), descuento_unitario=Decimal("50"))
+    pedido = [linea(a, 4), linea(a, 3), linea(a, 2), linea(b, 6), linea(sin_stock, 1)]
+    entran, esperan = await so_service.separar_faltantes(db, uuid.uuid4(), pedido)
+    assert entran == [pedido[0], pedido[2]]
+    assert esperan == [pedido[1], pedido[3], pedido[4]]
+    assert filas[0].cantidad_reservada == 4   # separar no reserva

@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 import uuid
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select, text, func, or_
+from sqlalchemy import select, text, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.src.sales_orders.models import SalesOrder, SalesOrderItem
+from api.src.sales_orders.models import OrderBacklog, SalesOrder, SalesOrderItem
 from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate, SalesOrderUpdate
 from api.src.customers.models import Customer
 from api.src.products.models import Product
@@ -90,6 +90,26 @@ async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, ite
             continue
         st = stock_by_prod[pid]
         st.cantidad_reservada = int(st.cantidad_reservada or 0) + qty_int
+
+
+async def separar_faltantes(db: AsyncSession, warehouse_id: uuid.UUID, items: list[OrderItemInput]) -> tuple[list, list]:
+    """Regla 01-09: (líneas que alcanzan, líneas que esperan). Como en el legacy, la línea entra entera o espera entera."""
+    res = await db.execute(
+        select(Stock)
+        .where(Stock.warehouse_id == warehouse_id, Stock.product_id.in_({i.product_id for i in items}))
+        .order_by(Stock.product_id)
+        .with_for_update()
+    )
+    libre = {s.product_id: int(s.cantidad or 0) - int(s.cantidad_reservada or 0) for s in res.scalars().all()}
+    entran, esperan = [], []
+    for i in items:
+        pide = math.ceil(i.cantidad)
+        if pide <= libre.get(i.product_id, 0):
+            libre[i.product_id] -= pide
+            entran.append(i)
+        else:
+            esperan.append(i)
+    return entran, esperan
 
 
 async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
@@ -396,6 +416,12 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
             data.estado, data.retencion_motivo, data.retencion_detalle = "pendiente_aprobacion", "actividades", excedidas
         qty_by_product = _cantidades(data.items)
 
+    # Lo que no alcanza queda esperando con el precio y el descuento de lo pedido (01-09)
+    esperan: list[OrderItemInput] = []
+    if data.faltantes_a_pendientes and data.warehouse_id and data.customer_id and qty_by_product:
+        data.items, esperan = await separar_faltantes(db, data.warehouse_id, data.items)
+        qty_by_product = _cantidades(data.items)
+
     # Reservar stock antes de grabar (no toca `stock.cantidad`)
     if data.warehouse_id and qty_by_product:
         await reserve_stock_for_order(db, data.warehouse_id, qty_by_product)
@@ -435,8 +461,19 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         retencion_detalle=data.retencion_detalle,
         user_id=data.user_id,
     )
+    if esperan and not data.items:   # queda como constancia: nada para cargar ni para aprobar
+        order.estado, order.retencion_motivo, order.retencion_detalle = "rechazado", None, None
+        order.rechazado_motivo = "Sin mercadería: todo el pedido quedó pendiente"
     db.add(order)
     await db.flush()
+    for i in esperan:
+        db.add(OrderBacklog(
+            company_id=order.company_id, order_id=order.id, customer_id=order.customer_id, warehouse_id=order.warehouse_id,
+            vendedor_id=order.vendedor_id, vendedor_codigo=order.vendedor_codigo, condicion=order.condicion,
+            plazo_dias=order.plazo_dias, forma_pago=order.forma_pago, product_id=i.product_id, cantidad=i.cantidad,
+            precio_unitario=server_prices.get(i.product_id, i.precio_unitario), descuento_unitario=i.descuento_unitario or 0,
+            actividad_id=i.actividad_id, costo_unitario=i.costo_unitario, iva_tasa=i.iva_tasa,
+        ))
 
     for item_data in data.items:
         item_dict = item_data.model_dump()
@@ -485,7 +522,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
 
     # Control único de crédito y contado (reglas 02-01, 02-04, 02-06, 02-08, 05-15)
     # Si el pedido no pasa, queda retenido con reserva de stock intacta y entra a la cola de aprobación.
-    if order.customer_id and (data.evaluar_credito or retencion_plazo or retencion_habilitacion):
+    if order.customer_id and data.items and (data.evaluar_credito or retencion_plazo or retencion_habilitacion):
         from api.src.credit_accounts.service import evaluate_credit_control
         check = await evaluate_credit_control(
             db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total, excluir_pedido=order.id
@@ -812,6 +849,77 @@ async def list_faltantes(db: AsyncSession, company_id: str, warehouse_id: str | 
     for f in filas:
         f["detalle"] = quien.get((f["warehouse_id"], f["product_id"]), []) if f["faltante"] > 0 else []
     return filas
+
+
+DIAS_PENDIENTE = 30
+
+
+async def pendientes_del_pedido(db: AsyncSession, order_id) -> list[str]:
+    """Lo que quedó esperando de un pedido, para contárselo al vendedor."""
+    filas = await db.execute(
+        select(OrderBacklog.cantidad, Product.nombre).join(Product, Product.id == OrderBacklog.product_id)
+        .where(OrderBacklog.order_id == order_id).order_by(Product.nombre))
+    return [f"{float(c):g} {n}" for c, n in filas.all()]
+
+
+async def list_pendientes(db: AsyncSession, company_id: str) -> list[dict]:
+    """Regla 01-09: lo que espera mercadería, hasta 30 días; después deja de mostrarse, como en el legacy."""
+    filas = (await db.execute(text("""
+        SELECT b.id::text, b.fecha, b.customer_id::text, k.codigo_legacy AS cliente_codigo, k.razon_social AS cliente, b.vendedor_codigo,
+               b.condicion, b.plazo_dias, b.forma_pago, b.warehouse_id::text, w.nombre AS deposito, b.product_id::text, p.sku, p.nombre,
+               b.cantidad::float, b.precio_unitario::float, b.descuento_unitario::float, o.numero AS pedido,
+               GREATEST(COALESCE(s.cantidad, 0) - COALESCE(s.cantidad_reservada, 0), 0)::int AS disponible
+        FROM order_backlog b JOIN customers k ON k.id = b.customer_id JOIN products p ON p.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id
+        LEFT JOIN stock s ON s.product_id = b.product_id AND s.warehouse_id = b.warehouse_id
+        LEFT JOIN sales_orders o ON o.id = b.order_id
+        WHERE b.company_id = :c AND b.estado = 'pendiente'
+          AND (b.fecha AT TIME ZONE 'America/Asuncion')::date >= (now() AT TIME ZONE 'America/Asuncion')::date - CAST(:d AS int)
+        ORDER BY k.razon_social, b.fecha, p.nombre"""), {"c": str(company_id), "d": DIAS_PENDIENTE})).mappings().all()
+    return [dict(f) for f in filas]
+
+
+async def _tomar_pendientes(db: AsyncSession, company_id, ids: list[uuid.UUID]) -> list[OrderBacklog]:
+    filas = list((await db.execute(
+        select(OrderBacklog).where(OrderBacklog.company_id == company_id, OrderBacklog.id.in_(ids), OrderBacklog.estado == "pendiente")
+        .order_by(OrderBacklog.id).with_for_update())).scalars().all())
+    if len(filas) != len(set(ids)):
+        raise ValueError("Alguna de esas líneas ya no está pendiente; actualizá la lista")
+    return filas
+
+
+async def quitar_pendientes(db: AsyncSession, company_id, ids: list[uuid.UUID], user_id) -> int:
+    filas = await _tomar_pendientes(db, company_id, ids)
+    for f in filas:
+        f.estado, f.resuelto_por, f.resuelto_en = "quitado", user_id, datetime.now(timezone.utc)
+    await db.commit()
+    return len(filas)
+
+
+async def reincorporar_pendientes(db: AsyncSession, company_id, ids: list[uuid.UUID], user_id) -> SalesOrder:
+    """Las líneas elegidas de un cliente vuelven a ser un pedido, con el precio y el descuento que ya tenían."""
+    from api.src.inventory.models import Warehouse
+
+    filas = await _tomar_pendientes(db, company_id, ids)
+    if len({(f.customer_id, f.warehouse_id, f.condicion, f.plazo_dias) for f in filas}) > 1:
+        raise ValueError("Elegí líneas de un solo cliente, con el mismo depósito y el mismo plazo")
+    f0 = filas[0]
+    deposito = await db.get(Warehouse, f0.warehouse_id)
+    # Antes de create_order, que cierra la transacción: el pedido y las líneas resueltas se guardan juntos.
+    for f in filas:
+        f.estado, f.resuelto_por, f.resuelto_en = "reincorporado", user_id, datetime.now(timezone.utc)
+    pedido = await create_order(db, SalesOrderCreate(
+        company_id=company_id, branch_id=deposito.branch_id if deposito else None, warehouse_id=f0.warehouse_id,
+        customer_id=f0.customer_id, condicion=f0.condicion, plazo_dias=f0.plazo_dias, forma_pago=f0.forma_pago,
+        vendedor_id=f0.vendedor_id, vendedor_codigo=f0.vendedor_codigo, user_id=user_id, origen="pendientes",
+        observaciones="Mercadería que había quedado pendiente", estado="aprobado", usar_precios_servidor=False,
+        items=[OrderItemInput(product_id=f.product_id, cantidad=f.cantidad, precio_unitario=f.precio_unitario,
+                              descuento_unitario=f.descuento_unitario, actividad_id=f.actividad_id,
+                              costo_unitario=f.costo_unitario, iva_tasa=f.iva_tasa) for f in filas],
+    ))
+    await db.execute(update(OrderBacklog).where(OrderBacklog.id.in_(ids)).values(nuevo_order_id=pedido.id))
+    await db.commit()
+    await db.refresh(pedido)
+    return pedido
 
 
 async def get_orders_kpi(db: AsyncSession, company_id: str) -> dict:

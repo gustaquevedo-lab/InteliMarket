@@ -34,7 +34,7 @@ export interface RespuestaPedido {
   numero: string;
   total: number;
   estado: string;
-  /** Por qué espera aprobación. */
+  /** Por qué espera aprobación o qué quedó pendiente por falta de mercadería. */
   motivo?: string | null;
 }
 

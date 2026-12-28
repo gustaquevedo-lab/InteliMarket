@@ -194,7 +194,9 @@ export default function ConfirmarPedidoScreen() {
       if (envio.total_servidor !== totales.total) renglones.push(`Atención: en el celular daba ${formatGS(totales.total)}.`);
       const retenido = envio.estado_servidor === 'pendiente_aprobacion';
       if (retenido) renglones.push(`Espera aprobación, todavía no se carga. ${envio.last_error ?? ''}`.trim());
-      Alert.alert(retenido ? 'Pedido retenido' : 'Pedido enviado', renglones.join('\n'), [{ text: 'Aceptar', onPress: volver }]);
+      else if (envio.last_error) renglones.push(`${envio.last_error}.`);
+      const sinNada = envio.estado_servidor === 'rechazado';
+      Alert.alert(sinNada ? 'Sin mercadería' : retenido ? 'Pedido retenido' : 'Pedido enviado', renglones.join('\n'), [{ text: 'Aceptar', onPress: volver }]);
     } catch (err) {
       haptic.error();
       Alert.alert('No se pudo guardar el pedido', mensajeDe(err));

@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
-from api.src.sales_orders.schemas import CotizacionPedido, SalesOrderCreate, SalesOrderUpdate, SalesOrderResponse, SalesOrderWithItems
+from api.src.sales_orders.schemas import CotizacionPedido, LineasPendientes, SalesOrderCreate, SalesOrderUpdate, SalesOrderResponse, SalesOrderWithItems
 from api.src.sales_orders import permisos, service
 
 router = APIRouter(prefix="/api/v1", tags=["sales-orders"], dependencies=[Depends(require_auth)])
@@ -139,3 +139,28 @@ async def faltantes(company_id: str, warehouse_id: str | None = Query(None), tod
                     db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
     """Regla 02-18: mercadería pedida que no alcanza, por producto y depósito, con los pedidos afectados."""
     return await service.list_faltantes(db, company_id, warehouse_id, todo)
+
+
+@router.get("/companies/{company_id}/sales-orders/pendientes")
+async def pendientes(company_id: str, db: AsyncSession = Depends(get_db)):
+    """Regla 01-09: lo que quedó esperando mercadería en los últimos 30 días."""
+    return await service.list_pendientes(db, company_id)
+
+
+@router.post("/companies/{company_id}/sales-orders/pendientes/reincorporar", response_model=SalesOrderResponse)
+async def reincorporar_pendientes(company_id: uuid.UUID, body: LineasPendientes, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    await permisos.exigir(db, user, company_id, "orders:manage")
+    try:
+        return await service.reincorporar_pendientes(db, company_id, body.ids, uuid.UUID(str(user["id"])))
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/companies/{company_id}/sales-orders/pendientes/quitar")
+async def quitar_pendientes(company_id: uuid.UUID, body: LineasPendientes, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    await permisos.exigir(db, user, company_id, "orders:manage")
+    try:
+        return {"quitadas": await service.quitar_pendientes(db, company_id, body.ids, uuid.UUID(str(user["id"])))}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))

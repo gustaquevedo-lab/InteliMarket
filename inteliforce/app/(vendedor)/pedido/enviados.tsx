@@ -23,6 +23,7 @@ const OTRAS: Record<string, string> = {
 function estadoDe(e: PedidoLocal): { texto: string; variante: 'success' | 'warning' | 'danger' } {
   if (e.status === 'failed') return { texto: 'No entró', variante: 'danger' };
   if (e.status !== 'done') return { texto: 'Por enviar', variante: 'warning' };
+  if (e.estado_servidor === 'rechazado') return { texto: 'Sin mercadería', variante: 'danger' };
   return e.estado_servidor === 'pendiente_aprobacion'
     ? { texto: 'Espera aprobación', variante: 'warning' }
     : { texto: 'Enviado', variante: 'success' };
@@ -96,7 +97,7 @@ export default function MisPedidosScreen() {
               {distinto && (
                 <Text style={{ color: theme.warning, marginTop: 6 }}>En el celular daba {formatGS(e.total_local)}.</Text>
               )}
-              {e.estado_servidor === 'pendiente_aprobacion' && !!e.last_error && (
+              {e.status === 'done' && !!e.last_error && (
                 <Text style={{ color: theme.warning, marginTop: 6 }}>{e.last_error}.</Text>
               )}
               {e.status === 'failed' && (

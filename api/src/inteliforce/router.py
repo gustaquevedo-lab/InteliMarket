@@ -167,14 +167,21 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
     from api.src.distribuidora.pricing_policy import resolve_customer_product_prices
     from api.src.inventory.models import Warehouse
     from api.src.products.models import Product
+    from api.src.sales_orders import permisos
     from api.src.sales_orders.models import SalesOrder
     from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate
-    from api.src.sales_orders.service import create_order as create_sales_order, mensaje_retencion
+    from api.src.sales_orders.service import create_order as create_sales_order, mensaje_retencion, pendientes_del_pedido
 
     rep = await _current_rep(db, user)
     warehouse = await db.get(Warehouse, rep.warehouse_id) if rep.warehouse_id else None
     if not warehouse:
         raise HTTPException(status_code=400, detail=f"El vendedor {rep.nombre} no tiene depósito asignado")
+
+    async def _respuesta(o) -> dict:
+        esperan = await pendientes_del_pedido(db, o.id)
+        avisos = [mensaje_retencion(o), "Quedó pendiente por falta de mercadería: " + ", ".join(esperan) if esperan else None]
+        return {"id": str(o.id), "numero": o.numero, "total": float(o.total or 0), "estado": o.estado,
+                "motivo": ". ".join(a for a in avisos if a) or None}
 
     # Idempotencia por client_op_id (01-26)
     order_id = (
@@ -184,13 +191,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
     if order_id is not None:
         existing = (await db.execute(select(SalesOrder).where(SalesOrder.id == order_id))).scalar_one_or_none()
         if existing:
-            return {
-                "id": str(existing.id),
-                "numero": existing.numero,
-                "total": float(existing.total or 0),
-                "estado": existing.estado,
-                "motivo": mensaje_retencion(existing),
-            }
+            return await _respuesta(existing)
 
     ids = [i.product_id for i in data.items]
     products = {p.id: p for p in (await db.execute(select(Product).where(
@@ -324,20 +325,14 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         retencion_motivo=retencion_motivo,
         retencion_detalle=retencion_detalle,
         usar_precios_servidor=False,
+        faltantes_a_pendientes=await permisos.regla_empresa(db, rep.company_id, permisos.CONTROL_ESTRICTO),
     )
 
     try:
         order = await create_sales_order(db, order_data)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-
-    return {
-        "id": str(order.id),
-        "numero": order.numero,
-        "total": float(order.total or 0),
-        "estado": order.estado,
-        "motivo": mensaje_retencion(order),
-    }
+    return await _respuesta(order)
 
 
 @router.post("/sync", response_model=SyncResponse)

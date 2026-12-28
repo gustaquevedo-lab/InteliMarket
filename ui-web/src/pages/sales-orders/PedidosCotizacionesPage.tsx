@@ -18,6 +18,8 @@ import { formatPYG, formatDate } from "../../utils/format"
 import NuevoPedidoModal from "./NuevoPedidoModal"
 import { Modal } from "../../components/Modal"
 import FaltantesModal from "./FaltantesModal"
+import PendientesModal from "./PendientesModal"
+import { useFeatures } from "../../context/FeatureContext"
 
 /* ═══════════════════════════════════════════════════════════════════════
    METADATOS DE ESTADOS (ESTILO FACTURACIÓN)
@@ -52,6 +54,7 @@ export default function PedidosCotizacionesPage() {
   const toast = useToast()
   const confirm = useConfirm()
   const { user } = useAuth()
+  const { verticalSlug } = useFeatures()
 
   const enCotizaciones = useLocation().pathname.endsWith("/quotes")
   const [tab, setTab] = useState<"orders" | "quotes">(enCotizaciones ? "quotes" : "orders")
@@ -69,6 +72,7 @@ export default function PedidosCotizacionesPage() {
   const [showCreateOrder, setShowCreateOrder] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [verFaltantes, setVerFaltantes] = useState(false)
+  const [verPendientes, setVerPendientes] = useState(false)
 
   // ── COTIZACIONES ──────────────────────────────────────────────────────
   const [quotes, setQuotes] = useState<Quote[]>([])
@@ -291,6 +295,16 @@ export default function PedidosCotizacionesPage() {
               </button>
             )}
 
+            {tab === "orders" && verticalSlug === "distribuidora" && (
+              <button
+                onClick={() => setVerPendientes(true)}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-750 border border-slate-700/80 backdrop-blur-md transition flex items-center gap-2 shadow-sm"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                Pendientes
+              </button>
+            )}
+
             {tab === "orders" ? (
               <button
                 onClick={() => setShowCreateOrder(true)}
@@ -408,6 +422,7 @@ export default function PedidosCotizacionesPage() {
 
       {/* ══════════════════════ TAB 1: PEDIDOS DE VENTA ══════════════════════ */}
       {verFaltantes && <FaltantesModal onClose={() => setVerFaltantes(false)} />}
+      {verPendientes && <PendientesModal onClose={() => setVerPendientes(false)} onCambio={fetchOrders} />}
 
       {tab === "orders" && (
         <div className="space-y-4">
