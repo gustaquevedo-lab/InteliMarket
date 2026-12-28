@@ -700,6 +700,8 @@ export default function DespachoPage() {
                   <th className="text-left p-1.5">Cond.</th>
                   <th className="text-right p-1.5">Peso</th>
                   <th className="text-right p-1.5">Total</th>
+                  <th className="w-20 border-l text-left p-1.5">Llegada</th>
+                  <th className="w-20 border-l text-left p-1.5">Km</th>
                 </tr>
               </thead>
               <tbody>
@@ -711,10 +713,24 @@ export default function DespachoPage() {
                     <td className="p-1.5 uppercase">{c.condicion || "–"}</td>
                     <td className="p-1.5 text-right">{formatKg(c.peso_kg)}</td>
                     <td className="p-1.5 text-right font-semibold">{formatPYG(c.total)}</td>
+                    <td className="border-l" />
+                    <td className="border-l" />
                   </tr>
                 ))}
               </tbody>
             </table>
+
+            {/* 11-18: la declaración que firma el chofer en el sistema anterior */}
+            <div className="mt-6 text-xs" style={{ breakInside: "avoid" }}>
+              <p>
+                Declaro que he recibido todas las mercaderías detalladas en este resumen, previa verificación ítem por ítem, por las cuales
+                debo hacer posterior entrega de los documentos y valores recibidos a cambio de las mercaderías entregadas.
+              </p>
+              <div className="mx-auto mt-14 w-64 border-t border-gray-700 pt-1 text-center">
+                Firma del funcionario
+                {romaneo.chofer_nombre && <div className="font-medium">{romaneo.chofer_nombre}</div>}
+              </div>
+            </div>
           </div>
         </div>, document.body)}
     </div>
