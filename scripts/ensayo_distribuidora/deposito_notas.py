@@ -1,10 +1,15 @@
 """Una sola vez: poner a las notas de credito migradas el deposito que tienen en Columbia (notacredito.IDDEPOSITO). Lee la copia del legacy.
-DSN="host=... dbname=..." python deposito_notas.py [--aplicar]"""
+DSN="host=... dbname=..." [VIVO=ultimo IDNOTACREDITO de la copia] python deposito_notas.py [--aplicar]"""
 import os, sys, uuid
 import psycopg, pymysql
 NS = uuid.UUID("c0a5a600-0000-4000-8000-000000000001")
-my = pymysql.connect(read_default_file=os.path.expanduser("~/casa-gonzalito/auditoria_dic/lector.cnf"), database="columbia", charset="utf8", ssl_disabled=True).cursor()
-my.execute("SELECT IDNOTACREDITO, IDDEPOSITO FROM notacredito WHERE IDDEPOSITO > 0")
+if os.environ.get("VIVO"):  # las posteriores a la copia, del Columbia en uso (lectura liviana por clave)
+    sys.path.insert(0, os.path.expanduser("~/intelimarket/scripts/migracion_casa_gonzalito"))
+    import sync_incremental
+    my = sync_incremental.mysql_conn().cursor()
+else:
+    my = pymysql.connect(read_default_file=os.path.expanduser("~/casa-gonzalito/auditoria_dic/lector.cnf"), database="columbia", charset="utf8", ssl_disabled=True).cursor()
+my.execute("SELECT IDNOTACREDITO, IDDEPOSITO FROM notacredito WHERE IDDEPOSITO > 0 AND IDNOTACREDITO > %s", (int(os.environ.get("VIVO") or 0),))
 filas = my.fetchall()
 with psycopg.connect(os.environ["DSN"]) as pg, pg.cursor() as c:
     c.execute("SELECT id FROM warehouses"); deps = {r[0] for r in c.fetchall()}

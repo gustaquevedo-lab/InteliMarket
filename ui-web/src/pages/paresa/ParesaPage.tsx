@@ -7,6 +7,8 @@ import { formatPYG, formatDate, getTodayAsuncion } from "../../utils/format"
 const ARCHIVOS = [
   { tipo: "venta", label: "Ventas", porFecha: true },
   { tipo: "caja_unitaria", label: "Ventas en caja unitaria", porFecha: true },
+  { tipo: "control_caja", label: "Control de caja (con encabezado)", porFecha: true },
+  { tipo: "notas_credito", label: "Ventas y notas de crédito, cajas sin redondear", porFecha: true },
   { tipo: "clientes", label: "Clientes", porFecha: false },
   { tipo: "articulos", label: "Artículos", porFecha: false },
   { tipo: "vendedores", label: "Vendedores", porFecha: false },

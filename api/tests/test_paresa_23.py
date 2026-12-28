@@ -93,3 +93,11 @@ def test_coordenadas_del_legacy():
     assert f("-22.5302", "-55.7424") == (-22.5302, -55.7424)
     assert f("22.5528", "-55,7613") == (-22.5528, -55.7613)       # sin signo o con coma
     assert f("-22563701", "-55.73") == f("-1", "-5") == f("0", "0") == f(None, "x") == (None, None)
+
+
+def test_variantes_de_la_exportacion_08_10():
+    """ControlCaja_ sale con encabezado, y todas las variantes tienen su nombre de archivo."""
+    assert set(p_service.VARIANTES_VENTA) == {"venta", "caja_unitaria", "control_caja", "notas_credito"}
+    assert len(p_service.ENCABEZADO_CONTROL) == 15
+    txt = p_service.format_paresa_txt([["1"] * 15], p_service.ENCABEZADO_CONTROL)
+    assert txt.startswith("NUMFAC\tCODISAP\tNOMBRE") and len(txt.splitlines()) == 2

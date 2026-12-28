@@ -28,11 +28,11 @@ async def export_paresa(
 ):
     cid = user["company_id"]
     try:
-        if tipo in ("venta", "caja_unitaria"):
+        if tipo in service.VARIANTES_VENTA:
             if not fecha:
                 raise HTTPException(status_code=400, detail="El parámetro 'fecha' es obligatorio")
             res = await service.generate_venta_txt(
-                db, cid, fecha, modo=modo, user_id=user.get("id"), caja_unitaria=(tipo == "caja_unitaria")
+                db, cid, fecha, modo=modo, user_id=user.get("id"), tipo_archivo=tipo
             )
         elif tipo == "clientes":
             res = await service.generate_clientes_txt(db, cid)

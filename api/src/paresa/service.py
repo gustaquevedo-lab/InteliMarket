@@ -56,15 +56,25 @@ def build_paresa_filename(prefijo: str, now: Optional[datetime] = None) -> str:
 PROVEEDOR_PARESA = "UPPER(TRIM(sup.razon_social)) = 'PARAGUAY REFRESCOS'"
 
 
+# 08-10. ControlCaja_ es CajaUnitaria_ con encabezado; Notas_de_Credito_ lleva las cajas sin redondear y la nota al cliente PARESA.
+# "Guardar Ventas" por fecha de factura no se hizo: es la versión vieja de Venta_, con un descuento de 384 cambiado a mano por 400.
+VARIANTES_VENTA = {"venta": "Venta_", "caja_unitaria": "CajaUnitaria_", "control_caja": "ControlCaja_", "notas_credito": "Notas_de_Credito_"}
+ENCABEZADO_CONTROL = ["NUMFAC", "CODISAP", "NOMBRE", "FECCIERE", "CANT_CAJA", "PARCLIE", "RAZONSOCIAL", "MONTO", "PRECVENTA",
+                      "PRECVENTAA", "PORDES", "DESCUENTO", "CAJAUNIT", "NOMBREA", "NOMBREB"]
+
+
 async def generate_venta_txt(
     db: AsyncSession,
     company_id: str,
     fecha_cierre: date,
     modo: str = "fecha_cierre",
     user_id: Optional[str] = None,
-    caja_unitaria: bool = False,
+    tipo_archivo: str = "venta",
 ) -> dict:
-    """Reglas 08-01, 08-02, 08-03, 08-04, 08-10: genera Venta_ o CajaUnitaria_."""
+    """Reglas 08-01, 08-02, 08-03, 08-04, 08-10: genera Venta_ o una de sus variantes (VARIANTES_VENTA)."""
+    prefijo = VARIANTES_VENTA[tipo_archivo]
+    caja_unitaria = tipo_archivo in ("caja_unitaria", "control_caja")
+    con_notas = tipo_archivo == "notas_credito"
     if fecha_cierre >= date.today():
         raise ValueError("Solo se puede exportar fechas de cierre anteriores a hoy")
 
@@ -77,10 +87,10 @@ async def generate_venta_txt(
                   AND tipo_archivo = :tipo
                 ORDER BY created_at DESC LIMIT 1
             """),
-            {"cid": company_id, "fec": fecha_cierre, "tipo": "caja_unitaria" if caja_unitaria else "venta"},
+            {"cid": company_id, "fec": fecha_cierre, "tipo": tipo_archivo},
         )).first()
         if not batch or not batch.route_session_ids:
-            return {"filename": build_paresa_filename("Venta_"), "filas": 0, "cajas_total": 0.0, "monto_total": 0, "rows": [], "content": ""}
+            return {"filename": build_paresa_filename(prefijo), "filas": 0, "cajas_total": 0.0, "monto_total": 0, "rows": [], "content": ""}
         sess_ids = [uuid.UUID(str(x)) for x in batch.route_session_ids]
         sess_filter = "rs.id = ANY(:sids)"
         params: dict = {"cid": company_id, "sids": sess_ids}
@@ -198,7 +208,7 @@ async def generate_venta_txt(
 
             has_sub = bool(r.cod_subramo and str(r.cod_subramo).strip() not in ("", "0"))
             # 08-03/08-04: la nota lleva su propio cliente; la venta, el PARCLIE de zparruta division 2
-            parclie = (r.codigo_legacy if is_nc else r.paresa_parclie if has_sub else None) or "9999"
+            parclie = (r.codigo_legacy if is_nc and not con_notas else r.paresa_parclie if has_sub else None) or "9999"
             razon = "VENTAS MOSTRADOR" if (not is_nc and parclie == "9999") else clean_paresa_text(r.razon_social or "ND", 40)
             row = [
                 format_paresa_numfac(r.numero, is_nc=is_nc),
@@ -214,6 +224,8 @@ async def generate_venta_txt(
                 0,
                 int(desc_unit),
             ]
+            if con_notas:
+                row[4] = f"{(qty / upc * sign):.4f}"
             if caja_unitaria:
                 # 08-10: como el legacy, número sin apóstrofo, cajas sin redondear y CAJAUNIT del producto (cajas unitarias de UNA caja)
                 row[0] = row[0].lstrip("'")
@@ -231,12 +243,10 @@ async def generate_venta_txt(
     _append_rows(sale_rows, is_nc=False)
     _append_rows(nc_rows, is_nc=True)
 
-    prefijo = "CajaUnitaria_" if caja_unitaria else "Venta_"
     filename = build_paresa_filename(prefijo)
-    content = format_paresa_txt(out_rows)
+    content = format_paresa_txt(out_rows, ENCABEZADO_CONTROL if tipo_archivo == "control_caja" else None)
 
     # Registrar lote (idempotente por fecha + tipo)
-    tipo_archivo = "caja_unitaria" if caja_unitaria else "venta"
     existing = (await db.execute(
         text("""
             SELECT id FROM paresa_export_batches
