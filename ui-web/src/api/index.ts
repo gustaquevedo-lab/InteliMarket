@@ -1764,7 +1764,7 @@ export const api = {
       list: () => client.get<TenantUser[]>("/v1/auth/users"),
       create: (data: { email: string; password?: string; nombre: string; telefono?: string; rol?: string; role_id?: string }) =>
         client.post<{ id: string; email: string; nombre: string; rol: string; temporary_password?: string }>("/v1/auth/users", data),
-      update: (id: string, data: { nombre?: string; telefono?: string; rol?: string; activo?: boolean; foto_url?: string }) =>
+      update: (id: string, data: { nombre?: string; telefono?: string; rol?: string; role_id?: string; activo?: boolean; foto_url?: string }) =>
         client.patch<TenantUser>(`/v1/auth/users/${id}`, data),
       delete: (id: string) => client.delete<{ success: boolean; message: string }>(`/v1/auth/users/${id}`),
       resetPassword: (id: string, newPassword?: string) =>
@@ -2445,7 +2445,7 @@ export const api = {
     setRolePermissions: (roleId: string, permissionIds: string[]) => client.post<void>(`/v1/rbac/roles/${roleId}/permissions`, { permission_ids: permissionIds }),
     updateRolePermissions: (roleId: string, permissionIds: string[]) => client.post<void>(`/v1/rbac/roles/${roleId}/permissions`, { permission_ids: permissionIds }),
     seedRoles: () => client.post<void>("/v1/rbac/seed"),
-    myPermissions: () => client.get<{ is_administrador: boolean; permissions: string[] }>("/v1/rbac/me/permissions"),
+    myPermissions: () => client.get<{ is_administrador: boolean; permissions: string[]; control_estricto?: boolean }>("/v1/rbac/me/permissions"),
     seed: () => client.post<void>("/v1/rbac/seed"),
   },
   purchases: {

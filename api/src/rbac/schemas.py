@@ -98,6 +98,7 @@ DEFAULT_PERMISSIONS = [
     ("logistics:view", "Ver logística", "logistics"),
     ("logistics:manage", "Gestionar logística", "logistics"),
     # Price Lists
+    ("users:manage", "Administrar usuarios y roles", "users"),
     ("price_lists:view", "Ver listas de precios", "price_lists"),
     ("price_lists:manage", "Gestionar listas de precios", "price_lists"),
     # Variants

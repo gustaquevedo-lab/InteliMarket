@@ -32,12 +32,12 @@ if os.getenv("ENSAYO_PERFIL"):
 from fastapi import Depends, Request
 from api.src.auth.middleware import get_current_user, require_auth
 from api.src.db import get_db
-from api.src.sales_orders.permisos import exigir_escritura
+from api.src.sales_orders.permisos import exigir_modulo
 CID, TID = "00000000-0000-0000-0000-000000000010", "00000000-0000-0000-0000-000000000001"
 NS = None
 act, U, C = {}, {}, collections.defaultdict(lambda: dict(n=0, mal=[]))   # C: controles
 async def quien(request: Request, db=Depends(get_db)):   # el usuario es de mentira, la regla de escritura (11-10) es la verdadera
-    await exigir_escritura(db, dict(act), request.method, request.url.path); return dict(act)
+    await exigir_modulo(db, dict(act), request.method, request.url.path); return dict(act)
 app.dependency_overrides[get_current_user] = quien
 if require_auth is not get_current_user: app.dependency_overrides[require_auth] = quien
 def como(k): act.clear(); act.update(U[k])
@@ -764,12 +764,24 @@ async def maestros(h, D):
     r = await h.patch(casos[0][1], json=dict(limite_credito=1)); cierto("administrador cambia un limite", r.status_code == 200, f"{r.status_code} {r.text[:200]}")
 
 
+async def lecturas(h, D):
+    """11-10: que consultas de oficina responde el servidor a un vendedor (solo mira; lista lo que contesta)."""
+    N = "00000000-0000-0000-0000-0000000000ff"; como("vend"); abiertas = []
+    for ruta, ms in app.openapi()["paths"].items():
+        if "get" not in ms or ruta.startswith("/v1/") or re.search("whatsapp|/sync|sifen|/ai/|/stream|/ws", ruta): continue
+        if not re.search(LECTURA_OFICINA, ruta): continue
+        u = ruta.replace("{company_id}", CID); u = re.sub(r"\{\w+\}", N, u); r = await h.get(u, params=dict(company_id=CID, desde="2026-12-01", hasta="2026-12-23", fecha="2026-12-23", fecha_desde="2026-12-01", fecha_hasta="2026-12-23"))
+        if r.status_code != 403: abiertas.append(f"{r.status_code} {len(r.content):7d} {ruta}")
+    print("ABIERTAS", len(abiertas)); print("\n".join(abiertas))
+LECTURA_OFICINA = "finan|accounting|libro|bank|treasury|tesoreria|expens|petty|payable|receivable|checks|purchase|supplier|payroll|sueldok|employee|commission|report|analytics|dashboard|audit|credit|ledger|budget|cash|caja|fiscal|rbac|auth/users|margin|cost|profit|bi/"
+
+
 async def main():
     await base(); D = json.load(open(ENTRADA)); P = app.openapi()["paths"]; v = [p for p in P if "/trips" in p or "/viajes" in p]
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "actividades": actividades}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "lecturas": lecturas, "actividades": actividades}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

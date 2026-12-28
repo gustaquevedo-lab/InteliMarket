@@ -19,12 +19,21 @@ from sqlalchemy import text
 from api.src.auth.jwt import create_access_token, create_refresh_token
 from api.src.db import async_session_factory as S
 from api.src.main import app
+from api.src.rbac.service import texto_de_rol
 assert os.environ["DATABASE_URL"].endswith(f"5455/{BASE}")
 
 @app.get("/api/ensayo/entrar")
 async def entrar(rol: str = "admin"):
-    """Entra como el primer usuario activo de ese rol, sin clave. Solo existe en este programa de ensayo."""
+    """Entra como el primer usuario activo de ese rol, sin clave. Solo existe en este programa de ensayo.
+    rol=rbac:Compras entra con ese rol de permisos: en la copia se lo da a uno de los usuarios de prueba, que casi todos son Vendedor."""
     async with S() as db:
+        if rol.startswith("rbac:"):
+            r = (await db.execute(text("SELECT id FROM rbac_roles WHERE name=:n"), {"n": rol[5:]})).first()
+            if not r: raise HTTPException(404, f"no existe el rol {rol[5:]}")
+            rol = texto_de_rol(rol[5:]); await db.execute(text("SELECT pg_advisory_xact_lock(1110)"))   # dos roles a la vez no toman al mismo usuario
+            if not (await db.execute(text("SELECT 1 FROM users WHERE rol=:r"), {"r": rol})).first():
+                i = (await db.execute(text("UPDATE users SET rol=:r WHERE id=(SELECT id FROM users WHERE rol='vendedor' AND activo AND EXISTS (SELECT 1 FROM rbac_user_roles x WHERE x.user_id=users.id) ORDER BY id DESC LIMIT 1) RETURNING id"), {"r": rol})).scalar_one()
+                await db.execute(text("UPDATE rbac_user_roles SET role_id=:r WHERE user_id=:i"), {"r": r[0], "i": i})
         u = (await db.execute(text("SELECT u.id,u.email,u.nombre,u.rol,u.is_superadmin,t.id,t.slug FROM users u LEFT JOIN user_tenants ut ON ut.user_id=u.id LEFT JOIN tenants t ON t.id=ut.tenant_id WHERE u.rol=:r AND u.activo ORDER BY (t.id IS NULL),u.id LIMIT 1"), {"r": rol})).first()
         if not u: raise HTTPException(404, f"no hay usuario activo con rol {rol}")
         await db.execute(text("UPDATE users SET current_session_id='ensayo', must_change_password=false WHERE id=:i"), {"i": u[0]}); await db.commit()

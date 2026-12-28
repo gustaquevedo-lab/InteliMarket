@@ -116,6 +116,7 @@ class UpdateUserRequest(BaseModel):
     nombre: Optional[str] = None
     telefono: Optional[str] = None
     rol: Optional[str] = None
+    role_id: Optional[UUID] = None
     activo: Optional[bool] = None
     foto_url: Optional[str] = None
 

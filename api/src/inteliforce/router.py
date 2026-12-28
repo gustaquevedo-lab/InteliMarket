@@ -453,7 +453,7 @@ async def motivos_no_venta(db: AsyncSession = Depends(get_db), user=Depends(requ
 async def reporte_diario(
     fecha: date,
     db: AsyncSession = Depends(get_db),
-    user=Depends(require_role("admin", "gerente", "gerente_comercial", "supervisor", "encargado")),
+    user=Depends(require_role("admin", "gerente", "gerente_comercial", "supervisor", "encargado", "tesoreria")),
 ):
     return await service.reporte_diario(db, user["company_id"], fecha)
 

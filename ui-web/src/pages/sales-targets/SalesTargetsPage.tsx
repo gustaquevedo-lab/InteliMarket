@@ -61,9 +61,9 @@ function KpiCard({ icon: Icon, label, value, sub, color = "primary" }: { icon: a
   )
 }
 
-function PeriodoSelector({ tipo, setTipo, ref, setRef, label }: { tipo: PeriodoTipo; setTipo: (t: PeriodoTipo) => void; ref: Date; setRef: (d: Date) => void; label: string }) {
+function PeriodoSelector({ tipo, setTipo, fecha, setRef, label }: { tipo: PeriodoTipo; setTipo: (t: PeriodoTipo) => void; fecha: Date; setRef: (d: Date) => void; label: string }) {
   const shift = (dir: number) => {
-    const d = new Date(ref)
+    const d = new Date(fecha)
     if (tipo === "mensual") d.setMonth(d.getMonth() + dir)
     else if (tipo === "quincenal") d.setDate(d.getDate() + dir * 15)
     else d.setDate(d.getDate() + dir * 7)
@@ -803,7 +803,7 @@ export default function SalesTargetsPage() {
           <p className="text-sm text-gray-400">Casa Gonzalito — seguimiento en tiempo real</p>
         </div>
         {!isAdmin && (
-          <PeriodoSelector tipo={periodoTipo} setTipo={setPeriodoTipo} ref={periodoRef} setRef={setPeriodoRef} label={periodo.label} />
+          <PeriodoSelector tipo={periodoTipo} setTipo={setPeriodoTipo} fecha={periodoRef} setRef={setPeriodoRef} label={periodo.label} />
         )}
       </div>
 

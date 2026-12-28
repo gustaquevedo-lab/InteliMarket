@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react"
+import { useState, useEffect, useMemo, useRef, type ComponentType, type ReactNode } from "react"
 import ErrorBoundary from "./ErrorBoundary"
 import { Outlet, useNavigate, useLocation } from "react-router-dom"
 import {
@@ -150,7 +150,7 @@ const navGroups: NavGroup[] = [
   }
 ]
 
-export default function Layout() {
+export default function Layout({ guarda: Guarda }: { guarda: ComponentType<{ children: ReactNode }> }) {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [themeDropdownOpen, setThemeDropdownOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState("")
@@ -160,7 +160,7 @@ export default function Layout() {
   const { user, logout } = useAuth()
   const { theme, setTheme } = useTheme()
   const { hasFeature } = useFeatures()
-  const { hasPermission } = usePermissions()
+  const { hasPermission, puedeVer } = usePermissions()
   const navigate = useNavigate()
   const location = useLocation()
 
@@ -262,6 +262,7 @@ export default function Layout() {
               if (item.superadminOnly && user?.rol !== "superadmin") return false
               if (item.feature && !hasFeature(item.feature)) return false
               if (item.permission && !hasPermission(item.permission)) return false
+              if (!puedeVer(item.path)) return false
               return true
             })
 
@@ -434,7 +435,7 @@ export default function Layout() {
             {/* Quick Actions & Notifications */}
             <div className="flex items-center gap-1 sm:gap-2">
               <button
-                onClick={() => navigate("/sales")}
+                onClick={() => navigate(puedeVer("/sales") ? "/sales" : "/sales-orders")}
                 className="hidden sm:flex items-center gap-1.5 bg-teal-600/10 hover:bg-teal-600/20 text-teal-700 dark:text-teal-300 px-3 py-2 rounded-lg text-sm font-bold transition-colors"
               >
                 <Plus className="w-4 h-4" />
@@ -465,7 +466,7 @@ export default function Layout() {
 
         <main className="flex-1 overflow-y-auto p-4 lg:p-6">
           <ErrorBoundary>
-            <Outlet />
+            <Guarda><Outlet /></Guarda>
           </ErrorBoundary>
         </main>
       </div>

@@ -1,6 +1,8 @@
 """RBAC service"""
 
-from sqlalchemy import select, delete
+import unicodedata
+
+from sqlalchemy import select, delete, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, List
 import uuid
@@ -139,6 +141,45 @@ async def assign_user_role(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid
     return True
 
 
+# users.rol es el texto que todavia miran muchos modulos (require_role, metas, sueldos). Tiene que decir lo mismo que los
+# permisos: se deriva del rol asignado, no se escribe a mano.
+_TEXTO_DE_ROL = {"administrador": "admin", "caja_y_tesoreria": "tesoreria", "contabilidad": "contador"}
+
+
+def texto_de_rol(nombre: Optional[str]) -> str:
+    plano = unicodedata.normalize("NFKD", nombre or "").encode("ascii", "ignore").decode().strip().lower().replace(" ", "_")
+    return _TEXTO_DE_ROL.get(plano, plano)
+
+
+async def buscar_rol(db: AsyncSession, role_id=None, texto: Optional[str] = None) -> Optional[Role]:
+    roles = (await db.execute(select(Role))).scalars().all()
+    if role_id:
+        return next((r for r in roles if str(r.id) == str(role_id)), None)
+    return next((r for r in roles if texto and texto_de_rol(r.name) == texto_de_rol(texto)), None)
+
+
+async def sincronizar_texto_de_rol(db: AsyncSession, user_id, tenant_id) -> None:
+    """Deja en users.rol el rol asignado; si tiene varios, el que mas permite. No confirma."""
+    nombre = (await db.execute(
+        select(Role.name).join(UserRole, UserRole.role_id == Role.id)
+        .outerjoin(RolePermission, RolePermission.role_id == Role.id)
+        .where(UserRole.user_id == user_id, UserRole.tenant_id == tenant_id)
+        .group_by(Role.id, Role.name).order_by((Role.name == "Administrador").desc(), func.count(RolePermission.permission_id).desc(), Role.name).limit(1)
+    )).scalar()
+    if nombre:
+        p = {"r": texto_de_rol(nombre), "u": str(user_id), "t": str(tenant_id)}
+        await db.execute(text("UPDATE users SET rol = :r WHERE id = CAST(:u AS uuid) AND rol IS DISTINCT FROM 'super_admin'"), p)
+        await db.execute(text("UPDATE user_tenants SET rol = :r WHERE user_id = CAST(:u AS uuid) AND tenant_id = CAST(:t AS uuid)"), p)
+
+
+async def fijar_rol(db: AsyncSession, user_id, tenant_id, role: Role) -> None:
+    """El usuario queda con ese rol y solo ese: permisos y texto. No confirma."""
+    await db.execute(delete(UserRole).where(UserRole.user_id == user_id, UserRole.tenant_id == tenant_id))
+    db.add(UserRole(user_id=user_id, tenant_id=tenant_id, role_id=role.id))
+    await db.flush()
+    await sincronizar_texto_de_rol(db, user_id, tenant_id)
+
+
 async def remove_user_role(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid.UUID, role_id: uuid.UUID) -> bool:
     result = await db.execute(
         delete(UserRole).where(
@@ -221,7 +262,7 @@ async def check_permission(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid
         ).where(
             UserRole.user_id == user_id,
             UserRole.tenant_id == tenant_id,
-            Permission.name == permission
+            Permission.name.in_([permission, *(p for p, otros in INCLUYE.items() if permission in otros)])
         ).limit(1)  # dos roles pueden dar el mismo permiso
     )
     if result.scalar_one_or_none():
@@ -245,6 +286,10 @@ async def check_permission(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid
     return False
 
 
+# El permiso de la izquierda ya incluye los de la derecha: el mismo derecho con el nombre que piden otras rutas y pantallas.
+INCLUYE = {"price_lists:write": ("price_lists:manage", "price_lists:view", "products:edit_price")}
+
+
 async def get_effective_permissions(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid.UUID) -> List[str]:
     """Todos los nombres de permiso que el usuario tiene de verdad, via
     cualquiera de sus roles RBAC -- usado por el frontend para decidir que
@@ -260,7 +305,8 @@ async def get_effective_permissions(db: AsyncSession, user_id: uuid.UUID, tenant
             UserRole.tenant_id == tenant_id,
         )
     )
-    return [row[0] for row in result.all()]
+    propios = [row[0] for row in result.all()]
+    return list(dict.fromkeys(propios + [x for p in propios for x in INCLUYE.get(p, ())]))
 
 
 async def is_administrador(db: AsyncSession, user_id: uuid.UUID, tenant_id: uuid.UUID) -> bool:

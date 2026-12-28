@@ -1,4 +1,5 @@
 // Abre cada pantalla del menu sobre la copia y anota lo que falla.   node recorrer.cjs [rol] [salida] [ruta,ruta]
+// rol puede ser uno de permisos: "rbac:Compras". La pantalla que ese rol no puede ver sale como "cerrada".
 // PW = carpeta de playwright-core. Guarda una foto por pantalla y resumen.json en la salida.
 const fs = require("fs"), path = require("path")
 const { chromium } = require(process.env.PW || "playwright-core")
@@ -6,16 +7,16 @@ const rol = process.argv[2] || "admin", out = process.argv[3] || "/tmp/pantallas
 const UI = process.env.UI || "http://127.0.0.1:5199", raiz = path.join(__dirname, "../../..")
 const menu = fs.readFileSync(path.join(raiz, "ui-web/src/components/Layout.tsx"), "utf8")
 const items = [...menu.matchAll(/label: "([^"]+)", path: "([^"]+)"/g)].map(m => ({ n: m[1], p: m[2] }))
-const lista = solo ? solo.split(",").map(p => ({ n: p, p })) : items
+const lista = (solo ? solo.split(",").map(p => ({ n: p, p })) : items).filter(x => solo || x.p !== "/portal/proveedores/dashboard")   // ese es el ingreso de los proveedores, no del ERP
 fs.mkdirSync(out, { recursive: true })
 ;(async () => {
-  const t = await (await fetch(`${UI}/api/ensayo/entrar?rol=${rol}`)).json()
+  const t = await (await fetch(`${UI}/api/ensayo/entrar?rol=${encodeURIComponent(rol)}`)).json()
   if (!t.access_token) throw new Error(JSON.stringify(t))
   const b = await chromium.launch(), R = []
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 }, timezoneId: "America/Asuncion", locale: "es-PY", serviceWorkers: "block" })
   await ctx.addInitScript(t => { localStorage.setItem("access_token", t.access_token); localStorage.setItem("refresh_token", t.refresh_token) }, t)
   const cola = [...lista]
-  await Promise.all(Array.from({ length: 6 }, async () => {
+  await Promise.all(Array.from({ length: Number(process.env.PESTANAS || 6) }, async () => {
     for (let it; (it = cola.shift());) {
       const pg = await ctx.newPage(), e = { ...it, http: [], js: [], lento: [] }, t0 = Date.now(), veces = {}, vivos = new Set()
       pg.on("request", r => { if (r.url().includes("/api/") && !/monitor|heartbeat/.test(r.url())) vivos.add(r) }); for (const f of ["requestfinished", "requestfailed"]) pg.on(f, r => vivos.delete(r))
@@ -37,7 +38,7 @@ fs.mkdirSync(out, { recursive: true })
   }))
   await b.close(); fs.writeFileSync(path.join(out, "resumen.json"), JSON.stringify(R, null, 1))
   for (const e of R.sort((a, b) => lista.findIndex(x => x.p === a.p) - lista.findIndex(x => x.p === b.p))) {
-    const mal = e.http.length || e.js.length || e.lento.length; console.log(`${mal ? "MAL" : "ok "} ${e.p}${e.url && e.url !== e.p ? " -> " + e.url : ""} ${e.ms}ms ${e.txt ? "" : "VACIA"}`)
+    const mal = e.http.length || e.js.length || e.lento.length; console.log(`${mal ? "MAL" : /^🔒|No tenés acceso/.test(e.txt || "") ? "cerrada" : "ok "} ${e.p}${e.url && e.url !== e.p ? " -> " + e.url : ""} ${e.ms}ms ${e.txt ? "" : "VACIA"}`)
     for (const x of [...e.http, ...e.js, ...e.lento]) console.log("      " + x.replace(/\s+/g, " "))
   }
   console.log(`${rol}: ${R.length} pantallas, ${R.filter(e => e.http.length || e.js.length).length} con error`)

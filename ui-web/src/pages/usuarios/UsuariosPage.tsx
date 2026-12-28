@@ -72,6 +72,10 @@ export default function UsuariosPage() {
       toast.warning("Campos Requeridos", "El nombre y correo electrónico son obligatorios.")
       return
     }
+    if (!editingUser && roles.length > 0 && !form.role_id) {
+      toast.warning("Falta el rol", "Elegí qué rol va a tener el usuario.")
+      return
+    }
     setSubmitting(true)
     try {
       if (editingUser) {
@@ -79,6 +83,7 @@ export default function UsuariosPage() {
           nombre: form.nombre,
           telefono: form.telefono || undefined,
           rol: form.rol || undefined,
+          role_id: form.role_id || undefined,
         })
         toast.success("¡Usuario Actualizado!", `Los datos de ${form.nombre} se guardaron en la base de datos.`)
       } else {
@@ -608,13 +613,8 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
   const [telefono, setTelefono] = useState(user?.telefono || "")
   const [rol, setRol] = useState(user?.tenant_rol || user?.rol || "cajero")
   const [roleId, setRoleId] = useState(() => {
-    // Pre-seleccionar el role_id si existe en la BD con ese nombre
-    if (roles.length > 0) {
-      const match = roles.find(r => r.name?.toLowerCase().includes(user?.tenant_rol?.toLowerCase() || "") ||
-        r.name?.toLowerCase().includes(user?.rol?.toLowerCase() || ""))
-      return match?.id || roles[0]?.id || ""
-    }
-    return ""
+    // El rol que tiene de verdad. Si no se reconoce queda sin elegir: preseleccionar el primero de la lista seria Administrador.
+    return roles.find(r => !!r.name && user?.role_names?.includes(r.name))?.id || ""
   })
   const [password, setPassword] = useState("")
 
@@ -636,7 +636,7 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
     }
   }
 
-  const selectValue = roles.length > 0 ? (roleId || roleOptions[0]?.id || "") : rol
+  const selectValue = roles.length > 0 ? roleId : rol
 
   return (
     <Modal open onClose={onClose} title={user ? "Editar Colaborador" : "Registrar Nuevo Colaborador"} size="md">
@@ -692,6 +692,7 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
             value={selectValue}
             onChange={handleRoleChange}
           >
+            {roles.length > 0 && !roleId && <option value="">Elegir rol…</option>}
             {roleOptions.map((r) => (
               <option key={r.id} value={r.id}>
                 {r.label}
@@ -732,7 +733,7 @@ function UserModal({ user, roles, onClose, onSubmit, submitting }: UserModalProp
           <button
             type="button"
             className="flex-1 py-2.5 rounded-2xl bg-gradient-to-r from-blue-600 via-indigo-600 to-cyan-600 hover:from-blue-500 hover:to-cyan-500 text-white text-xs font-black shadow-lg shadow-blue-500/25 transition cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
-            onClick={() => onSubmit({ email, nombre, telefono, rol, role_id: roleId, password })}
+            onClick={() => onSubmit({ email, nombre, telefono, rol, role_id: user && user.role_names?.includes(roles.find(r => r.id === roleId)?.name || "") ? "" : roleId, password })}
             disabled={submitting}
           >
             {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : user ? "Guardar Cambios" : "Crear Usuario"}

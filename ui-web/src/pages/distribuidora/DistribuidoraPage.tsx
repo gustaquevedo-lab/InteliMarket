@@ -1,4 +1,5 @@
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
+import { usePermissions } from "../../context/PermissionsContext"
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { api, COMPANY_ID } from "../../api"
@@ -47,6 +48,7 @@ const StatusBadge = ({ status }: { status: string }) => {
 export default function DistribuidoraPage() {
   const navigate = useNavigate()
   useEntityLookup()
+  const { hasPermission } = usePermissions()
   const [custMap, setCustMap] = useState<Record<string, string>>({})
   const [usersMap, setUsersMap] = useState<Record<string, string>>({})
   const [sellersList, setSellersList] = useState<any[]>([])
@@ -59,7 +61,7 @@ export default function DistribuidoraPage() {
       setCustMap(map)
     }).catch(() => {})
 
-    api.auth.users.list().then((list: any) => {
+    if (hasPermission("users:manage")) api.auth.users.list().then((list: any) => {
       const map: Record<string, string> = {}
       const userArr = Array.isArray(list) ? list : []
       userArr.forEach((u: any) => { if (u.id) map[u.id] = u.nombre || u.email })

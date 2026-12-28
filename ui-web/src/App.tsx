@@ -1,7 +1,8 @@
 import { useEffect } from "react"
 import { loadEmpresa, useEmpresa } from "./utils/company"
+import { inicioSinInformes } from "./utils/modulos"
 import { lazy, Suspense } from "react"
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom"
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom"
 import { ThemeProvider } from "./context/ThemeContext"
 import { AuthProvider, useAuth } from "./context/AuthContext"
 import { FeatureProvider, useFeatures } from "./context/FeatureContext"
@@ -196,6 +197,14 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
+// Pantallas de oficina: se controlan en un solo lugar, por su ruta (utils/modulos.ts).
+function PantallaPermitida({ children }: { children: React.ReactNode }) {
+  const { puedeVer, loading } = usePermissions()
+  const { pathname } = useLocation()
+  if (loading) return <PageLoader />
+  return puedeVer(pathname) ? <>{children}</> : <SinAcceso />
+}
+
 function SuperadminRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth()
   if (loading) return <PageLoader />
@@ -224,25 +233,27 @@ function FeatureRoute({ feature, children }: { feature: string; children: React.
   return <>{children}</>
 }
 
+function SinAcceso() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-body-light dark:bg-body-dark">
+      <div className="text-center p-8 animate-fade-in">
+        <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
+          <span className="text-2xl">🔒</span>
+        </div>
+        <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">No tenés acceso a este módulo</h2>
+        <p className="text-gray-500 dark:text-gray-400 max-w-xs mx-auto">
+          Tu rol no incluye permiso para esta pantalla. Si creés que deberías tenerlo, pedile a un administrador que te lo asigne desde Permisos & Roles.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 function PermissionRoute({ permission, anyPermission, children }: { permission?: string; anyPermission?: string[]; children: React.ReactNode }) {
   const { hasPermission, hasAnyPermission, loading } = usePermissions()
   if (loading) return <PageLoader />
   const allowed = permission ? hasPermission(permission) : anyPermission ? hasAnyPermission(...anyPermission) : true
-  if (!allowed) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-body-light dark:bg-body-dark">
-        <div className="text-center p-8 animate-fade-in">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
-            <span className="text-2xl">🔒</span>
-          </div>
-          <h2 className="text-xl font-bold text-gray-900 dark:text-white mb-2">No tenés acceso a este módulo</h2>
-          <p className="text-gray-500 dark:text-gray-400 max-w-xs mx-auto">
-            Tu rol no incluye permiso para esta pantalla. Si creés que deberías tenerlo, pedile a un administrador que te lo asigne desde Permisos & Roles.
-          </p>
-        </div>
-      </div>
-    )
-  }
+  if (!allowed) return <SinAcceso />
   return <>{children}</>
 }
 
@@ -253,13 +264,14 @@ function PermissionRoute({ permission, anyPermission, children }: { permission?:
 // completo de siempre -- esto no le saca nada a nadie, solo agrega vistas
 // mas utiles para los 3 roles nuevos.
 function DashboardRouter() {
-  const { isAdministrador, hasPermission, hasAnyPermission, loading } = usePermissions()
+  const { isAdministrador, hasPermission, hasAnyPermission, controlEstricto, loading } = usePermissions()
   if (loading) return <PageLoader />
   if (!isAdministrador) {
     if (hasPermission("salon:manage")) return <Suspense fallback={<PageLoader />}><SalonDashboard /></Suspense>
     if (hasPermission("inventory:adjust")) return <Suspense fallback={<PageLoader />}><DepositoDashboard /></Suspense>
     if (hasAnyPermission("crm:update", "crm:campaigns")) return <Suspense fallback={<PageLoader />}><AtencionClienteDashboard /></Suspense>
   }
+  if (controlEstricto && !hasAnyPermission("reports:view", "accounting:write")) return <Navigate to={inicioSinInformes(hasPermission)} replace />
   return <Suspense fallback={<PageLoader />}><Dashboard /></Suspense>
 }
 
@@ -299,7 +311,7 @@ function AppRoutes() {
         path="/"
         element={
           <ProtectedRoute>
-            <Layout />
+            <Layout guarda={PantallaPermitida} />
           </ProtectedRoute>
         }
       >

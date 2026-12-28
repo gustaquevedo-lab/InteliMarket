@@ -17,7 +17,7 @@ from api.src.employee_accounts.schemas import (
     MovementCreate,
 )
 
-_PRIVILEGED_ROLES = {"admin", "superadmin", "super_admin", "owner", "gerente", "gerente_comercial", "supervisor", "tesoreria", "rrhh", "encargado"}
+_PRIVILEGED_ROLES = {"admin", "superadmin", "super_admin", "owner", "gerente", "gerente_comercial", "supervisor", "tesoreria", "contador", "rrhh", "encargado"}
 
 # Saldos y anticipos del personal: un vendedor no los ve ni los carga.
 router = APIRouter(

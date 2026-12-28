@@ -20,7 +20,7 @@ def _pasa(monkeypatch, metodo, ruta, propios=(), estricto=True, **extra):
     monkeypatch.setattr(permisos, "regla_empresa", regla)
     monkeypatch.setattr(permisos, "get_effective_permissions", efectivos)
     try:
-        asyncio.run(permisos.exigir_escritura(None, {**U, **extra}, metodo, ruta))
+        asyncio.run(permisos.exigir_modulo(None, {**U, **extra}, metodo, ruta))
     except HTTPException as e:
         assert e.status_code == 403
         return False
@@ -37,7 +37,6 @@ VENDEDOR = ("customers:view", "orders:create", "products:view")
 ])
 def test_el_vendedor_no_escribe(monkeypatch, ruta):
     assert not _pasa(monkeypatch, "POST", ruta, VENDEDOR)
-    assert _pasa(monkeypatch, "GET", ruta, VENDEDOR)
     assert _pasa(monkeypatch, "POST", ruta, VENDEDOR, estricto=False)
     assert _pasa(monkeypatch, "POST", ruta, is_superadmin=True)
 
@@ -52,3 +51,37 @@ def test_cada_rol_escribe_lo_suyo(monkeypatch):
     assert _pasa(monkeypatch, "POST", "/api/v1/purchase-orders", ["purchases:create"])
     assert _pasa(monkeypatch, "POST", "/api/v1/expenses", ["ruta_caja:deposit"])
     assert not _pasa(monkeypatch, "POST", "/api/v1/integrated-finance/accounting/periods", ["ruta_caja:deposit"])
+
+
+DEPOSITO = ("inventory:transfer", "orders:manage", "products:view", "purchases:receive", "viajes:operate")
+CAJERO = ("customers:view", "reports:view", "ruta_caja:operate")
+
+
+@pytest.mark.parametrize("ruta", [
+    "/api/reports/export/financial", "/api/v1/financial/banks", "/api/v1/expenses", "/api/v1/checks", "/api/v1/integrated-finance/accounting/journal",
+    "/api/v1/companies/1/accounts-receivable/aging", "/api/v1/credit-accounts", "/api/v1/cash-sessions", "/api/v1/gerencial/dashboard", "/api/v1/petty-cash-funds",
+    "/api/v1/marketing-agent/dashboard",
+])
+def test_el_vendedor_no_mira_finanzas(monkeypatch, ruta):
+    assert not _pasa(monkeypatch, "GET", ruta, VENDEDOR)
+    assert not _pasa(monkeypatch, "GET", ruta, DEPOSITO)
+    assert _pasa(monkeypatch, "GET", ruta, CAJERO)
+    assert _pasa(monkeypatch, "GET", ruta, VENDEDOR, estricto=False)
+
+
+@pytest.mark.parametrize("ruta", ["/api/v1/rbac/me/permissions", "/api/v1/fiscal/timbrados/1", "/api/v1/companies/1/suppliers", "/api/v1/companies/1/customers", "/api/v1/products/1/360",
+                                  "/api/v1/distribuidora/viajes/mi-viaje-hoy", "/api/v1/inteliforce/reports/daily", "/api/v1/companies/1/sales-orders", "/api/v1/price-lists"])
+def test_lo_que_el_vendedor_sigue_mirando(monkeypatch, ruta):
+    assert _pasa(monkeypatch, "GET", ruta, VENDEDOR)
+
+
+def test_el_deposito_mira_las_compras_que_recibe(monkeypatch):
+    assert _pasa(monkeypatch, "GET", "/api/v1/companies/1/purchase-orders", DEPOSITO)
+    assert not _pasa(monkeypatch, "GET", "/api/v1/companies/1/purchase-orders", VENDEDOR)
+
+
+@pytest.mark.parametrize("nombre,texto", [("Administrador", "admin"), ("Caja y Tesorería", "tesoreria"), ("Contabilidad", "contador"), ("Créditos", "creditos"),
+                                          ("Gerente Comercial", "gerente_comercial"), ("gerente_comercial", "gerente_comercial"), ("contador", "contador"), (None, "")])
+def test_el_texto_del_rol_es_el_que_mira_el_resto(nombre, texto):
+    from api.src.rbac.service import texto_de_rol
+    assert texto_de_rol(nombre) == texto

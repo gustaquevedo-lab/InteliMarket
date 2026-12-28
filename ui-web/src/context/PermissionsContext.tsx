@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, type ReactNode } from "react"
 import { api } from "../api"
 import { useAuth } from "./AuthContext"
+import { permisosDePantalla } from "../utils/modulos"
 
 interface PermissionsContextType {
   permissions: string[]
@@ -8,6 +9,8 @@ interface PermissionsContextType {
   loading: boolean
   hasPermission: (permission: string) => boolean
   hasAnyPermission: (...permissions: string[]) => boolean
+  controlEstricto: boolean
+  puedeVer: (ruta: string) => boolean
   refreshPermissions: () => Promise<void>
 }
 
@@ -23,6 +26,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth()
   const [permissions, setPermissions] = useState<string[]>([])
   const [isAdministrador, setIsAdministrador] = useState(false)
+  const [controlEstricto, setControlEstricto] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [loading, setLoading] = useState(true)
 
@@ -47,6 +51,7 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
       const res = await api.rbac.myPermissions()
       setPermissions(res.permissions || [])
       setIsAdministrador(!!res.is_administrador)
+      setControlEstricto(!!res.control_estricto)
       setLoaded(true)
     } catch (err) {
       console.error("Error fetching user permissions:", err)
@@ -84,6 +89,14 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
     [permissions, isAdministrador, loaded]
   )
 
+  const puedeVer = useCallback(
+    (ruta: string) => {
+      const pide = controlEstricto ? permisosDePantalla(ruta) : undefined
+      return !pide || hasAnyPermission(...pide)
+    },
+    [controlEstricto, hasAnyPermission]
+  )
+
   return (
     <PermissionsContext.Provider
       value={{
@@ -92,6 +105,8 @@ export function PermissionsProvider({ children }: { children: ReactNode }) {
         loading,
         hasPermission,
         hasAnyPermission,
+        controlEstricto,
+        puedeVer,
         refreshPermissions: fetchPermissions,
       }}
     >

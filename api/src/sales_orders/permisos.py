@@ -45,6 +45,7 @@ ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permi
     (r"(warehouses|intelifact/config|caja/config|delivery-integrations/config|demand-forecast/config|intelligent-routing/|sueldok/"
      r"|supplier-portal/admin/|purchase-inbox-config|distribuidora/cargos-columbia/config)", ("companies:write",)),
     (r"(currencies|exchange-rates)(/|$)", ("companies:write", "accounting:write")),
+    (r"purchases/smart-replenishment-preview", (*COMPRAS, "reports:view")),   # va por POST pero solo calcula: lo usa el tablero
     (r"(suppliers|purchase-orders|purchases|purchase-inbox)(/|$)", COMPRAS),
     (r"imports/customers", ("customers:write",)),
     (r"imports/", ("products:write",)),
@@ -61,10 +62,29 @@ ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permi
 ]]
 
 
-async def exigir_escritura(db: AsyncSession, user: dict, metodo: str, ruta: str) -> None:
-    if metodo in ("GET", "HEAD", "OPTIONS") or user.get("is_superadmin"):
+# Que permiso pide cada modulo para mirar. Todo rol de oficina tiene reports:view; el deposito entra por compras y caja por la suya.
+# La lista de proveedores queda libre: productos, precios y actividades filtran por ella.
+INFORMES = ("reports:view", "accounting:write")
+CAJA = ("ruta_caja:operate", "ruta_caja:authorize", "ruta_caja:deposit")
+LECTURA = [(re.compile(r"^(?:/api)?(?:/v1)?/(?:companies/[^/]+/)?" + patron), permisos) for patron, permisos in [
+    (r"(rbac/me/|fiscal/timbrados/[^/]+$)", None),   # el timbrado va impreso en cada factura: lo lee el encabezado de toda pantalla
+    (r"(rbac/(roles|users)|inteliaudit/|supplier-portal/admin/)", ("users:manage",)),
+    (r"sueldok/", ("sueldok:view", *INFORMES)),
+    (r"(purchase-|purchases/|suppliers/[^/]+/|supplier-(contracts|nc-requests|negotiations)|financial/supplier-|agreements/by-supplier|products/[^/]+/supplier-comparison"
+     r"|distribuidora/(po-approvals|supplier-agreements))", (*COMPRAS, *INFORMES)),
+    (r"(checks|cheques|accounts-receivable|credit-accounts|credit-approval-requests|receivable-writeoff-requests)(/|$)", (*CAJA, "credit:approve", *INFORMES)),
+    (r"(caja/|cash-(drop-requests|handoffs|register|sessions)|petty-cash-funds|vault/|distribuidora/treasury/)", (*CAJA, *INFORMES)),
+    (r"fiscal/", ("sales:write", "viajes:operate", "companies:write", *INFORMES)),
+    (r"((marketing-agent|branches|retail|comerciales|productividad|shrinkage)/dashboard|reports/|gerencial/|finance-agent/|financial/|expenses(/|$)|integrated-finance/|pyg-diario/|commission|supplier-kpis/|benchmarking/"
+     r"|risk-agent/|schedule/(cost-configs|dashboard)|intelientregas/(analytics|fleet/(dashboard|expenses))"
+     r"|distribuidora/(margins|profitability|dashboard|credit-authorizations)/)", INFORMES),
+]]
+
+
+async def exigir_modulo(db: AsyncSession, user: dict, metodo: str, ruta: str) -> None:
+    if metodo == "OPTIONS" or user.get("is_superadmin"):
         return
-    permisos = next((p for patron, p in ESCRITURA if patron.match(ruta)), None)
+    permisos = next((p for patron, p in (LECTURA if metodo in ("GET", "HEAD") else ESCRITURA) if patron.match(ruta)), None)
     if not permisos or not await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO):
         return
     propios = await get_effective_permissions(db, uuid.UUID(str(user["id"])), uuid.UUID(str(user["tenant_id"])))

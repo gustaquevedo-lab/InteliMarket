@@ -1,4 +1,5 @@
 import { getEmpresa } from "../../utils/company"
+import { usePermissions } from "../../context/PermissionsContext"
 import { useState, useEffect, useMemo } from "react"
 import {
   DollarSign, Plus, Search, Loader2, X, CheckCircle, Clock,
@@ -60,6 +61,7 @@ export default function CommissionsPage() {
   const [refreshing, setRefreshing] = useState(false)
 
   // Modales
+  const { hasPermission } = usePermissions()
   const [showRuleModal, setShowRuleModal] = useState(false)
   const [editingRule, setEditingRule] = useState<CommissionRule | null>(null)
   const [ruleForm, setRuleForm] = useState<RuleForm>(emptyRuleForm)
@@ -73,7 +75,7 @@ export default function CommissionsPage() {
         api.commissions.rules.list(),
         api.commissions.list({} as any),
         api.commissions.summary(),
-        api.auth.users.list(),
+        hasPermission("users:manage") ? api.auth.users.list() : [],
       ])
 
       if (rulesData.status === "fulfilled") setRules(rulesData.value || [])

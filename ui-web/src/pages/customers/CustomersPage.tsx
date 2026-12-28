@@ -16,6 +16,7 @@ import {
 } from "recharts"
 import { api, type Customer } from "../../api"
 import { useToast } from "../../context/ToastContext"
+import { usePermissions } from "../../context/PermissionsContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
 
@@ -49,6 +50,7 @@ export const normalizeSearchText = (str: string | null | undefined): string => {
 export default function CustomersPage() {
   const navigate = useNavigate()
   const toast = useToast()
+  const { puedeVer } = usePermissions()
   const confirm = useConfirm()
 
   const searchInputRef = useRef<HTMLInputElement>(null)
@@ -113,7 +115,7 @@ export default function CustomersPage() {
     try {
       const [data, agreements] = await Promise.allSettled([
         api.customers.list({ limit: 50000 }),
-        api.accountsReceivable.corporateAgreementsSummary(),
+        puedeVer("/accounts-receivable") ? api.accountsReceivable.corporateAgreementsSummary() : [],
       ])
 
       if (data.status === "fulfilled") {

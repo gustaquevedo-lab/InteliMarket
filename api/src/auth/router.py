@@ -20,6 +20,8 @@ from api.src.auth.schemas import (
     SetPosPinRequest, PosSupervisorPin, PosSupervisorPinsResponse,
 )
 from api.src.auth.middleware import get_current_user
+from api.src.rbac.service import buscar_rol, fijar_rol, texto_de_rol
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.common.rate_limit import login_rate_limit
 from api.src.tenants.service import create_tenant_with_schema, get_user_tenants, get_tenant_by_id
 from api.src.tenants.models import UserTenant
@@ -581,6 +583,16 @@ async def list_tenant_users(
     ]
 
 
+async def _rol_estricto(db: AsyncSession, token_data: dict, role_id, texto):
+    """El rol de permisos elegido, por id o por nombre. Solo en empresas con control estricto; las demas siguen como estaban."""
+    if not token_data.get("company_id") or not await regla_empresa(db, token_data["company_id"], CONTROL_ESTRICTO):
+        return None
+    rol = await buscar_rol(db, role_id, texto)
+    if role_id and not rol:
+        raise HTTPException(status_code=400, detail="Ese rol no existe")
+    return rol
+
+
 @router.post("/users", response_model=AdminCreateUserResponse, status_code=status.HTTP_201_CREATED)
 async def admin_create_user(
     body: AdminCreateUserRequest,
@@ -623,7 +635,10 @@ async def admin_create_user(
     )
     db.add(user_tenant)
 
-    if body.role_id:
+    rol_elegido = await _rol_estricto(db, token_data, body.role_id, body.rol)
+    if rol_elegido:
+        await fijar_rol(db, user.id, uuid.UUID(str(tenant_id)), rol_elegido)
+    elif body.role_id:
         await db.execute(
             text("""
                 INSERT INTO rbac_user_roles (user_id, role_id, tenant_id)
@@ -635,6 +650,7 @@ async def admin_create_user(
 
     await db.commit()
 
+    await db.refresh(user)
     return AdminCreateUserResponse(
         id=user.id,
         email=user.email,
@@ -667,6 +683,10 @@ async def admin_update_user(
         )
         user_tenant = ut_result.scalar_one_or_none()
 
+    # Cambiar el rol cambia los permisos. Si el texto llega igual que estaba (se edito otra cosa), los roles asignados no se tocan.
+    cambia_rol = body.role_id or (body.rol and texto_de_rol(body.rol) != texto_de_rol(user.rol))
+    rol_elegido = await _rol_estricto(db, token_data, body.role_id, body.rol) if cambia_rol else None
+
     values = {}
     if body.nombre is not None:
         values["nombre"] = body.nombre
@@ -674,7 +694,9 @@ async def admin_update_user(
         values["telefono"] = body.telefono
     if body.activo is not None:
         values["activo"] = body.activo
-    if body.rol is not None:
+    if rol_elegido and tenant_id:
+        await fijar_rol(db, user.id, uuid.UUID(str(tenant_id)), rol_elegido)
+    elif body.rol is not None:
         values["rol"] = body.rol
         if user_tenant:
             user_tenant.rol = body.rol
@@ -687,6 +709,9 @@ async def admin_update_user(
 
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
+    await db.refresh(user)
+    if user_tenant:
+        await db.refresh(user_tenant)
 
     role_names = []
     if tenant_id:

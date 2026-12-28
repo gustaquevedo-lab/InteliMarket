@@ -8,6 +8,7 @@ import uuid
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac import service
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.rbac.schemas import (
     PermissionCreate, PermissionUpdate, PermissionResponse,
     RoleCreate, RoleUpdate, RoleResponse, RoleWithPermissions,
@@ -15,6 +16,12 @@ from api.src.rbac.schemas import (
 )
 
 router = APIRouter(prefix="/api/v1/rbac", tags=["RBAC"])
+
+
+async def _texto_al_dia(db: AsyncSession, user: dict, user_id: str, tenant_id: uuid.UUID) -> None:
+    if user.get("company_id") and await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO):
+        await service.sincronizar_texto_de_rol(db, uuid.UUID(user_id), tenant_id)
+        await db.commit()
 
 
 def _is_tenant_admin(user: dict) -> bool:
@@ -37,7 +44,9 @@ async def get_my_permissions(
     permissions = [] if is_admin else await service.get_effective_permissions(
         db, uuid.UUID(user["id"]), uuid.UUID(user["tenant_id"])
     )
-    return {"is_administrador": is_admin, "permissions": permissions}
+    # El menu solo esconde los modulos de oficina en empresas con control estricto (la misma regla que aplica el servidor).
+    estricto = bool(user.get("company_id")) and await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO)
+    return {"is_administrador": is_admin, "permissions": permissions, "control_estricto": estricto}
 
 
 @router.get("/permissions", response_model=List[PermissionResponse])
@@ -201,6 +210,7 @@ async def assign_user_role(
     success = await service.assign_user_role(db, uuid.UUID(user_id), tenant_id, data.role_id)
     if not success:
         raise HTTPException(status_code=400, detail="El usuario ya tiene este rol asignado")
+    await _texto_al_dia(db, user, user_id, tenant_id)
     return {"message": "Rol asignado"}
 
 
@@ -217,6 +227,7 @@ async def remove_user_role(
     success = await service.remove_user_role(db, uuid.UUID(user_id), tenant_id, uuid.UUID(role_id))
     if not success:
         raise HTTPException(status_code=404, detail="Asignación de rol no encontrada")
+    await _texto_al_dia(db, user, user_id, tenant_id)
     return {"message": "Rol removido"}
 
 
