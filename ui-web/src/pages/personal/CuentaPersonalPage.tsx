@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react"
 import { personalApi, hoyPy, type SaldoPersona, type Movimiento } from "../../api/distribuidoraB"
 import type { Funcionario } from "../../api"
 import { imprimirComprobantePersonal } from "../../utils/comprobantePersonal"
+import { imprimirListado } from "../../utils/hojasStock"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
 import { gs } from "../../utils/money"
 import PagosPersonal from "./PagosPersonal"
 
@@ -37,6 +38,7 @@ export default function CuentaPersonalPage() {
   const [soloPendientes, setSoloPendientes] = useState(true)
   const [persona, setPersona] = useState<SaldoPersona | null>(null)
   const [extracto, setExtracto] = useState<any>(null)
+  const [mesExtracto, setMesExtracto] = useState("")
   const [movs, setMovs] = useState<Movimiento[]>([])
   const [busy, setBusy] = useState(false)
   const [alta, setAlta] = useState({ employee_codigo: "", employee_nombre: "", tipo: "anticipo", monto: "", cuotas: "1", fecha_vencimiento: hoyPy(), concepto: "", tercero_nombre: "" })
@@ -53,25 +55,39 @@ export default function CuentaPersonalPage() {
   const cargar = useCallback(() => {
     personalApi.saldos().then((r) => { setSaldos(r.items); setSaldoTotal(r.saldo_total_gs) }).catch(fallo)
     if (tab === "resumen") personalApi.resumen(periodo, soloPendientes).then(setResumen).catch(fallo)
-    if (tab === "alta") personalApi.funcionarios().then(setGente).catch(fallo)
+    if (tab === "alta" || tab === "extracto") personalApi.funcionarios().then(setGente).catch(fallo)
     if (tab === "sueldok") personalApi.movimientos(periodo).then(setMovs).catch(fallo)
     if (tab === "extracto" && persona) {
       personalApi.extracto({
         employee_codigo: persona.employee_codigo || undefined,
         cedula: persona.employee_codigo ? undefined : persona.cedula,
+        periodo_ym: mesExtracto || undefined,
         solo_pendientes: soloPendientes,
       }).then(setExtracto).catch(fallo)
     }
-  }, [tab, periodo, soloPendientes, persona]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, periodo, soloPendientes, persona, mesExtracto]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setEnvio(null); setCierreRes(null); setPlanilla(null); setCierre({}); setNegativos([]); cargar() }, [cargar])
 
   const verExtracto = (codigo: string) => {
     const p = saldos.find((s) => s.employee_codigo === codigo)
-    setPersona(p || { employee_codigo: codigo, employee_nombre: "", cedula: "", saldo_gs: 0, filas: 0 })
+    const g = gente.find((x) => x.codigo === codigo)
+    setPersona(p || { employee_codigo: codigo, employee_nombre: g?.nombre || "", cedula: "", saldo_gs: 0, filas: 0 })
     setExtracto(null)
     setTab("extracto")
   }
+
+  const plata = (n: number) => (n ? Number(n).toLocaleString("es-PY") : "")
+  const imprimir = (ok: boolean) => { if (!ok) toast.error("El navegador bloqueó la ventana de impresión") }
+  const imprimirExtracto = () => imprimir(imprimirListado("Extracto de cuenta del funcionario",
+    [`${persona?.employee_codigo || persona?.cedula} ${persona?.employee_nombre}`, `${mesExtracto ? `Período ${mesExtracto}` : "Todos los períodos"}${soloPendientes ? ", solo pendientes" : ""}`],
+    ["Período", "Fecha", "Vence", "Concepto", "Débito", "Crédito"],
+    extracto.movimientos.map((m: Movimiento) => [m.periodo_ym, formatDate(m.fecha || ""), formatDate(m.fecha_vencimiento || ""), m.concepto, m.signo === "debito" ? plata(m.monto) : "", m.signo === "credito" ? plata(m.monto) : ""]), 4,
+    ["", "", "", `Saldo ${formatPYG(extracto.saldo_neto_descontar_gs)}`, plata(extracto.total_debitos_gs), plata(extracto.total_creditos_gs)], ["Recibí conforme"]))
+  const imprimirResumen = () => imprimir(imprimirListado(`Situación del personal ${periodo}`, [soloPendientes ? "Solo lo pendiente" : "Todos los movimientos del período"],
+    ["Código", "Funcionario", "Anticipos", "Consumos", "Terceros", "Faltantes", "Sobrantes", "Neto"],
+    resumen.items.map((r: any) => [r.employee_codigo || r.cedula, r.employee_nombre, ...[r.anticipos_gs, r.consumos_gs, r.terceros_gs, r.faltantes_gs, r.sobrantes_gs, r.saldo_neto_gs].map(plata)]), 2,
+    ["", `${resumen.items.length} funcionarios`, ...["anticipos_gs", "consumos_gs", "terceros_gs", "faltantes_gs", "sobrantes_gs", "saldo_neto_gs"].map((k) => plata(resumen.items.reduce((t: number, r: any) => t + r[k], 0)))]))
 
   const guardar = async () => {
     const monto = gs(Number(alta.monto))
@@ -182,6 +198,7 @@ export default function CuentaPersonalPage() {
 
       {tab === "resumen" && resumen && (
         <div className="card p-4">
+          <button className="btn-outline float-right" onClick={imprimirResumen}>Imprimir</button>
           <p className="text-sm mb-2">{resumen.funcionarios} funcionarios · débitos {formatPYG(resumen.total_debitos_gs)} · créditos {formatPYG(resumen.total_creditos_gs)} · <strong>neto {formatPYG(resumen.saldo_neto_gs)}</strong></p>
           <Tabla cabecera={["Código", "Funcionario", "Anticipos", "Consumos", "Terceros", "Faltantes", "Sobrantes", "Neto"]} filas={resumen.items.map((r: any) => [
             <button className="text-primary font-bold" onClick={() => verExtracto(r.employee_codigo)}>{r.employee_codigo || r.cedula}</button>,
@@ -192,10 +209,15 @@ export default function CuentaPersonalPage() {
 
       {tab === "extracto" && (
         <div className="card p-4 space-y-2">
-          <select className="input-field max-w-md" value={persona?.employee_codigo || ""} onChange={(e) => verExtracto(e.target.value)}>
-            <option value="">Elegir funcionario…</option>
-            {saldos.map((s) => <option key={s.employee_codigo || s.cedula} value={s.employee_codigo}>{s.employee_codigo} {s.employee_nombre}</option>)}
-          </select>
+          <div className="flex flex-wrap gap-2 items-center">
+            <select name="funcionario-extracto" className="input-field max-w-md" value={persona?.employee_codigo || ""} onChange={(e) => verExtracto(e.target.value)}>
+              <option value="">Elegir funcionario…</option>
+              {saldos.map((s) => <option key={s.employee_codigo || s.cedula} value={s.employee_codigo}>{s.employee_codigo} {s.employee_nombre}</option>)}
+              {gente.filter((g) => !saldos.some((s) => s.employee_codigo === g.codigo)).map((g) => <option key={g.codigo} value={g.codigo}>{g.codigo} {g.nombre}</option>)}
+            </select>
+            <input type="month" name="mes-extracto" className="input-field w-44" title="Vacío: todos los períodos" value={mesExtracto} onChange={(e) => setMesExtracto(e.target.value)} />
+            {persona && extracto && <button className="btn-outline" onClick={imprimirExtracto}>Imprimir</button>}
+          </div>
           {persona && extracto && (
             <>
               <p className="text-sm">Débitos {formatPYG(extracto.total_debitos_gs)} · créditos {formatPYG(extracto.total_creditos_gs)} · <strong>saldo {formatPYG(extracto.saldo_neto_descontar_gs)}</strong></p>

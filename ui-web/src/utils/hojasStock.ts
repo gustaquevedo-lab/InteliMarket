@@ -24,6 +24,15 @@ export interface TrasladoImpreso {
   items: { sku: string; nombre: string; cantidad: number; codigo_barra?: string | null; linea?: string | null }[]
 }
 
+/** Listado simple para imprimir: las columnas desde `num0` van a la derecha; la última fila, si es `total`, en negrita. */
+export function imprimirListado(titulo: string, detalle: string[], cabecera: string[], filas: unknown[][], num0: number, total?: unknown[], firmas: string[] = []): boolean {
+  const cls = (i: number) => (i >= num0 ? ' class="n"' : "")
+  const celdas = (f: unknown[]) => f.map((c, i) => `<td${cls(i)}>${esc(c)}</td>`).join("")
+  return imprimir(titulo, `<strong>${esc(getEmpresa().razon)}</strong><h1>${esc(titulo)}</h1>${detalle.map((d) => `<p>${esc(d)}</p>`).join("")}
+    <table><thead><tr>${cabecera.map((c, i) => `<th${cls(i)}>${esc(c)}</th>`).join("")}</tr></thead><tbody>${filas.map((f) => `<tr>${celdas(f)}</tr>`).join("")}
+    ${total ? `<tr class="g">${celdas(total)}</tr>` : ""}</tbody></table>${firmas.length ? `<div class="firmas">${firmas.map((f) => `<div>${esc(f)}</div>`).join("")}</div>` : ""}`)
+}
+
 /** Nota de traslado: original y copia, o solo la copia reimpresa, con las firmas del sistema anterior. */
 export function imprimirTraslado(t: TrasladoImpreso, reimpresion = false): boolean {
   const total = t.items.reduce((s, i) => s + Number(i.cantidad), 0)
