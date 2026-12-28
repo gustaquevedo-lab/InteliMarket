@@ -4245,11 +4245,11 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
     tid_de = {k: uuid.uuid5(NS, f"trip:{k[0]}:{k[1].isoformat()}") for k in grupos}
     ya = _estados(pg, "trips", list(tid_de.values()))
 
-    trips, plan, multi_camion = [], [], 0
+    trips, plan, multi_camion, cerrados = [], [], 0, {}
     for k, cs in grupos.items():
         tid, cu = tid_de[k], (resolve(cs[0]["cobr"]) or SIN_COBRADOR)
         ajeno = None if cu == SIN_COBRADOR else ocupados.get((cu, k[1]))
-        if (ajeno and ajeno != tid) or ya.get(tid, "en_ruta") != "en_ruta":
+        if (ajeno and ajeno != tid) or ya.get(tid, "en_ruta") not in ("en_ruta", "completado"):
             continue
         rs = [r for c in cs for r in res.get(c["id"], [])] or [(0, 0, 0)]
         cam = rs[0][0]
@@ -4257,15 +4257,26 @@ def sync_viajes(pg, my, cajas, resolve, patente_de, sesiones):
             multi_camion += 1  # el legacy usa >1 camion ese dia: IM solo guarda el del primer viaje
         mismos = [r for r in rs if r[0] == cam]
         completo = all(c["ciere"] for c in cs)
+        kilos = Decimal(str(round(sum(peso.get(c["id"], 0) for c in cs), 2)))
+        plan.append((tid, completo, [f for c in cs for f in facs.get(c["id"], [])]))
+        if ya.get(tid) == "completado":  # el viaje no se toca, pero al cobrador le abren más cajas ese mismo día: sus facturas entran igual
+            cerrados[tid] = kilos
+            continue
         trips.append((tid, COMPANY_ID, cu, patente_de.get(cam) or "SIN-CAMION", k[1],
                       "completado" if completo else "en_ruta", min(r[1] for r in mismos), max(r[2] for r in mismos),
-                      Decimal(str(round(sum(peso.get(c["id"], 0) for c in cs), 2))),
+                      kilos,
                       sesiones.get(min(c["id"] for c in cs)), resolve(cs[0]["func"]) or cu))
-        plan.append((tid, completo, [f for c in cs for f in facs.get(c["id"], [])]))
     n_t = upsert(pg, "trips", ["id", "company_id", "cobrador_id", "patente", "fecha", "estado", "km_salida",
                                "km_llegada", "peso_total_kg", "route_session_id", "despachante_id"], trips)
     _tripulacion_viajes(pg, my, resolve, {tid_de[k]: next((tripulacion[c["id"]] for c in cs if c["id"] in tripulacion), None) for k, cs in grupos.items()})
 
+    # de los viajes ya completados solo se agregan las paradas que faltan o quedaron pendientes
+    paradas = _estados(pg, "trip_stops", [uuid.uuid5(NS, f"tstop:{f}") for t, _c, fs in plan if t in cerrados for f in fs])
+    plan = [(t, comp, [f for f in fs if t not in cerrados or paradas.get(uuid.uuid5(NS, f"tstop:{f}"), "pendiente") == "pendiente"]) for t, comp, fs in plan]
+    if cerrados and not DRY_RUN:
+        with pg.cursor() as cur:
+            cur.executemany("UPDATE trips SET peso_total_kg = %s WHERE id = %s AND COALESCE(peso_total_kg, 0) < %s", [(k, t, k) for t, k in cerrados.items()])
+        pg.commit()
     sale_ids = {uuid.uuid5(NS, f"fac:{f}"): f for _t, _c, fs in plan for f in fs}
     ventas = {}
     for ch in _chunks(sale_ids):

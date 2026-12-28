@@ -123,6 +123,10 @@ async def list_route_sessions(
         from api.src.auth.models import User
         u_res = await db.execute(select(User.id, User.nombre).where(User.id.in_(cobs)))
         cob_names = {r[0]: r[1] for r in u_res.all()}
+        if faltan := [str(x) for x in cobs if x not in cob_names]:  # cobradores del padrón que todavía no tienen usuario
+            cob_names.update({r[0]: r[1] for r in (await db.execute(
+                text("SELECT user_id, nombre FROM employees WHERE company_id = :c AND user_id = ANY(CAST(:ids AS uuid[]))"),
+                {"c": str(company_id), "ids": faltan})).fetchall()})
 
     out = []
     for s in sessions:
@@ -405,7 +409,7 @@ async def list_pending_authorizations(db: AsyncSession, company_id: str) -> dict
     quien: dict = {}
     if pre:
         quien = {str(r.id): r for r in (await db.execute(text("""
-            SELECT a.id, s.fecha, c.nombre AS cobrador, u.nombre AS solicitante, t.patente
+            SELECT a.id, s.fecha, COALESCE(c.nombre, (SELECT e.nombre FROM employees e WHERE e.company_id = s.company_id AND e.user_id = s.cobrador_id LIMIT 1)) AS cobrador, u.nombre AS solicitante, t.patente
             FROM route_session_authorizations a JOIN route_sessions s ON s.id = a.route_session_id
             LEFT JOIN users c ON c.id = s.cobrador_id LEFT JOIN users u ON u.id = a.solicitado_por
             LEFT JOIN trips t ON t.id = s.trip_id
@@ -439,6 +443,10 @@ _MOV_SQL = text("""
         SELECT s.id, s.total, s.condicion
         FROM sales s
         WHERE s.route_session_id = :sid AND s.estado <> 'anulado' AND (NOT :propia OR s.estado <> 'cancelado')
+        UNION  -- caja migrada: sus facturas la llevan escrita aunque no tengan parada en un viaje (salón, cajas abiertas después)
+        SELECT s.id, s.total, s.condicion
+        FROM sales s
+        WHERE s.legacy_caja_id = CAST(:caja AS integer) AND s.company_id = :cid AND s.tipo_comprobante = 'factura' AND s.estado NOT IN ('anulado', 'cancelado')
     ) s
     UNION ALL
     SELECT i.tipo, COALESCE(SUM(i.monto), 0), 0
@@ -455,7 +463,8 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
     y los cobros salen de AR de la sesion (o del dia si no tiene sesion)."""
     propia = session.legacy_caja_id is None
     rows = (await db.execute(
-        _MOV_SQL, {"sid": str(session.id), "tipos": list(_TIPO_COMPONENTE), "propia": propia}
+        _MOV_SQL, {"sid": str(session.id), "tipos": list(_TIPO_COMPONENTE), "propia": propia,
+                   "caja": session.legacy_caja_id, "cid": str(session.company_id)}
     )).fetchall()
     mov: dict = {}
     credito_ventas = 0
@@ -878,7 +887,7 @@ async def _anticipos_al_personal(db: AsyncSession, session: RouteSession, liq: R
 
 async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
     """Todo lo que respalda la rendicion: facturas de la carga, cobros, devoluciones, lineas cargadas y autorizacion previa."""
-    p = {"sid": str(session.id)}
+    p = {"sid": str(session.id), "caja": session.legacy_caja_id, "cid": str(session.company_id)}
 
     async def filas(sql: str) -> list[dict]:
         return [dict(r._mapping) for r in (await db.execute(text(sql), p)).fetchall()]
@@ -893,7 +902,8 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
                COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.aplicar_a_sale_id = s.id AND r.estado = 'aprobado'), 0)::bigint AS aplicado
         FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
         WHERE (s.route_session_id = :sid OR s.id IN (SELECT so.sale_id FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
-                                                     WHERE ts.route_session_id = :sid))
+                                                     WHERE ts.route_session_id = :sid)
+               OR s.id IN (SELECT m.id FROM sales m WHERE m.legacy_caja_id = CAST(:caja AS integer) AND m.company_id = :cid AND m.tipo_comprobante = 'factura'))
           AND s.estado NOT IN ('anulado', 'cancelado')
         ORDER BY s.numero""")
     cobros = await filas("""
@@ -979,7 +989,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
     # Authorized route liquidations (regla 04-15)
     rutas_sql = text("""
         SELECT rl.id, rl.efectivo_declarado, rl.cheques_declarado, rl.pagares_declarado,
-               rs.cobrador_id, u.nombre AS cobrador_nombre,
+               rs.cobrador_id, COALESCE(u.nombre, (SELECT e.nombre FROM employees e WHERE e.company_id = rs.company_id AND e.user_id = rs.cobrador_id LIMIT 1)) AS cobrador_nombre,
                (rl.efectivo_declarado + rl.cheques_declarado - rl.efectivo_esperado) AS diferencia,
                rl.bank_deposit_id, rl.global_closing_id, COALESCE(rs.sucursal, '1') AS sucursal
         FROM route_liquidations rl
@@ -988,7 +998,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
         WHERE rs.company_id = :company_id
           AND rs.fecha = :fecha
           AND rl.estado = 'autorizada'
-        ORDER BY rs.sucursal, u.nombre
+        ORDER BY rs.sucursal, cobrador_nombre
     """)
     rutas_result = await db.execute(rutas_sql, {"company_id": company_id, "fecha": fecha})
     rutas_rows = rutas_result.fetchall()

@@ -20,7 +20,7 @@ const nombreCaja = (s: RouteSession) => [s.cobrador_nombre || "Sin cobrador", s.
 
 function Seccion({ titulo, total, accion, vacio, children }: { titulo: string; total?: number; accion?: ReactNode; vacio?: string; children?: ReactNode }) {
   return (
-    <section className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900">
+    <section className={`rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 ${vacio ? "print:hidden" : ""}`}>
       <header className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
         <h2 className="text-sm font-bold">{titulo}{total !== undefined && <span className="ml-2 font-mono font-normal text-slate-500">{formatPYG(total)}</span>}</h2>
         {accion}
@@ -101,6 +101,7 @@ export default function RendicionesPage() {
     finally { setOcupado(false) }
   }
 
+  const cobradorNombre = cajas.find((c) => c.id === sid)?.cobrador_nombre
   const editable = caja?.estado === "abierta" && opera
   const abiertaAun = caja?.estado === "abierta"
   const cheques = lineas.filter((l) => l.tipo === "cheque")
@@ -151,10 +152,11 @@ export default function RendicionesPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-4 p-4">
+      <style>{"@media print { @page { size: A4; margin: 10mm } header.z-40, .fixed { display: none !important } }"}</style>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Rendición de caja</h1>
-          {caja && <p className="text-sm text-slate-500">{nombreCaja({ ...caja, cobrador_nombre: cajas.find((c) => c.id === sid)?.cobrador_nombre, patente: cajas.find((c) => c.id === sid)?.patente })} · abierta {formatDateTime(caja.opened_at)}</p>}
+          <h1 className="text-xl font-bold">Rendición de caja{caja?.legacy_caja_id ? ` N° ${caja.legacy_caja_id}` : ""}</h1>
+          {caja && <p className="text-sm text-slate-500">{nombreCaja({ ...caja, cobrador_nombre: cobradorNombre, patente: cajas.find((c) => c.id === sid)?.patente })} · abierta {formatDateTime(caja.opened_at)}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <input name="fecha" type="date" value={fecha} onChange={(e) => e.target.value && setFecha(e.target.value)} className={`${CAMPO} !w-auto`} />
@@ -253,6 +255,9 @@ export default function RendicionesPage() {
               {!abiertaAun && liq && <p className="text-sm">{liq.estado === "autorizada" ? <span className="flex gap-2 text-emerald-700"><CheckCircle className="h-4 w-4" /> Rendición autorizada</span> : "Enviada. Falta que otro supervisor la autorice en Liquidaciones."}</p>}
               {caja.cierre_virtual_at && <p className="text-xs text-slate-500">Cierre virtual: {formatDateTime(caja.cierre_virtual_at)}. No rinde la caja.</p>}
             </aside>
+            <div className="hidden print:flex justify-around gap-10 pt-20 text-center text-sm" data-panel="firmas">
+              {["Cajero", cobradorNombre || "Cobrador"].map((n, i) => <div key={i} className="w-64 border-t border-black pt-1">{n}<div className="text-xs">{i ? "Cobrador" : "Firma y aclaración"}</div></div>)}
+            </div>
           </div>
         )}
 
