@@ -498,7 +498,8 @@ async def compras(h, D):
     como("adm"); por = {k: v for k, v in grupo(D["items"], lambda x: x["ID"]).items()}
     deu = {d["U"]: d for d in D["deudas"]}; cos = grupo(D["costos"], lambda x: x["U"]); asi = grupo(D["asientos"], lambda x: x["NUMERDOC"])
     veces = collections.Counter(str(f["NUMFAC"]) for f in D["facturas"]); tim = {(str(t["IDPROVEEDOR"]), str(t["TIMBRADO"])): t for t in D["timbrados"]}
-    libro_im = []; libro_lg = []; tot = collections.Counter()
+    libro_im = []; libro_lg = []; tot = collections.Counter(); t_reg = lambda f: tim.get((str(f["IDCODPROV"]), str(f["TIMBRADO"])))
+    r = await h.post("/api/v1/financial/invoices", json=dict(company_id=CID, supplier_id=u5(f"prov:{D['facturas'][0]['PROV']}"), numero_factura="solo-total", fecha_emision="2026-12-20", fecha_vencimiento="2026-12-20", total=1000)); cierto("la via vieja, solo con el total, no entra", r.status_code == 400 and "con su detalle" in r.text, f"{r.status_code} {r.text[:200]}")
     await q("DELETE FROM purchase_order_items WHERE purchase_order_id IN (SELECT id FROM purchase_orders WHERE fecha_documento>='2026-10-01')"); await q("DELETE FROM purchase_orders WHERE fecha_documento>='2026-10-01'")
     for f in D["facturas"]:
         its = por[f["ID"]]; sup = u5(f"prov:{f['PROV']}"); w = u5(f"wh:{f['IDDEPOSITO']}"); num = str(f["NUMFAC"]); et = f"{f['ID']} {num}"
@@ -513,6 +514,8 @@ async def compras(h, D):
         cuerpo = dict(supplier_id=sup, warehouse_id=w, numero_factura=num if veces[num] == 1 else f"{num}-{f['ID']}", timbrado=str(f["TIMBRADO"]), fecha_documento=f["FECHADOC"], fecha_registro=f["FECHA"],
                       tipo_comprobante="nota_credito" if total < 0 else "factura", descuento_aparte=aparte, total_exenta=f["DEXENT"], total_gravada_5=f["GRAB5IC"], total_gravada_10=f["GRAB10IC"],
                       items=[dict(product_id=u5(f"prod:{cod(i['IDPRODUCTO'])}"), cantidad=i["PCANTIDAD"], unidades_empaque=round(i["CANTIDAD"] / i["PCANTIDAD"], 3) if i["PCANTIDAD"] else 1, precio_unitario=i["PPRECIOCOSTO"], total=i["SUBTOTAL"], iva_tasa=i["IMPUESTO"]) for i in its])
+        r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo | dict(total_gravada_10=f["GRAB10IC"] + 100 + len(its), confirmar_timbrado=True)); cierto("con 100 Gs. de diferencia no entra", r.status_code == 400 and ("Descuadre" in r.text or not t_reg(f)), f"{et}: {r.status_code} {r.text[:150]}")
+        r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo | dict(total_exenta=0, total_gravada_5=0, total_gravada_10=0, confirmar_timbrado=True)); cierto("sin totales de cabecera no entra", r.status_code == 400 and ("Faltan los totales" in r.text or not t_reg(f)), f"{et}: {r.status_code} {r.text[:150]}")
         r = await h.post("/api/v1/purchases/direct-invoice", json=cuerpo)
         t = tim.get((str(f["IDCODPROV"]), str(f["TIMBRADO"]))); vencido = not t or t["FIN"] < f["FECHADOC"]
         if not t: C["timbrado que el legacy ya no tiene"]["n"] += 1; continue
@@ -541,7 +544,10 @@ async def compras(h, D):
             for k, tp, m, fa in await q("SELECT a.codigo_legacy,e.tipo,e.monto,e.fecha FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i", i=d["id"]): im[k] += int(m) * (1 if tp == "debe" else -1); fe.add(str(fa))
             if not lg: C["asiento: sin asiento en el legacy"]["n"] += 1; continue
             mal = {k: (im[k], round(lg[k])) for k in set(im) | set(lg) if abs(im[k] - lg[k]) > (abs(lg[k]) / 5000 if aparte else 5)}   # con bonificacion el legacy redondea el bruto por bulto
-            cierto("asiento por cuenta", not mal, f"{et} {f['TIPOOPER']}: (InteliMarket, legacy) {mal}"); igual("mes del asiento", {x[:7] for x in fe}, {a["FECHA"][:7] for a in asi[num]}, et)   # el legacy asienta al cerrar, a veces dias despues
+            clase = "gasto o servicio" if all(i["SERVICIO"] for i in its) else "bonificacion PARESA" if aparte else "mercaderia"
+            if clase == "gasto o servicio": cierto("un gasto no toca mercaderias", not {"1211", "1212"} & set(im), f"{et} {dict(im)}")
+            if aparte: cierto("la bonificacion va a descuentos obtenidos", im["1151"] < 0 and "1151" in lg, f"{et} {dict(im)}")
+            cierto("asiento por cuenta: " + clase, not mal, f"{et} {f['TIPOOPER']}: (InteliMarket, legacy) {mal}"); igual("mes del asiento", {x[:7] for x in fe}, {a["FECHA"][:7] for a in asi[num]}, et)   # el legacy asienta al cerrar, a veces dias despues
             for k in im: tot[k] += im[k] - lg[k]
     print("diferencia acumulada por cuenta (Gs.):", {k: round(v) for k, v in tot.items() if abs(v) >= 1})
 

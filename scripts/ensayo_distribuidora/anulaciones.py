@@ -103,6 +103,10 @@ async def main():
         v, l = await venta("credito", sid); d0 = tuple((await deuda()).one()); n1 = await nota(v.id, l, 4, route_session_id=sid); d1 = tuple((await deuda()).one())
         await no("factura con nota", cancel_sale(db, str(v.id), "x", str(usr)), "notas de crédito")
         await anular_nota(db, C, n1.id, "ensayo", usr); await db.commit(); d2 = tuple((await deuda()).one()); ver("la nota baja la deuda y al anularla vuelve", d0[0] == 110000 and d1[0] == 66000 and d2 == d0, f"{d0} -> {d1} -> {d2}"); await no("anular dos veces", anular_nota(db, C, n1.id, "x", usr), "Solo se anula")
+        d9 = (await q("SELECT id FROM warehouses WHERE company_id=:c AND id<>:d LIMIT 1", d=dep)).scalar(); await q("DELETE FROM stock WHERE product_id=:p AND warehouse_id=:d", p=prod, d=d9); await db.commit()   # 06-06: deposito que nunca tuvo el producto
+        en9 = lambda: q("SELECT cantidad FROM stock WHERE product_id=:p AND warehouse_id=:d", p=prod, d=d9); n9 = await nota(v.id, l, 3, route_session_id=sid, warehouse_id=d9); a9 = (await en9()).scalar(); s9 = (await stock()).scalar()
+        await anular_nota(db, C, n9.id, "ensayo", usr); await db.commit(); k9 = [tuple(x) for x in (await q("SELECT tipo, cantidad, warehouse_id=:d FROM inventory_movements WHERE referencia_id=:i ORDER BY cantidad DESC", d=d9, i=n9.id)).all()]
+        ver("devolver a un deposito sin fila de ese producto la crea, y anular la deja en cero en el mismo deposito", (a9, (await en9()).scalar(), (await stock()).scalar() - s9) == (3, 0, 0) and [x[1:] for x in k9] == [(3, True), (-3, True)], k9)
         ver("la nota deja de restar lo devuelto", bool(await nota(v.id, l, 10, route_session_id=sid)), "entra otra por las 10"); n2 = (await q("SELECT id FROM returns WHERE sale_id=:s AND estado='aprobado'", s=v.id)).scalar()
         await q("UPDATE notas_credito_debito SET cdc='1', sifen_estado='aprobado' WHERE sale_id=:s", s=v.id); await db.commit(); d = (await q("SELECT nota_credito_id FROM returns WHERE id=:i", i=n2)).scalar()
         if d: await no("nota aprobada por SIFEN", anular_nota(db, C, n2, "x", usr), "SIFEN")

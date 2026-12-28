@@ -112,6 +112,19 @@ async def test_direct_invoice_rejects_expired_timbrado_and_header_mismatch_and_s
             },
         )
 
+    # 2b. Sin totales de cabecera tampoco entra; ni por 100 Gs.
+    for cab, aviso in (({}, "Faltan los totales"), ({"total_gravada_10": 49100}, "Descuadre")):
+        db.execute.side_effect = [
+            _first_res(SimpleNamespace(id=uuid.uuid4(), fecha_fin=date(2027, 12, 31), activo=True)),
+            _first_res(None),
+        ]
+        with pytest.raises(ValueError, match=aviso):
+            await p_service.create_direct_purchase_invoice(
+                db, "00000000-0000-0000-0000-000000000010",
+                {"supplier_id": sup_id, "numero_factura": "001-001-0000011", "timbrado": "12345678", "fecha_documento": "2026-12-20",
+                 "tipo_comprobante": "gasto", "items": [{"cantidad": 1, "precio_unitario": 49000, "account_code": "6.1.03"}], **cab},
+            )
+
     # 3. Duplicado
     db.execute.side_effect = [
         _first_res(SimpleNamespace(id=uuid.uuid4(), fecha_fin=date(2027, 12, 31), activo=True)),

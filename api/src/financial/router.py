@@ -48,6 +48,7 @@ def _resolve_company_id(company_id: str | None = None, user: dict | None = None)
 
 
 from api.src.common.company import datos_empresa
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 
 router = APIRouter(prefix="/api/v1/financial", tags=["financial"], dependencies=[Depends(require_auth)])
 
@@ -60,6 +61,9 @@ async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
 
 @router.post("/invoices", response_model=SupplierInvoiceResponse, status_code=status.HTTP_201_CREATED)
 async def create_invoice(body: SupplierInvoiceCreate, user_id: str | None = Query(None), db: AsyncSession = Depends(get_db)):
+    # Solo con el total no hay cuadre, cuenta ni asiento: con control estricto se carga con su detalle (07-02)
+    if await regla_empresa(db, body.company_id, CONTROL_ESTRICTO):
+        raise HTTPException(status_code=400, detail="La factura se carga con su detalle, desde Compras, Factura directa")
     return await service.create_invoice(db, body, user_id)
 
 

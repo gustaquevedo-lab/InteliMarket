@@ -2,6 +2,7 @@ import { getEmpresa } from "../../utils/company"
 import DatosEmisor from "../../components/DatosEmisor"
 import Supplier360Modal from "./Supplier360Modal"
 import FacturaDirectaModal from "./FacturaDirectaModal"
+import { useFeatures } from "../../context/FeatureContext"
 import { ProductPriceComparisonModal } from "./ProductPriceComparisonModal"
 import { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import { useNavigate } from "react-router-dom"
@@ -93,6 +94,7 @@ export default function PurchasesPage() {
   // Navegación principal
   const [tab, setTab] = useState<MainTab>("asistente_ia")
   const [facturaDirecta, setFacturaDirecta] = useState(false)
+  const { verticalSlug } = useFeatures()
   const [loading, setLoading] = useState(false)
   const [initialLoaded, setInitialLoaded] = useState(false)
 
@@ -4131,6 +4133,7 @@ export default function PurchasesPage() {
               <button
                 type="button"
                 onClick={() => {
+                  if (verticalSlug === "distribuidora") return setFacturaDirecta(true)
                   setManualInvoiceForm({
                     supplier_id: suppliers[0]?.id || "",
                     numero_factura: "",
@@ -4149,7 +4152,7 @@ export default function PurchasesPage() {
                 className="btn-primary text-xs px-3.5 py-2 flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-xs"
               >
                 <Plus className="w-3.5 h-3.5 text-white" />
-                <span>+ Cargar Factura (Nac. / BR)</span>
+                <span>{verticalSlug === "distribuidora" ? "Cargar factura" : "+ Cargar Factura (Nac. / BR)"}</span>
               </button>
 
               <div className="relative w-full sm:w-64">

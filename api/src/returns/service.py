@@ -817,7 +817,7 @@ async def anular_nota(db: AsyncSession, company_id, return_id, motivo: str, user
         stock.cantidad -= m.cantidad
         stock.updated_at = datetime.now(timezone.utc)
         db.add(InventoryMovement(company_id=nota.company_id, warehouse_id=m.warehouse_id, product_id=m.product_id, variant_id=m.variant_id,
-                                 tipo="salida_anulacion_nota", cantidad=m.cantidad, referencia_type="return", referencia_id=nota.id,
+                                 tipo="salida_anulacion_nota", cantidad=-m.cantidad, referencia_type="return", referencia_id=nota.id,
                                  user_id=user_id, motivo=f"Nota {nota.numero} anulada"))
 
     for ar_id, monto in (nota.deshacer.get("deudas") or {}).items():

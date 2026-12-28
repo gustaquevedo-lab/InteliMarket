@@ -3688,9 +3688,9 @@ async def create_direct_purchase_invoice(
     detail_total = sum(det.values())
 
     # 4. Cuadre cabecera vs detalle (07-02): 10 Gs, o 1 Gs por línea porque cada una se redondea hacia arriba
-    if header_total == 0:
-        cab, header_total = det, detail_total
     tolerancia = max(10, len(items))
+    if header_total == 0 and abs(detail_total) > tolerancia:
+        raise ValueError("Faltan los totales de la factura (exentas, gravado 5% y gravado 10%): sin ellos no se puede controlar el detalle")
     for t in det:
         if abs(cab[t] - det[t]) > tolerancia:
             raise ValueError(f"Descuadre en {f'IVA {t}%' if t else 'exentas'}: la factura dice {cab[t]} y el detalle suma {det[t]} "
