@@ -115,6 +115,24 @@ export async function printRawViaQz(printerName: string, comandos: string): Prom
   await qz.print(config, [{ type: "raw", format: "command", flavor: "plain", data: comandos }])
 }
 
+/**
+ * Impresion RAW binaria (base64): envia bytes exactos sin recodificacion UTF-8.
+ * Indispensable para ESC/P con argumentos binarios (ESC $ nL nH, ESC J n)
+ * y caracteres extendidos CP437/CP850 como Ñ (0xA5).
+ */
+export async function printRawBytesViaQz(printerName: string, bytes: Uint8Array): Promise<void> {
+  const qz = await ensureQzConnected()
+  await verificarImpresora(printerName)
+  const config = qz.configs.create(printerName)
+  const CHUNK_SIZE = 0x8000
+  let binary = ""
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK_SIZE))
+  }
+  const base64 = btoa(binary)
+  await qz.print(config, [{ type: "raw", format: "command", flavor: "base64", data: base64 }])
+}
+
 /** Impresoras que ve QZ Tray en ESTA PC. */
 export async function listarImpresoras(): Promise<string[]> {
   const qz = await ensureQzConnected()

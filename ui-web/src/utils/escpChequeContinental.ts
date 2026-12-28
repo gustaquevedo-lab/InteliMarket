@@ -1,13 +1,156 @@
-// ── GENERADOR DE TRAMAS ESC/P PARA CHEQUES BANCO CONTINENTAL (PARAGUAY) ──
-// Diseñado para Epson LX-300+ / LX-300+II conectada por USB en formulario continuo.
-// Medida física: 2.75 pulgadas (69.85 mm = 7.0 cm) por 9.5 pulgadas de ancho.
+// ── GENERADOR BINARIO ESC/P CON COORDENADAS ABSOLUTAS — BANCO CONTINENTAL (PY) ──
+// Diseñado para Epson LX-300+ / LX-300+II (9 pines) en formulario continuo.
+// Medida física del cheque: 2.75" (69.85 mm ≈ 16.5 líneas a 6 LPI).
 //
-// FORMATO DUAL INTEGRADO (TALÓN IZQUIERDO + CUERPO DE CHEQUE):
-// En 12 CPI (Elite, ESC M), el carro de 8 pulgadas de la LX-300+ rinde exactamente
-// 96 COLUMNAS FÍSICAS sin hacer retorno de carro automático (auto-wrap).
-// - Columnas 1 a 22: Talón de control izquierdo (Vencimiento, Fecha, Orden, Concepto, Este Cheque)
-// - Columnas 23 a 25: Perforación troquelada divisoria
-// - Columnas 26 a 92: Cuerpo del Cheque Banco Continental (Monto, Fechas, Beneficiario, Letras)
+// SISTEMA DE COORDENADAS = EXACTAMENTE LA REGLA IMPRESA (L00..L16 a 12 CPI):
+//   Regla: "L00: ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9.."
+//   - Índice 3 (':') = 0.0 | Índice 4 (' ') = 0.1 | Índice 13 ('1') = 1.0 | ... | Índice 93 ('9') = 9.0
+//   - Horizontal ESC $ nL nH (1/60"): x60 = ((x + offsetX) * 10 + 3) * 5
+//   - Vertical   ESC J n     (1/216"): yDots = (y + offsetY) * 36
+//
+// NOTA CRÍTICA: se envía como Uint8Array en base64 vía printRawBytesViaQz()
+// para evitar que QZ Tray convierta bytes >= 0x80 a UTF-8.
+
+export type EscpFontStyle =
+  | "normal"
+  | "grande_negrita"
+  | "extra_grande_negrita"
+  | "condensed"
+  | "condensed_bold"
+  | "ultra_condensed"
+  | "ultra_condensed_bold"
+
+export const ESCP_FONT_STYLE_META: Record<
+  EscpFontStyle,
+  { label: string; cpi: number; width60PerChar: number }
+> = {
+  normal: { label: "Normal (12 CPI)", cpi: 12, width60PerChar: 5 },
+  grande_negrita: { label: "Grande Negrita (10 CPI)", cpi: 10, width60PerChar: 6 },
+  extra_grande_negrita: { label: "Extra Grande Negrita (8.57 CPI)", cpi: 60 / 7, width60PerChar: 7 },
+  condensed: { label: "Condensed (17.14 CPI)", cpi: 120 / 7, width60PerChar: 3.5 },
+  condensed_bold: { label: "Condensed Negrita (17.14 CPI)", cpi: 120 / 7, width60PerChar: 3.5 },
+  ultra_condensed: { label: "Ultra Condensed (20 CPI)", cpi: 20, width60PerChar: 3 },
+  ultra_condensed_bold: { label: "Ultra Condensed Negrita (20 CPI)", cpi: 20, width60PerChar: 3 },
+}
+
+export type ChequeFieldKey =
+  | "montoNum"
+  | "emiDia"
+  | "emiMes"
+  | "emiAnio"
+  | "pagoDia"
+  | "pagoMes"
+  | "pagoAnio"
+  | "orden"
+  | "letrasL1"
+  | "letrasL2"
+  | "cruzado"
+  | "talonVenc"
+  | "talonFecha"
+  | "talonOrden"
+  | "talonConcepto"
+  | "talonMonto"
+
+export interface CampoPosicion {
+  y: number // Línea en la regla (L00..L16, admite decimales ej. 3.5)
+  x: number // Marca en la regla (0.0..9.6, admite decimales ej. 0.1, 7.5, 9.3)
+  style: EscpFontStyle
+}
+
+export interface ChequeContinentalLayout {
+  offsetX: number // Ajuste global horizontal en unidades de la regla (default 0)
+  offsetY: number // Ajuste global vertical en líneas L (default 0)
+  talonMaxX: number // Tope derecho máximo del talón izquierdo (default 1.8)
+  chequeMaxX: number // Tope derecho del cuerpo del cheque (default 9.2)
+  alturaChequeLineas: number // Avance exacto al siguiente cheque (default 16.5 = 2.75" = 69.85 mm)
+  antiWrap80Col: boolean // Evita salto automático al borde físico de 8.0" (480/60") de la LX-300+
+  fields: Record<ChequeFieldKey, CampoPosicion>
+}
+
+export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
+  offsetX: 0,
+  offsetY: 0,
+  talonMaxX: 1.8,
+  chequeMaxX: 9.2,
+  alturaChequeLineas: 16.5,
+  antiWrap80Col: true,
+  fields: {
+    // ── CUERPO DEL CHEQUE ──
+    montoNum: { y: 0, x: 7.5, style: "grande_negrita" },
+    emiDia: { y: 3, x: 5.6, style: "grande_negrita" },
+    emiMes: { y: 3, x: 6.1, style: "grande_negrita" },
+    emiAnio: { y: 3, x: 6.8, style: "grande_negrita" },
+    pagoDia: { y: 3, x: 8.0, style: "grande_negrita" },
+    pagoMes: { y: 3, x: 8.6, style: "grande_negrita" },
+    pagoAnio: { y: 3, x: 9.3, style: "grande_negrita" },
+    orden: { y: 5, x: 3.1, style: "normal" },
+    letrasL1: { y: 6, x: 3.1, style: "normal" },
+    letrasL2: { y: 8, x: 1.7, style: "normal" },
+    cruzado: { y: 0, x: 2.0, style: "grande_negrita" },
+    // ── TALÓN IZQUIERDO (tope derecho 1.8) ──
+    talonVenc: { y: 1, x: 0.1, style: "condensed" },
+    talonFecha: { y: 2, x: 0.1, style: "condensed" },
+    talonOrden: { y: 3.5, x: 0.1, style: "condensed" },
+    talonConcepto: { y: 5, x: 0.1, style: "condensed" },
+    talonMonto: { y: 13, x: 0.1, style: "condensed_bold" },
+  },
+}
+
+const VALID_STYLES = new Set<EscpFontStyle>(Object.keys(ESCP_FONT_STYLE_META) as EscpFontStyle[])
+
+function toFiniteNumber(val: unknown, fallback: number): number {
+  const n = typeof val === "number" ? val : Number(val)
+  return Number.isFinite(n) ? n : fallback
+}
+
+export function cloneLayoutContinental(layout: ChequeContinentalLayout): ChequeContinentalLayout {
+  const fields = {} as Record<ChequeFieldKey, CampoPosicion>
+  for (const key of Object.keys(DEFAULT_LAYOUT_CONTINENTAL.fields) as ChequeFieldKey[]) {
+    fields[key] = { ...layout.fields[key] }
+  }
+  return {
+    offsetX: layout.offsetX,
+    offsetY: layout.offsetY,
+    talonMaxX: layout.talonMaxX,
+    chequeMaxX: layout.chequeMaxX,
+    alturaChequeLineas: layout.alturaChequeLineas,
+    antiWrap80Col: layout.antiWrap80Col,
+    fields,
+  }
+}
+
+export function mergeLayoutContinental(
+  saved?: Partial<ChequeContinentalLayout> | null
+): ChequeContinentalLayout {
+  const base = cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL)
+  if (!saved || typeof saved !== "object") return base
+
+  base.offsetX = toFiniteNumber(saved.offsetX, base.offsetX)
+  base.offsetY = toFiniteNumber(saved.offsetY, base.offsetY)
+  base.talonMaxX = toFiniteNumber(saved.talonMaxX, base.talonMaxX)
+  base.chequeMaxX = toFiniteNumber(saved.chequeMaxX, base.chequeMaxX)
+  base.alturaChequeLineas = Math.max(
+    1,
+    toFiniteNumber(saved.alturaChequeLineas, base.alturaChequeLineas)
+  )
+  base.antiWrap80Col =
+    typeof saved.antiWrap80Col === "boolean" ? saved.antiWrap80Col : base.antiWrap80Col
+
+  if (saved.fields && typeof saved.fields === "object") {
+    for (const key of Object.keys(DEFAULT_LAYOUT_CONTINENTAL.fields) as ChequeFieldKey[]) {
+      const f = saved.fields[key]
+      if (f && typeof f === "object") {
+        const def = DEFAULT_LAYOUT_CONTINENTAL.fields[key]
+        base.fields[key] = {
+          y: toFiniteNumber(f.y, def.y),
+          x: toFiniteNumber(f.x, def.x),
+          style: VALID_STYLES.has(f.style as EscpFontStyle) ? (f.style as EscpFontStyle) : def.style,
+        }
+      }
+    }
+  }
+  return base
+}
 
 export interface ChequeContinentalData {
   numero: string
@@ -21,15 +164,20 @@ export interface ChequeContinentalData {
   concepto?: string
   plaza?: string // Defecto: "Pedro Juan Caballero"
   imprimirTalon?: boolean // Si se llena el talón izquierdo de control (default: true)
-  // Calibración fina (guardada en localStorage por PC)
-  offsetX?: number // Columnas (+ a la derecha, - a la izquierda)
-  offsetY?: number // Líneas (+ abajo, - arriba)
-  // Posiciones de columnas calibrables (modo 12 CPI, 96 columnas totales)
-  colTalon?: number // Default: 1
-  colCheque?: number // Default: 26
-  colMonto?: number // Default: 76
-  colFechasEmi?: number // Default: 48
-  colFechasPago?: number // Default: 68
+  layout?: ChequeContinentalLayout
+  // Retrocompatibilidad opcional
+  offsetX?: number
+  offsetY?: number
+}
+
+/**
+ * Calcula cuántos caracteres entran entre dos marcas X de la regla (a 12 CPI = 10/12" por unidad)
+ * para un estilo de fuente ESC/P dado.
+ */
+export function maxCharsEntreX(xInicio: number, xFin: number, style: EscpFontStyle): number {
+  const anchoPulgadas = Math.max(0, ((xFin - xInicio) * 10) / 12)
+  const cpi = ESCP_FONT_STYLE_META[style].cpi
+  return Math.max(1, Math.floor(anchoPulgadas * cpi))
 }
 
 /**
@@ -44,19 +192,19 @@ export function numeroALetrasContinental(monto: number): string {
   const unidades = ["", "UN", "DOS", "TRES", "CUATRO", "CINCO", "SEIS", "SIETE", "OCHO", "NUEVE"]
   const diez_a_diecinueve = [
     "DIEZ", "ONCE", "DOCE", "TRECE", "CATORCE", "QUINCE",
-    "DIECISÉIS", "DIECISIETE", "DIECIOCHO", "DIECINUEVE"
+    "DIECISEIS", "DIECISIETE", "DIECIOCHO", "DIECINUEVE",
   ]
   const veintis = [
-    "VEINTE", "VEINTIÚN", "VEINTIDÓS", "VEINTITRÉS", "VEINTICUATRO",
-    "VEINTICINCO", "VEINTISÉIS", "VEINTISIETE", "VEINTIOCHO", "VEINTINUEVE"
+    "VEINTE", "VEINTIUN", "VEINTIDOS", "VEINTITRES", "VEINTICUATRO",
+    "VEINTICINCO", "VEINTISEIS", "VEINTISIETE", "VEINTIOCHO", "VEINTINUEVE",
   ]
   const decenas = [
     "", "DIEZ", "VEINTE", "TREINTA", "CUARENTA", "CINCUENTA",
-    "SESENTA", "SETENTA", "OCHENTA", "NOVENTA"
+    "SESENTA", "SETENTA", "OCHENTA", "NOVENTA",
   ]
   const centenas = [
     "", "CIENTO", "DOSCIENTOS", "TRESCIENTOS", "CUATROCIENTOS",
-    "QUINIENTOS", "SEISCIENTOS", "SETECIENTOS", "OCHOCIENTOS", "NOVECIENTOS"
+    "QUINIENTOS", "SEISCIENTOS", "SETECIENTOS", "OCHOCIENTOS", "NOVECIENTOS",
   ]
 
   function seccion(num: number): string {
@@ -93,7 +241,7 @@ export function numeroALetrasContinental(monto: number): string {
     if (n < 1000000000000) {
       const millones = Math.floor(n / 1000000)
       const resto = n % 1000000
-      const millStr = millones === 1 ? "UN MILLÓN" : convertir(millones) + " MILLONES"
+      const millStr = millones === 1 ? "UN MILLON" : convertir(millones) + " MILLONES"
       return resto > 0 ? millStr + " " + convertir(resto) : millStr
     }
     return n.toString()
@@ -103,34 +251,56 @@ export function numeroALetrasContinental(monto: number): string {
 }
 
 /**
- * Da formato de seguridad al monto en letras con asteriscos y guiones de relleno.
- * Máximo 58 caracteres por línea para encajar con holgura dentro de las 96 columnas a 12 CPI.
+ * Da formato de seguridad al monto en letras con asteriscos y guiones de relleno,
+ * respetando independientemente los anchos físicos de Línea 1 y Línea 2.
  */
-export function formatearLetrasSeguridad(monto: number, maxChars = 56): { linea1: string; linea2: string } {
+export function formatearLetrasSeguridad(
+  monto: number,
+  maxCharsL1 = 61,
+  maxCharsL2?: number
+): { linea1: string; linea2: string } {
+  const cap1 = Math.max(8, Math.floor(maxCharsL1))
+  const cap2 = Math.max(8, Math.floor(maxCharsL2 ?? maxCharsL1))
   const letras = numeroALetrasContinental(monto)
   const base = `*${letras}`
-  
-  if (base.length <= maxChars - 2) {
-    const relleno = "-".repeat(Math.max(2, maxChars - base.length - 1))
-    return { linea1: `${base}${relleno}*`, linea2: "" }
+
+  if (base.length <= cap1 - 1) {
+    const rellenoLen = Math.max(0, cap1 - base.length - 1)
+    return { linea1: `${base}${"-".repeat(rellenoLen)}*`, linea2: "" }
   }
 
-  // Si excede una línea, partimos por palabras
   const palabras = letras.split(" ")
   let l1 = "*"
-  let l2 = ""
+  const resto: string[] = []
+  let overflow = false
+
   for (const pal of palabras) {
-    if ((l1 + " " + pal).length < maxChars - 2) {
-      l1 += (l1 === "*" ? "" : " ") + pal
+    const candidato = l1 === "*" ? `${l1}${pal}` : `${l1} ${pal}`
+    if (!overflow && candidato.length <= cap1) {
+      l1 = candidato
     } else {
-      l2 += (l2 === "" ? "" : " ") + pal
+      overflow = true
+      resto.push(pal)
     }
   }
-  l1 += "*"
-  if (l2) {
-    const relleno2 = "-".repeat(Math.max(2, maxChars - l2.length - 2))
-    l2 = `*${l2}${relleno2}*`
+
+  // Si una sola palabra inicial fuera más larga que cap1
+  if (l1 === "*" && resto.length > 0) {
+    const first = resto.shift()!
+    l1 = `*${first.slice(0, cap1 - 1)}`
+    const tail = first.slice(cap1 - 1)
+    if (tail) resto.unshift(tail)
   }
+
+  let l2 = resto.join(" ")
+  if (l2.length > 0) {
+    if (l2.length > cap2 - 1) {
+      l2 = l2.slice(0, cap2 - 1)
+    }
+    const relleno2 = Math.max(0, cap2 - l2.length - 1)
+    l2 = `${l2}${"-".repeat(relleno2)}*`
+  }
+
   return { linea1: l1, linea2: l2 }
 }
 
@@ -148,217 +318,331 @@ function parsearFecha(fechaStr?: string) {
       dd: partes[2].padStart(2, "0"),
       mm: partes[1].padStart(2, "0"),
       aaaa: partes[0],
-      aa: partes[0].slice(-2)
+      aa: partes[0].slice(-2),
     }
   }
   return { dd: "01", mm: "01", aaaa: "2026", aa: "26" }
 }
 
-const MESES = [
-  "", "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
-  "Julio", "Agosto", "Setiembre", "Octubre", "Noviembre", "Diciembre"
-]
-
-/**
- * Genera el payload ESC/P para Banco Continental imprimiendo TALÓN + CHEQUE simultáneamente.
- * Utiliza 12 CPI (Elite, 96 columnas) para garantizar que NUNCA desborde el carro de 80 col
- * y no se produzca retorno de carro automático involuntario.
- */
-export function generarEscpChequeContinental(data: ChequeContinentalData): string {
-  const offX = Math.max(-20, Math.min(25, data.offsetX || 0))
-  const offY = Math.max(-5, Math.min(5, data.offsetY || 0))
-  const imprimirTalon = data.imprimirTalon ?? true
-  const plaza = data.plaza || "Pedro Juan Caballero"
-
-  // Fechas parseadas
-  const fEmi = parsearFecha(data.fechaEmision)
-  const fPago = parsearFecha(data.fechaPago || data.fechaEmision)
-  const mesEmiNombre = MESES[parseInt(fEmi.mm, 10)] || "Noviembre"
-
-  // Monto formateado con asteriscos de seguridad
-  const montoNumStr = `*${Math.round(data.monto).toLocaleString("es-PY")}*`
-  
-  // Monto en letras (máx 56 chars a 12 CPI)
-  const { linea1: letrasL1, linea2: letrasL2 } = formatearLetrasSeguridad(data.monto, 56)
-
-  // Beneficiario
-  let beneText = data.beneficiario.toUpperCase().trim()
-  if (data.noALaOrden) {
-    beneText += "   *** NO A LA ORDEN ***"
-  }
-  // En 12 CPI, el beneficiario puede tener hasta 55 caracteres
-  if (beneText.length > 55) {
-    beneText = beneText.slice(0, 55)
-  }
-
-  // Matriz de 17 líneas físicas (cubre exactamente las 2.75 pulgadas = 70 mm del cheque a 6 LPI)
-  const TOTAL_LINEAS = 17
-  const lineas: string[] = Array(TOTAL_LINEAS).fill("")
-
-  // Posiciones de columna calibradas (en modo 12 CPI, 96 columnas físicas)
-  // Medidas directas sobre formulario continuo Banco Continental (70 mm alto x 235 mm ancho)
-  const cTalon = Math.max(0, (data.colTalon ?? 2)) // Talón arranca en col 2 (5 mm)
-  const cCheque = Math.max(cTalon + (imprimirTalon ? 22 : 0), (data.colCheque ?? 26)) // Cheque tras troquel col 24
-  const cMonto = Math.min(92 - montoNumStr.length, (data.colMonto ?? 76)) // Recuadro ₲ a la derecha
-  const cFechasEmi = data.colFechasEmi ?? 58 // Casillero FECHA DE EMISIÓN
-  const cFechasPago = data.colFechasPago ?? 78 // Casillero FECHA DE PAGO (Diferido)
-  // Las líneas impresas arrancan tras los textos preimpresos "Páguese a la orden de" y "La suma de Guaraníes"
-  const cBeneInicio = cCheque + 18 // Columna ~44 (después de "de ")
-  const cLetrasInicio = cCheque + 18 // Columna ~44 (después de "Guaraníes ")
-
-  // Helper de escritura seguro con límite estricto de 94 columnas (carro 12 CPI = 96 col)
-  const MAX_COL = 93
-  function escribir(lineaIdx: number, col: number, texto: string) {
-    const lActual = Math.max(0, Math.min(TOTAL_LINEAS - 1, lineaIdx + offY))
-    const cActual = Math.max(0, Math.min(MAX_COL - texto.length, col + offX))
-    let cur = lineas[lActual]
-    if (cur.length < cActual) {
-      cur = cur.padEnd(cActual, " ")
-    }
-    const nueva = cur.slice(0, cActual) + texto + cur.slice(cActual + texto.length)
-    lineas[lActual] = nueva.slice(0, MAX_COL) // NUNCA excede MAX_COL
-  }
-
-  // ── 1. TALÓN IZQUIERDO DE CONTROL (COLUMNAS 2 A 22) ──
-  if (imprimirTalon) {
-    // Línea 3: Vencimiento (12.7 mm desde el borde superior)
-    if (data.esDiferido) {
-      escribir(3, cTalon, `Venc:${fPago.dd}/${fPago.mm}/${fPago.aaaa}`)
-    }
-    // Línea 4: Fecha de emisión (16.9 mm)
-    escribir(4, cTalon, `Fec:${fEmi.dd}/${fEmi.mm}/${fEmi.aaaa}`)
-    // Línea 5: Orden (21.1 mm, beneficiario corto máx 16 letras)
-    const beneTalon = data.beneficiario.toUpperCase().trim().slice(0, 16)
-    escribir(5, cTalon, `Ord:${beneTalon}`)
-    // Línea 6: Concepto (25.4 mm)
-    if (data.concepto) {
-      escribir(6, cTalon, `Cpto:${data.concepto.slice(0, 15)}`)
-    }
-    // Línea 12: Este Cheque (50.8 mm)
-    escribir(12, cTalon, `Chq:${montoNumStr.slice(0, 16)}`)
-  }
-
-  // ── 2. CUERPO DEL CHEQUE BANCO CONTINENTAL (70 mm de alto) ──
-  // Renglón 1 (4.2 mm): Cruzado // a la izquierda + Monto numérico en recuadro ₲ a la derecha
-  if (data.cruzado) {
-    escribir(1, cCheque, "//")
-  }
-  escribir(1, cMonto, montoNumStr)
-
-  // Renglón 5 (21.1 mm): Fechas en casillas superiores
-  // FECHA DE EMISIÓN: DD   MM   AA
-  // FECHA DE PAGO (Diferido): DD   MM   AA
-  escribir(5, cFechasEmi, `${fEmi.dd}   ${fEmi.mm}   ${fEmi.aa}`)
-  if (data.esDiferido) {
-    escribir(5, cFechasPago, `${fPago.dd}   ${fPago.mm}   ${fPago.aa}`)
-  }
-
-  // Renglón 8 (33.8 mm): "Páguese a la orden de"
-  // Escribe sobre la línea punteada arrancando a partir de la columna 44 (después de "de ")
-  escribir(8, cBeneInicio, beneText)
-
-  // Renglón 10 (42.3 mm): "La suma de Guaraníes" Línea 1
-  // Escribe sobre la primera línea punteada arrancando tras "Guaraníes " (col 44)
-  escribir(10, cLetrasInicio, letrasL1)
-
-  // Renglón 12 (50.8 mm): "La suma de Guaraníes" Línea 2 (si el monto es largo)
-  // Escribe en la segunda línea punteada desde el margen del cheque (col 26)
-  if (letrasL2) {
-    escribir(12, cCheque, letrasL2)
-  }
-
-  // Renglón 13 (55.0 mm): Plaza y fecha (solo si es a la vista)
-  if (!data.esDiferido) {
-    escribir(13, cCheque + 8, `${plaza}, ${fEmi.dd} de ${mesEmiNombre} de ${fEmi.aaaa}`)
-  }
-
-  // ── 3. COMPILACIÓN DE COMANDOS ESC/P ──
-  const ESC = "\x1B"
-  const FF = "\x0C"
-
-  let escp = ""
-  // Inicializar impresora
-  escp += `${ESC}@`
-  // Fijar longitud de página en 17 líneas a 6 LPI (2.75 pulgadas exactas)
-  escp += `${ESC}C\x11`
-  // Interlineado 1/6 pulgada (6 LPI) estándar
-  escp += `${ESC}2`
-  // MODO 12 CPI (ELITE): Habilita 96 columnas físicas en el carro de 8 pulgadas
-  escp += `${ESC}M`
-
-  // Imprimir renglones
-  for (let i = 0; i < TOTAL_LINEAS; i++) {
-    const linea = lineas[i]
-    if (linea.trim().length > 0) {
-      if (linea.includes(montoNumStr)) {
-        const partes = linea.split(montoNumStr)
-        // Negrita en el monto
-        escp += partes[0] + `${ESC}E${montoNumStr}${ESC}F` + (partes[1] || "")
-      } else {
-        escp += linea
-      }
-    }
-    escp += "\r\n"
-  }
-
-  // Form Feed: avanza al siguiente cheque exacto
-  escp += FF
-
-  return escp
+const ACCENT_MAP: Record<string, string> = {
+  Á: "A", À: "A", Ä: "A", Â: "A",
+  É: "E", È: "E", Ë: "E", Ê: "E",
+  Í: "I", Ì: "I", Ï: "I", Î: "I",
+  Ó: "O", Ò: "O", Ö: "O", Ô: "O",
+  Ú: "U", Ù: "U", Ü: "U", Û: "U",
+  á: "a", à: "a", ä: "a", â: "a",
+  é: "e", è: "e", ë: "e", ê: "e",
+  í: "i", ì: "i", ï: "i", î: "i",
+  ó: "o", ò: "o", ö: "o", ô: "o",
+  ú: "u", ù: "u", ü: "u", û: "u",
 }
 
 /**
- * Genera la REGLA / GRID DE CALIBRACIÓN física completa a 12 CPI (96 columnas).
- * Imprime líneas numeradas L1..L9 con reglas horizontales de 90 columnas
- * para que el usuario pueda cotejar a trasluz con el cheque Continental.
+ * Sanitiza texto a bytes CP437/CP850 válidos para Epson LX-300+:
+ * - Elimina tildes diacríticas
+ * - Mapea Ñ / ñ -> 0xA5 (idéntico en CP437 y CP850)
+ * - Conserva ASCII imprimible (0x20..0x7E)
  */
-export function generarEscpReglaCalibracion(): string {
-  const ESC = "\x1B"
-  const FF = "\x0C"
+export function encodeEscpText(text: string): number[] {
+  const out: number[] = []
+  for (const ch of text) {
+    if (ch === "Ñ" || ch === "ñ") {
+      out.push(0xA5)
+      continue
+    }
+    const mapped = ACCENT_MAP[ch] ?? ch
+    const code = mapped.charCodeAt(0)
+    if (code >= 0x20 && code <= 0x7E) {
+      out.push(code)
+    } else {
+      out.push(0x20)
+    }
+  }
+  return out
+}
 
-  let escp = ""
-  escp += `${ESC}@`
-  escp += `${ESC}2` // 6 LPI (4.23 mm por línea)
-  escp += `${ESC}C\x11` // 17 líneas = 2.75 pulgadas (70 mm)
-  escp += `${ESC}M` // 12 CPI (96 columnas)
+const ESC = 0x1B
+const CR = 0x0D
+const SI = 0x0F
+const DC2 = 0x12
 
-  // Grilla física completa de 17 líneas (L00..L16)
-  // Cada línea corresponde exactamente a la posición milimétrica en el cheque de 70 mm
-  for (let i = 0; i < 17; i++) {
-    const num = String(i).padStart(2, "0")
-    escp += `L${num}: ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9\r\n`
+function styleBytes(style: EscpFontStyle): number[] {
+  switch (style) {
+    case "normal":
+      // 12 CPI Elite, sin condensado, sin negrita, sin doble pasada, sin doble ancho
+      return [ESC, 0x4D, DC2, ESC, 0x46, ESC, 0x48, ESC, 0x57, 0x00]
+    case "grande_negrita":
+      // 10 CPI Pica + Emphasized (ESC E) + Double-Strike (ESC G)
+      return [ESC, 0x50, DC2, ESC, 0x45, ESC, 0x47, ESC, 0x57, 0x00]
+    case "extra_grande_negrita":
+      // 8.57 CPI (Pica + Condensed + Double-Width) + Double-Strike (ESC G)
+      return [ESC, 0x50, SI, ESC, 0x57, 0x01, ESC, 0x46, ESC, 0x47]
+    case "condensed":
+      // 17.14 CPI (Pica + SI)
+      return [ESC, 0x50, SI, ESC, 0x46, ESC, 0x48, ESC, 0x57, 0x00]
+    case "condensed_bold":
+      // 17.14 CPI (Pica + SI) + Double-Strike (ESC G — compatible con SI en LX-300+)
+      return [ESC, 0x50, SI, ESC, 0x46, ESC, 0x47, ESC, 0x57, 0x00]
+    case "ultra_condensed":
+      // 20 CPI (Elite + SI)
+      return [ESC, 0x4D, SI, ESC, 0x46, ESC, 0x48, ESC, 0x57, 0x00]
+    case "ultra_condensed_bold":
+      // 20 CPI (Elite + SI) + Double-Strike (ESC G)
+      return [ESC, 0x4D, SI, ESC, 0x46, ESC, 0x47, ESC, 0x57, 0x00]
+  }
+}
+
+function pushVerticalFeed(out: number[], dots216: number) {
+  let remaining = Math.round(dots216)
+  while (remaining > 0) {
+    const chunk = Math.min(255, remaining)
+    out.push(ESC, 0x4A, chunk) // ESC J n -> avanza n/216"
+    remaining -= chunk
+  }
+}
+
+function formatMontoNum(monto: number): string {
+  const entero = Math.round(Math.abs(monto))
+  const conPuntos = entero.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")
+  return `*${conPuntos}*`
+}
+
+function rulerXTo60(x: number, offsetX: number): number {
+  return Math.max(0, Math.round(((x + offsetX) * 10 + 3) * 5))
+}
+
+function rulerYTo216(y: number, offsetY: number): number {
+  return Math.max(0, Math.round((y + offsetY) * 36))
+}
+
+interface PrintItem {
+  yDots: number
+  x60: number
+  style: EscpFontStyle
+  bytes: number[]
+}
+
+/**
+ * Genera el stream binario ESC/P exacto (Uint8Array) para cheques Banco Continental
+ * usando posicionamiento absoluto horizontal (ESC $) y vertical (ESC J).
+ */
+export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): Uint8Array {
+  const layout = mergeLayoutContinental(
+    data.layout
+      ? data.layout
+      : {
+          offsetX: data.offsetX ?? 0,
+          offsetY: data.offsetY ?? 0,
+        }
+  )
+  const imprimirTalon = data.imprimirTalon ?? true
+  const fEmi = parsearFecha(data.fechaEmision)
+  const fPago = parsearFecha(data.fechaPago || data.fechaEmision)
+  const montoNumStr = formatMontoNum(data.monto)
+  const beneUpper = (data.beneficiario || "").toUpperCase().trim()
+  const conceptoUpper = (data.concepto || "").toUpperCase().trim()
+
+  const items: PrintItem[] = []
+
+  const addItem = (key: ChequeFieldKey, text: string, maxX?: number) => {
+    if (!text) return
+    const field = layout.fields[key]
+    let cleanText = text
+    if (typeof maxX === "number") {
+      const cap = maxCharsEntreX(field.x, maxX, field.style)
+      if (cleanText.length > cap) {
+        cleanText = cleanText.slice(0, cap)
+      }
+    }
+    const bytes = encodeEscpText(cleanText)
+    if (bytes.length === 0) return
+
+    let x60 = rulerXTo60(field.x, layout.offsetX)
+    if (layout.antiWrap80Col) {
+      const w60 = ESCP_FONT_STYLE_META[field.style].width60PerChar
+      const maxStart = Math.floor(480 - bytes.length * w60)
+      x60 = Math.max(0, Math.min(x60, maxStart))
+    }
+
+    items.push({
+      yDots: rulerYTo216(field.y, layout.offsetY),
+      x60,
+      style: field.style,
+      bytes,
+    })
   }
 
-  escp += FF
-  return escp
+  // ── 1. CUERPO DEL CHEQUE ──
+  addItem("montoNum", montoNumStr)
+
+  if (data.cruzado) {
+    addItem("cruzado", "//")
+  }
+
+  // Fecha de emisión (DD / MM / AA separados por casillero)
+  addItem("emiDia", fEmi.dd)
+  addItem("emiMes", fEmi.mm)
+  addItem("emiAnio", fEmi.aa)
+
+  // Fecha de pago (solo en diferido)
+  if (data.esDiferido) {
+    addItem("pagoDia", fPago.dd)
+    addItem("pagoMes", fPago.mm)
+    addItem("pagoAnio", fPago.aa)
+  }
+
+  // Beneficiario ("Páguese a la orden de")
+  let beneText = beneUpper
+  if (data.noALaOrden && beneText) {
+    beneText += "   *** NO A LA ORDEN ***"
+  }
+  addItem("orden", beneText, layout.chequeMaxX)
+
+  // Monto en letras (sin redundar "GUARANIES")
+  const maxLetrasL1 = maxCharsEntreX(
+    layout.fields.letrasL1.x,
+    layout.chequeMaxX,
+    layout.fields.letrasL1.style
+  )
+  const maxLetrasL2 = maxCharsEntreX(
+    layout.fields.letrasL2.x,
+    layout.chequeMaxX,
+    layout.fields.letrasL2.style
+  )
+  const { linea1: letrasL1, linea2: letrasL2 } = formatearLetrasSeguridad(
+    data.monto,
+    maxLetrasL1,
+    maxLetrasL2
+  )
+  addItem("letrasL1", letrasL1)
+  if (letrasL2) {
+    addItem("letrasL2", letrasL2)
+  }
+
+  // ── 2. TALÓN IZQUIERDO DE CONTROL (solo valores, truncados estrictamente a talonMaxX) ──
+  if (imprimirTalon) {
+    if (data.esDiferido) {
+      addItem("talonVenc", `${fPago.dd}/${fPago.mm}/${fPago.aaaa}`, layout.talonMaxX)
+    } else {
+      addItem("talonVenc", "AL DIA", layout.talonMaxX)
+    }
+    addItem("talonFecha", `${fEmi.dd}/${fEmi.mm}/${fEmi.aaaa}`, layout.talonMaxX)
+    if (beneUpper) {
+      addItem("talonOrden", beneUpper, layout.talonMaxX)
+    }
+    if (conceptoUpper) {
+      addItem("talonConcepto", conceptoUpper, layout.talonMaxX)
+    }
+    addItem("talonMonto", montoNumStr, layout.talonMaxX)
+  }
+
+  // ── 3. ORDENAMIENTO Y EMISIÓN BINARIA ESC/P ──
+  items.sort((a, b) => (a.yDots !== b.yDots ? a.yDots - b.yDots : a.x60 - b.x60))
+
+  const out: number[] = []
+  // Inicializar impresora
+  out.push(ESC, 0x40)
+
+  let currentYDots = 0
+  let idx = 0
+  while (idx < items.length) {
+    const rowY = items[idx].yDots
+    if (rowY > currentYDots) {
+      out.push(CR)
+      pushVerticalFeed(out, rowY - currentYDots)
+      currentYDots = rowY
+    }
+
+    while (idx < items.length && items[idx].yDots === rowY) {
+      const item = items[idx]
+      const xL = item.x60 & 0xFF
+      const xH = (item.x60 >> 8) & 0xFF
+      // ESC $ nL nH — posición horizontal absoluta en unidades de 1/60"
+      out.push(ESC, 0x24, xL, xH)
+      out.push(...styleBytes(item.style))
+      out.push(...item.bytes)
+      idx++
+    }
+  }
+
+  // Resetear estilo y avanzar exactamente al inicio del siguiente cheque (sin deriva de FF)
+  out.push(...styleBytes("normal"), CR)
+  const totalDots = Math.round(layout.alturaChequeLineas * 36)
+  if (totalDots > currentYDots) {
+    pushVerticalFeed(out, totalDots - currentYDots)
+  }
+
+  return new Uint8Array(out)
+}
+
+/**
+ * Genera la regla física L00..L15 (96 chars = 8.00" exactos a 12 CPI, sin wrap)
+ * y avanza el remanente exacto hasta alturaChequeLineas * 36/216".
+ */
+export function generarEscpReglaCalibracionBytes(alturaChequeLineas = 16.5): Uint8Array {
+  const out: number[] = []
+  out.push(ESC, 0x40) // ESC @
+  out.push(ESC, 0x4D) // ESC M (12 CPI Elite -> 96 cols en 8.00")
+
+  const totalDots = Math.round(Math.max(1, alturaChequeLineas) * 36)
+  const numLineas = Math.min(17, Math.floor(totalDots / 36))
+  // Exactamente 96 caracteres (índice 3=':', 4=' ', 13='1', ..., 93='9', 94='.', 95='.')
+  const reglaBody =
+    ": ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9.."
+
+  let currentYDots = 0
+  for (let i = 0; i < numLineas; i++) {
+    const label = `L${String(i).padStart(2, "0")}${reglaBody}` // 3 + 93 = 96 chars exactos
+    out.push(...encodeEscpText(label), CR)
+    if (i < numLineas - 1) {
+      pushVerticalFeed(out, 36)
+      currentYDots += 36
+    }
+  }
+
+  if (totalDots > currentYDots) {
+    pushVerticalFeed(out, totalDots - currentYDots)
+  }
+
+  return new Uint8Array(out)
 }
 
 /**
  * Emite un bip sonoro físico (\x07) y una línea de verificación corta en la Epson LX-300+
- * sin expulsar toda la página. Sirve para validar comunicación USB y spooler al instante.
+ * sin expulsar la página.
  */
-export function generarEscpTestRapido(): string {
-  const ESC = "\x1B"
-  return `${ESC}@\x07=== INTELIMARKET: EPSON LX-300+ CONECTADA Y RESPONDIENDO ===\r\n`
+export function generarEscpTestRapidoBytes(): Uint8Array {
+  return new Uint8Array([
+    ESC,
+    0x40,
+    0x07,
+    ...encodeEscpText("=== INTELIMARKET: EPSON LX-300+ CONECTADA Y RESPONDIENDO ==="),
+    CR,
+    0x0A,
+  ])
 }
 
 /**
- * Genera cheque de prueba en borrador con TALÓN + CHEQUE simultáneos a 12 CPI.
+ * Genera cheque de prueba en borrador usando el LAYOUT ACTUAL del usuario
+ * para validar cada ajuste al instante.
  */
-export function generarEscpPruebaAlineacion(offsetX = 0, offsetY = 0): string {
-  return generarEscpChequeContinental({
+export function generarEscpPruebaAlineacionBytes(
+  layout?: ChequeContinentalLayout,
+  imprimirTalon = true,
+  cruzado = false
+): Uint8Array {
+  return generarEscpChequeContinentalBytes({
     numero: "935451",
     monto: 12345678,
     beneficiario: "EMPRESA DE PRUEBA S.A.",
     esDiferido: true,
     fechaEmision: "2026-11-03",
     fechaPago: "2026-11-25",
-    cruzado: true,
+    cruzado,
     noALaOrden: true,
-    concepto: "CALIBRACION CONTINENTAL",
+    concepto: "OP 1042 FAC 1520",
     plaza: "Pedro Juan Caballero",
-    imprimirTalon: true, // ¡Talón activado con 12 CPI!
-    offsetX,
-    offsetY,
+    imprimirTalon,
+    layout: mergeLayoutContinental(layout),
   })
 }

@@ -8,15 +8,23 @@ import { useToast } from "../../context/ToastContext"
 import { formatPYG, getTodayAsuncion } from "../../utils/format"
 import CurrencyInput from "../../components/CurrencyInput"
 import {
-  generarEscpChequeContinental,
-  generarEscpPruebaAlineacion,
-  generarEscpReglaCalibracion,
-  generarEscpTestRapido,
+  DEFAULT_LAYOUT_CONTINENTAL,
+  ESCP_FONT_STYLE_META,
+  cloneLayoutContinental,
+  mergeLayoutContinental,
+  maxCharsEntreX,
+  generarEscpChequeContinentalBytes,
+  generarEscpPruebaAlineacionBytes,
+  generarEscpReglaCalibracionBytes,
+  generarEscpTestRapidoBytes,
   numeroALetrasContinental,
   formatearLetrasSeguridad,
-  type ChequeContinentalData
+  type ChequeContinentalData,
+  type ChequeContinentalLayout,
+  type ChequeFieldKey,
+  type EscpFontStyle,
 } from "../../utils/escpChequeContinental"
-import { printRawViaQz, listarImpresoras, qzErrorLegible } from "../../utils/qzTray"
+import { printRawBytesViaQz, listarImpresoras, qzErrorLegible } from "../../utils/qzTray"
 
 export interface ImprimirChequeContinentalModalProps {
   isOpen: boolean
@@ -41,15 +49,91 @@ export interface ImprimirChequeContinentalModalProps {
 
 const STORAGE_KEYS = {
   PRINTER: "intelimarket_cheque_printer",
-  OFFSET_X: "intelimarket_cheque_offset_x",
-  OFFSET_Y: "intelimarket_cheque_offset_y",
   IMPRIMIR_TALON: "intelimarket_cheque_imprimir_talon",
   PLAZA: "intelimarket_cheque_plaza",
-  COL_TALON: "intelimarket_cheque_col_talon",
-  COL_CHEQUE: "intelimarket_cheque_col_cheque",
-  COL_MONTO: "intelimarket_cheque_col_monto",
-  COL_FECHAS_EMI: "intelimarket_cheque_col_fechas_emi",
-  COL_FECHAS_PAGO: "intelimarket_cheque_col_fechas_pago",
+  LAYOUT_V2: "intelimarket_cheque_continental_layout_v2",
+}
+
+const CUERPO_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
+  { key: "montoNum", label: "Monto en Números (₲)" },
+  { key: "emiDia", label: "Emisión — Día" },
+  { key: "emiMes", label: "Emisión — Mes" },
+  { key: "emiAnio", label: "Emisión — Año" },
+  { key: "pagoDia", label: "Pago (Dif.) — Día" },
+  { key: "pagoMes", label: "Pago (Dif.) — Mes" },
+  { key: "pagoAnio", label: "Pago (Dif.) — Año" },
+  { key: "orden", label: "Páguese a la Orden de" },
+  { key: "letrasL1", label: "Monto en Letras — Línea 1" },
+  { key: "letrasL2", label: "Monto en Letras — Línea 2" },
+  { key: "cruzado", label: "Cruzado (//) (opcional)" },
+]
+
+const TALON_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
+  { key: "talonVenc", label: "Vencimiento / Pago" },
+  { key: "talonFecha", label: "Fecha Emisión" },
+  { key: "talonOrden", label: "Orden (Beneficiario)" },
+  { key: "talonConcepto", label: "Concepto" },
+  { key: "talonMonto", label: "Monto Este Cheque" },
+]
+
+const STYLE_OPTIONS = Object.keys(ESCP_FONT_STYLE_META) as EscpFontStyle[]
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10
+}
+
+function StepNumberControl({
+  value,
+  onChange,
+  step = 0.1,
+  min,
+  max,
+  decTitle,
+  incTitle,
+}: {
+  value: number
+  onChange: (next: number) => void
+  step?: number
+  min?: number
+  max?: number
+  decTitle?: string
+  incTitle?: string
+}) {
+  const clamp = (n: number) => {
+    let v = round1(Number.isFinite(n) ? n : 0)
+    if (typeof min === "number" && v < min) v = min
+    if (typeof max === "number" && v > max) v = max
+    return v
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => onChange(clamp(value - step))}
+        className="w-6 h-7 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-black shrink-0"
+        title={decTitle || "Disminuir"}
+      >
+        −
+      </button>
+      <input
+        type="number"
+        step={step}
+        min={min}
+        max={max}
+        value={value}
+        onChange={e => onChange(clamp(parseFloat(e.target.value)))}
+        className="input text-[11px] text-center font-bold font-mono bg-slate-900 border-slate-700 text-white w-14 py-1 px-1"
+      />
+      <button
+        type="button"
+        onClick={() => onChange(clamp(value + step))}
+        className="w-6 h-7 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-black shrink-0"
+        title={incTitle || "Aumentar"}
+      >
+        +
+      </button>
+    </div>
+  )
 }
 
 export default function ImprimirChequeContinentalModal({
@@ -67,7 +151,7 @@ export default function ImprimirChequeContinentalModal({
   const [esDiferido, setEsDiferido] = useState(true)
   const [fechaEmision, setFechaEmision] = useState(getTodayAsuncion())
   const [fechaPago, setFechaPago] = useState(getTodayAsuncion())
-  const [cruzado, setCruzado] = useState(true)
+  const [cruzado, setCruzado] = useState(false)
   const [noALaOrden, setNoALaOrden] = useState(true)
   const [concepto, setConcepto] = useState("")
   const [plaza, setPlaza] = useState("Pedro Juan Caballero")
@@ -78,39 +162,28 @@ export default function ImprimirChequeContinentalModal({
   const [selectedPrinter, setSelectedPrinter] = useState("")
   const [loadingPrinters, setLoadingPrinters] = useState(false)
   const [showConfig, setShowConfig] = useState(false)
-  const [offsetX, setOffsetX] = useState<number>(0)
-  const [offsetY, setOffsetY] = useState<number>(0)
-  // Columnas calibradas individuales (defecto 12 CPI para Banco Continental con Talón + Cheque)
-  const [colTalon, setColTalon] = useState<number>(1)
-  const [colCheque, setColCheque] = useState<number>(26)
-  const [colMonto, setColMonto] = useState<number>(76)
-  const [colFechasEmi, setColFechasEmi] = useState<number>(48)
-  const [colFechasPago, setColFechasPago] = useState<number>(68)
+  const [layout, setLayout] = useState<ChequeContinentalLayout>(() =>
+    cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL)
+  )
   const [imprimiendo, setImprimiendo] = useState(false)
 
   // Cargar preferencias guardadas en localStorage
   useEffect(() => {
     const savedPrinter = localStorage.getItem(STORAGE_KEYS.PRINTER) || ""
-    const savedOffX = parseInt(localStorage.getItem(STORAGE_KEYS.OFFSET_X) || "0", 10)
-    const savedOffY = parseInt(localStorage.getItem(STORAGE_KEYS.OFFSET_Y) || "0", 10)
     const savedTalon = localStorage.getItem(STORAGE_KEYS.IMPRIMIR_TALON)
     const savedPlaza = localStorage.getItem(STORAGE_KEYS.PLAZA) || "Pedro Juan Caballero"
-    const savedColTalon = parseInt(localStorage.getItem(STORAGE_KEYS.COL_TALON) || "1", 10)
-    const savedColCheque = parseInt(localStorage.getItem(STORAGE_KEYS.COL_CHEQUE) || "26", 10)
-    const savedColMonto = parseInt(localStorage.getItem(STORAGE_KEYS.COL_MONTO) || "76", 10)
-    const savedColFEmi = parseInt(localStorage.getItem(STORAGE_KEYS.COL_FECHAS_EMI) || "48", 10)
-    const savedColFPago = parseInt(localStorage.getItem(STORAGE_KEYS.COL_FECHAS_PAGO) || "68", 10)
+    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V2)
 
     if (savedPrinter) setSelectedPrinter(savedPrinter)
-    if (!isNaN(savedOffX)) setOffsetX(savedOffX)
-    if (!isNaN(savedOffY)) setOffsetY(savedOffY)
     if (savedTalon !== null) setImprimirTalon(savedTalon === "true")
     if (savedPlaza) setPlaza(savedPlaza)
-    if (!isNaN(savedColTalon)) setColTalon(savedColTalon)
-    if (!isNaN(savedColCheque)) setColCheque(savedColCheque)
-    if (!isNaN(savedColMonto)) setColMonto(savedColMonto)
-    if (!isNaN(savedColFEmi)) setColFechasEmi(savedColFEmi)
-    if (!isNaN(savedColFPago)) setColFechasPago(savedColFPago)
+    if (rawLayout) {
+      try {
+        setLayout(mergeLayoutContinental(JSON.parse(rawLayout)))
+      } catch {
+        setLayout(cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL))
+      }
+    }
   }, [])
 
   // Precargar datos del cheque cuando se abre el modal
@@ -123,7 +196,7 @@ export default function ImprimirChequeContinentalModal({
       setEsDiferido(chequeData.esDiferido ?? chequeData.diferido ?? true)
       setFechaEmision(chequeData.fechaEmision || chequeData.fecha_emision || getTodayAsuncion())
       setFechaPago(chequeData.fechaPago || chequeData.fecha_pago || getTodayAsuncion())
-      setCruzado(chequeData.cruzado ?? true)
+      setCruzado(chequeData.cruzado ?? false)
       setNoALaOrden(chequeData.noALaOrden ?? true)
       setConcepto(chequeData.concepto || "")
     } else {
@@ -133,7 +206,7 @@ export default function ImprimirChequeContinentalModal({
       setEsDiferido(true)
       setFechaEmision(getTodayAsuncion())
       setFechaPago(getTodayAsuncion())
-      setCruzado(true)
+      setCruzado(false)
       setNoALaOrden(true)
       setConcepto("")
     }
@@ -162,49 +235,77 @@ export default function ImprimirChequeContinentalModal({
     }
   }
 
-  // Guardar configuración de offset y dispositivo
-  const guardarConfiguracion = (
-    newPrinter: string,
-    newOffX: number,
-    newOffY: number,
-    newTalon: boolean,
-    newPlaza: string,
-    newColTalon = colTalon,
-    newColCheque = colCheque,
-    newColMonto = colMonto,
-    newColFEmi = colFechasEmi,
-    newColFPago = colFechasPago
-  ) => {
+  // Persistencia inmediata de configuración y layout
+  const guardarPrinter = (newPrinter: string) => {
     setSelectedPrinter(newPrinter)
-    setOffsetX(newOffX)
-    setOffsetY(newOffY)
-    setImprimirTalon(newTalon)
-    setPlaza(newPlaza)
-    setColTalon(newColTalon)
-    setColCheque(newColCheque)
-    setColMonto(newColMonto)
-    setColFechasEmi(newColFEmi)
-    setColFechasPago(newColFPago)
     localStorage.setItem(STORAGE_KEYS.PRINTER, newPrinter)
-    localStorage.setItem(STORAGE_KEYS.OFFSET_X, String(newOffX))
-    localStorage.setItem(STORAGE_KEYS.OFFSET_Y, String(newOffY))
-    localStorage.setItem(STORAGE_KEYS.IMPRIMIR_TALON, String(newTalon))
-    localStorage.setItem(STORAGE_KEYS.PLAZA, newPlaza)
-    localStorage.setItem(STORAGE_KEYS.COL_TALON, String(newColTalon))
-    localStorage.setItem(STORAGE_KEYS.COL_CHEQUE, String(newColCheque))
-    localStorage.setItem(STORAGE_KEYS.COL_MONTO, String(newColMonto))
-    localStorage.setItem(STORAGE_KEYS.COL_FECHAS_EMI, String(newColFEmi))
-    localStorage.setItem(STORAGE_KEYS.COL_FECHAS_PAGO, String(newColFPago))
   }
 
-  // Desglose del monto en letras y seguridad
+  const guardarImprimirTalon = (val: boolean) => {
+    setImprimirTalon(val)
+    localStorage.setItem(STORAGE_KEYS.IMPRIMIR_TALON, String(val))
+  }
+
+  const guardarPlaza = (val: string) => {
+    setPlaza(val)
+    localStorage.setItem(STORAGE_KEYS.PLAZA, val)
+  }
+
+  const persistLayout = (next: ChequeContinentalLayout) => {
+    setLayout(next)
+    localStorage.setItem(STORAGE_KEYS.LAYOUT_V2, JSON.stringify(next))
+  }
+
+  const updateLayoutGlobal = <K extends Exclude<keyof ChequeContinentalLayout, "fields">>(
+    key: K,
+    value: ChequeContinentalLayout[K]
+  ) => {
+    persistLayout({
+      ...layout,
+      [key]: value,
+    })
+  }
+
+  const updateLayoutField = (
+    fieldKey: ChequeFieldKey,
+    patch: Partial<{ y: number; x: number; style: EscpFontStyle }>
+  ) => {
+    persistLayout({
+      ...layout,
+      fields: {
+        ...layout.fields,
+        [fieldKey]: {
+          ...layout.fields[fieldKey],
+          ...patch,
+        },
+      },
+    })
+  }
+
+  const restablecerLayoutCalibrado = () => {
+    persistLayout(cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL))
+    guardarImprimirTalon(true)
+    toast.success("Valores restaurados", "Se restablecieron las coordenadas calibradas de la regla Continental.")
+  }
+
+  // Desglose del monto en letras y seguridad (con anchos reales del layout)
   const textoLetras = useMemo(() => {
     return numeroALetrasContinental(monto)
   }, [monto])
 
+  const maxLetrasL1 = useMemo(
+    () => maxCharsEntreX(layout.fields.letrasL1.x, layout.chequeMaxX, layout.fields.letrasL1.style),
+    [layout.fields.letrasL1.x, layout.fields.letrasL1.style, layout.chequeMaxX]
+  )
+
+  const maxLetrasL2 = useMemo(
+    () => maxCharsEntreX(layout.fields.letrasL2.x, layout.chequeMaxX, layout.fields.letrasL2.style),
+    [layout.fields.letrasL2.x, layout.fields.letrasL2.style, layout.chequeMaxX]
+  )
+
   const letrasConSeguridad = useMemo(() => {
-    return formatearLetrasSeguridad(monto, 56)
-  }, [monto])
+    return formatearLetrasSeguridad(monto, maxLetrasL1, maxLetrasL2)
+  }, [monto, maxLetrasL1, maxLetrasL2])
 
   // Partición de fechas para la vista previa
   const partesFechaEmi = useMemo(() => {
@@ -246,21 +347,15 @@ export default function ImprimirChequeContinentalModal({
         concepto,
         plaza,
         imprimirTalon,
-        offsetX,
-        offsetY,
-        colTalon,
-        colCheque,
-        colMonto,
-        colFechasEmi,
-        colFechasPago,
+        layout,
       }
 
-      const comandos = generarEscpChequeContinental(payload)
-      await printRawViaQz(selectedPrinter, comandos)
+      const bytes = generarEscpChequeContinentalBytes(payload)
+      await printRawBytesViaQz(selectedPrinter, bytes)
 
       toast.success(
         "Cheque Enviado a la Epson LX-300+",
-        `Cheque N° ${numero || "S/N"} por ${formatPYG(monto)} impreso correctamente (Talón + Cheque).`
+        `Cheque N° ${numero || "S/N"} por ${formatPYG(monto)} impreso correctamente (${imprimirTalon ? "Talón + Cheque" : "Solo Cheque"}).`
       )
       if (onChequeImpreso) onChequeImpreso(chequeData?.id)
       onClose()
@@ -272,7 +367,7 @@ export default function ImprimirChequeContinentalModal({
     }
   }
 
-  // Impresión de prueba en papel continuo borrador
+  // Impresión de prueba en papel continuo borrador (usando el layout actual)
   const handleImprimirPrueba = async () => {
     if (!selectedPrinter) {
       toast.error("Seleccione una impresora", "Elija la Epson LX-300+ de la lista.")
@@ -280,11 +375,11 @@ export default function ImprimirChequeContinentalModal({
     }
     setImprimiendo(true)
     try {
-      const comandos = generarEscpPruebaAlineacion(offsetX, offsetY)
-      await printRawViaQz(selectedPrinter, comandos)
+      const bytes = generarEscpPruebaAlineacionBytes(layout, imprimirTalon, cruzado)
+      await printRawBytesViaQz(selectedPrinter, bytes)
       toast.success(
         "Prueba de Calibración Enviada",
-        "Se imprimió una plantilla compacta en papel borrador. Superpóngala a trasluz con su cheque para verificar el calce."
+        "Se imprimió usando tus coordenadas actuales. Superponé sobre el cheque real y ajustá L/X si hace falta."
       )
     } catch (e: any) {
       toast.error("Error de prueba", qzErrorLegible(e))
@@ -293,7 +388,7 @@ export default function ImprimirChequeContinentalModal({
     }
   }
 
-  // Impresión de regla física milimétrica (Grid L1..L9)
+  // Impresión de regla física milimétrica (Grid L00..L15, 96 columnas exactas = 8.00")
   const handleImprimirRegla = async () => {
     if (!selectedPrinter) {
       toast.error("Seleccione una impresora", "Elija la Epson LX-300+ de la lista.")
@@ -301,11 +396,11 @@ export default function ImprimirChequeContinentalModal({
     }
     setImprimiendo(true)
     try {
-      const comandos = generarEscpReglaCalibracion()
-      await printRawViaQz(selectedPrinter, comandos)
+      const bytes = generarEscpReglaCalibracionBytes(layout.alturaChequeLineas)
+      await printRawBytesViaQz(selectedPrinter, bytes)
       toast.success(
         "Regla de Calibración Enviada a la LX-300+",
-        "Se imprimió la regla L1..L9 con columnas numeradas. Colóquela sobre su cheque a trasluz para verificar exactamente en qué línea y columna cae cada casillero."
+        "Se imprimió la grilla L00..L15 con avance exacto de cheque. Superponé a trasluz con tu formulario."
       )
     } catch (e: any) {
       toast.error("Error al imprimir regla", qzErrorLegible(e))
@@ -322,8 +417,8 @@ export default function ImprimirChequeContinentalModal({
     }
     setImprimiendo(true)
     try {
-      const comandos = generarEscpTestRapido()
-      await printRawViaQz(selectedPrinter, comandos)
+      const bytes = generarEscpTestRapidoBytes()
+      await printRawBytesViaQz(selectedPrinter, bytes)
       toast.success(
         "Señal de Test Enviada a la Impresora",
         "Si la impresora está conectada y lista, emitirá un bip sonoro e imprimirá una línea de diagnóstico."
@@ -390,24 +485,24 @@ export default function ImprimirChequeContinentalModal({
           {/* PANEL DE CALIBRACIÓN COLAPSABLE */}
           {showConfig && (
             <div className="p-4 bg-slate-900 text-white rounded-2xl border border-slate-800 space-y-4 animate-fade-in shadow-inner">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
                 <div className="flex items-center gap-2">
                   <Settings2 className="w-5 h-5 text-purple-400" />
                   <div>
                     <h3 className="text-sm font-black uppercase tracking-wider text-slate-100">
-                      Calibrador de Márgenes y Dispositivo (Epson LX-300+)
+                      Calibrador Autónomo por Campo (Regla L / X · Epson LX-300+)
                     </h3>
                     <p className="text-[11px] text-slate-400">
-                      Imprime la regla milimétrica o prueba en borrador para ajustar el calce exacto de las casillas.
+                      Ajustá arriba/abajo (L), izquierda/derecha (X) y fuente por cada campo. Todo se guarda automáticamente en esta PC.
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => guardarConfiguracion(selectedPrinter, 0, 0, true, "Pedro Juan Caballero", 1, 26, 76, 48, 68)}
+                  onClick={restablecerLayoutCalibrado}
                   className="text-[11px] text-purple-300 hover:text-purple-200 flex items-center gap-1 font-bold underline"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> Restablecer Valores Canónicos
+                  <RotateCcw className="w-3.5 h-3.5" /> Restablecer Valores Calibrados
                 </button>
               </div>
 
@@ -419,20 +514,20 @@ export default function ImprimirChequeContinentalModal({
                     Acciones Inmediatas en Impresora:
                   </span>
                   <span className="text-[11px] text-purple-300/80 font-mono">
-                    Carro: 12 CPI Elite · 96 Columnas · 6 LPI
+                    ESC $ (1/60&quot;) · ESC J (1/216&quot;) · Binario exacto base64
                   </span>
                 </div>
-                
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
                   <button
                     type="button"
                     onClick={handleImprimirRegla}
                     disabled={imprimiendo || !selectedPrinter}
                     className="px-3.5 py-2.5 rounded-xl text-xs font-black bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-950/50 disabled:opacity-50 transition flex items-center justify-center gap-2 border border-purple-400/40"
-                    title="Imprime la regla milimétrica de 96 columnas y 17 líneas físicas (L00..L16) para el formulario de 70 mm"
+                    title="Imprime la regla L00..L15 de 96 columnas exactas (8.00 pulgadas) con avance calibrado"
                   >
                     <Sliders className="w-4 h-4" />
-                    <span>📐 Imprimir Regla L00..L16 (Grid 70 mm)</span>
+                    <span>📐 Imprimir Regla L00..L15</span>
                   </button>
 
                   <button
@@ -440,7 +535,7 @@ export default function ImprimirChequeContinentalModal({
                     onClick={handleImprimirPrueba}
                     disabled={imprimiendo || !selectedPrinter}
                     className="px-3.5 py-2.5 rounded-xl text-xs font-black bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 disabled:opacity-50 transition flex items-center justify-center gap-2"
-                    title="Imprime un cheque con marcas completas (talón + cheque) distribuido en los 70 mm"
+                    title="Imprime un cheque borrador usando exactamente las coordenadas configuradas abajo"
                   >
                     <FileText className="w-4 h-4" />
                     <span>📄 Imprimir Cheque de Prueba</span>
@@ -457,166 +552,324 @@ export default function ImprimirChequeContinentalModal({
                     <span>🔔 Test Conexión (Bip + Línea)</span>
                   </button>
                 </div>
-
-                <p className="text-[10px] text-purple-200/70 pt-1 leading-relaxed">
-                  💡 <strong>Distribución calibrada sobre los 70 mm del cheque Continental:</strong>
-                  <br />
-                  • <strong>L01:</strong> Recuadro ₲ (Monto) y // Cruzado | • <strong>L03 a L06:</strong> Talón (Vencimiento, Fecha, Orden, Concepto)
-                  <br />
-                  • <strong>L05:</strong> Casilleros Fechas de Emisión y Pago | • <strong>L08:</strong> Páguese a la orden de | • <strong>L10 y L12:</strong> La suma de Guaraníes | • <strong>L12:</strong> Este Cheque en talón.
-                </p>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-                {/* Impresora */}
-                <div className="sm:col-span-2">
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Impresora Seleccionada en Windows (QZ Tray)
-                  </label>
-                  <div className="flex gap-2">
-                    <select
-                      className="input text-xs w-full font-mono bg-slate-800 border-slate-700 text-white"
-                      value={selectedPrinter}
-                      onChange={e => guardarConfiguracion(e.target.value, offsetX, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                    >
-                      {printers.length === 0 && <option value="">— Sin impresoras detectadas (abrir QZ Tray) —</option>}
-                      {printers.map(p => (
-                        <option key={p} value={p}>{p}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={cargarImpresoras}
-                      disabled={loadingPrinters}
-                      className="p-2 bg-slate-800 border border-slate-700 rounded-lg text-slate-300 hover:text-white"
-                      title="Refrescar lista de impresoras"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? "animate-spin" : ""}`} />
-                    </button>
+              {/* BLOQUE 1: AJUSTES GLOBALES */}
+              <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/60 space-y-3">
+                <div className="text-[11px] font-black uppercase tracking-wider text-slate-200">
+                  1. Ajustes Globales y Dispositivo
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                  {/* Impresora */}
+                  <div className="sm:col-span-2">
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">
+                      Impresora Windows (QZ Tray)
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        className="input text-xs w-full font-mono bg-slate-900 border-slate-700 text-white py-1.5"
+                        value={selectedPrinter}
+                        onChange={e => guardarPrinter(e.target.value)}
+                      >
+                        {printers.length === 0 && <option value="">— Sin impresoras (abrir QZ Tray) —</option>}
+                        {printers.map(p => (
+                          <option key={p} value={p}>{p}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={cargarImpresoras}
+                        disabled={loadingPrinters}
+                        className="p-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-300 hover:text-white"
+                        title="Refrescar lista de impresoras"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${loadingPrinters ? "animate-spin" : ""}`} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Offset X Global */}
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">
+                      Offset X (<span className="text-sky-400">− izq</span> / <span className="text-amber-400">+ der</span>)
+                    </label>
+                    <StepNumberControl
+                      value={layout.offsetX}
+                      onChange={v => updateLayoutGlobal("offsetX", v)}
+                      step={0.1}
+                      min={-5}
+                      max={5}
+                      decTitle="Mover todo a la izquierda"
+                      incTitle="Mover todo a la derecha"
+                    />
+                  </div>
+
+                  {/* Offset Y Global */}
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">
+                      Offset Y (<span className="text-emerald-400">− sube</span> / <span className="text-amber-400">+ baja</span>)
+                    </label>
+                    <StepNumberControl
+                      value={layout.offsetY}
+                      onChange={v => updateLayoutGlobal("offsetY", v)}
+                      step={0.1}
+                      min={-5}
+                      max={5}
+                      decTitle="Subir todo"
+                      incTitle="Bajar todo"
+                    />
+                  </div>
+
+                  {/* Tope Talón X */}
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">
+                      Tope Talón (X máx)
+                    </label>
+                    <StepNumberControl
+                      value={layout.talonMaxX}
+                      onChange={v => updateLayoutGlobal("talonMaxX", v)}
+                      step={0.1}
+                      min={0.5}
+                      max={4}
+                    />
+                  </div>
+
+                  {/* Tope Cheque X */}
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-300 block mb-1">
+                      Tope Cheque (X máx)
+                    </label>
+                    <StepNumberControl
+                      value={layout.chequeMaxX}
+                      onChange={v => updateLayoutGlobal("chequeMaxX", v)}
+                      step={0.1}
+                      min={4}
+                      max={10}
+                    />
                   </div>
                 </div>
 
-                {/* Offset Horizontal X */}
-                <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Offset X (Columnas / Espacios)
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => guardarConfiguracion(selectedPrinter, offsetX - 1, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="w-8 h-8 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
-                    >
-                      -
-                    </button>
-                    <input
-                      type="number"
-                      className="input text-xs text-center font-bold font-mono bg-slate-800 border-slate-700 text-white w-16"
-                      value={offsetX}
-                      onChange={e => guardarConfiguracion(selectedPrinter, parseInt(e.target.value) || 0, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => guardarConfiguracion(selectedPrinter, offsetX + 1, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="w-8 h-8 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
-                    >
-                      +
-                    </button>
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-700/60 text-xs text-slate-300">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-slate-300">Avance Cheque (Líneas):</span>
+                      <StepNumberControl
+                        value={layout.alturaChequeLineas}
+                        onChange={v => updateLayoutGlobal("alturaChequeLineas", v)}
+                        step={0.1}
+                        min={10}
+                        max={25}
+                      />
+                    </div>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={layout.antiWrap80Col}
+                        onChange={e => updateLayoutGlobal("antiWrap80Col", e.target.checked)}
+                        className="rounded border-slate-600 text-purple-600 focus:ring-purple-500 bg-slate-900"
+                      />
+                      <span>Proteger borde 8.0&quot; LX-300+ (evitar salto de línea)</span>
+                    </label>
+                    <label className="flex items-center gap-1.5 cursor-pointer text-[11px]">
+                      <input
+                        type="checkbox"
+                        checked={imprimirTalon}
+                        onChange={e => guardarImprimirTalon(e.target.checked)}
+                        className="rounded border-slate-600 text-emerald-600 focus:ring-emerald-500 bg-slate-900"
+                      />
+                      <span>Imprimir Talón Izquierdo</span>
+                    </label>
                   </div>
-                </div>
 
-                {/* Offset Vertical Y */}
-                <div>
-                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
-                    Offset Y (Vertical: <span className="text-emerald-400 font-bold">- Sube</span> / <span className="text-amber-400 font-bold">+ Baja</span>)
-                  </label>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => guardarConfiguracion(selectedPrinter, offsetX, offsetY - 1, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="w-8 h-8 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
-                      title="Subir texto hacia el tope del cheque"
-                    >
-                      -
-                    </button>
+                    <span className="text-[10px] text-slate-400">Plaza:</span>
                     <input
-                      type="number"
-                      className="input text-xs text-center font-bold font-mono bg-slate-800 border-slate-700 text-white w-16"
-                      value={offsetY}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, parseInt(e.target.value) || 0, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
+                      type="text"
+                      value={plaza}
+                      onChange={e => guardarPlaza(e.target.value)}
+                      className="input text-xs font-medium py-1 px-2 w-44 bg-slate-900 border-slate-700 text-white"
                     />
-                    <button
-                      type="button"
-                      onClick={() => guardarConfiguracion(selectedPrinter, offsetX, offsetY + 1, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="w-8 h-8 rounded bg-slate-800 hover:bg-slate-700 text-white font-black"
-                      title="Bajar texto"
-                    >
-                      +
-                    </button>
                   </div>
                 </div>
               </div>
 
-              {/* CALIBRACIÓN INDIVIDUAL DE COLUMNAS (POR CAMPO) */}
+              {/* BLOQUE 2: TABLA DE COORDENADAS POR CAMPO — CUERPO DEL CHEQUE */}
               <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/60 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold text-slate-200">
-                    Posiciones de Columnas a 12 CPI (96 columnas máx. para Talón + Cheque):
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-emerald-300">
+                    2. Cuerpo del Cheque (Coordenadas exactas de la regla L / X)
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => guardarConfiguracion(selectedPrinter, 0, 0, true, "Pedro Juan Caballero", 2, 26, 76, 58, 78)}
-                    className="text-[10px] text-purple-400 hover:text-purple-300 underline font-semibold"
-                  >
-                    Valores Canónicos Continental (12 CPI)
-                  </button>
+                  <span className="text-[10px] text-slate-400">
+                    L: − sube / + baja · X: − izq / + der (paso 0.1)
+                  </span>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Col. Talón (Inicio)</label>
-                    <input
-                      type="number"
-                      value={colTalon}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, plaza, parseInt(e.target.value) || 0, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="input text-xs font-mono font-bold w-full bg-slate-900 border-slate-700 text-white py-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Col. Cheque (Inicio)</label>
-                    <input
-                      type="number"
-                      value={colCheque}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, plaza, colTalon, parseInt(e.target.value) || 0, colMonto, colFechasEmi, colFechasPago)}
-                      className="input text-xs font-mono font-bold w-full bg-slate-900 border-slate-700 text-white py-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Col. Fec. Emisión</label>
-                    <input
-                      type="number"
-                      value={colFechasEmi}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, parseInt(e.target.value) || 0, colFechasPago)}
-                      className="input text-xs font-mono font-bold w-full bg-slate-900 border-slate-700 text-white py-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Col. Fec. Pago</label>
-                    <input
-                      type="number"
-                      value={colFechasPago}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, parseInt(e.target.value) || 0)}
-                      className="input text-xs font-mono font-bold w-full bg-slate-900 border-slate-700 text-white py-1"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-slate-400 block mb-0.5">Col. Monto (₲)</label>
-                    <input
-                      type="number"
-                      value={colMonto}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, plaza, colTalon, colCheque, parseInt(e.target.value) || 0, colFechasEmi, colFechasPago)}
-                      className="input text-xs font-mono font-bold w-full bg-slate-900 border-slate-700 text-white py-1"
-                    />
-                  </div>
+
+                {layout.antiWrap80Col &&
+                  CUERPO_FIELD_ROWS.some(
+                    row => layout.fields[row.key].x + layout.offsetX >= 9.1
+                  ) && (
+                    <div className="p-2 bg-amber-950/50 border border-amber-500/40 rounded-lg text-[10px] text-amber-200 flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span>
+                        Hay campos en <strong>X ≥ 9.1</strong> (ej. Pago Año en 9.3). El carro físico de la LX-300+ llega a <strong>8.0&quot; (~9.2 en la regla)</strong>; si ese texto queda unos milímetros a la izquierda, corré el papel ~5 mm a la izquierda en el tractor y bajá <strong>Offset X Global</strong> a <code>-0.3</code>.
+                      </span>
+                    </div>
+                  )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="text-left text-[10px] uppercase text-slate-400 border-b border-slate-700/80">
+                        <th className="py-1.5 pr-2">Campo</th>
+                        <th className="py-1.5 px-2">Línea (L)</th>
+                        <th className="py-1.5 px-2">Regla (X)</th>
+                        <th className="py-1.5 pl-2">Estilo / Fuente ESC/P</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {CUERPO_FIELD_ROWS.map(row => {
+                        const field = layout.fields[row.key]
+                        const nearEdge =
+                          layout.antiWrap80Col && field.x + layout.offsetX >= 9.1
+                        return (
+                          <tr key={row.key} className="hover:bg-slate-800/60">
+                            <td className="py-1.5 pr-2 font-semibold text-slate-200 whitespace-nowrap">
+                              {row.label}
+                              {nearEdge && (
+                                <span
+                                  className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded bg-amber-900/70 text-amber-300 border border-amber-600/40"
+                                  title="Cerca del límite de 8.0 pulgadas del carro LX-300+"
+                                >
+                                  borde 8&quot;
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <StepNumberControl
+                                value={field.y}
+                                onChange={v => updateLayoutField(row.key, { y: v })}
+                                step={0.1}
+                                min={0}
+                                max={17}
+                                decTitle="Subir campo"
+                                incTitle="Bajar campo"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <StepNumberControl
+                                value={field.x}
+                                onChange={v => updateLayoutField(row.key, { x: v })}
+                                step={0.1}
+                                min={0}
+                                max={10.5}
+                                decTitle="Mover campo a la izquierda"
+                                incTitle="Mover campo a la derecha"
+                              />
+                            </td>
+                            <td className="py-1.5 pl-2">
+                              <select
+                                value={field.style}
+                                onChange={e =>
+                                  updateLayoutField(row.key, {
+                                    style: e.target.value as EscpFontStyle,
+                                  })
+                                }
+                                className="input text-[11px] bg-slate-900 border-slate-700 text-white py-1 px-2 min-w-[210px]"
+                              >
+                                {STYLE_OPTIONS.map(st => (
+                                  <option key={st} value={st}>
+                                    {ESCP_FONT_STYLE_META[st].label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* BLOQUE 3: TABLA DE COORDENADAS POR CAMPO — TALÓN IZQUIERDO */}
+              <div className="p-3 bg-slate-800/60 rounded-xl border border-slate-700/60 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-sky-300">
+                    3. Talón Izquierdo (truncado automático hasta X = {layout.talonMaxX})
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Solo valores (sin repetir etiquetas preimpresas)
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-[11px]">
+                    <thead>
+                      <tr className="text-left text-[10px] uppercase text-slate-400 border-b border-slate-700/80">
+                        <th className="py-1.5 pr-2">Campo</th>
+                        <th className="py-1.5 px-2">Línea (L)</th>
+                        <th className="py-1.5 px-2">Regla (X)</th>
+                        <th className="py-1.5 px-2">Estilo / Fuente ESC/P</th>
+                        <th className="py-1.5 pl-2 text-right">Límite</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/80">
+                      {TALON_FIELD_ROWS.map(row => {
+                        const field = layout.fields[row.key]
+                        const maxChars = maxCharsEntreX(field.x, layout.talonMaxX, field.style)
+                        return (
+                          <tr key={row.key} className="hover:bg-slate-800/60">
+                            <td className="py-1.5 pr-2 font-semibold text-slate-200 whitespace-nowrap">
+                              {row.label}
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <StepNumberControl
+                                value={field.y}
+                                onChange={v => updateLayoutField(row.key, { y: v })}
+                                step={0.1}
+                                min={0}
+                                max={17}
+                                decTitle="Subir campo"
+                                incTitle="Bajar campo"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <StepNumberControl
+                                value={field.x}
+                                onChange={v => updateLayoutField(row.key, { x: v })}
+                                step={0.1}
+                                min={0}
+                                max={layout.talonMaxX}
+                                decTitle="Mover campo a la izquierda"
+                                incTitle="Mover campo a la derecha"
+                              />
+                            </td>
+                            <td className="py-1.5 px-2">
+                              <select
+                                value={field.style}
+                                onChange={e =>
+                                  updateLayoutField(row.key, {
+                                    style: e.target.value as EscpFontStyle,
+                                  })
+                                }
+                                className="input text-[11px] bg-slate-900 border-slate-700 text-white py-1 px-2 min-w-[210px]"
+                              >
+                                {STYLE_OPTIONS.map(st => (
+                                  <option key={st} value={st}>
+                                    {ESCP_FONT_STYLE_META[st].label}
+                                  </option>
+                                ))}
+                              </select>
+                            </td>
+                            <td className="py-1.5 pl-2 text-right font-mono text-[10px] text-sky-300 whitespace-nowrap">
+                              máx {maxChars} chars
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
                 </div>
               </div>
 
@@ -628,27 +881,27 @@ export default function ImprimirChequeContinentalModal({
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-[11px] text-slate-300">
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
-                    <p className="font-bold text-emerald-400 mb-1">0. ¿Imprime muy abajo o muy arriba?</p>
+                    <p className="font-bold text-emerald-400 mb-1">0. Tope del Papel (Micro-Feed)</p>
                     <p className="text-slate-400 leading-normal">
-                      <strong>Micro-Feed de la Epson:</strong> Con la impresora prendida, mantén <strong>PAUSE</strong> presionado 3 seg hasta que pite. Con <strong>Load/Eject</strong> subes el papel; con <strong>LF/FF</strong> lo bajas. Vuelve a presionar <strong>PAUSE</strong> para guardar el tope permanente.
+                      Mantené <strong>PAUSE</strong> 3 seg hasta que pite. Subí con <strong>Load/Eject</strong> o bajá con <strong>LF/FF</strong> hasta la perforación. Presioná <strong>PAUSE</strong> para guardar.
                     </p>
                   </div>
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
                     <p className="font-bold text-amber-300 mb-1">1. Botón PAUSE en la Epson</p>
                     <p className="text-slate-400 leading-normal">
-                      Si la luz ámbar <strong>PAUSE</strong> en la impresora está encendida, el trabajo queda guardado en la memoria de la impresora y no avanza. <strong>Presiona el botón PAUSE</strong> una vez en el panel de la Epson.
+                      Si la luz ámbar <strong>PAUSE</strong> está encendida, presioná <strong>PAUSE</strong> una vez para liberar la cola.
                     </p>
                   </div>
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
                     <p className="font-bold text-amber-300 mb-1">2. Cola Trabada en Windows</p>
                     <p className="text-slate-400 leading-normal">
-                      Si hubo un error anterior, Windows retiene la cola en pausa. En Windows: <em>Impresoras ➔ Epson LX-300+ ➔ Abrir cola de impresión ➔ Impresora ➔ <strong>Cancelar todos los documentos</strong></em>.
+                      <em>Impresoras ➔ Epson LX-300+ ➔ Abrir cola ➔ <strong>Cancelar todos los documentos</strong></em>.
                     </p>
                   </div>
                   <div className="p-2 bg-slate-900/80 rounded-lg border border-slate-800">
-                    <p className="font-bold text-amber-300 mb-1">3. Palanca de Papel Continuo</p>
+                    <p className="font-bold text-amber-300 mb-1">3. Palanca Papel Continuo</p>
                     <p className="text-slate-400 leading-normal">
-                      Verifica que la palanca de selección de papel (a la derecha) esté apuntando hacia <strong>Tractor continuo</strong> (hacia atrás) y no en fricción de hojas sueltas, para que no prenda <strong>PAPER OUT</strong>.
+                      La palanca lateral debe estar hacia <strong>Tractor continuo</strong> (hacia atrás).
                     </p>
                   </div>
                 </div>
@@ -658,43 +911,11 @@ export default function ImprimirChequeContinentalModal({
               <div className="p-3 bg-amber-950/40 border border-amber-500/30 rounded-xl text-xs space-y-1 text-amber-200">
                 <div className="flex items-center gap-1.5 font-bold text-amber-300">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span>¿QZ Tray te pide confirmación en cada cheque o sale con candado amarillo?</span>
+                  <span>¿QZ Tray pide confirmación o sale con candado amarillo?</span>
                 </div>
                 <p className="text-[11px] text-amber-300/80 leading-relaxed">
-                  Para que Windows no vuelva a interrumpir con el cartel de permiso:
-                  <br />
-                  1. Clic derecho en el ícono verde de <strong>QZ Tray</strong> (junto al reloj de Windows) ➔ <strong>Advanced</strong> ➔ <strong>Site Manager</strong>.
-                  <br />
-                  2. En la pestaña <strong>Allowed</strong>, haz clic en el botón <strong>+</strong> y escribe la dirección de este ERP: <code>192.168.0.10:5173</code> (o <code>192.168.0.10</code>).
-                  <br />
-                  3. ¡Listo! QZ Tray recordará la autorización de forma permanente sin volver a preguntar.
+                  Clic derecho en <strong>QZ Tray</strong> (junto al reloj) ➔ <strong>Advanced</strong> ➔ <strong>Site Manager</strong> ➔ pestaña <strong>Allowed</strong> ➔ agregá <code>192.168.0.10:5173</code> (o <code>192.168.0.10</code>).
                 </p>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800/80 text-xs text-slate-400">
-                <div className="flex items-center gap-4">
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={imprimirTalon}
-                      onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, e.target.checked, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                      className="rounded border-slate-700 text-purple-600 focus:ring-purple-500 bg-slate-800"
-                    />
-                    <span>Imprimir también el <strong>Talón de Control Izquierdo</strong> (stub)</span>
-                  </label>
-                  <span className="text-[10px] text-emerald-400 font-medium">
-                    (12 CPI Elite activado: 96 columnas físicas, sin desborde de carro)
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <span>Plaza de emisión:</span>
-                  <input
-                    type="text"
-                    value={plaza}
-                    onChange={e => guardarConfiguracion(selectedPrinter, offsetX, offsetY, imprimirTalon, e.target.value, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
-                    className="input text-xs font-medium py-1 px-2 w-48 bg-slate-800 border-slate-700 text-white"
-                  />
-                </div>
               </div>
             </div>
           )}
@@ -709,7 +930,7 @@ export default function ImprimirChequeContinentalModal({
               <select
                 className="input text-xs font-mono font-bold py-1 px-2.5 flex-1 bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white"
                 value={selectedPrinter}
-                onChange={e => guardarConfiguracion(e.target.value, offsetX, offsetY, imprimirTalon, plaza, colTalon, colCheque, colMonto, colFechasEmi, colFechasPago)}
+                onChange={e => guardarPrinter(e.target.value)}
               >
                 {printers.length === 0 && <option value="">— Sin impresoras detectadas (abrir QZ Tray) —</option>}
                 {printers.map(p => (
@@ -1108,10 +1329,10 @@ export default function ImprimirChequeContinentalModal({
               onClick={handleImprimirRegla}
               disabled={imprimiendo || !selectedPrinter}
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition flex items-center gap-1.5"
-              title="Imprime la regla milimétrica de coordenadas L00..L16 (70 mm) en papel continuo para superponer al cheque Continental"
+              title="Imprime la regla L00..L15 (96 columnas exactas = 8.00 pulgadas) con avance calibrado"
             >
               <Sliders className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>Imprimir Regla L00..L16 (70 mm)</span>
+              <span>Imprimir Regla L00..L15</span>
             </button>
             <button
               type="button"
