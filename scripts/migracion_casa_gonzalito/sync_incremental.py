@@ -4362,7 +4362,9 @@ def main():
         with pg.cursor() as cur:
             cur.execute("""SELECT v.numero FROM sales v WHERE v.company_id = %s AND v.tipo_comprobante = 'factura' AND v.total > 0
                            AND COALESCE(v.iva_10, 0) + COALESCE(v.iva_5, 0) + COALESCE(v.base_exenta, 0) = 0
-                           AND v.numero ~ '^[0-9]+$' AND EXISTS (SELECT 1 FROM sale_items i WHERE i.sale_id = v.id)""", (COMPANY_ID,))
+                           AND v.numero ~ '^[0-9]+$' AND EXISTS (SELECT 1 FROM sale_items i WHERE i.sale_id = v.id)
+                           -- antes de 2022 el legacy no marcaba la tasa por renglón: sin tasa no es exenta, es desconocida
+                           AND NOT EXISTS (SELECT 1 FROM sale_items i WHERE i.sale_id = v.id AND COALESCE(i.iva_tasa, 0) = 0)""", (COMPANY_ID,))
             ids = [int(r[0]) for r in cur.fetchall()]
         log(f"  facturas con renglones y sin desglose: {len(ids)}")
         recalcular_iva(pg, set(ids))
