@@ -43,10 +43,10 @@ def test_sync_productos_uses_preciopromedio_for_costo_promedio(monkeypatch):
             if "SHOW COLUMNS" in self.sql:
                 return []
             return [
-                ("2262", None, "PROD 2262", 1, "1", 0, 0, None, None, 6760, Decimal("7202.32"), 8, Decimal("2.80"), None, 7, 5),
-                ("3012", None, "PROD 3012", 1, "1", 0, 0, None, None, 14836, Decimal("14828.78"), 6, Decimal("1.0"), None, 7, 0),
-                ("21", None, "PROD 21", 1, "1", 0, 0, None, None, 4333, Decimal("4333.27"), 12, Decimal("1.0"), None, 7, 10),
-                ("1445", None, "PROD 1445", 1, "1", 0, 0, None, None, 1705, Decimal("1585.23"), 12, Decimal("1.0"), None, None, None),
+                ("2262", None, "PROD 2262", 1, "1", 0, 0, None, None, 6760, Decimal("7202.32"), 8, Decimal("2.80"), None, 7, 5, 50),
+                ("3012", None, "PROD 3012", 1, "1", 0, 0, None, None, 14836, Decimal("14828.78"), 6, Decimal("1.0"), None, 7, 0, 0),
+                ("21", None, "PROD 21", 1, "1", 0, 0, None, None, 4333, Decimal("4333.27"), 12, Decimal("1.0"), None, 7, 10, 60),
+                ("1445", None, "PROD 1445", 1, "1", 0, 0, None, None, 1705, Decimal("1585.23"), 12, Decimal("1.0"), None, None, None, None),
             ]
 
     class FakeMy:
@@ -72,6 +72,7 @@ def test_sync_productos_uses_preciopromedio_for_costo_promedio(monkeypatch):
     # la tasa y la línea salen del producto del legacy; sin tasa, 10 %
     extra = {r[idx["sku"]]: (r[idx["iva_tasa"]], r[idx["linea_id"]]) for r in captured["rows"]}
     assert extra == {"2262": (5, linea), "3012": (0, linea), "21": (10, linea), "1445": (10, None)}
+    assert {r[idx["sku"]]: r[idx["cajas_por_pallet"]] for r in captured["rows"]} == {"2262": 50, "3012": None, "21": 60, "1445": None}
     assert by_sku["2262"] == (7203, 6760)
     assert by_sku["3012"] == (14829, 14836)
     assert by_sku["21"] == (4334, 4333)

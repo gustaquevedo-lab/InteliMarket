@@ -304,6 +304,10 @@ class PhysicalSessionItemCountBody(BaseModel):
     numero_conteo: int = Field(..., ge=1, le=2, description="1=primer conteo, 2=segundo conteo")
 
 
+class PhysicalSessionItemAddBody(BaseModel):
+    product_id: UUID
+
+
 class PhysicalSessionItemReconcileBody(BaseModel):
     cantidad_final: Decimal = Field(..., ge=0)
     nota_reconciliacion: Optional[str] = None
@@ -328,6 +332,12 @@ class PhysicalSessionItemResponse(BaseModel):
     estado: str
     nota_reconciliacion: Optional[str] = None
     created_at: datetime
+    # Ficha del producto, solo en el detalle de la sesión: planilla y carga por pallet, caja y unidad
+    unidades_por_caja: Optional[float] = None
+    cajas_por_pallet: Optional[int] = None
+    linea: Optional[str] = None
+    sector: Optional[str] = None
+    proveedor: Optional[str] = None
 
     class Config:
         from_attributes = True

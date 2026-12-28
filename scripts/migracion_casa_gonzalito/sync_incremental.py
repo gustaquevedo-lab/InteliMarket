@@ -432,10 +432,10 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
         for row in batch:
             if full:
                 (_pk, codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette) = row
             else:
                 (codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette) = row
             cod = txt_keep(codigo, 50)
             if not cod:
                 continue
@@ -461,7 +461,8 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
                          txt_keep(cod_barra, 50), (txt(nombre) or cod)[:200],
                          "servicio" if servicio == 1 else "producto",
                          not bool(inactivo), costo_prom, costo_ultimo, peso_kg, unidades_por_caja, caja_unitaria_factor,
-                         cat_id, linea_map.get(id_linea), impuesto if impuesto in (0, 5, 10) else 10))
+                         cat_id, linea_map.get(id_linea), impuesto if impuesto in (0, 5, 10) else 10,
+                         cant_palette if (cant_palette or 0) > 0 else None))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
@@ -471,7 +472,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
                                      # el sistema lee categoria_id; category_id queda por las consultas viejas
                                      "categoria_id", "linea_id",
                                      # la tasa cambia en el legacy; antes quedaba la de la carga inicial
-                                     "iva_tasa"], rows)
+                                     "iva_tasa", "cajas_por_pallet"], rows)
         if not DRY_RUN and prod_ids:
             with pg.cursor() as cur:
                 cur.execute(
@@ -488,7 +489,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     if full:
         sql = (
             f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE "
             f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -502,7 +503,7 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE "
             f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
             (since,),
         )

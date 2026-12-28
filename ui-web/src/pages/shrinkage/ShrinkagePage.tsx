@@ -21,13 +21,16 @@ export default function ShrinkagePage() {
   const [alerts, setAlerts] = useState<any[]>([])
   const [recommendations, setRecommendations] = useState<any[]>([])
 
+  const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
+  const [desde, setDesde] = useState(hoy.slice(0, 8) + "01")
+  const [hasta, setHasta] = useState(hoy)
+
   const loadShrinkageData = useCallback(async () => {
     setLoading(true)
     const companyId = "00000000-0000-0000-0000-000000000010"
-    const today = new Date().toISOString().slice(0, 10)
     try {
       const [dash, alt, rec] = await Promise.allSettled([
-        api.shrinkage.getDashboard(companyId, today),
+        api.shrinkage.getDashboard(companyId, desde, hasta),
         api.shrinkage.listAlerts(companyId),
         api.shrinkage.listRecommendations(companyId),
       ])
@@ -46,7 +49,7 @@ export default function ShrinkagePage() {
     } finally {
       setLoading(false)
     }
-  }, [toast])
+  }, [toast, desde, hasta])
 
   useEffect(() => {
     loadShrinkageData()
@@ -58,7 +61,6 @@ export default function ShrinkagePage() {
     tasa_meta_pct: 2.0,
     total_ventas_gs: 0,
     total_inventario_costo_gs: 0,
-    ahorro_prevencion_gs: 0,
   }
 
   const descomp = dashboardData?.descomposicion || {
@@ -69,13 +71,18 @@ export default function ShrinkagePage() {
   }
 
   const categoriesCrit = dashboardData?.categorias_criticas || []
+  const bajas = dashboardData?.bajas || []
+  const CAUSAS: Record<string, string> = {
+    caducidad_vencimiento: "Vencimiento", rotura_manipulacion: "Rotura", deshidratacion_frio: "Frío", perdida_desconocida: "Sin causa",
+  }
+  const principal = Object.entries(descomp as Record<string, { monto: number; pct: number }>).sort((a, b) => b[1].monto - a[1].monto)[0]
 
   return (
     <div className="space-y-6 animate-fade-in-up pb-16">
       {!loading && kpis.merma_total_gs === 0 && alerts.length === 0 && (
         <div className="rounded-2xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
           <Info className="w-4 h-4 shrink-0" />
-          <span>No hay registros reales de mermas ni lotes con vencimiento cargados para esta empresa.</span>
+          <span>No hay mermas ni bajas registradas en este período.</span>
         </div>
       )}
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
@@ -109,7 +116,7 @@ export default function ShrinkagePage() {
                   Control de Mermas & Prevención de Pérdidas
                 </h1>
                 <p className="text-xs text-slate-400 font-medium mt-0.5">
-                  Monitoreo de caducidad, roturas en góndola, deshidratación de carnes/frescos y libro de bajas fiscales DNIT
+                  Monitoreo de caducidad, roturas en góndola, deshidratación de carnes/frescos y bajas registradas
                 </p>
               </div>
             </div>
@@ -122,13 +129,12 @@ export default function ShrinkagePage() {
               <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-rose-300">
                 ⚠️ {alerts.length} alertas FEFO críticas
               </span>
-              <span className="bg-slate-800/80 px-2.5 py-1 rounded-lg border border-slate-700/60 font-mono text-emerald-400">
-                💰 {formatPYG(kpis.ahorro_prevencion_gs)} recuperado con liquidaciones
-              </span>
             </div>
           </div>
 
           <div className="flex items-center gap-3 self-start lg:self-auto flex-wrap">
+            <input type="date" aria-label="Desde" value={desde} max={hasta} onChange={e => e.target.value && setDesde(e.target.value)} className="px-3 py-2 rounded-xl text-xs bg-slate-800/80 border border-slate-700/80 text-slate-200" />
+            <input type="date" aria-label="Hasta" value={hasta} min={desde} max={hoy} onChange={e => e.target.value && setHasta(e.target.value)} className="px-3 py-2 rounded-xl text-xs bg-slate-800/80 border border-slate-700/80 text-slate-200" />
             <button
               onClick={loadShrinkageData}
               disabled={loading}
@@ -141,10 +147,10 @@ export default function ShrinkagePage() {
         </div>
 
         {/* 📊 BARRA DE KPIS EJECUTIVOS */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6 pt-6 border-t border-slate-800/80">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mt-6 pt-6 border-t border-slate-800/80">
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Merma Acumulada</span>
+              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Merma del período</span>
               <DollarSign className="w-4 h-4 text-rose-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-rose-400">
@@ -161,7 +167,7 @@ export default function ShrinkagePage() {
             <p className="text-2xl font-black font-mono tracking-tight text-amber-400">
               {kpis.merma_tasa_pct}%
             </p>
-            <p className="text-[11px] text-emerald-400 font-semibold">✓ Tolerable (&lt;{kpis.tasa_meta_pct}%)</p>
+            <p className={`text-[11px] font-semibold ${kpis.merma_tasa_pct <= kpis.tasa_meta_pct ? "text-emerald-400" : "text-rose-400"}`}>{kpis.merma_tasa_pct <= kpis.tasa_meta_pct ? "Dentro de" : "Por encima de"} la meta ({kpis.tasa_meta_pct}%)</p>
           </div>
 
           <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
@@ -170,20 +176,9 @@ export default function ShrinkagePage() {
               <AlertCircle className="w-4 h-4 text-purple-400" />
             </div>
             <p className="text-2xl font-black font-mono tracking-tight text-purple-300">
-              Vencimiento <span className="text-xs font-normal text-slate-400">(48%)</span>
+              {principal && principal[1].monto > 0 ? <>{CAUSAS[principal[0]]} <span className="text-xs font-normal text-slate-400">({principal[1].pct}%)</span></> : "—"}
             </p>
-            <p className="text-[11px] text-slate-400">Lácteos y perecederos</p>
-          </div>
-
-          <div className="space-y-1 bg-slate-900/60 p-3.5 rounded-2xl border border-slate-800/80">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Ahorro Prevención</span>
-              <Shield className="w-4 h-4 text-emerald-400" />
-            </div>
-            <p className="text-2xl font-black font-mono tracking-tight text-emerald-400">
-              {formatPYG(kpis.ahorro_prevencion_gs)}
-            </p>
-            <p className="text-[11px] text-slate-400">Liquidaciones a tiempo</p>
+            <p className="text-[11px] text-slate-400">{principal && principal[1].monto > 0 ? formatPYG(principal[1].monto) : "Sin mermas en el período"}</p>
           </div>
         </div>
       </div>
@@ -194,7 +189,7 @@ export default function ShrinkagePage() {
           { id: "dashboard", label: "Desglose por Causa & Sección", icon: BarChart3 },
           { id: "alertas", label: "Alertas de Vencimiento FEFO", icon: AlertTriangle, count: alerts.length },
           { id: "recomendaciones", label: "Acciones & Prevención IA", icon: Target, count: recommendations.length },
-          { id: "libro_bajas", label: "Libro de Bajas Fiscal (DNIT)", icon: FileText },
+          { id: "libro_bajas", label: "Bajas registradas", icon: FileText },
         ].map((t) => {
           const Icon = t.icon
           const active = tab === t.id
@@ -255,30 +250,18 @@ export default function ShrinkagePage() {
           {/* Ranking por Departamento */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 space-y-4 shadow-sm">
             <h3 className="font-extrabold text-sm text-slate-900 dark:text-white uppercase flex items-center justify-between">
-              <span>Merma por Sección / Góndola</span>
+              <span>Merma por categoría</span>
               <span className="text-[10px] text-slate-400 font-mono">Tasa Media: {kpis.merma_tasa_pct}%</span>
             </h3>
 
             <div className="space-y-2.5">
-              {(categoriesCrit.length > 0 ? categoriesCrit : [
-                { category: "Panadería & Rotisería", tasa_merma_pct: 3.20, monto_merma_gs: 2800000, nivel: "critico" },
-                { category: "Verdulería & Frutas Frescas", tasa_merma_pct: 2.85, monto_merma_gs: 2450000, nivel: "alto" },
-                { category: "Lácteos & Fiambrería", tasa_merma_pct: 1.60, monto_merma_gs: 1800000, nivel: "normal" },
-                { category: "Carnicería & Aves", tasa_merma_pct: 1.10, monto_merma_gs: 950000, nivel: "normal" },
-                { category: "Almacén General & Bebidas", tasa_merma_pct: 0.45, monto_merma_gs: 450000, nivel: "normal" },
-              ]).map((d: any) => (
+              {categoriesCrit.length === 0 && <p className="text-xs text-slate-400 py-6 text-center">Sin mermas en el período.</p>}
+              {categoriesCrit.map((d: any) => (
                 <div key={d.category} className="p-3 bg-slate-50 dark:bg-slate-800/60 rounded-2xl flex items-center justify-between text-xs">
-                  <div>
-                    <p className="font-extrabold text-slate-900 dark:text-white">{d.category}</p>
-                    <span className="text-[10px] text-slate-400">Pérdida calculada: {formatPYG(d.monto_merma_gs)}</span>
-                  </div>
-                  <div className="text-right">
-                    <span className="font-mono font-bold text-slate-900 dark:text-white">{d.tasa_merma_pct}%</span>
-                    <span className={`block text-[10px] font-black uppercase ${
-                      d.nivel === "critico" ? "text-rose-500" : d.nivel === "alto" ? "text-amber-500" : "text-emerald-500"
-                    }`}>
-                      {d.nivel === "critico" ? "Atención" : d.nivel === "alto" ? "Revisar" : "Normal"}
-                    </span>
+                  <p className="font-extrabold text-slate-900 dark:text-white">{d.category}</p>
+                  <div className="text-right font-mono">
+                    <span className="font-bold text-slate-900 dark:text-white">{formatPYG(d.monto_merma_gs)}</span>
+                    <span className="block text-[10px] text-slate-400">{d.pct}% del total</span>
                   </div>
                 </div>
               ))}
@@ -292,7 +275,7 @@ export default function ShrinkagePage() {
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden shadow-sm">
           <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <h3 className="font-black text-xs text-slate-700 dark:text-slate-300 uppercase">
-              Lotes con Vencimiento Crítico (Próximos 7 días)
+              Lotes vencidos o que vencen en 30 días
             </h3>
             <span className="text-xs text-slate-400 font-mono">{alerts.length} artículos en riesgo</span>
           </div>
@@ -361,47 +344,34 @@ export default function ShrinkagePage() {
           <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>
               <h3 className="font-black text-xs text-slate-700 dark:text-slate-300 uppercase">
-                Acta de Bajas y Mercaderías Inutilizadas (Art. 33 Ley 6380/19)
+                Bajas del período
               </h3>
-              <p className="text-[11px] text-slate-400 mt-0.5">Respaldos contables y actas de destrucción para deducción impositiva</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">Cada baja con su depósito, responsable y costo</p>
             </div>
-            <button className="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 shadow-sm flex items-center gap-2">
-              <FileText className="w-3.5 h-3.5" />
-              <span>Exportar PDF</span>
-            </button>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs min-w-[650px]">
               <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-400 font-bold uppercase text-[10px] border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="p-4">Nº Acta</th>
+                  <th className="p-4">Número</th>
                   <th className="p-4">Fecha</th>
-                  <th className="p-4">Depósito / Sucursal</th>
+                  <th className="p-4">Depósito</th>
                   <th className="p-4">Responsable</th>
-                  <th className="p-4 text-right">Items</th>
-                  <th className="p-4 text-right">Costo Total Deducible</th>
-                  <th className="p-4 text-center">Estado Fiscal</th>
+                  <th className="p-4 text-right">Productos</th>
+                  <th className="p-4 text-right">Costo total</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
-                {[
-                  { num: "ACT-2026-081", fecha: "15/08/2026", dep: "Salón Central (Filial 1)", resp: "Encargado de Salón", items: 18, total: 1420000, estado: "Aprobada" },
-                  { num: "ACT-2026-079", fecha: "08/08/2026", dep: "Cámara Frigorífica", resp: "Jefe de Carnicería", items: 6, total: 890000, estado: "Aprobada" },
-                  { num: "ACT-2026-074", fecha: "01/08/2026", dep: "Depósito Principal", resp: "Auditor Interno", items: 22, total: 2150000, estado: "Aprobada" },
-                ].map((acta) => (
-                  <tr key={acta.num} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
-                    <td className="p-4 font-mono font-bold text-slate-900 dark:text-white">{acta.num}</td>
-                    <td className="p-4 text-slate-500 font-mono">{acta.fecha}</td>
-                    <td className="p-4 text-slate-700 dark:text-slate-300 font-medium">{acta.dep}</td>
-                    <td className="p-4 text-slate-500">{acta.resp}</td>
-                    <td className="p-4 text-right font-mono font-bold text-slate-900 dark:text-white">{acta.items}</td>
-                    <td className="p-4 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400">{formatPYG(acta.total)}</td>
-                    <td className="p-4 text-center">
-                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-600 border border-emerald-500/20 uppercase">
-                        {acta.estado}
-                      </span>
-                    </td>
+                {bajas.length === 0 && <tr><td colSpan={6} className="p-8 text-center text-slate-400">Sin bajas en el período.</td></tr>}
+                {bajas.map((b: any, n: number) => (
+                  <tr key={n} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition">
+                    <td className="p-4 font-mono font-bold text-slate-900 dark:text-white">{b.numero}</td>
+                    <td className="p-4 text-slate-500 font-mono">{b.fecha}</td>
+                    <td className="p-4 text-slate-700 dark:text-slate-300 font-medium">{b.deposito}</td>
+                    <td className="p-4 text-slate-500">{b.responsable}</td>
+                    <td className="p-4 text-right font-mono font-bold text-slate-900 dark:text-white">{b.productos}</td>
+                    <td className="p-4 text-right font-mono font-bold text-rose-600 dark:text-rose-400">{formatPYG(b.total_gs)}</td>
                   </tr>
                 ))}
               </tbody>

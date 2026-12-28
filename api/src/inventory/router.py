@@ -16,7 +16,7 @@ from api.src.inventory.schemas import (
     AdjustmentCreate, AdjustmentResponse,
     ApproveAdjustmentBody, RejectAdjustmentBody,
     PhysicalSessionCreate, PhysicalSessionResponse,
-    PhysicalSessionItemCountBody, PhysicalSessionItemReconcileBody,
+    PhysicalSessionItemCountBody, PhysicalSessionItemAddBody, PhysicalSessionItemReconcileBody,
     PhysicalSessionItemResponse,
 )
 from api.src.inventory import service, export_service, pdf_reports
@@ -458,7 +458,7 @@ async def approve_adjustment_legacy(
 async def record_quick_merma(
     body: dict,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_permission("inventory:adjust")),
+    user=Depends(require_permission("inventory:adjust")),
 ):
     try:
         return await service.record_quick_merma(
@@ -469,6 +469,7 @@ async def record_quick_merma(
             cantidad=float(body["cantidad"]),
             motivo=body.get("motivo", "General"),
             observaciones=body.get("observaciones", ""),
+            user_id=UUID(user["id"]) if user.get("id") else None,
         )
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -527,6 +528,19 @@ async def get_physical_session(
     if not session:
         raise HTTPException(status_code=404, detail="Sesión no encontrada")
     return session
+
+
+@router.post("/inventory/physical-sessions/{session_id}/items", response_model=PhysicalSessionResponse)
+async def agregar_item_conteo(session_id: str, body: PhysicalSessionItemAddBody, db: AsyncSession = Depends(get_db),
+                              user=Depends(require_auth), _=Depends(require_permission("inventory:adjust"))):
+    """Suma a la planilla un producto hallado que no estaba."""
+    try:
+        await service.agregar_item_conteo(db, session_id, body.product_id, user["company_id"])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.commit()
+    db.expire_all()
+    return await service.get_physical_session(db, session_id)
 
 
 @router.put("/inventory/physical-sessions/{session_id}/items/{item_id}/count", response_model=PhysicalSessionItemResponse)

@@ -916,6 +916,11 @@ export interface PhysicalSessionItem {
   estado: "pendiente" | "conteo_1" | "conteo_2" | "reconciliado"
   nota_reconciliacion?: string | null
   created_at: string
+  unidades_por_caja?: number | null
+  cajas_por_pallet?: number | null
+  linea?: string | null
+  sector?: string | null
+  proveedor?: string | null
 }
 
 export interface PhysicalSession {
@@ -1900,8 +1905,9 @@ export const api = {
       list: (params?: { warehouse_id?: string; estado?: string; limit?: number; offset?: number }) =>
         client.get<PhysicalSession[]>(`/v1/companies/${COMPANY_ID}/inventory/physical-sessions`, params as any),
       get: (id: string) => client.get<PhysicalSession>(`/v1/inventory/physical-sessions/${id}`),
-      create: (data: { warehouse_id: string; tipo: string; categoria_id?: string; supplier_id?: string; product_ids?: string[]; pasillo?: string; descripcion_alcance?: string; notas?: string; contador_1_nombre?: string; contador_2_nombre?: string }) =>
+      create: (data: { warehouse_id: string; tipo: string; categoria_id?: string; supplier_id?: string; linea_id?: string; product_ids?: string[]; pasillo?: string; descripcion_alcance?: string; notas?: string; contador_1_nombre?: string; contador_2_nombre?: string }) =>
         client.post<any>(`/v1/inventory/physical-sessions`, { ...data, company_id: COMPANY_ID }),
+      addItem: (sessionId: string, product_id: string) => client.post<PhysicalSession>(`/v1/inventory/physical-sessions/${sessionId}/items`, { product_id }),
       registerCount: (sessionId: string, itemId: string, data: { cantidad: number; numero_conteo: 1 | 2 }) =>
         client.put<PhysicalSessionItem>(`/v1/inventory/physical-sessions/${sessionId}/items/${itemId}/count`, data),
       reconcileItem: (sessionId: string, itemId: string, data: { cantidad_final: number; nota_reconciliacion?: string }) =>
@@ -4876,8 +4882,8 @@ export const api = {
       client.get<any[]>("/v1/shrinkage/recommendations", { company_id: companyId, ...params }),
     applyRecommendation: (companyId: string, recId: string) =>
       client.post<any>(`/v1/shrinkage/recommendations/${recId}/apply`),
-    getDashboard: (companyId: string, fecha: string) =>
-      client.get<any>("/v1/shrinkage/dashboard", { company_id: companyId, fecha }),
+    getDashboard: (companyId: string, fecha_desde: string, fecha_hasta: string) =>
+      client.get<any>("/v1/shrinkage/dashboard", { company_id: companyId, fecha_desde, fecha_hasta }),
   },
 
   // ===== Forecasting Avanzado =====

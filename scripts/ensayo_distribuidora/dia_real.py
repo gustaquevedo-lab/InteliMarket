@@ -493,6 +493,40 @@ async def conteos(h, D):
         cerca("asiento del conteo", a.get((cuenta, "debe"), 0), round(monto), mov, f"{g} {a}"); igual("contra mercaderias", a.get(("1212", "haber"), 0), a.get((cuenta, "debe"), 0), g)
 
 
+async def mermas(h, D):
+    """06-14, 06-15: las bajas reales de los depositos de vencidos y averiados, producto por producto con las dos firmas, y el tablero antes y despues."""
+    await q("INSERT INTO rbac_permissions(name,description,module) VALUES('inventory:approve_gerencia','x','inventory') ON CONFLICT DO NOTHING")
+    await q("INSERT INTO rbac_role_permissions(tenant_id,role_id,permission_id) SELECT :t,r.id,p.id FROM rbac_roles r, rbac_permissions p WHERE r.name='Gerente Comercial' AND p.name='inventory:approve_gerencia' ON CONFLICT DO NOTHING", t=TID)
+    como("adm"); T = "/api/v1/shrinkage/dashboard"; ceros = lambda d: (d["kpis"]["merma_total_gs"], d["kpis"]["merma_tasa_pct"], sum(x["monto"] for x in d["descomposicion"].values()), d["categorias_criticas"], d["bajas"])
+    async def tablero(d, a):
+        r = await h.get(T, params=dict(fecha_desde=d, fecha_hasta=a)); return r.json() if cierto("tablero responde", r.status_code == 200, f"{r.status_code} {r.text[:250]}") else None
+    igual("tablero sin mermas: todo en cero", ceros(await tablero("2026-08-01", "2026-08-31")), (0, 0, 0, [], []), "agosto")
+    lg = {a["NUMERDOC"]: a["MONTO"] for a in D["asientos"] if str(a["IDCODICUENT"]) == "4235"}; gr = {g: i for g, i in grupo(D["conteos"], lambda x: x["IDUNICO"]).items() if str(i[0]["DEPOSITO"]) in ("5", "9", "11")}
+    nov = [g for g, i in gr.items() if str(i[0]["FECHA"])[:7] == "2026-11"]; t = await tablero("2026-11-01", "2026-11-30"); print("       bajas de noviembre:", nov, "asientos legacy", [lg.get(str(g)) for g in nov], "tablero", t["kpis"]["merma_total_gs"], t["descomposicion"]["caducidad_vencimiento"])
+    cerca("tablero de noviembre = asientos de baja del legacy", t["kpis"]["merma_total_gs"], round(sum(lg.get(str(g), 0) for g in nov)), sum(abs(i["STPC"] - i["STDEP"]) for g in nov for i in gr[g]))
+    hoy = str((await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]); suma = 0; bajas = 0
+    for g, its in gr.items():
+        w = u5(f"wh:{its[0]['DEPOSITO']}"); total = 0; mov = 0
+        for i in its:
+            p = u5(f"prod:{cod(i['CODIPROD'])}"); n = int(i["STPC"] - i["STDEP"]); mov += abs(n)
+            if n <= 0: continue
+            await fijar_stock(w, p, int(i["STPC"])); await q("UPDATE products SET costo_promedio=:c, activo=true WHERE id=:p", c=ent(i["PP"]), p=p)
+            c = dict(company_id=CID, warehouse_id=w, product_id=p, motivo="vencido", cantidad=int(i["STPC"]) + 1); como("adm")
+            r = await h.post("/api/v1/inventory/mermas", json=c); cierto("baja mayor al stock rechazada", r.status_code == 400, r.text[:150])
+            r = await h.post("/api/v1/inventory/mermas", json=c | dict(cantidad=n))
+            if not cierto("baja cargada", r.status_code == 200, f"{g}: {r.status_code} {r.text[:250]}"): continue
+            j = r.json(); igual("la baja espera la firma y no descuenta", (j["estado"], (await hay(w, p))[0]), ("pendiente_gerencia", int(i["STPC"])), g)
+            r = await h.post(f"/api/v1/inventory/adjustments/{j['id']}/approve-administracion", json={}); cierto("administracion no firma antes que gerencia", r.status_code == 400, r.text[:150])
+            for k, paso in (("ger", "approve-gerencia"), ("adm", "approve-administracion")):
+                como(k); r = await h.post(f"/api/v1/inventory/adjustments/{j['id']}/{paso}", json={}); cierto("baja " + paso, r.status_code == 200, f"{g}: {r.status_code} {r.text[:250]}")
+            igual("existencia despues de la baja", (await hay(w, p))[0], int(i["STDEP"]), f"{g} {i['CODIPROD']}"); bajas += 1
+            a = {(x[0], x[1]): int(x[2]) for x in await q("SELECT a.codigo_legacy,e.tipo,e.monto FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i", i=j["id"])}
+            igual("asiento de la baja", a, {("4235", "debe"): n * ent(i["PP"]), ("1212", "haber"): n * ent(i["PP"])} if ent(i["PP"]) else {}, f"{g} {i['CODIPROD']}"); total += a.get(("4235", "debe"), 0)
+        exacto = sum((i["STPC"] - i["STDEP"]) * (i["PP"] or 0) for i in its); print("       baja", g, "InteliMarket", total, "al promedio exacto", round(exacto), "asiento legacy", lg.get(str(g)))
+        cerca("importe de la baja = asiento del legacy", total, round(lg.get(str(g), 0)), mov, g); suma += total
+    como("adm"); t = await tablero(hoy, hoy); igual("tablero de hoy: solo las bajas cargadas", (t["kpis"]["merma_total_gs"], t["descomposicion"]["caducidad_vencimiento"]["monto"], sum(b["total_gs"] for b in t["bajas"]), len(t["bajas"])), (suma, suma, suma, bajas))
+
+
 async def compras(h, D):
     """Facturas de proveedor reales (07-01/03/07/15/16): carga directa y comparacion de total, IVA, deuda, stock, costo, asiento y libro."""
     como("adm"); por = {k: v for k, v in grupo(D["items"], lambda x: x["ID"]).items()}
@@ -833,7 +867,7 @@ async def main():
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "recepciones": recepciones, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "lecturas": lecturas, "actividades": actividades}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "mermas": mermas, "compras": compras, "recepciones": recepciones, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "depositos": depositos, "faltantes": faltantes, "maestros": maestros, "lecturas": lecturas, "actividades": actividades}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

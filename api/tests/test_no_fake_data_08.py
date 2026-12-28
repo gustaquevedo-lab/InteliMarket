@@ -2,6 +2,8 @@
 
 import re
 import uuid
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,11 +18,12 @@ from api.src.sueldok import service as sueldok_service
 @pytest.mark.asyncio
 async def test_shrinkage_dashboard_returns_zero_when_no_mermas():
     db = AsyncMock()
-    # 1. sales sum, 2. inventory sum, 3. merma sum
+    # 1. ventas, 2. inventario, 3. movimientos de merma
     results = []
     for val in (1000000, 500000, 0):
         r = MagicMock()
         r.scalar.return_value = val
+        r.all.return_value = []
         results.append(r)
     db.execute.side_effect = results
 
@@ -31,6 +34,23 @@ async def test_shrinkage_dashboard_returns_zero_when_no_mermas():
     for bucket in dash["descomposicion"].values():
         assert bucket["monto"] == 0.0
         assert bucket["pct"] == 0
+
+
+@pytest.mark.asyncio
+async def test_shrinkage_dashboard_suma_solo_lo_real():
+    fila = lambda prod, motivo, dep, monto, cat: MagicMock(
+        dia=date(2026, 11, 9), deposito=dep, referencia_id=None, codigo=None, responsable=None, motivo=motivo, categoria=cat, product_id=prod, monto=monto)
+    res = [MagicMock(scalar=MagicMock(return_value=v)) for v in (100000, 0)]
+    res.append(MagicMock(all=MagicMock(return_value=[
+        fila(1, "Inventario", "VENCIDOS", Decimal("1000.2"), "A"), fila(2, "Merma por Rotura / Daño", "Central", 499, "B")])))
+    db = AsyncMock()
+    db.execute.side_effect = res
+    d = await shrinkage_service.get_dashboard(db, str(uuid.uuid4()), "2026-11-01", "2026-11-30")
+    assert d["kpis"]["merma_total_gs"] == 1500 and d["kpis"]["merma_tasa_pct"] == 1.5
+    assert d["descomposicion"]["caducidad_vencimiento"]["monto"] == 1001
+    assert d["descomposicion"]["rotura_manipulacion"]["monto"] == 499
+    assert [c["category"] for c in d["categorias_criticas"]] == ["A", "B"]
+    assert sum(b["total_gs"] for b in d["bajas"]) == 1500
 
 
 @pytest.mark.asyncio
@@ -72,7 +92,8 @@ def test_labels_and_sifen_have_no_fake_scale_or_export():
     for inventado in ("Libro IVA Generado", "80150377-9", "18545636", "001-011-", "NILDA AQUINO"):
         assert inventado not in sifen
     assert not Path("ui-web/src/pages/SifenPage.tsx").exists()
-    assert "179819104" not in shrink_ui
+    for inventado in ("179819104", "ACT-2026", "Panadería & Rotisería", "(48%)"):
+        assert inventado not in shrink_ui
 
 
 @pytest.mark.parametrize("permitido,esperado", [(False, 403), (True, 200)])

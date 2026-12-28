@@ -1,7 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
@@ -22,9 +23,13 @@ async def get_dashboard(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    today_str = str(date.today())
-    desde = fecha_desde or fecha or today_str
-    hasta = fecha_hasta or today_str
+    hoy = datetime.now(ZoneInfo("America/Asuncion")).date()
+    try:
+        hasta = date.fromisoformat(fecha_hasta or fecha) if (fecha_hasta or fecha) else hoy
+        desde = date.fromisoformat(fecha_desde) if fecha_desde else hasta.replace(day=1)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Fecha inválida")
+    desde, hasta = str(desde), str(hasta)
     return await service.get_dashboard(db, user.get("company_id", "00000000-0000-0000-0000-000000000010"), desde, hasta)
 
 

@@ -2,7 +2,8 @@ import { useState, useEffect } from "react"
 import { ArrowLeftRight, Search, Plus, Trash2, CheckCircle2, Printer, Sparkles, Eye, Loader2 } from "lucide-react"
 import { api, type Warehouse, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
-import { formatPYG } from "../../utils/format"
+import { formatDate, formatPYG } from "../../utils/format"
+import { imprimirTraslado } from "../../utils/hojasStock"
 
 interface WarehouseTransfer {
   id: string
@@ -14,7 +15,8 @@ interface WarehouseTransfer {
   valorTotal: number
   estado: string
   observaciones?: string
-  items: Array<{ product_id: string; nombre: string; sku: string; cantidad: number; recibido?: number; precio_venta: number }>
+  responsable?: string | null
+  items: Array<{ product_id: string; nombre: string; sku: string; cantidad: number; recibido?: number; precio_venta: number; codigo_barra?: string | null; linea?: string | null }>
 }
 
 export default function TransferenciasPage() {
@@ -125,30 +127,8 @@ export default function TransferenciasPage() {
     }
   }
 
-  const handlePrint = (tr: WarehouseTransfer, copyLabel = "ORIGINAL") => {
-    const win = window.open("", "_blank", "width=800,height=600")
-    if (!win) return
-    const rows = tr.items.map(it =>
-      `<tr><td style="border:1px solid #ccc;padding:6px">${it.sku}</td><td style="border:1px solid #ccc;padding:6px">${it.nombre}</td><td style="border:1px solid #ccc;padding:6px;text-align:right">${it.cantidad}</td></tr>`
-    ).join("")
-    win.document.write(`
-      <html><head><title>Nota de Traslado ${tr.codigo}</title></head><body style="font-family:sans-serif;padding:24px">
-        <h2>Nota de Traslado entre Depósitos — ${tr.codigo} (${copyLabel})</h2>
-        <p><strong>Fecha:</strong> ${tr.fecha || "—"} &nbsp;|&nbsp; <strong>Estado:</strong> ${tr.estado}</p>
-        <p><strong>Origen:</strong> ${tr.origen} &nbsp;→&nbsp; <strong>Destino:</strong> ${tr.destino}</p>
-        ${tr.observaciones ? `<p><strong>Observaciones:</strong> ${tr.observaciones}</p>` : ""}
-        <table style="width:100%;border-collapse:collapse;margin-top:12px">
-          <thead><tr><th style="border:1px solid #ccc;padding:6px;text-align:left">SKU</th><th style="border:1px solid #ccc;padding:6px;text-align:left">Producto</th><th style="border:1px solid #ccc;padding:6px;text-align:right">Cantidad</th></tr></thead>
-          <tbody>${rows}</tbody>
-        </table>
-        <div style="display:flex;justify-content:space-between;margin-top:64px">
-          <div style="text-align:center;width:40%;border-top:1px solid #000;padding-top:6px">Autorizado Por</div>
-          <div style="text-align:center;width:40%;border-top:1px solid #000;padding-top:6px">Recibido Conforme</div>
-        </div>
-      </body></html>
-    `)
-    win.document.close()
-    win.print()
+  const handlePrint = (tr: WarehouseTransfer, reimpresion = false) => {
+    if (!imprimirTraslado(tr, reimpresion)) toast.error("No se pudo abrir la impresión", "Permití las ventanas emergentes de este sitio")
   }
 
   const filtered = transfers.filter(tr =>
@@ -205,7 +185,7 @@ export default function TransferenciasPage() {
               {filtered.map(tr => (
                 <tr key={tr.id} className="hover:bg-gray-50">
                   <td className="px-4 py-2.5 font-medium">{tr.codigo}</td>
-                  <td className="px-4 py-2.5">{tr.fecha || "—"}</td>
+                  <td className="px-4 py-2.5">{tr.fecha ? formatDate(tr.fecha) : "—"}</td>
                   <td className="px-4 py-2.5">{tr.origen} → {tr.destino}</td>
                   <td className="px-4 py-2.5 text-right">{tr.itemsCount}</td>
                   <td className="px-4 py-2.5 text-right">{formatPYG(tr.valorTotal)}</td>
@@ -216,7 +196,7 @@ export default function TransferenciasPage() {
                   </td>
                   <td className="px-4 py-2.5 text-right space-x-2">
                     <button onClick={() => setSelected(tr)} className="text-blue-600 hover:underline inline-flex items-center gap-1 text-xs"><Eye size={14} /> Ver</button>
-                    <button onClick={() => handlePrint(tr, "ORIGINAL")} className="text-gray-600 hover:underline inline-flex items-center gap-1 text-xs"><Printer size={14} /> Imprimir</button>
+                    <button onClick={() => handlePrint(tr)} className="text-gray-600 hover:underline inline-flex items-center gap-1 text-xs"><Printer size={14} /> Imprimir</button>
                   </td>
                 </tr>
               ))}
@@ -243,7 +223,7 @@ export default function TransferenciasPage() {
               </tbody>
             </table>
             <div className="flex justify-end gap-2">
-              <button onClick={() => handlePrint(selected, "COPIA - RE-IMPRESO")} className="border px-3 py-2 rounded-lg text-sm flex items-center gap-1"><Printer size={14} /> Reimprimir Copia</button>
+              <button onClick={() => handlePrint(selected, true)} className="border px-3 py-2 rounded-lg text-sm flex items-center gap-1"><Printer size={14} /> Reimprimir Copia</button>
               {selected.estado === "Borrador" && (
                 <button onClick={() => handleComplete(selected)} className="bg-emerald-600 text-white px-4 py-2 rounded-lg text-sm font-medium flex items-center gap-1">
                   <CheckCircle2 size={14} /> Completar y Mover Stock

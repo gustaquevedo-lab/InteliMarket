@@ -85,3 +85,10 @@ def test_el_deposito_mira_las_compras_que_recibe(monkeypatch):
 def test_el_texto_del_rol_es_el_que_mira_el_resto(nombre, texto):
     from api.src.rbac.service import texto_de_rol
     assert texto_de_rol(nombre) == texto
+
+
+def test_quien_firma_un_ajuste_no_necesita_poder_ajustar(monkeypatch):
+    firma = "/api/v1/inventory/adjustments/x/approve-gerencia"
+    assert _pasa(monkeypatch, "POST", firma, ("inventory:approve_gerencia",))
+    assert not _pasa(monkeypatch, "POST", firma, VENDEDOR)
+    assert not _pasa(monkeypatch, "POST", "/api/v1/inventory/adjustments", ("inventory:approve_gerencia",))

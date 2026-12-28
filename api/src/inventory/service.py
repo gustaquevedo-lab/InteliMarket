@@ -1,7 +1,7 @@
 """Inventory service — workflow doble aprobación (Gerencia + Administración),
 audit trail inmutable, toma física con doble conteo ciego."""
 
-from sqlalchemy import select, update, func
+from sqlalchemy import column, func, literal_column, select, table, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -379,6 +379,10 @@ async def record_movement(db: AsyncSession, data: MovementCreate) -> InventoryMo
 
 
 async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.UUID | None = None) -> StockTransfer:
+    if data.warehouse_origen_id == data.warehouse_destino_id:
+        raise ValueError("El depósito de origen y el de destino son el mismo")
+    if not data.items or any(int(i["cantidad"]) <= 0 for i in data.items):
+        raise ValueError("Cada producto del traslado necesita una cantidad mayor a cero")
     transfer_code = f"TRF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     transfer = StockTransfer(
         company_id=data.company_id,
@@ -414,6 +418,7 @@ async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.
 
 
 async def list_transfers(db: AsyncSession, company_id: str) -> list[dict]:
+    linea = table("product_lines", column("id"), column("nombre"), column("sector"))   # sin modelo completo en products
     result = await db.execute(
         select(StockTransfer)
         .where(StockTransfer.company_id == uuid.UUID(company_id))
@@ -428,12 +433,14 @@ async def list_transfers(db: AsyncSession, company_id: str) -> list[dict]:
     wh_names = {w.id: w.nombre for w in wh_result.scalars().all()}
 
     items_result = await db.execute(
-        select(StockTransferItem, Product.nombre, Product.sku, Product.precio_venta)
+        select(StockTransferItem, Product.nombre, Product.sku, Product.precio_venta, Product.codigo_barra, linea.c.nombre)
         .join(Product, Product.id == StockTransferItem.product_id)
+        .outerjoin(linea, linea.c.id == literal_column("products.linea_id"))
         .where(StockTransferItem.transfer_id.in_([t.id for t in transfers]))
+        .order_by(linea.c.sector, linea.c.nombre, Product.nombre)
     )
     items_by_transfer: dict[uuid.UUID, list[dict]] = {}
-    for item, nombre, sku, precio_venta in items_result.all():
+    for item, nombre, sku, precio_venta, codigo_barra, linea in items_result.all():
         items_by_transfer.setdefault(item.transfer_id, []).append({
             "product_id": str(item.product_id),
             "nombre": nombre,
@@ -441,7 +448,12 @@ async def list_transfers(db: AsyncSession, company_id: str) -> list[dict]:
             "cantidad": item.cantidad_enviada,
             "recibido": item.cantidad_recibida,
             "precio_venta": float(precio_venta or 0),
+            "codigo_barra": codigo_barra,
+            "linea": linea,
         })
+    from api.src.auth.models import User
+    nombres = dict((await db.execute(select(User.id, User.nombre).where(
+        User.id.in_({t.user_id_envio for t in transfers if t.user_id_envio})))).all())
 
     out = []
     for t in transfers:
@@ -451,11 +463,12 @@ async def list_transfers(db: AsyncSession, company_id: str) -> list[dict]:
             "codigo": t.codigo,
             "origen": wh_names.get(t.warehouse_origen_id, "—"),
             "destino": wh_names.get(t.warehouse_destino_id, "—"),
-            "fecha": t.created_at.date().isoformat() if t.created_at else None,
+            "fecha": t.created_at.astimezone(ZoneInfo("America/Asuncion")).date().isoformat() if t.created_at else None,
             "itemsCount": len(items),
             "valorTotal": sum(i["cantidad"] * i["precio_venta"] for i in items),
             "estado": {"pendiente": "Borrador", "en_transito": "En Tránsito", "completada": "Recibido"}.get(t.estado, t.estado),
             "asignado": None,
+            "responsable": nombres.get(t.user_id_envio),
             "observaciones": t.observaciones,
             "items": items,
         })
@@ -841,6 +854,8 @@ async def approve_adjustment_administracion(
             db.add(movement)
 
             stock = await get_stock(db, str(adjustment.warehouse_id), str(item.product_id))
+            if (adjustment.motivo_codigo or "").startswith("merma_") and (int(stock.cantidad) if stock else 0) + int(item.diferencia) < 0:
+                raise ValueError(f"La baja de {item.product_nombre} ({-int(item.diferencia)}) supera el stock ({int(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
             if stock:
                 # Suma la diferencia contada: lo vendido entre el conteo y la aprobacion no se pierde.
                 stock.cantidad = stock.cantidad + int(item.diferencia)
@@ -1002,6 +1017,8 @@ async def approve_adjustment(db: AsyncSession, adjustment_id: str, user_id: uuid
             db.add(movement)
 
             stock = await get_stock(db, str(adjustment.warehouse_id), str(item.product_id))
+            if (adjustment.motivo_codigo or "").startswith("merma_") and (int(stock.cantidad) if stock else 0) + int(item.diferencia) < 0:
+                raise ValueError(f"La baja de {item.product_nombre} ({-int(item.diferencia)}) supera el stock ({int(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
             if stock:
                 # Suma la diferencia contada: lo vendido entre el conteo y la aprobacion no se pierde.
                 stock.cantidad = stock.cantidad + int(item.diferencia)
@@ -1205,6 +1222,24 @@ async def record_quick_merma(
     if not product:
         raise ValueError("Producto no encontrado")
         
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    if await regla_empresa(db, comp_uuid, CONTROL_ESTRICTO):
+        # 06-14: la baja no descuenta sola; espera las dos firmas, que mueven el stock y hacen el asiento.
+        stock = await get_stock(db, warehouse_id, product_id)
+        hay, n = int(stock.cantidad) if stock else 0, int(cantidad)
+        if n <= 0:
+            raise ValueError("La cantidad de merma debe ser mayor a 0")
+        if n > hay:
+            raise ValueError(f"La merma ({n}) supera el stock disponible ({hay})")
+        codigo = "merma_rotura" if any(k in motivo.lower() for k in ("rotura", "daño", "averi")) else "merma_vencimiento"
+        aj = await create_adjustment(db, AdjustmentCreate(
+            company_id=comp_uuid, warehouse_id=wh_uuid, motivo_codigo=codigo,
+            motivo_detalle=f"Baja de mercadería: {motivo}. {observaciones}".strip(),
+            items=[dict(product_id=prod_uuid, cantidad_sistema=hay, cantidad_fisica=hay - n)]), user_id)
+        return {"id": str(aj.id), "codigo": aj.codigo, "product_nombre": product.nombre, "cantidad_merma": n, "estado": aj.estado,
+                "costo_unitario": int(gs(product.costo_promedio or product.ultimo_costo or 0)),
+                "impacto_financiero_gs": int(aj.impacto_financiero_gs or 0), "stock_restante": hay}
+
     costo = float(product.costo_promedio or product.ultimo_costo or 0)
     
     # 1. Crear ajuste tipo merma
@@ -1649,7 +1684,38 @@ async def get_physical_session(db: AsyncSession, session_id: str) -> PhysicalInv
     result = await db.execute(
         select(PhysicalInventorySession).where(PhysicalInventorySession.id == sid)
     )
-    return result.scalar_one_or_none()
+    session = result.scalar_one_or_none()
+    if session and session.items:
+        from sqlalchemy import text as sqtext
+        fichas = {f.id: f for f in (await db.execute(sqtext("""
+            SELECT p.id, p.unidades_por_caja, p.cajas_por_pallet, l.nombre AS linea, l.sector, v.razon_social AS proveedor
+            FROM physical_inventory_session_items i JOIN products p ON p.id = i.product_id
+                 LEFT JOIN product_lines l ON l.id = p.linea_id LEFT JOIN suppliers v ON v.id = p.supplier_id
+            WHERE i.session_id = :s"""), {"s": sid})).all()}
+        for item in session.items:
+            f = fichas.get(item.product_id)
+            for campo in ("unidades_por_caja", "cajas_por_pallet", "linea", "sector", "proveedor"):
+                setattr(item, campo, getattr(f, campo, None))
+    return session
+
+
+async def agregar_item_conteo(db: AsyncSession, session_id: str, product_id: uuid.UUID, company_id) -> None:
+    """Producto hallado al contar que no estaba en la planilla: entra con lo que el sistema dice que hay (06-08)."""
+    session = (await db.execute(select(PhysicalInventorySession).where(
+        PhysicalInventorySession.id == uuid.UUID(str(session_id))).with_for_update(of=PhysicalInventorySession))).scalar_one_or_none()
+    if not session or session.estado not in ("en_conteo", "abierta"):
+        raise ValueError("La sesión no está activa para recibir conteos")
+    if any(i.product_id == product_id for i in session.items):
+        raise ValueError("El producto ya está en la planilla")
+    p = await db.get(Product, product_id)
+    if not p or str(p.company_id) != str(company_id) or str(session.company_id) != str(company_id) or p.tipo == "servicio":
+        raise ValueError("Producto no encontrado")
+    stock = await get_stock(db, str(session.warehouse_id), str(product_id))
+    db.add(PhysicalInventorySessionItem(
+        session_id=session.id, product_id=p.id, product_nombre=p.nombre, product_sku=p.sku, product_codigo_barra=p.codigo_barra or "",
+        cantidad_sistema=float(stock.cantidad) if stock else 0, costo_unitario=gs(p.costo_promedio or p.ultimo_costo or 0) or None, estado="pendiente"))
+    session.total_items = (session.total_items or 0) + 1
+    await db.flush()
 
 
 async def list_physical_sessions(

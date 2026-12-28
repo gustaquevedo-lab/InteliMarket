@@ -4,7 +4,7 @@ import {
   Barcode, CheckCircle2, AlertTriangle, Clock, X, Plus, Search,
   Filter, RefreshCw, Eye, UserCheck, ShieldAlert, ArrowRight,
   TrendingDown, Check, Layers, ChevronRight, AlertCircle, Sparkles,
-  ClipboardList, Users, Shield, ShieldCheck, ArrowLeft, Send
+  ClipboardList, Users, Shield, ShieldCheck, ArrowLeft, Send, Printer
 } from "lucide-react"
 import {
   api,
@@ -16,6 +16,7 @@ import {
 import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDateTime } from "../../utils/format"
+import { imprimirPlanilla, juntar, repartir } from "../../utils/hojasStock"
 
 interface TomaFisicaTabProps {
   warehouses: WarehouseType[]
@@ -44,6 +45,38 @@ const ESTADO_SESSION_CONFIG: Record<string, { label: string; bg: string; icon: a
     bg: "bg-slate-500/10 text-slate-600 dark:text-slate-400 border-slate-500/30",
     icon: AlertCircle,
   },
+}
+
+/** Carga de lo contado en pallets, cajas y unidades sueltas; guarda el total en unidades al salir del renglón. */
+function CantidadContada({ item, valor, disabled, onGuardar }: { item: PhysicalSessionItem; valor?: number | null; disabled: boolean; onGuardar: (n: number) => void }) {
+  const conCaja = Number(item.unidades_por_caja) > 1, conPallet = conCaja && Number(item.cajas_por_pallet) > 0
+  const inicial = () => {
+    if (valor == null) return { pallets: "", cajas: "", sueltas: "" }
+    const r = repartir(Number(valor), item)
+    return { pallets: r.pallets ? String(r.pallets) : "", cajas: r.cajas ? String(r.cajas) : "", sueltas: String(r.sueltas) }
+  }
+  const [v, setV] = useState(inicial)
+  useEffect(() => setV(inicial()), [valor, item.id])
+  const guardar = () => {
+    if (!v.pallets && !v.cajas && !v.sueltas) return
+    const total = juntar({ pallets: Number(v.pallets) || 0, cajas: Number(v.cajas) || 0, sueltas: Number(v.sueltas) || 0 }, item)
+    if (total !== Number(valor ?? NaN)) onGuardar(total)
+  }
+  const campo = (k: "pallets" | "cajas" | "sueltas", nombre: string, placeholder: string, ancho: string) => (
+    <input type="number" min={0} step={k === "sueltas" ? "any" : 1} aria-label={`${nombre} de ${item.product_nombre}`} title={nombre} placeholder={placeholder} disabled={disabled}
+      value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur() }}
+      className={`input-field text-xs font-mono font-bold text-right py-1.5 px-2 ${ancho}`} />
+  )
+  return (
+    <div onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) guardar() }}>
+      <div className="flex justify-end gap-1">
+        {conPallet && campo("pallets", "Pallets", "Pallets", "w-20")}
+        {conCaja && campo("cajas", "Cajas", "Cajas", "w-20")}
+        {campo("sueltas", "Unidades", "Ingrese cant...", "w-28")}
+      </div>
+      {conCaja && <p className="text-[10px] text-slate-400 mt-1">Caja de {Number(item.unidades_por_caja)}{conPallet && ` · pallet de ${item.cajas_por_pallet} cajas`}{valor != null && ` · total ${Number(valor).toLocaleString("es-PY")}`}</p>}
+    </div>
+  )
 }
 
 export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments }: TomaFisicaTabProps) {
@@ -81,6 +114,8 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
   const [submittingNew, setSubmittingNew] = useState(false)
   // Alcance parcial: un proveedor o productos sueltos (así cuenta el sistema anterior)
   const [newSupplierId, setNewSupplierId] = useState("")
+  const [newLineaId, setNewLineaId] = useState("")
+  const [lineas, setLineas] = useState<{ id: string; nombre: string }[]>([])
   const [suppliers, setSuppliers] = useState<{ id: string; razon_social?: string }[]>([])
   const [newProducts, setNewProducts] = useState<Product[]>([])
   const [scopeSearch, setScopeSearch] = useState("")
@@ -91,6 +126,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
     api.suppliers.list({ activo: true })
       .then((l: any[]) => setSuppliers([...l].sort((a, b) => (a.razon_social || "").localeCompare(b.razon_social || ""))))
       .catch((e: any) => toast.error("No se pudieron cargar los proveedores", e.message))
+    api.distribuidora.preciosEspeciales.lineas().then((l) => setLineas([...l].sort((a, b) => a.nombre.localeCompare(b.nombre)))).catch(() => setLineas([]))
   }, [showNewSessionModal, newTipo])
 
   useEffect(() => {
@@ -177,8 +213,8 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
       return
     }
 
-    if (newTipo !== "total" && !newSupplierId && newProducts.length === 0) {
-      toast.error("Elija un proveedor o los productos a contar")
+    if (newTipo !== "total" && !newSupplierId && !newLineaId && newProducts.length === 0) {
+      toast.error("Elija un proveedor, una línea o los productos a contar")
       return
     }
 
@@ -186,6 +222,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
     try {
       const res = await api.inventory.physicalSessions.create({
         supplier_id: newTipo !== "total" && newSupplierId ? newSupplierId : undefined,
+        linea_id: newTipo !== "total" && newLineaId ? newLineaId : undefined,
         product_ids: newTipo !== "total" && newProducts.length ? newProducts.map((p) => p.id) : undefined,
         warehouse_id: newWhId,
         tipo: newTipo,
@@ -205,6 +242,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
       setNewTipo("total")
       setNewPasillo("")
       setNewSupplierId("")
+      setNewLineaId("")
       setNewProducts([])
       setScopeSearch("")
       setNewDescripcion("")
@@ -242,7 +280,8 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
         const copyItems = [...(prev.items || [])]
         const idx = copyItems.findIndex((i) => i.id === item.id)
         if (idx >= 0) {
-          copyItems[idx] = updated
+          const { unidades_por_caja, cajas_por_pallet, linea, sector, proveedor } = copyItems[idx]
+          copyItems[idx] = { ...updated, unidades_por_caja, cajas_por_pallet, linea, sector, proveedor }
         }
         return { ...prev, items: copyItems }
       })
@@ -279,7 +318,8 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
         const copyItems = [...(prev.items || [])]
         const idx = copyItems.findIndex((i) => i.id === reconcileTarget.id)
         if (idx >= 0) {
-          copyItems[idx] = updated
+          const { unidades_por_caja, cajas_por_pallet, linea, sector, proveedor } = copyItems[idx]
+          copyItems[idx] = { ...updated, unidades_por_caja, cajas_por_pallet, linea, sector, proveedor }
         }
         return { ...prev, items: copyItems }
       })
@@ -324,7 +364,7 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
   // ---------------------------------------------------------------------------
   // ESCÁNER RÁPIDO EN PLANILLA
   // ---------------------------------------------------------------------------
-  const handleScannerSubmit = (e: React.FormEvent) => {
+  const handleScannerSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!scannerCode.trim() || !activeSession) return
 
@@ -336,8 +376,19 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
     })
 
     if (!targetItem) {
-      toast.warning("Producto no encontrado en esta sesión", scannerCode)
       setScannerCode("")
+      const hallado = activeSession.estado !== "cerrada"
+        ? (await api.products.list({ search: q, activo: true, limit: 10 } as any).catch(() => [] as Product[])).find((p: Product) => (p.sku || "").toLowerCase() === q || (p.codigo_barra || "").toLowerCase() === q)
+        : undefined
+      if (!hallado) { toast.warning("Producto no encontrado en esta sesión", q); return }
+      if (!window.confirm(`${hallado.nombre} no está en la planilla. ¿Agregarlo para contarlo?`)) return
+      try {
+        setActiveSession(await api.inventory.physicalSessions.addItem(activeSession.id, hallado.id))
+        setItemSearch(hallado.nombre)
+        toast.success("Producto agregado a la planilla", hallado.nombre)
+      } catch (err: any) {
+        toast.error("No se pudo agregar el producto", err.message)
+      }
       return
     }
 
@@ -450,6 +501,17 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
               title="Refrescar planilla"
             >
               <RefreshCw className="w-4 h-4" />
+            </button>
+
+            <button
+              onClick={() => {
+                const dep = activeSession.warehouse_nombre || warehouses.find((w) => w.id === activeSession.warehouse_id)?.nombre || "—"
+                if (!imprimirPlanilla(activeSession, dep, countMode === "supervisor")) toast.error("No se pudo abrir la impresión", "Permití las ventanas emergentes de este sitio")
+              }}
+              className="px-4 py-2 text-xs font-bold rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-1.5"
+            >
+              <Printer className="w-4 h-4" />
+              <span>Imprimir planilla</span>
             </button>
 
             {/* Botón Cierre de Sesión */}
@@ -731,46 +793,14 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                       {/* Input Contador 1 */}
                       {countMode === "contador1" && (
                         <td className="p-3.5 text-right">
-                          <input
-                            type="number"
-                            step="any"
-                            disabled={isClosed}
-                            defaultValue={item.cantidad_conteo_1 ?? ""}
-                            onBlur={(e) => {
-                              const val = e.target.value
-                              if (val !== "") {
-                                handleRegisterCount(item, 1, parseFloat(val))
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") (e.target as HTMLInputElement).blur()
-                            }}
-                            placeholder="Ingrese cant..."
-                            className="input-field text-xs font-mono font-bold text-right py-1.5 px-2 w-32"
-                          />
+                          <CantidadContada item={item} valor={item.cantidad_conteo_1} disabled={isClosed} onGuardar={(q) => handleRegisterCount(item, 1, q)} />
                         </td>
                       )}
 
                       {/* Input Contador 2 */}
                       {countMode === "contador2" && (
                         <td className="p-3.5 text-right">
-                          <input
-                            type="number"
-                            step="any"
-                            disabled={isClosed}
-                            defaultValue={item.cantidad_conteo_2 ?? ""}
-                            onBlur={(e) => {
-                              const val = e.target.value
-                              if (val !== "") {
-                                handleRegisterCount(item, 2, parseFloat(val))
-                              }
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") (e.target as HTMLInputElement).blur()
-                            }}
-                            placeholder="Ingrese cant..."
-                            className="input-field text-xs font-mono font-bold text-right py-1.5 px-2 w-32"
-                          />
+                          <CantidadContada item={item} valor={item.cantidad_conteo_2} disabled={isClosed} onGuardar={(q) => handleRegisterCount(item, 2, q)} />
                         </td>
                       )}
 
@@ -1335,6 +1365,13 @@ export default function TomaFisicaTab({ warehouses, products, onGoToAdjustments 
                         {suppliers.map((p) => <option key={p.id} value={p.id}>{p.razon_social}</option>)}
                       </select>
                     </div>
+                    {lineas.length > 0 && <div>
+                      <label htmlFor="tf-linea" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Línea</label>
+                      <select id="tf-linea" value={newLineaId} onChange={(e) => setNewLineaId(e.target.value)} className="input-field text-xs py-2 w-full">
+                        <option value="">Sin filtrar por línea</option>
+                        {lineas.map((l) => <option key={l.id} value={l.id}>{l.nombre}</option>)}
+                      </select>
+                    </div>}
                     <div>
                       <label htmlFor="tf-prod" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">Productos sueltos</label>
                       <input id="tf-prod" type="text" value={scopeSearch} onChange={(e) => setScopeSearch(e.target.value)} placeholder="Buscar por nombre o código" className="input-field text-xs py-2 w-full" />

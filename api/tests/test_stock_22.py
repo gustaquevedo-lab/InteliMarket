@@ -129,8 +129,19 @@ async def test_record_quick_merma_rejects_over_stock():
     prod = SimpleNamespace(nombre="Gaseosa", costo_promedio=Decimal("5000"), ultimo_costo=Decimal("5000"))
     db.get.return_value = prod
     st = SimpleNamespace(cantidad=3)
-    with patch.object(inv_service, "get_stock", new=AsyncMock(return_value=st)):
+    for estricto in (False, True):
+      with patch.object(inv_service, "get_stock", new=AsyncMock(return_value=st)), \
+              patch("api.src.sales_orders.permisos.regla_empresa", new=AsyncMock(return_value=estricto)):
         with pytest.raises(ValueError, match="supera el stock disponible"):
             await inv_service.record_quick_merma(
                 db, str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4()), 5, "vencido"
             )
+
+
+@pytest.mark.asyncio
+async def test_traslado_rechaza_cantidad_no_positiva_y_mismo_deposito():
+    a, b, p = uuid.uuid4(), uuid.uuid4(), str(uuid.uuid4())
+    for destino, n in ((b, 0), (b, -5), (a, 3)):
+        datos = SimpleNamespace(company_id=uuid.uuid4(), warehouse_origen_id=a, warehouse_destino_id=destino, observaciones=None, items=[{"product_id": p, "cantidad": n}])
+        with pytest.raises(ValueError):
+            await inv_service.create_transfer(AsyncMock(), datos)

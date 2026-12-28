@@ -1337,13 +1337,14 @@ export default function InventoryPage() {
                               <button
                                 onClick={async () => {
                                   try {
-                                    await api.inventory.recordMerma({
+                                    const baja = await api.inventory.recordMerma({
                                       warehouse_id: lot.warehouse_id,
                                       product_id: lot.product_id,
                                       cantidad: lot.cantidad_disponible,
                                       motivo: `Merma por caducidad lote ${lot.referencia}`,
                                     })
-                                    toast.success("Merma Registrada", `Se dio de baja el lote ${lot.referencia}`)
+                                    if (baja.estado === "pendiente_gerencia") toast.success("Baja enviada a aprobación", `${baja.codigo}: descuenta el stock cuando firmen gerencia y administración`)
+                                    else toast.success("Merma Registrada", `Se dio de baja el lote ${lot.referencia}`)
                                     loadExpiriesData()
                                   } catch (e: any) {
                                     toast.error("Error al registrar merma", e.message)
