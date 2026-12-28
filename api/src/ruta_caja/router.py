@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.auth.middleware import require_auth
@@ -378,6 +380,8 @@ async def create_service_invoice(
         condicion=body.condicion or "contado",
         user_id=_uuid.UUID(str(current_user["id"])),
         route_session_id=session.id,
+        # el legacy no controla crédito en las facturas de servicio: son cobros a proveedores y empresas que no compran a crédito
+        skip_credit_check=True,
         observaciones=body.observaciones or f"Factura de servicio desde caja {session.id}",
         items=[
             SaleItemInput(
@@ -395,15 +399,14 @@ async def create_service_invoice(
         await db.commit()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    sale_id, sid = str(sale.id), str(session.id)
     try:
         from api.src.sales.router import fire_sale_side_effects
         await fire_sale_side_effects(db, sale, "factura")
-    except Exception:
-        pass
-    return {
-        "id": str(sale.id),
-        "numero": sale.numero,
-        "total": int(sale.total or 0),
-        "estado": sale.estado,
-        "route_session_id": str(session.id),
-    }
+    except Exception:  # la factura ya está guardada: el error se ve en la Consola de Plataforma
+        logging.getLogger("intelimarket.sales").exception("Factura de servicio %s: fallo asiento o emisión", sale_id)
+        await db.rollback()
+    r = (await db.execute(text("""SELECT s.numero, s.total::bigint AS total, s.estado, (SELECT max(a.fecha_vencimiento) FROM accounts_receivable a
+        WHERE a.sale_id = s.id) AS vence FROM sales s WHERE s.id = :i"""), {"i": sale_id})).one()
+    return {"id": sale_id, "numero": r.numero, "total": r.total, "estado": r.estado, "route_session_id": sid,
+            "fecha_vencimiento": r.vence.isoformat() if r.vence else None}

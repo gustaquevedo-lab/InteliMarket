@@ -69,3 +69,11 @@ def test_price_lists_include_sugerido():
     assert len(sync_mod.ALL_PRICE_LISTS) == 8
     assert sync_mod.ALL_PRICE_LISTS[-1] == ("plsug", "Precio Sugerido")
     assert sync_mod.plist_id("plsug") == UUID("b87ba712-1eca-5f35-9364-6363788f3589")
+
+
+def test_texto_de_cada_renglon_de_servicio():
+    f = sync_mod.textos_por_renglon
+    assert f(["Comisión octubre", "Comisión unidades"], 2) == ["Comisión octubre", "Comisión unidades"]
+    assert f(["0", "Internet setiembre"], 2) == ["Internet setiembre"] * 2  # no se sabe de cuál es: va en los dos
+    assert f(["Introducción", "5 % desde 5 cajas"], 1) == ["Introducción / 5 % desde 5 cajas"]
+    assert f([], 1) == [None]

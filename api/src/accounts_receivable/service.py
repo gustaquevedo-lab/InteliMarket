@@ -309,6 +309,9 @@ async def create_accounts_receivable_for_sale(
             "tipo": tipo,
         }
     )
+    if tipo == "factura":  # el plazo que va en la factura electrónica sale de acá, no del plazo que tenga hoy el cliente
+        await db.execute(text("UPDATE sales SET fecha_vencimiento = :v WHERE id = :s AND fecha_vencimiento IS NULL"),
+                         {"v": fecha_vencimiento, "s": sale_id})
     await db.flush()
 
 

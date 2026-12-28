@@ -1066,11 +1066,16 @@ def sync_ventas(pg, my):
     return {idfac for (idfac, *_r) in legacy_rows}, max_id
 
 
+# 03-09: en las facturas de servicio (991, 992, 994) el legacy deja el SUBTOTAL del renglón en 0; vale cantidad por precio,
+# que cierra con el monto de la factura en las 2.161 que hay
+SUBTOTAL_VENTA = "IF(SUBTOTAL = 0 AND IDPRODUCTOS IN ('991', '992', '994'), CANTIDAD * PRECVENTA, SUBTOTAL)"
+
+
 def sync_items_ventas(pg, my):
     last_id, _ = get_watermark(pg, "item_ventas")
     with my.cursor() as cur:
         cur.execute(
-            "SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, SUBTOTAL, COSTOPROMEDIO, "
+            f"SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, {SUBTOTAL_VENTA}, COSTOPROMEDIO, "
             "GRAV10, GRAV5, EXENTAS FROM item_ventas WHERE ID > %s ORDER BY ID", (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
@@ -1095,6 +1100,48 @@ def sync_items_ventas(pg, my):
     log(f"  item_ventas: {n} filas nuevas (ID {last_id} -> {max_id}{', ' + str(saltados) + ' saltadas sin factura' if saltados else ''})")
     set_watermark(pg, "item_ventas", last_id=max_id)
     return max_id
+
+
+def textos_por_renglon(textos, n):
+    """Lo que dice cada renglón de una factura de servicio: uno a uno si hay tantos textos como renglones; si no, todo el
+    texto en cada uno (el legacy no guarda a cuál corresponde)."""
+    textos = [t for t in textos if t and t != "0"]
+    if len(textos) == n:
+        return [t[:300] for t in textos]
+    return [" / ".join(dict.fromkeys(textos))[:300] or None] * n
+
+
+def sync_servicios(pg, my, todas=False):
+    """03-09: texto (ventservicio) e importe de los renglones de las facturas de servicio, buscados por clave primaria."""
+    desde = 0 if todas else max(0, get_watermark(pg, "servicios")[0] - 50)
+    with my.cursor() as cur:
+        cur.execute("SELECT ID, NUMFAC, DETALLE FROM ventservicio WHERE ID > %s ORDER BY ID", (desde,))
+        filas = cur.fetchall()
+    textos = {}
+    for _id, numfac, detalle in filas:
+        textos.setdefault(str(money(numfac)), []).append(txt_keep(detalle, 255))
+    with pg.cursor() as cur:
+        # las migradas al principio no tienen factura_numero: el número está en la observación
+        cur.execute("""SELECT v.id, COALESCE(v.factura_numero, substring(v.observaciones FROM 'NUMFAC=([0-9]+)')), i.id, i.cantidad, i.precio_unitario, i.iva_tasa, i.total, i.descripcion
+                       FROM sale_items i JOIN sales v ON v.id = i.sale_id JOIN products p ON p.id = i.product_id
+                       WHERE v.company_id = %s AND v.tipo_comprobante = 'factura' AND p.sku IN ('991', '992', '994')
+                         AND substring(v.id::text, 15, 1) = '5' AND (%s OR v.factura_numero = ANY(%s)) ORDER BY v.id, i.id""",
+                    (COMPANY_ID, todas, list(textos)))
+        facturas = {}
+        for r in cur.fetchall():
+            facturas.setdefault(r[:2], []).append(r[2:])
+        cambios = []
+        for (_sale, numero), renglones in facturas.items():
+            for (iid, cant, precio, tasa, total, antes), texto in zip(renglones, textos_por_renglon(textos.get(numero, []), len(renglones))):
+                nuevo = total or money(cant * precio)
+                if nuevo != total or (texto and texto != antes):
+                    cambios.append((nuevo, iva_monto_incluido(int(nuevo), tasa), texto, iid))
+        if not DRY_RUN and cambios:
+            cur.executemany("UPDATE sale_items SET total = %s, iva_monto = %s, descripcion = COALESCE(%s, descripcion) WHERE id = %s", cambios)
+    pg.commit()
+    if filas:
+        set_watermark(pg, "servicios", last_id=max(f[0] for f in filas))
+    log(f"  facturas de servicio: {len(facturas)} revisadas, {len(cambios)} renglones completados")
 
 
 def actividad_de_activ(activ, por_idunico):
@@ -1189,7 +1236,7 @@ def reconciliar_ventas(pg, my, desde, hasta):
             return 0
         # por numero de factura (indice IDVENTAS), no por la FECHA de la linea: hay lineas
         # fechadas un dia despues que su factura
-        cur.execute("SELECT IDVENTAS, COUNT(*), SUM(ROUND(SUBTOTAL)), SUM(CANTIDAD*ROUND(COSTOPROMEDIO)) "
+        cur.execute(f"SELECT IDVENTAS, COUNT(*), SUM(ROUND({SUBTOTAL_VENTA})), SUM(CANTIDAD*ROUND(COSTOPROMEDIO)) "
                     "FROM item_ventas WHERE IDVENTAS BETWEEN %s AND %s GROUP BY IDVENTAS",
                     (min(legacy), max(legacy)))
         for idv, n, imp, costo in cur.fetchall():
@@ -1222,7 +1269,7 @@ def reconciliar_ventas(pg, my, desde, hasta):
             cur.execute("SELECT IDFACVENTAS, IDCLIENTE, NUMFAC, MONTO, FECHA, IDTIPO_VENTA, TIMBRADO, RENDIDO, "
                         f"IDVENDEDOR, HORA, IDDEPOSITO FROM fac_ventas WHERE IDFACVENTAS IN ({marcas})", lote)
             cabeceras = cur.fetchall()
-            cur.execute("SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, SUBTOTAL, COSTOPROMEDIO, "
+            cur.execute(f"SELECT ID, IDVENTAS, IDPRODUCTOS, CANTIDAD, PRECVENTA, {SUBTOTAL_VENTA}, COSTOPROMEDIO, "
                         f"GRAV10, GRAV5, EXENTAS FROM item_ventas WHERE IDVENTAS IN ({marcas})", lote)
             lineas = cur.fetchall()
         ventas, items = [], []
@@ -4260,6 +4307,7 @@ def main():
         "productos": None,   # necesita cat_map, se arma abajo
         "actividades": lambda: sync_actividades(pg, my),
         "iva_sin_desglose": None,  # facturas migradas sin IVA en la cabecera: --once=iva_sin_desglose
+        "servicios": None,  # texto e importe de las facturas de servicio; toda la historia: --once=servicios --full
         "descuentos": None,  # descuento y actividad por linea; a mano desde un ID: --once=descuentos --desde-id=N
         "condicion": lambda: backfill_condicion_ventas(pg, my),
         "clientes": lambda: sync_clientes(pg, my),
@@ -4355,6 +4403,8 @@ def main():
         # lineas salteadas o facturas editadas despues de sincronizadas: ultimos 7 dias
         hoy = date.today()
         reconciliar_ventas(pg, my, hoy - timedelta(days=7), hoy)
+    if not ONLY or ONLY in ("ventas", "servicios"):
+        sync_servicios(pg, my, todas=ONLY == "servicios" and FULL_RELOAD)
     if not ONLY or ONLY in ("ventas", "descuentos"):
         desde_id = next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--desde-id=")), None)
         sync_descuentos_actividad(pg, my, desde_id)

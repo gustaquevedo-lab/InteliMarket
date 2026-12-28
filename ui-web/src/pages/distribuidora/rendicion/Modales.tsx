@@ -41,11 +41,11 @@ type Factura = PlanillaCaja["facturas"][number]
 function useGuardar(onDone: () => void, onClose: () => void) {
   const toast = useToast()
   const [ocupado, setOcupado] = useState(false)
-  const guardar = async (accion: () => Promise<unknown>, listo: string) => {
+  const guardar = async <T,>(accion: () => Promise<T>, listo: string | ((r: T) => string)) => {
     setOcupado(true)
     try {
-      await accion()
-      toast.success(listo)
+      const r = await accion()
+      toast.success(typeof listo === "string" ? listo : listo(r))
       onDone(); onClose()
     } catch (e: any) {
       toast.error("No se pudo guardar", e?.message)
@@ -472,7 +472,8 @@ export function ServicioModal({ session, onClose, onDone }: Base) {
     <Modal open onClose={onClose} closeOnOverlay={false} title="Factura de servicio" subtitle="Texto libre, sin producto del depósito"
       footer={<Pie texto="Emitir factura" ocupado={ocupado} disabled={!cliente || !s.descripcion.trim() || s.precio <= 0} onClick={() => guardar(() => api.distribuidora.rutaCaja.createServiceInvoice(session.id, {
         customer_id: cliente!.id, condicion, items: [{ descripcion: s.descripcion.trim(), cantidad: Number(s.cantidad.replace(",", ".")) || 1, precio_unitario: s.precio, iva_tasa: Number(s.iva) }],
-      }), "Factura emitida")} />}>
+      }), (r) => r.estado === "pendiente_aprobacion" ? "El cliente no pasa el control de crédito: la factura espera aprobación y todavía no se emitió"
+        : r.fecha_vencimiento ? `Factura ${r.numero} emitida, vence el ${formatDate(r.fecha_vencimiento)}` : `Factura ${r.numero} emitida`)} />}>
       <div className="min-h-[22rem] space-y-4">
         <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />
         <div><label className={LABEL}>Descripción</label><input name="svc-desc" className={CAMPO} value={s.descripcion} onChange={(e) => setS({ ...s, descripcion: e.target.value })} /></div>

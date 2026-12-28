@@ -165,6 +165,8 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
     y webhook. Solo debe dispararse para una venta realmente confirmada — si
     queda 'pend_aprob_credito' (excede limite de credito, retenida
     para Supervisor+Gerente) todavia no hay nada que facturar ni emitir."""
+    if sale.estado in ("pendiente_aprobacion", "pend_aprob_credito"):
+        return
     try:
         await emit_sale_completed(
             company_id=sale.company_id,

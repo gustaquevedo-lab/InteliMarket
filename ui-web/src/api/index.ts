@@ -4166,7 +4166,7 @@ export const api = {
       revertGlobalClosing: (closingId: string, motivo: string) =>
         client.post<any>(`/v1/distribuidora/treasury/global-closings/${closingId}/revert`, { motivo }),
       createServiceInvoice: (sessionId: string, data: { customer_id: string; condicion?: string; punto_emision?: string; items: Array<{ descripcion: string; cantidad: number; precio_unitario: number; iva_tasa: number }>; observaciones?: string }) =>
-        client.post<{ id: string; numero: string; total: number; estado: string }>(`/v1/distribuidora/route-sessions/${sessionId}/service-invoice`, data),
+        client.post<{ id: string; numero: string; total: number; estado: string; fecha_vencimiento: string | null }>(`/v1/distribuidora/route-sessions/${sessionId}/service-invoice`, data),
       listMaturingChecks: (hasta: string) =>
         client.get<{ hasta: string; count: number; total: number; items: MaturingCheck[] }>('/v1/checks/maturing', { hasta } as any),
       transferMaturedChecks: (checkIds: string[], routeSessionId?: string) =>

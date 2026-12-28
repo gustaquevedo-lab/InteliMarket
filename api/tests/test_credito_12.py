@@ -383,5 +383,6 @@ async def test_create_ar_defaults_to_15_days():
         db, str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4()),
         Decimal("500000"), "001-001-0000001", fecha_emision=emision,
     )
-    _, params = db.execute.call_args.args
-    assert params["fecha_vencimiento"] == date(2026, 12, 25)
+    deuda, factura = (c.args for c in db.execute.call_args_list)
+    assert "INSERT INTO accounts_receivable" in str(deuda[0]) and deuda[1]["fecha_vencimiento"] == date(2026, 12, 25)
+    assert "UPDATE sales SET fecha_vencimiento" in str(factura[0]) and factura[1]["v"] == date(2026, 12, 25)

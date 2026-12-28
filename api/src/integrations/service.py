@@ -257,8 +257,8 @@ async def send_webhook_async(
             params["tenant_id"] = tenant_id
 
         query = f"SELECT * FROM integration_configs WHERE {' AND '.join(conditions)}"
-        result = await db.execute(sa_text(query), params)
-        configs = result.mappings().all()
+        async with db.begin_nested():  # si la consulta falla no arrastra la transacción de quien avisa
+            configs = (await db.execute(sa_text(query), params)).mappings().all()
     except Exception:
         return []
 
