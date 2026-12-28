@@ -45,6 +45,8 @@ async def main():
             return o.estado, r[0], r[1]
         activos = {str(r[0]) for r in await q("SELECT id FROM customers WHERE company_id=:c AND activo")}
         gente = [k for k in leg if leg[k][0] in "LCD"] + [k for k in leg if leg[k][0] == "N" and k in activos][:60]
+        c.execute("SELECT DISTINCT TRIM(IDCLIENTE) FROM fac_ventas WHERE FECHA>='2026-07-01' AND IDTIPO_VENTA=2"); reales = {str(uuid.uuid5(NS, f"cli:{r[0]}")) for r in c} & leg.keys()   # 05-15: los que compraron a credito
+        gente += sorted(reales - set(gente)); print("       con facturas a credito desde julio:", len(reales), collections.Counter(leg[k][0] for k in reales))
         espera = {"L": None, "C": "Tiene Cancelado sus Compras", "N": "No esta Habilitado", "D": "No esta Establecido"}
         res, raros = collections.Counter(), []
         for cond in ("credito", "contado"):
@@ -63,6 +65,15 @@ async def main():
         await cr.update_credit_account(db, str(a.id), CreditAccountUpdate(tipo_credito="l", dias_plazo=20, motivo="ensayo"), None)
         igual("N->L: el siguiente pedido pasa", (await pedido(n, "credito"))[0], "aprobado")
         h = await cr.list_credit_account_history(db, CID, str(a.id)); igual("historial", sorted((x.campo, x.valor_anterior, x.valor_nuevo, x.motivo) for x in h), sorted([("tipo_credito", "N", "L", "ensayo"), ("dias_plazo", str(leg[n][2]), "20", "ensayo")]))
+        # 05-17: cambiar el limite y ver el efecto justo en el borde (estado S: deuda mas pedidos mas este pedido)
+        s_ = (await q("""SELECT a.customer_id::text FROM credit_accounts a JOIN customers k ON k.id=a.customer_id WHERE a.company_id=:c AND a.tipo_credito='N' AND k.activo AND a.saldo_utilizado=0
+            AND NOT EXISTS (SELECT 1 FROM sales_orders o WHERE o.customer_id=a.customer_id AND o.estado NOT IN ('entregado','cancelado','facturado')) LIMIT 1""")).scalar(); b = await cr.get_credit_account_by_customer(db, CID, s_)
+        async def limpiar(): await q("UPDATE sales_orders SET estado='cancelado' WHERE customer_id=:k", k=s_); await db.commit()
+        await pedido(s_, "credito"); T = int((await q("SELECT max(total) FROM sales_orders WHERE customer_id=:k AND estado='pendiente_aprobacion'", k=s_)).scalar()); await limpiar()
+        await cr.update_credit_account(db, str(b.id), CreditAccountUpdate(tipo_credito="S", limite_credito=T - 1, motivo="baja"), None); r = await pedido(s_, "credito"); await limpiar()
+        igual(f"pedido de {T}, limite 1 menos", (r[0], r[2]["mensaje"] if isinstance(r[2], dict) else r[2][0]["mensaje"]), ("pendiente_aprobacion", "Supera límite de crédito"))
+        await cr.update_credit_account(db, str(b.id), CreditAccountUpdate(limite_credito=T, motivo="sube"), None); igual("limite justo", (await pedido(s_, "credito"))[0], "aprobado"); igual("el segundo ya no entra: cuenta el pedido anterior", (await pedido(s_, "credito"))[0], "pendiente_aprobacion")
+        igual("historial del limite", [(int(float(x.valor_anterior)), int(float(x.valor_nuevo))) for x in await cr.list_credit_account_history(db, CID, str(b.id)) if x.campo == "limite_credito" and x.motivo == "sube"], [(T - 1, T)])
         await cr.update_credit_account(db, str(a.id), CreditAccountUpdate(activo=False), None)
         igual("suspender el credito no toca al cliente", (await q("SELECT activo FROM customers WHERE id=:i", i=n)).scalar(), n in activos)
         r = await cr.bulk_suspend_credit(db, CID, str(uuid.uuid4()), "ensayo"); igual("suspension masiva: quedan L y D", (await q("SELECT count(*) FROM credit_accounts WHERE company_id=:c AND tipo_credito IN ('L','D')")).scalar(), 0); print("      ", r)

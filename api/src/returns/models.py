@@ -31,6 +31,7 @@ class Return(Base):
     vendedor_nombre = Column(String(150))
     es_descuento = Column(Boolean, nullable=False, default=False, server_default="false")
     route_session_id = Column(UUID(as_uuid=True))
+    aplicar_a_sale_id = Column(UUID(as_uuid=True))  # factura de esa caja cuya deuda baja (05-03)
     observaciones = Column(Text)
     user_id = Column(UUID(as_uuid=True))
     aprobado_por = Column(UUID(as_uuid=True))

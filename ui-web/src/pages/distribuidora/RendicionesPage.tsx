@@ -174,7 +174,7 @@ export default function RendicionesPage() {
                     <tr key={f.sale_id} data-factura={f.numero} data-codigo={f.codigo} className="border-t border-slate-100 dark:border-slate-800">
                       <td className="whitespace-nowrap px-4 py-2 font-mono text-xs">{f.numero}</td>
                       <td className="px-2 py-2">{f.cliente || "Sin cliente"}</td>
-                      <td className="whitespace-nowrap px-2 py-2 text-right font-mono">{formatPYG(f.total)}{f.devuelto > 0 && <div className="text-xs text-orange-700">devolvió {formatPYG(f.devuelto)}</div>}</td>
+                      <td className="whitespace-nowrap px-2 py-2 text-right font-mono">{formatPYG(f.total)}{f.devuelto > 0 && <div className="text-xs text-orange-700">devolvió {formatPYG(f.devuelto)}</div>}{f.aplicado > 0 && <div className="text-xs text-orange-700">descontado de otras notas {formatPYG(f.aplicado)}</div>}</td>
                       <td className="whitespace-nowrap px-4 py-2 text-right">
                         {f.condicion === "credito" ? <span className="text-xs font-semibold text-violet-700">A crédito</span> : f.firmado != null ? <span className="text-xs font-semibold text-violet-700">Firmada {formatPYG(f.firmado)}</span>
                           : editable && f.devuelto < f.total ? <button type="button" className="text-xs font-semibold text-blue-600 hover:underline print:hidden" onClick={() => setAbierto({ m: "firma", f })}>Firmó</button> : <span className="text-xs text-slate-500">Contado</span>}
@@ -246,7 +246,7 @@ export default function RendicionesPage() {
       {caja && abierto?.m === "cobro" && <CobroModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "firma" && <FirmaModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "devolucion" && <DevolucionModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
-      {caja && plan && abierto?.m === "nota" && <NotaOtraFacturaModal session={caja} propias={plan.facturas.map((f) => f.sale_id)} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && plan && abierto?.m === "nota" && <NotaOtraFacturaModal session={caja} propias={plan.facturas} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "servicio" && <ServicioModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && (abierto?.m === "cheque" || abierto?.m === "mov") && <LineaModal cheque={abierto.m === "cheque"} session={caja} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, l], efectivo)} />}
       {caja && abierto?.m === "pago" && <PagoProveedorModal cargadas={lineas} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, ...l], efectivo)} />}

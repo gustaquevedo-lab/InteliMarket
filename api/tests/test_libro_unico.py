@@ -37,7 +37,7 @@ sales(id, company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, ba
 sale_items(id, sale_id, cantidad, costo_unitario, iva_tasa)
 sale_payments(sale_id, forma_pago)
 accounts_receivable(id, sale_id, tipo, estado, monto_original, created_at)
-returns(id, company_id, numero, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion, route_session_id)
+returns(id, company_id, numero, aplicar_a_sale_id, sale_id, total, iva_10, iva_5, es_descuento, estado, fecha_aprobacion, route_session_id)
 return_items(return_id, sale_item_id, product_id, cantidad, total, iva_tasa)
 receivable_payments(id, company_id, numero_recibo, fecha, forma_pago, monto_total, monto_retencion,
     bank_account_id, cheque_id, anulado, route_session_id)
@@ -218,6 +218,25 @@ def test_nota_de_factura_de_otra_caja_se_rinde_en_la_suya_y_con_la_fecha_del_cie
         assert await saldos(db, "cierre_caja") == {"1115": 99000, "1127": -99000}
         fechas = (await db.execute(text("SELECT DISTINCT fecha FROM general_ledger_entries WHERE doc_tipo='cierre_caja'"))).scalars().all()
         assert [str(f)[:10] for f in fechas] == ["2026-12-01"]
+
+    correr(p)
+
+
+def test_nota_de_otra_factura_descontada_de_la_que_firma_en_la_caja():
+    """Caja 273892: factura a credito de 13.137.960 firmada por 12.271.642 con tres notas de facturas viejas por 866.318."""
+    async def p(db):
+        vieja, sesion, liq, dev = nuevo(), nuevo(), nuevo(), nuevo()
+        for s in (vieja, sesion):
+            await _insert(db, "route_sessions", id=s, company_id=EMPRESA, fecha="2026-12-23", closed_at="2026-12-23")
+        factura_vieja = await venta(db, 1100000, 100000, sesion=vieja)
+        hoy = await venta(db, 13137960, 1194360, condicion="credito", sesion=sesion)
+        await _insert(db, "returns", id=dev, company_id=EMPRESA, numero="DEV-9", sale_id=factura_vieja, aplicar_a_sale_id=hoy, total=866318,
+                      route_session_id=sesion, iva_10=78756, iva_5=0, es_descuento=True, estado="aprobado", fecha_aprobacion="2026-12-23")
+        await libro.asentar_devolucion(db, dev)
+        await _insert(db, "route_liquidations", id=liq, route_session_id=sesion, cheques_declarado=0,
+                      efectivo_declarado=0, efectivo_esperado=0, estado="autorizada")
+        assert await libro.asentar_cierre_caja(db, liq) is True, await libro.listar_pendientes(db, EMPRESA)
+        assert await saldos(db, "cierre_caja") == {"1124": 12271642, "1127": -12271642}
 
     correr(p)
 

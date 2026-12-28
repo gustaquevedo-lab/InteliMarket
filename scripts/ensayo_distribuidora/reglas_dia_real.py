@@ -5,10 +5,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 # diferencias ya estudiadas: control -> (cuantas como maximo, por que). Una mas y el proceso falla.
-CONOCIDAS = {
-    "precio lista 0": (1, "1 precio 1 % menor, cambiado a mano en una linea (las otras 8 de esa factura van a precio de lista)"),
-    "monto firmado de factura a credito": (2, "2 firmadas con nota de crédito hecha en otra caja"),
-}
+CONOCIDAS = {}
 CARGA = ["pedidos por carga", "pedido creado", "pedido aprobado", "viaje creado", "pedidos en la carga", "monto de la carga", "peso de la carga", "productos de la carga", "cantidad por producto"]
 HOJA = ["orden de carga responde", "productos de la carga", "cantidad por producto", "cajas y unidades por producto", "cortes por sector"]
 CIERRE = ["cierre global", "cajas del grupo", "efectivo del grupo", "cheques del grupo", "depositado del grupo", "deposito registrado", "total por concepto del grupo", "una caja no entra en dos cierres", "con caja abierta con movimientos no cierra"]
@@ -26,7 +23,7 @@ REGLAS = {  # proceso: (parte, controles, lo que esta prueba no puede ver)
     "04-04": ("cajas", ["camion acepta la carga", "salida registrada", "llegada registrada", "camion, chofer, ayudante y km", "un registro de camion por caja"], ""),
     "04-08": ("cajas", ["caja cerrada", "diferencia de caja", "importe por concepto en cada caja", "rendicion autorizada", "autorizacion previa"], ""),
     "04-15": ("cajas", CIERRE, ""),
-    "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "vencimiento de la firmada al plazo del cliente, factura contado", "vencimiento de la firmada al plazo pactado, factura a credito"], ""),
+    "05-03": ("cajas", ["lista de clientes que firman", "firmada aceptada", "firmada con su factura", "monto firmado de factura contado", "monto firmado de factura a credito", "deuda de la firmada con notas de otras facturas", "vencimiento de la firmada al plazo del cliente, factura contado", "vencimiento de la firmada al plazo pactado, factura a credito"], ""),
     "05-04": ("cajas", ["cobro registrado", "saldo de la cuenta despues del cobro", "importe por concepto en cada caja"], ""),
     "05-22": ("cajas", CIERRE, ""),
     "09-03": ("cajas", ["caja sin asientos pendientes"] + ASIENTO, ""),

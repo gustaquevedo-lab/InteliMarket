@@ -149,7 +149,7 @@ export function FirmaModal({ session, factura, onClose, onDone }: Base & { factu
 type FacturaVieja = { id: string; numero: string; factura_numero?: string | null; fecha: string; total: number; condicion: string }
 
 /** Nota de crédito de una factura que salió en otra caja: se busca por cliente y la rinde esta caja. */
-export function NotaOtraFacturaModal(base: Base & { propias: string[] }) {
+export function NotaOtraFacturaModal(base: Base & { propias: Factura[] }) {
   const [cliente, setCliente] = useState<CustomerOption | null>(null)
   const [facturas, setFacturas] = useState<FacturaVieja[] | null>(null)
   const [filtro, setFiltro] = useState("")
@@ -161,13 +161,13 @@ export function NotaOtraFacturaModal(base: Base & { propias: string[] }) {
     if (!cliente) return
     let vivo = true
     api.sales.list({ customer_id: cliente.id, tipo_comprobante: "factura", all_dates: true, limit: 200 })
-      .then((l) => vivo && setFacturas((l as unknown as FacturaVieja[]).filter((f) => !base.propias.includes(f.id))))
+      .then((l) => vivo && setFacturas((l as unknown as FacturaVieja[]).filter((f) => !base.propias.some((p) => p.sale_id === f.id))))
       .catch((e) => vivo && setError(e?.message || "No se pudieron leer las facturas del cliente"))
     return () => { vivo = false }
   }, [cliente])
 
   const numero = (f: FacturaVieja) => f.factura_numero || f.numero
-  if (elegida) return <DevolucionModal {...base} otraCaja factura={{ sale_id: elegida.id, numero: numero(elegida), customer_id: cliente!.id, cliente: cliente!.razon_social } as Factura} />
+  if (elegida) return <DevolucionModal {...base} otraCaja firmadas={base.propias.filter((f) => f.customer_id === cliente!.id && (f.condicion === "credito" || f.firmado != null))} factura={{ sale_id: elegida.id, numero: numero(elegida), customer_id: cliente!.id, cliente: cliente!.razon_social } as Factura} />
   const ver = (facturas || []).filter((f) => numero(f).includes(filtro.trim()))
   return (
     <Modal open onClose={base.onClose} size="lg" closeOnOverlay={false} title="Nota de crédito de otra factura" subtitle="Una factura entregada antes, en otra carga">
@@ -195,7 +195,7 @@ export function NotaOtraFacturaModal(base: Base & { propias: string[] }) {
   )
 }
 
-export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }: Base & { factura: Factura; otraCaja?: boolean }) {
+export function DevolucionModal({ session, factura, otraCaja, firmadas = [], onClose, onDone }: Base & { factura: Factura; otraCaja?: boolean; firmadas?: Factura[] }) {
   const toast = useToast()
   const { ocupado, guardar } = useGuardar(onDone, onClose)
   const [items, setItems] = useState<any[] | null>(null)
@@ -203,6 +203,7 @@ export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }:
   const { para: motivosPara, nombre: nombreMotivo, error: errorMotivos } = useMotivosNota()
   const [motivo, setMotivo] = useState("")
   const [descuento, setDescuento] = useState(false)
+  const [destino, setDestino] = useState("")
   const [monto, setMonto] = useState(0)
   const [tasa, setTasa] = useState("10")
   useEffect(() => { api.sales.getItems(factura.sale_id).then(setItems).catch((e) => { setItems([]); toast.error("No se pudo leer la factura", e?.message) }) }, [factura.sale_id])
@@ -215,7 +216,7 @@ export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }:
 
   const crear = async () => {
     const r = await api.returns.create({
-      sale_id: factura.sale_id, customer_id: factura.customer_id, motivo, route_session_id: session.id,
+      sale_id: factura.sale_id, customer_id: factura.customer_id, motivo, route_session_id: session.id, aplicar_a_sale_id: destino || undefined,
       ...(descuento ? { es_descuento: true, tipo: "descuento", monto_descuento: monto, iva_tasa_descuento: Number(tasa), items: [] }
         : { items: lineas.map((i) => ({ sale_item_id: i.id, product_id: i.product_id, cantidad: n(i.id), precio_unitario: i.precio_unitario, iva_tasa: i.iva_tasa, condicion: "buen_estado" })) }),
     } as any)
@@ -232,7 +233,12 @@ export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }:
             {!descuento && <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => setCant(Object.fromEntries(items.map((i) => [i.id, String(i.cantidad_disponible)])))}>Devuelve todo</button>}
           </div>
           {otraCaja && <>
-            <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">Baja lo que hay que entregar en esta caja. Si al cliente no se le devuelve efectivo, cargá después un <b>Otro ingreso</b> por el mismo monto en la cuenta de notas a aplicar. La deuda de la factura no cambia.</p>
+            {firmadas.length > 0 && <div><label className={LABEL}>¿Cómo se le reconoce al cliente?</label>
+              <select name="aplicar-a" className={CAMPO} value={destino} onChange={(e) => setDestino(e.target.value)}>
+                <option value="">Se le devuelve en esta caja</option>
+                {firmadas.map((f) => <option key={f.sale_id} value={f.sale_id}>Se descuenta de la factura {f.numero} que firma ({formatPYG(f.firmado ?? f.total)})</option>)}
+              </select></div>}
+            <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">{destino ? "El cliente queda debiendo menos por la factura elegida. El efectivo de la caja no cambia." : <>Baja lo que hay que entregar en esta caja. Si al cliente no se le devuelve efectivo, cargá después un <b>Otro ingreso</b> por el mismo monto en la cuenta de notas a aplicar. La deuda de la factura no cambia.</>}</p>
             <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="solo-descuento" checked={descuento} onChange={(e) => { setDescuento(e.target.checked); setMotivo("") }} /> Es un descuento: no vuelve mercadería</label>
           </>}
           {descuento ? (

@@ -145,6 +145,7 @@ async def cargas(h, D):
                 if (u5(f"cli:{f['IDCLIENTE']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}")) in esp:   # 01-05: el porcentaje va sobre el precio de lista ya entero, hacia arriba las dos veces: hasta 2 Gs. mas
                     cierto("precio especial por cliente", x - ent(i["PRECVENTA"]) in (0, 1, 2), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])}: InteliMarket {x}, legacy {i['PRECVENTA']:g}"); continue
                 if x - par != ent(i["PRECVENTA"]) and str(tabla.get(cod(i["IDPRODUCTOS"]), {}).get("FECMOD") or "")[:10] > str(f["FECHA"])[:10]: porlista["despues"] += 1; continue   # el legacy no guarda el precio que tenia ese dia
+                if RETOCADOS.get((f["IDFACVENTAS"], cod(i["IDPRODUCTOS"]))) == (x, ent(i["PRECVENTA"])): C["precio rebajado a mano en el legacy (en InteliMarket: descuento con aprobacion)"]["n"] += 1; continue
                 igual(f"precio lista {l}", x - par, ent(i["PRECVENTA"]), f"factura {f['IDFACVENTAS']} producto {cod(i['IDPRODUCTOS'])} x{i['CANTIDAD']:g}")
     C["precio con mitad exacta (+1 por la regla de redondeo)"]["n"] = porlista["mitad"]
     if porlista["despues"]: C["precio cambiado en el legacy despues de la venta (no comparable)"]["n"] = porlista["despues"]
@@ -214,7 +215,11 @@ def anticipos_de(D, i):
     return r
 
 
-async def nota_de_credito(h, n, its, sid, s, iva):
+# (factura, producto): (precio de lista, precio cobrado). En diciembre 43 de 46.258 lineas salieron rebajadas 1 %, 6,5 % o 9,1 % a mano; esta es la unica del dia
+RETOCADOS = {(3018877, "2941"): (9283, 9190)}
+
+
+async def nota_de_credito(h, n, its, sid, s, iva, aplicar=None):
     """Una nota de credito real, por el mismo camino que la oficina: se crea, se aprueba y queda en la caja que la rinde."""
     lin, usado = [], collections.Counter()
     ven = await q("SELECT i.id::text,p.sku,i.cantidad FROM sale_items i JOIN products p ON p.id=i.product_id WHERE i.sale_id=:s", s=s)
@@ -223,7 +228,7 @@ async def nota_de_credito(h, n, its, sid, s, iva):
         if si: usado[si[0]] += x["CANTIDAD"]
         pid = u5(f"prod:{cod(x['IDPRODUCTOS'])}"); lin.append(dict(sale_item_id=si and si[0], product_id=pid, cantidad=x["CANTIDAD"], precio_unitario=ent(x["SUBTOTAL"] / x["CANTIDAD"]), iva_tasa=iva.get(pid, 10)))
     det = f"caja {n['ID_CAJA']} nota {n['IDNOTACREDITO']}"; como("adm"); total = ent(n["MONTO"])
-    c = dict(company_id=CID, sale_id=s, customer_id=u5(f"cli:{n['IDCLIENTE']}"), motivo=n.get("motivo") or ("acuerdo_comercial" if n["DESCUENTO"] else "no_es_su_pedido"), route_session_id=sid, warehouse_id=u5(f"wh:{n['IDDEPOSITO']}"), user_id=U["adm"]["id"])
+    c = dict(company_id=CID, sale_id=s, customer_id=u5(f"cli:{n['IDCLIENTE']}"), motivo=n.get("motivo") or ("acuerdo_comercial" if n["DESCUENTO"] else "no_es_su_pedido"), route_session_id=sid, warehouse_id=u5(f"wh:{n['IDDEPOSITO']}"), user_id=U["adm"]["id"], aplicar_a_sale_id=aplicar)
     c.update(dict(es_descuento=True, tipo="descuento", monto_descuento=total) if n["DESCUENTO"] else dict(items=lin))
     r = await h.post("/api/v1/returns", json=c)
     if not cierto("nota de credito creada", r.status_code == 201, f"{det}: {r.status_code} {r.text[:200]}"): return
@@ -318,9 +323,16 @@ async def cajas(h, D):
                 devoluciones=[dict(factura=num[venta[f["NUMFAC"]]], motivo=l[0]["motivo"], items=[dict(sku=cod(x["sku"]), cantidad=x["cantidad"]) for x in l]) for f in facs[i] if (l := dev.get(f["IDFACVENTAS"]))],
                 movimientos=[dict(cuenta=str(x["IDCODICUENT"]), concepto=x["CONCEPTO"], monto=ent(x["MONTO"])) for x in D["asientos"] if x["ID_CAJAS"] == i], cheques=[dict(monto=ent(x["VALOR"]), vence=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i],
                 efectivo=cj("efectivo"), legacy=dict(facturas=cj("mercaderias en transito ventas"), firmadas=cj("factura firmada"), devoluciones=cj("devoluciones"))), open(os.environ["ENSAYO_PLAN"], "w")); return
+        falta = {}   # 05-03: facturas a credito firmadas por menos: el cliente uso ahi notas de otras facturas
+        for x in firm.get(i, []):
+            fx = nf.get(x["NUMERO"])
+            if fx and venta.get(x["NUMERO"]) and fx["IDTIPO_VENTA"] == 2: falta[str(x["IDCLIENTES"]).strip(), venta[x["NUMERO"]]] = tot_v[venta[x["NUMERO"]]] - notas[fx["IDFACVENTAS"]] - ent(x["MONTO"])
         for x in notas_de.get(i, []):   # 09-06: las 126 notas, 71 de facturas de otra caja
             s = venta.get(x["NUMFAC"]) or u5(f"fac:{x['IDFACVENTA']}")
-            if cierto("nota con su factura", await q("SELECT 1 FROM sales WHERE id=:s", s=s), f"caja {i} nota {x['IDNOTACREDITO']}"): await nota_de_credito(h, x, inota[x["IDNOTACREDITO"]], sid, s, iva)
+            if cierto("nota con su factura", await q("SELECT 1 FROM sales WHERE id=:s", s=s), f"caja {i} nota {x['IDNOTACREDITO']}"): 
+                ap = None if x["NUMFAC"] in venta and s in tot_v and any(f["NUMFAC"] == x["NUMFAC"] for f in facs.get(i, [])) else next((k for k, m in falta.items() if k[0] == str(x["IDCLIENTE"]).strip() and m >= ent(x["MONTO"])), None)
+                if ap: falta[ap] -= ent(x["MONTO"])
+                await nota_de_credito(h, x, inota[x["IDNOTACREDITO"]], sid, s, iva, ap and ap[1])
         como("adm")
         for x in firm.get(i, []):   # 05-03
             s = venta.get(x["NUMERO"]); det = f"caja {i} factura {x['NUMERO']:.0f}"
@@ -332,7 +344,9 @@ async def cajas(h, D):
             v = await q("SELECT monto_original,fecha_vencimiento FROM accounts_receivable WHERE sale_id=:s", s=s)
             if v:
                 tipo = "de factura a credito" if ya else "de factura contado"
-                fx = nf[x["NUMERO"]]; cerca(f"monto firmado {tipo}", int(v[0][0]) - (notas[fx["IDFACVENTAS"]] if ya else 0), ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det); hoy = (await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]
+                fx = nf[x["NUMERO"]]; ap = int((await q("SELECT COALESCE(sum(total),0) FROM returns WHERE aplicar_a_sale_id=:s AND estado='aprobado'", s=s))[0][0])
+                if ap: cerca("deuda de la firmada con notas de otras facturas", int((await q("SELECT sum(saldo_pendiente) FROM accounts_receivable WHERE sale_id=:s", s=s))[0][0]), ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det)
+                cerca(f"monto firmado {tipo}", int(v[0][0]) - (notas[fx["IDFACVENTAS"]] if ya else 0) - ap, ent(x["MONTO"]), partidas(items[fx["IDFACVENTAS"]]), det); hoy = (await q("SELECT (now() AT TIME ZONE 'America/Asuncion')::date"))[0][0]
                 if ya: ctl, espera = "vencimiento de la firmada al plazo pactado, factura a credito", pactado[x["NUMERO"]]
                 else: ctl, espera = "vencimiento de la firmada al plazo del cliente, factura contado", (await q("SELECT COALESCE(NULLIF(max(a.dias_plazo),0),15) FROM credit_accounts a JOIN sales s ON s.customer_id=a.customer_id WHERE s.id=:s", s=s))[0][0]
                 igual(ctl, (v[0][1] - hoy).days if v[0][1] else None, espera, f"{det} (dias desde la firma; el legacy pone siempre 15)")

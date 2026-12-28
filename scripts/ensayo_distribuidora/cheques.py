@@ -44,6 +44,26 @@ async def main():
         s = await ch.list_checks(db, CID, vigente_only=True, limit=2000); d = [x for x in s if x["tipo"] == "cheque" and x["estado"] == "rechazado"]; todos = await ch.list_checks(db, CID, estado="rechazado", limit=2000)
         igual("en la pantalla de Cheques aparecen todos los devueltos", len(d), len(todos)); igual("devueltos", (len(todos), int(sum(x["monto"] for x in todos))), ab["dev"]); print(f"       en la pantalla de Cheques: {len(s)} documentos de 2026")
 
+        # 05-14: la ficha de cada deudor (la que ve el vendedor) contra las cuatro tablas de deuda, y buscar por numero y por cliente
+        from api.src.inteliforce.service import get_customer_360
+        deu = collections.defaultdict(lambda: [0, 0, 0, 0])
+        for n_, sql in enumerate(("SELECT IDCLIENTES, SUM(MONTO-COBRO) m FROM ctas_a_cobrar WHERE MONTO-COBRO<>0 GROUP BY 1", "SELECT IDCLIENTES, SUM(VALOR-COBRO) m FROM cheques_recibidos WHERE VALOR-COBRO<>0 GROUP BY 1",
+                                  "SELECT IDCLIENTES, SUM(VALOR-COBRO) m FROM chequesdevuelta WHERE VALOR-COBRO<>0 GROUP BY 1", "SELECT IDCLIENTES, SUM(MONTO-COBRO) m FROM pagares WHERE MONTO-COBRO<>0 GROUP BY 1")):
+            for x in leg(sql): deu[cli(x)][n_] += ent(x["m"])
+        dif, tot, sin = [], collections.Counter(), 0
+        for k, v in deu.items():
+            f = await get_customer_360(db, CID, k)
+            if not f: sin += 1; continue
+            m = [int(f[a]) for a in ("cuentas_por_cobrar_pendiente", "cheques_en_cartera", "cheques_rechazados", "pagares")]; tot["im"] += int(f["deuda_total_consolidada"]); tot["leg"] += sum(v)
+            if m != v or int(f["deuda_total_consolidada"]) != sum(v): dif.append((k[:8], m, v))
+        igual(f"ficha de {len(deu) - sin} deudores (facturas, a plazo, devueltos, pagares y total): distintas", len(dif), 0, dif); igual("deuda sumada de las fichas", tot["im"], tot["leg"]); print("       deudores que no son clientes de InteliMarket:", sin)
+        mu = leg("(SELECT NOCHEQUE, IDCLIENTES, VALOR-COBRO m, 'cartera' e FROM cheques_recibidos WHERE VALOR-COBRO<>0 ORDER BY VALOR DESC LIMIT 20) UNION ALL (SELECT NOCHEQUE, IDCLIENTES, VALOR-COBRO, 'rechazado' FROM chequesdevuelta WHERE VALOR-COBRO<>0 LIMIT 20) UNION ALL (SELECT NOCHEQUE, IDCLIENTES, VALOR, 'aldia' FROM cheques_al_dia WHERE DEPOSITADO=0 AND FECHA>='2026-01-01' LIMIT 20)")
+        perd = []
+        for x in mu:
+            for f in (dict(search=(x["NOCHEQUE"] or "0").strip()), dict(customer_id=cli(x))):
+                if not any(int(y["monto"]) == ent(x["m"]) and str(y["customer_id"]) == cli(x) and (y["estado"] == "rechazado") == (x["e"] == "rechazado") for y in await ch.list_checks(db, CID, limit=2000, **f)): perd.append((x["NOCHEQUE"], x["e"], list(f)[0]))
+        igual(f"{len(mu)} cheques buscados por numero y por cliente: sin encontrar", len(perd), 0, perd)
+
         # 2) una semana y media, dia por dia
         async def deudas(): return {str(r[0]): int(r[1]) for r in await q("SELECT customer_id, saldo_utilizado FROM credit_accounts WHERE company_id=:c AND saldo_utilizado<>0")}
         await q("UPDATE checks SET estado='anulado' WHERE company_id=:c"); await q("UPDATE credit_accounts SET saldo_utilizado=0, saldo_disponible=limite_credito WHERE company_id=:c"); await db.commit()

@@ -168,6 +168,19 @@ async def get_returned_quantities(db: AsyncSession, sale_id) -> dict[str, Decima
     return {sid: cant for sid, (cant, _) in (await _acreditado(db, sale_id)).items()}
 
 
+async def _deuda_a_aplicar(db: AsyncSession, company_id, customer_id, route_session_id, sale, destino_id) -> tuple[Sale, Decimal]:
+    """Factura de esta caja cuya deuda baja con una nota de otra factura del mismo cliente (05-03), y lo que se debe de ella."""
+    destino = (await db.execute(select(Sale).where(Sale.id == destino_id, Sale.company_id == company_id))).scalar_one_or_none()
+    if not destino or not route_session_id or str(destino.route_session_id) != str(route_session_id):
+        raise ValueError("La factura en la que se descuenta la nota tiene que ser de esta caja")
+    if str(destino.customer_id) != str(customer_id):
+        raise ValueError("La nota solo se descuenta en una factura del mismo cliente")
+    if not sale or str(sale.route_session_id) == str(route_session_id):
+        raise ValueError("Una nota de una factura de esta caja ya baja su propia deuda")
+    cuentas = (await db.execute(select(Account).where(Account.sale_id == destino.id).with_for_update())).scalars().all()
+    return destino, sum((Decimal(str(a.saldo_pendiente or 0)) for a in cuentas if a.estado != "anulado"), Decimal("0"))
+
+
 async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
     numero = await generate_return_number(db, str(data.company_id))
 
@@ -195,6 +208,12 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
                         f"La política comercial permite devoluciones únicamente hasta {int(max_hours)} horas posteriores a la compra (han transcurrido {int(horas_pasadas)} horas)."
                     )
 
+    if data.aplicar_a_sale_id:
+        _, deuda = await _deuda_a_aplicar(db, data.company_id, data.customer_id or (sale_obj.customer_id if sale_obj else None),
+                                          data.route_session_id, sale_obj, data.aplicar_a_sale_id)
+        if deuda <= 0:
+            raise ValueError("Esa factura no tiene deuda firmada de la que descontar la nota")
+
     return_obj = Return(
         company_id=data.company_id,
         branch_id=data.branch_id or (sale_obj.branch_id if sale_obj else None),
@@ -213,6 +232,7 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
         vendedor_nombre=getattr(sale_obj, "vendedor_nombre", None) if sale_obj else None,
         es_descuento=es_descuento,
         route_session_id=data.route_session_id or (getattr(sale_obj, "route_session_id", None) if sale_obj else None),
+        aplicar_a_sale_id=data.aplicar_a_sale_id,
         user_id=data.user_id,
     )
     db.add(return_obj)
@@ -517,6 +537,14 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     if not es_descuento and not (data.warehouse_id or return_obj.warehouse_id):
         raise ValueError("La factura no tiene depósito: indicá a cuál vuelve la mercadería")
 
+    destino = None
+    if return_obj.aplicar_a_sale_id:
+        origen = (await db.execute(select(Sale).where(Sale.id == return_obj.sale_id))).scalar_one_or_none()
+        destino, deuda = await _deuda_a_aplicar(db, return_obj.company_id, return_obj.customer_id, return_obj.route_session_id,
+                                                origen, return_obj.aplicar_a_sale_id)
+        if Decimal(str(return_obj.total or 0)) > deuda:
+            raise ValueError(f"La nota ({return_obj.total:,.0f}) es mayor que lo que se debe de esa factura ({deuda:,.0f})")
+
     return_obj.estado = "aprobado"
     return_obj.aprobado_por = data.aprobado_por
     return_obj.fecha_aprobacion = datetime.now(timezone.utc)
@@ -648,11 +676,12 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     # Si la venta original tenía cuentas por cobrar o se pagó con Extra Club / Crédito,
     # la devolución debe reducir la deuda pendiente y liberar la línea de crédito del cliente.
     # Nota que rinde otra caja que la de la factura: ahi se le devuelve al cliente (efectivo o N/C a aplicar); si ademas
-    # bajara la deuda se le acreditaria dos veces.
+    # bajara la deuda se le acreditaria dos veces. Salvo que se descuente de otra factura que firma en esa caja: baja esa deuda.
     rinde_otra_caja = bool(sale and return_obj.route_session_id and return_obj.route_session_id != sale.route_session_id)
-    if sale and not rinde_otra_caja:
+    deudora = destino or (None if rinde_otra_caja else sale)
+    if deudora:
         monto_dev = Decimal(str(return_obj.total or 0))
-        ar_result = await db.execute(select(Account).where(Account.sale_id == sale.id))
+        ar_result = await db.execute(select(Account).where(Account.sale_id == deudora.id))
         ar_list = ar_result.scalars().all()
         monto_ar_deducido = Decimal(0)
 
@@ -673,7 +702,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                     monto_ar_deducido += rebaja
 
         # Verificar pagos a crédito / Extra Club de la venta
-        sp_result = await db.execute(select(SalePayment).where(SalePayment.sale_id == sale.id))
+        sp_result = await db.execute(select(SalePayment).where(SalePayment.sale_id == deudora.id))
         payments = sp_result.scalars().all()
         credito_pagado = sum(
             Decimal(str(p.monto))
@@ -707,7 +736,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                     saldo_nuevo=nuevo_utilizado,
                     referencia_type="return",
                     referencia_id=return_obj.id,
-                    observaciones=f"Devolución {return_obj.numero} — Factura {sale.numero or ''}",
+                    observaciones=f"Devolución {return_obj.numero} — Factura {deudora.numero or ''}",
                     created_at=return_obj.fecha or datetime.now(timezone.utc),
                 )
                 db.add(mov)

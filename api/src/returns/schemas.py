@@ -54,6 +54,7 @@ class ReturnCreate(BaseModel):
     monto_descuento: Optional[Decimal] = None
     iva_tasa_descuento: Decimal = Decimal("10")
     route_session_id: Optional[UUID] = None
+    aplicar_a_sale_id: Optional[UUID] = None
     vendedor_codigo: Optional[str] = None
     warehouse_id: Optional[UUID] = None
     observaciones: Optional[str] = None
@@ -89,6 +90,7 @@ class ReturnResponse(BaseModel):
     vendedor_nombre: Optional[str] = None
     es_descuento: bool = False
     route_session_id: Optional[UUID] = None
+    aplicar_a_sale_id: Optional[UUID] = None
     observaciones: Optional[str] = None
     user_id: Optional[UUID] = None
     aprobado_por: Optional[UUID] = None

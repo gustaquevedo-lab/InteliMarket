@@ -465,11 +465,12 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
             credito_ventas = Decimal(c or 0)
     if propia:
         # lo rechazado o faltante en la entrega no se le exige al cobrador; el credito va neto de sus devoluciones.
-        # La nota de una factura de otra caja no baja el credito de esta: se devuelve en efectivo o se carga como N/C a aplicar
+        # La nota de una factura de otra caja no baja el credito de esta: se devuelve en efectivo o se carga como N/C a aplicar,
+        # salvo que se haya descontado de una factura a credito de esta caja
         dev = (await db.execute(text("""
             SELECT COALESCE(SUM(r.total), 0) AS total,
-                   COALESCE(SUM(r.total) FILTER (WHERE s.condicion = 'credito' AND s.route_session_id = r.route_session_id), 0) AS de_credito
-            FROM returns r JOIN sales s ON s.id = r.sale_id
+                   COALESCE(SUM(r.total) FILTER (WHERE d.condicion = 'credito' AND d.route_session_id = r.route_session_id), 0) AS de_credito
+            FROM returns r JOIN sales s ON s.id = r.sale_id JOIN sales d ON d.id = COALESCE(r.aplicar_a_sale_id, r.sale_id)
             WHERE r.route_session_id = :sid AND r.estado = 'aprobado' AND s.estado NOT IN ('anulado', 'cancelado')
         """), {"sid": str(session.id)})).fetchone()
         if not mov.get("credito"):
@@ -819,7 +820,8 @@ async def planilla_sesion(db: AsyncSession, session: RouteSession) -> dict:
                c.razon_social AS cliente, c.codigo_legacy AS codigo, COALESCE(c.factura_firmada_autorizada, false) AS puede_firmar,
                (SELECT a.monto_original::bigint FROM accounts_receivable a WHERE a.sale_id = s.id AND a.estado <> 'anulado'
                  AND a.tipo = 'factura_firmada' LIMIT 1) AS firmado,
-               COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.sale_id = s.id AND r.estado = 'aprobado'), 0)::bigint AS devuelto
+               COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.sale_id = s.id AND r.estado = 'aprobado'), 0)::bigint AS devuelto,
+               COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.aplicar_a_sale_id = s.id AND r.estado = 'aprobado'), 0)::bigint AS aplicado
         FROM sales s LEFT JOIN customers c ON c.id = s.customer_id
         WHERE (s.route_session_id = :sid OR s.id IN (SELECT so.sale_id FROM trip_stops ts JOIN sales_orders so ON so.id = ts.sales_order_id
                                                      WHERE ts.route_session_id = :sid))

@@ -1229,7 +1229,7 @@ export interface Funcionario { codigo: string; nombre: string; cedula?: string |
 export interface FacturaPorPagar { id: string; supplier_id: string; proveedor: string; ruc?: string | null; cuenta?: string | null; numero: string; fecha: string; vencimiento: string; saldo: number; bloqueada: boolean; iva: number | null; retencion: { cuenta: string; nombre: string; monto: number | null } | null }
 export interface DocumentoPorCobrar { id: string; numero: string; banco?: string | null; customer_id: string; cliente: string; vencimiento: string; saldo: number }
 export interface PlanillaCaja {
-  facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
+  facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number; aplicado: number }[]
   cobros: { id: string; numero_recibo?: string; monto: number; forma_pago?: string; cliente?: string; documentos?: string }[]
   devoluciones: { id: string; sale_id?: string; numero: string; total: number; estado: string; factura?: string; cliente?: string }[]
   items: LineaCaja[]

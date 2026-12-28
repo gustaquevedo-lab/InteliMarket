@@ -270,7 +270,7 @@ async def asentar_ajuste_inventario(db, adjustment_id):
 
 async def asentar_devolucion(db, return_id):
     r = await _fila(db, """SELECT r.company_id, r.numero, r.sale_id, r.total, r.iva_10, r.iva_5, r.es_descuento, r.estado,
-                                  r.fecha_aprobacion, s.condicion, s.trip_id,
+                                  r.fecha_aprobacion, s.condicion, s.trip_id, r.aplicar_a_sale_id,
                                   COALESCE(r.route_session_id, s.route_session_id) AS route_session_id
                            FROM returns r LEFT JOIN sales s ON s.id = r.sale_id WHERE r.id = :i""", i=return_id)
     if not r or es_migrado(return_id) or r.estado != "aprobado":
@@ -306,7 +306,7 @@ async def asentar_devolucion(db, return_id):
         if en_transito:
             acreedora = "mercaderias_en_transito_ventas"
         else:
-            acreedora = "factura_firmada" if r.condicion == "credito" else "efectivo"
+            acreedora = "factura_firmada" if r.condicion == "credito" or r.aplicar_a_sale_id else "efectivo"
         return await asentar(db, r.company_id, "devolucion", return_id, r.fecha_aprobacion, f"Devolución {r.numero}", [
             ("ventas_mercaderias_gravadas", "debe", total - iva - exenta),
             ("ventas_mercaderias_exentas", "debe", exenta),
@@ -474,7 +474,7 @@ async def firmadas_de_contado(db, session_id) -> Decimal:
     """Facturas de contado de la carga que el cliente firmo (05-03): quedan por cobrar y no se le exigen al cobrador.
     Lo devuelto despues de firmar ya bajo esa deuda; lo devuelto antes ya no estaba en el monto firmado."""
     return sum((max(Decimal(0), gs(r[0]) - gs(r[1])) for r in await _filas(
-        db, """SELECT a.monto_original, COALESCE((SELECT SUM(r.total) FROM returns r WHERE r.sale_id = a.sale_id AND r.estado = 'aprobado'
+        db, """SELECT a.monto_original, COALESCE((SELECT SUM(r.total) FROM returns r WHERE COALESCE(r.aplicar_a_sale_id, r.sale_id) = a.sale_id AND r.estado = 'aprobado'
                       AND r.fecha_aprobacion > a.created_at), 0)
                FROM accounts_receivable a JOIN sales s ON s.id = a.sale_id
                WHERE s.route_session_id = :s AND s.condicion <> 'credito' AND s.estado NOT IN ('anulado', 'cancelado')
@@ -509,7 +509,7 @@ async def asentar_cierre_caja(db, liquidation_id):
             db, """SELECT e.doc_tipo, e.doc_id, e.tipo, e.monto, x.sale_id FROM general_ledger_entries e
                    JOIN general_ledger_accounts a ON a.id = e.account_id
                    JOIN (SELECT id, id AS sale_id FROM sales WHERE route_session_id = :s
-                         UNION ALL SELECT id, sale_id FROM returns WHERE route_session_id = :s
+                         UNION ALL SELECT id, COALESCE(aplicar_a_sale_id, sale_id) FROM returns WHERE route_session_id = :s
                          UNION ALL SELECT r.id, r.sale_id FROM sales v JOIN returns r ON r.sale_id = v.id
                                    WHERE v.route_session_id = :s AND r.route_session_id IS NULL) x ON x.id = e.doc_id
                    WHERE e.company_id = :c AND a.codigo_legacy = :k AND e.doc_tipo IN ('venta','devolucion')""",
