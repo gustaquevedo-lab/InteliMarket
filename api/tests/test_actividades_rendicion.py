@@ -436,3 +436,12 @@ async def test_no_reclama_una_nota_que_ya_no_esta_disponible():
     with pytest.raises(HTTPException) as e:
         await _cerrar([_act("1151", Decimal(100))], (1000,), ["1151", "3131"], notas=["otra"], disponibles=(5,))
     assert e.value.status_code == 409
+
+
+def test_lo_que_devuelve_el_proveedor_salda_primero_lo_mas_viejo():
+    """08-20: la bonificación de la compra acredita la cuenta; lo que queda es de las últimas rendiciones."""
+    from api.src.actividades.rendicion import repartir_saldo
+    reclamos = [("oct", "1151", 540), ("nov", "1151", 219), ("nov", "11512", 12)]
+    assert repartir_saldo(reclamos, {"1151": 300, "11512": 0}) == {"nov": 219, "oct": 81}
+    assert repartir_saldo(reclamos, {"1151": 5000, "11512": 12}) == {"nov": 231, "oct": 540}
+    assert repartir_saldo(reclamos, {"1151": -7}) == {"nov": 0, "oct": 0}  # devolvió de más

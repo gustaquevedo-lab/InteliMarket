@@ -14,9 +14,11 @@ from api.src.auth.middleware import require_auth
 from api.src.auth.rbac import require_role
 from api.src.actividades import abm
 from api.src.actividades.models import Actividad, ActividadTramo, ActividadRendicion, ActividadAplicacion
+from api.src.integrated_finance import libro
 from api.src.actividades.rendicion import (
     obtener_previa_rendicion,
     cerrar_rendicion,
+    pendiente_por_rendicion,
     generar_excel_previa,
     generar_excel_rendicion,
 )
@@ -35,6 +37,7 @@ class CerrarRendicionRequest(BaseModel):
     supplier_id: str
     ciclo: str = Field(pattern=r"^\d{4}(0[1-9]|1[0-2])$")
     montos: Optional[dict[str, Decimal]] = None  # cuenta contable -> lo que se le reclama al proveedor
+    incentivo: Optional[Decimal] = None  # premio por objetivos del mes
     notas: list[uuid.UUID] = []  # notas de crédito por acuerdo que se le reclaman
 
 
@@ -156,6 +159,10 @@ async def list_rendiciones(
     stmt = stmt.order_by(desc(ActividadRendicion.created_at))
     res = await db.execute(stmt)
     rows = res.all()
+    pendientes = await pendiente_por_rendicion(db, cid)
+
+    def falta(r):
+        return int(r.monto or 0) - int(r.cobrado or 0) if pendientes is None else pendientes.get(str(r.id), 0)
 
     return [
         {
@@ -167,10 +174,11 @@ async def list_rendiciones(
             "total_descuentos": float(r.total_descuentos or 0),
             "total_bonificaciones": float(r.total_bonificaciones or 0),
             "total_rendicion": float(r.total_rendicion or r.monto or 0),
-            "cobrado": float(r.cobrado or 0),
+            "cobrado": float(int(r.monto or 0) - falta(r)),
             "total_recuperar": float(r.monto or 0),
-            "saldo_pendiente": float((r.monto or 0) - (r.cobrado or 0)),
-            "estado": r.estado,
+            "saldo_pendiente": float(falta(r)),
+            "cobro_manual": pendientes is None,
+            "estado": "conciliada" if pendientes is not None and r.estado == "cerrada" and not falta(r) else r.estado,
             "asiento_id": str(r.asiento_id) if r.asiento_id else None,
             "cerrada_at": r.cerrada_at.isoformat() if r.cerrada_at else None,
             "created_at": r.created_at.isoformat() if r.created_at else None,
@@ -212,7 +220,7 @@ async def cerrar_rendicion_endpoint(
 ):
     cid = _get_cid(user)
     uid = _get_uid(user)
-    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid, data.montos, [str(n) for n in data.notas])
+    return await cerrar_rendicion(db, cid, data.supplier_id, data.ciclo, uid, data.montos, [str(n) for n in data.notas], data.incentivo)
 
 
 @router.get("/rendiciones/{rendicion_id}/excel")
@@ -240,6 +248,8 @@ async def cobrar_rendicion_endpoint(
 ):
     """Regla 08-20: registra la aplicación de la NC del proveedor contra la rendición."""
     from sqlalchemy import text as sa_text
+    if await libro.libro_activo(db, _get_cid(user)):
+        raise HTTPException(status_code=409, detail="El recupero se descuenta solo, con la bonificación o la nota de crédito de la factura del proveedor")
     monto = Decimal(str(body.get("monto_cobrado") or 0))
     if monto <= 0:
         raise HTTPException(status_code=400, detail="El monto cobrado debe ser mayor a 0")

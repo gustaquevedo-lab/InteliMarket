@@ -24,8 +24,13 @@ fs.mkdirSync(out, { recursive: true })
       console.log(a !== m && a === z ? "BIEN" : "MAL", "marcar y desmarcar", a, "|", m)
     }
     if (process.env.MONTO) { await p.getByLabel(/A recuperar en la cuenta/).first().fill(process.env.MONTO); await foto("monto") }
+    if (process.env.INCENTIVO) { // el premio por objetivos suma al total y va en el mismo asiento
+      const total = async () => Number((await p.getByText(/^Total a recuperar:/).innerText()).split(".  ")[0].replace(/Si el.*/, "").replace(/\D/g, "")), i = p.getByLabel("Incentivo por objetivos", { exact: true }), a = await total(), prop = Number((await i.inputValue()).replace(/\D/g, ""))
+      await i.fill(process.env.INCENTIVO); const z = await total(); console.log(z - a === Number(process.env.INCENTIVO) - prop ? "BIEN" : "MAL", "incentivo propuesto", prop, "total", a, "->", z); await foto("incentivo")
+    }
     await p.getByRole("button", { name: /Cerrar Rendición Formal/ }).click()
     await p.waitForTimeout(3000); await foto("cerrada"); await bajar(/Descargar Informe Excel/, "cerrada.xlsx")
+    const h = p.locator("tr").filter({ hasText: ciclo }).filter({ hasText: new RegExp(prov, "i") }).last(); await h.scrollIntoViewIfNeeded(); console.log("historial", (await h.innerText()).replace(/\s+/g, " ")); console.log(await h.getByRole("button", { name: "Cobrar" }).count() ? "MAL: ofrece cobrar a mano" : "BIEN: se cobra solo"); await foto("historial")
   } catch (e) { console.log("FALLO despues de", paso, String(e).slice(0, 400)); await p.screenshot({ path: `${out}/fallo.png` }) }
   await b.close()
 })()

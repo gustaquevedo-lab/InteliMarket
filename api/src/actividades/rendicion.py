@@ -89,6 +89,58 @@ async def notas_por_acuerdo(db: AsyncSession, company_id, supplier_id, ciclo: st
     return [{**r._mapping, "valor": int(gs(r.valor)), "fecha": r.fecha.isoformat()} for r in rows]
 
 
+async def incentivo_del_mes(db: AsyncSession, company_id, supplier_id, ciclo: str) -> dict | None:
+    """Incentivo por objetivos del proveedor: % ganado por las compras sin IVA del mes. None si no tiene objetivos cargados ese mes.
+
+    En el legacy contabilidad lo escribe en el mismo comprobante que el retorno («Incentivo Paresa-mes», 1151 contra 3131)."""
+    if not await libro.libro_activo(db, company_id):
+        return None
+    from api.src.supplier_kpis import service as kpis
+    mes = date(int(ciclo[:4]), int(ciclo[4:6]), 1)
+    periodo = (await db.execute(text("""
+        SELECT p.id FROM supplier_kpi_periods p JOIN suppliers s ON s.id = p.supplier_id
+        WHERE p.company_id = :c AND p.periodo = :m AND s.ruc = (SELECT ruc FROM suppliers WHERE id = :s)
+        ORDER BY (p.estado = 'borrador'), p.updated_at DESC LIMIT 1"""), {"c": str(company_id), "m": mes, "s": str(supplier_id)})).scalar()
+    if not periodo:
+        return None
+    ganado = sum(kpis.rebate_por_tramos(await kpis.list_indicators(db, periodo)).values(), Decimal(0))
+    compras = await kpis.get_compras_sin_iva(db, company_id, supplier_id, mes)
+    return {"pct": float(ganado), "compras": int(gs(compras)), "monto": int(gs(compras * ganado / 100))}
+
+
+async def saldos_de_cuentas(db: AsyncSession, company_id, cuentas: list[str]) -> dict[str, int]:
+    """Lo que falta recuperar en cada cuenta según el libro vivo (el archivado es otro libro: no se suman)."""
+    return {k: int(v) for k, v in (await db.execute(text("""
+        SELECT a.codigo_legacy, SUM(CASE WHEN e.tipo = 'debe' THEN e.monto ELSE -e.monto END)
+        FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+        WHERE e.company_id = :c AND a.codigo_legacy = ANY(:q) AND e.origen_legacy IS DISTINCT FROM 'assientohist'
+        GROUP BY 1"""), {"c": str(company_id), "q": cuentas})).fetchall()}
+
+
+def repartir_saldo(reclamos: list[tuple], saldos: dict[str, int]) -> dict:
+    """reclamos: [(rendición, cuenta, monto)] de la más vieja a la más nueva. Lo que el proveedor devuelve salda primero lo más viejo:
+    lo que queda en la cuenta es de las últimas. Devuelve lo pendiente de cada rendición."""
+    resto, pendiente = {k: max(0, int(v)) for k, v in saldos.items()}, {}
+    for rid, cuenta, monto in reversed(reclamos):
+        falta = min(int(monto), resto.get(cuenta, 0))
+        resto[cuenta] = resto.get(cuenta, 0) - falta
+        pendiente[rid] = pendiente.get(rid, 0) + falta
+    return pendiente
+
+
+async def pendiente_por_rendicion(db: AsyncSession, company_id) -> dict | None:
+    """Lo que falta cobrar de cada rendición. None si la empresa no lleva el libro único (ahí se anota a mano).
+
+    El proveedor paga con la bonificación de sus facturas de compra, que acredita la cuenta a recuperar (07-14)."""
+    if not await libro.libro_activo(db, company_id):
+        return None
+    reclamos = [(str(r[0]), r[1], int(r[2])) for r in (await db.execute(text("""
+        SELECT e.doc_id, a.codigo_legacy, SUM(e.monto) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+        WHERE e.company_id = :c AND e.doc_tipo = 'actividad_rendicion' AND e.tipo = 'debe'
+        GROUP BY 1, 2 ORDER BY MIN(e.fecha), 1"""), {"c": str(company_id)})).fetchall()]
+    return repartir_saldo(reclamos, await saldos_de_cuentas(db, company_id, list({r[1] for r in reclamos}))) if reclamos else {}
+
+
 async def obtener_previa_rendicion(
     db: AsyncSession,
     company_id: uuid.UUID | str,
@@ -182,7 +234,13 @@ async def obtener_previa_rendicion(
             c.update(descontado=int(c["descontado"]), sugerido=int(c["sugerido"]), nombre=debe.nombre if debe else None,
                      contracuenta=haber.codigo if haber else None, contracuenta_nombre=haber.nombre if haber else None)
 
+        if await libro.libro_activo(db, cid):
+            saldos = await saldos_de_cuentas(db, cid, [c["cuenta"] for c in cuentas])
+            for c in cuentas:
+                c["saldo"] = saldos.get(c["cuenta"], 0)
+
     notas = await notas_por_acuerdo(db, cid, sid, ciclo) if cuentas and not existing_rendicion else []
+    incentivo = await incentivo_del_mes(db, cid, sid, ciclo) if cuentas and not existing_rendicion else None
 
     # Obtener nombre proveedor
     sup_res = await db.execute(select(Supplier).where(Supplier.id == sid))
@@ -207,6 +265,7 @@ async def obtener_previa_rendicion(
         "cuentas": cuentas,
         "total_sugerido": sum(c["sugerido"] for c in cuentas),
         "notas": notas,
+        "incentivo": incentivo,
         "cuenta_notas": max(cuentas, key=lambda c: c["descontado"])["cuenta"] if cuentas else None,
     }
 
@@ -219,9 +278,11 @@ async def cerrar_rendicion(
     user_id: uuid.UUID | str,
     montos: dict[str, Decimal] | None = None,
     notas: list[str] | None = None,
+    incentivo: Decimal | None = None,
 ) -> dict:
     """`montos`: lo que se le reclama al proveedor en cada cuenta; la que no venga usa lo que da la participación.
-    `notas`: notas de crédito por acuerdo que se le reclaman; su importe entra en la cuenta principal de la rendición."""
+    `notas`: notas de crédito por acuerdo que se le reclaman; su importe entra en la cuenta principal de la rendición.
+    `incentivo`: el premio por objetivos del mes, en un renglón aparte de la misma cuenta principal."""
     cid = uuid.UUID(str(company_id))
     sid = uuid.UUID(str(supplier_id))
     uid = uuid.UUID(str(user_id)) if user_id else None
@@ -293,8 +354,12 @@ async def cerrar_rendicion(
         raise HTTPException(status_code=400, detail="Monto a recuperar no válido: revisá las cuentas de la rendición")
     a_recuperar = {c["cuenta"]: gs(montos.get(c["cuenta"], c["sugerido"])) for c in propuesta}
     a_recuperar = {c: m for c, m in a_recuperar.items() if m > 0}
-    total_recuperar = sum(a_recuperar.values(), Decimal(0))
-    cuentas = await _cuentas_contables(db, cid, list(a_recuperar)) if a_recuperar else {}
+    premio = gs(incentivo or 0)
+    if premio < 0 or (premio and not (propuesta and await libro.libro_activo(db, cid))):
+        raise HTTPException(status_code=400, detail="Incentivo no válido para esta rendición")
+    cuenta_premio = max(propuesta, key=lambda c: c["descontado"])["cuenta"] if premio else None
+    total_recuperar = sum(a_recuperar.values(), Decimal(0)) + premio
+    cuentas = await _cuentas_contables(db, cid, list({*a_recuperar, *([cuenta_premio] if premio else [])})) if total_recuperar else {}
     faltan = [c for c, (debe, haber) in cuentas.items() if not debe or not haber]
     if faltan:
         raise HTTPException(status_code=400, detail=f"No está en el plan de cuentas: {', '.join(faltan)}")
@@ -339,10 +404,13 @@ async def cerrar_rendicion(
 
     entry_debe_id = None
     un_libro = await libro.libro_activo(db, cid)
-    if un_libro and a_recuperar:
+    if un_libro and total_recuperar:
+        renglones = [(codigo, monto, concepto) for codigo, monto in a_recuperar.items()]
+        if premio:
+            renglones.append((cuenta_premio, premio, f"Incentivo por objetivos {ciclo} - Proveedor {sup_nombre}"))
         try:
             await libro.asentar(db, cid, "actividad_rendicion", rendicion.id, fecha, concepto,
-                                [(cuenta.codigo, tipo, monto) for codigo, monto in a_recuperar.items()
+                                [(cuenta.codigo, tipo, monto, detalle) for codigo, monto, detalle in renglones
                                  for tipo, cuenta in zip(("debe", "haber"), cuentas[codigo])], asiento_num)
         except (ValueError, libro.CuentaFaltante, libro.PeriodoCerrado) as e:
             raise HTTPException(status_code=409, detail=str(e))

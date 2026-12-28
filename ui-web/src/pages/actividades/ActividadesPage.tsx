@@ -51,6 +51,7 @@ interface RendicionItem {
   total_recuperar: number
   cobrado: number
   saldo_pendiente: number
+  cobro_manual: boolean
   estado: "abierta" | "cerrada" | "conciliada"
   asiento_id?: string | null
   cerrada_at?: string | null
@@ -84,6 +85,7 @@ export default function ActividadesPage() {
   const [previaData, setPreviaData] = useState<any>(null)
   const [montos, setMontos] = useState<Record<string, number>>({})
   const [notas, setNotas] = useState<string[]>([]) // notas de crédito por acuerdo que se le reclaman al proveedor
+  const [incentivo, setIncentivo] = useState(0) // premio por objetivos del mes
   const [loadingPrevia, setLoadingPrevia] = useState(false)
   const [closingRendicion, setClosingRendicion] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
@@ -128,6 +130,7 @@ export default function ActividadesPage() {
     try {
       const res = await api.actividades.rendiciones.previa(supId, ciclo)
       setPreviaData(res)
+      setIncentivo(res.incentivo?.monto ?? 0)
       const marcadas = (res.notas || []).filter((n: any) => !n.repetida)
       const enNotas = marcadas.reduce((t: number, n: any) => t + n.valor, 0)
       setNotas(marcadas.map((n: any) => n.id))
@@ -151,7 +154,7 @@ export default function ActividadesPage() {
     setMontos((m) => ({ ...m, [previaData.cuenta_notas]: Math.max(0, (m[previaData.cuenta_notas] ?? 0) + (si ? n.valor : -n.valor)) }))
   }
 
-  const totalRecuperar = Object.values(montos).reduce((a, b) => a + b, 0)
+  const totalRecuperar = Object.values(montos).reduce((a, b) => a + b, 0) + incentivo
 
   // Cerrar formalmente la rendición
   const handleCerrarRendicion = async () => {
@@ -162,7 +165,7 @@ export default function ActividadesPage() {
 
     setClosingRendicion(true)
     try {
-      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo, montos, notas)
+      const res = await api.actividades.rendiciones.cerrar(selectedSupplier, selectedCiclo, montos, notas, incentivo || undefined)
       toast.success("Rendición cerrada", `Se generó el asiento ${res.asiento_numero} por ${formatPYG(res.total_recuperar)}`)
       // Recargar rendiciones y previa
       const rendsRes = await api.actividades.rendiciones.list()
@@ -442,11 +445,11 @@ export default function ActividadesPage() {
                             )}
                           </td>
 
-                          <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-300">
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs text-slate-600 dark:text-slate-300">
                             {formatPYG(act.presupuesto)}
                           </td>
 
-                          <td className="py-3.5 px-4 text-right font-mono text-xs font-bold text-slate-900 dark:text-white">
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs font-bold text-slate-900 dark:text-white">
                             {formatPYG(act.consumido)}
                           </td>
 
@@ -464,7 +467,7 @@ export default function ActividadesPage() {
                             </div>
                           </td>
 
-                          <td className="py-3.5 px-4 text-right font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs font-bold text-emerald-600 dark:text-emerald-400">
                             {formatPYG(act.saldo)}
                           </td>
                         </tr>
@@ -588,6 +591,7 @@ export default function ActividadesPage() {
                         <tr>
                           <th className="py-2.5 px-4">Cuenta a recuperar</th>
                           <th className="py-2.5 px-4">Contracuenta</th>
+                          <th className="py-2.5 px-4 text-right">Saldo sin recuperar</th>
                           <th className="py-2.5 px-4 text-right">Descontado</th>
                           <th className="py-2.5 px-4 text-right">Según participación</th>
                           <th className="py-2.5 px-4 text-right">A recuperar</th>
@@ -598,8 +602,9 @@ export default function ActividadesPage() {
                           <tr key={c.cuenta}>
                             <td className="py-2.5 px-4">{c.cuenta || "Sin cuenta"} {c.nombre?.split(" — ").pop() ?? "(no está en el plan)"}</td>
                             <td className="py-2.5 px-4">{c.contracuenta} {c.contracuenta_nombre?.split(" — ").pop()}</td>
-                            <td className="py-2.5 px-4 text-right tabular-nums">{formatPYG(c.descontado)}</td>
-                            <td className="py-2.5 px-4 text-right tabular-nums">{formatPYG(c.sugerido)}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap">{c.saldo == null ? "—" : formatPYG(c.saldo)}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap">{formatPYG(c.descontado)}</td>
+                            <td className="py-2.5 px-4 text-right tabular-nums whitespace-nowrap">{formatPYG(c.sugerido)}</td>
                             <td className="py-2.5 px-4 text-right">
                               <input
                                 inputMode="numeric"
@@ -611,6 +616,22 @@ export default function ActividadesPage() {
                             </td>
                           </tr>
                         ))}
+                        {previaData.incentivo && (
+                          <tr>
+                            <td className="py-2.5 px-4" colSpan={5}>
+                              Incentivo por objetivos, en la cuenta {previaData.cuenta_notas}: {previaData.incentivo.pct.toLocaleString("es-PY")} % de {formatPYG(previaData.incentivo.compras)} comprados sin IVA
+                            </td>
+                            <td className="py-2.5 px-4 text-right">
+                              <input
+                                inputMode="numeric"
+                                aria-label="Incentivo por objetivos"
+                                value={incentivo.toLocaleString("es-PY")}
+                                onChange={(e) => setIncentivo(Number(e.target.value.replace(/\D/g, "")))}
+                                className="w-36 px-2 py-1.5 rounded-lg text-right tabular-nums font-bold bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                              />
+                            </td>
+                          </tr>
+                        )}
                       </tbody>
                     </table>
                     <p className="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">
@@ -709,6 +730,7 @@ export default function ActividadesPage() {
                     <th className="py-3 px-4 text-right">Bonificaciones</th>
                     <th className="py-3 px-4 text-right">Descontado</th>
                     <th className="py-3 px-4 text-right">A recuperar</th>
+                    <th className="py-3 px-4 text-right">Falta</th>
                     <th className="py-3 px-4 text-center">Estado</th>
                     <th className="py-3 px-4 text-center">Acciones</th>
                   </tr>
@@ -716,7 +738,7 @@ export default function ActividadesPage() {
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-medium">
                   {rendiciones.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-slate-400">
+                      <td colSpan={9} className="py-8 text-center text-slate-400">
                         Aún no se han cerrado rendiciones comerciales.
                       </td>
                     </tr>
@@ -729,17 +751,20 @@ export default function ActividadesPage() {
                         <td className="py-3.5 px-4 text-slate-700 dark:text-slate-300 text-xs">
                           {rend.supplier_nombre}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs text-slate-600 dark:text-slate-400">
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs text-slate-600 dark:text-slate-400">
                           {formatPYG(rend.total_descuentos)}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs text-purple-600 dark:text-purple-400">
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs text-purple-600 dark:text-purple-400">
                           {formatPYG(rend.total_bonificaciones)}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-slate-900 dark:text-white">
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs font-black text-slate-900 dark:text-white">
                           {formatPYG(rend.total_rendicion)}
                         </td>
-                        <td className="py-3.5 px-4 text-right font-mono text-xs font-black text-slate-900 dark:text-white">
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs font-black text-slate-900 dark:text-white">
                           {formatPYG(rend.total_recuperar)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap font-mono text-xs text-slate-700 dark:text-slate-300">
+                          {formatPYG(rend.saldo_pendiente)}
                         </td>
                         <td className="py-3.5 px-4 text-center">
                           <span
@@ -770,7 +795,7 @@ export default function ActividadesPage() {
                               <Download className="w-4 h-4" />
                             )}
                           </button>
-                          {rend.saldo_pendiente > 0 && (
+                          {rend.cobro_manual && rend.saldo_pendiente > 0 && (
                             <button onClick={() => setCobrando(rend)} className="ml-2 text-xs font-bold text-emerald-600">Cobrar</button>
                           )}
                         </td>
