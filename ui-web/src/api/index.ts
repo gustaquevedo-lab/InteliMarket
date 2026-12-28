@@ -2791,6 +2791,8 @@ export const api = {
       }[]>("/api/reports/sales/by-supplier/products", params),
     downloadSalesBySupplierPdf: (params?: { fecha_desde?: string; fecha_hasta?: string; supplier_id?: string }) =>
       downloadAuthenticated("/api/reports/export/sales-by-supplier.pdf", params, `ventas_proveedor_${params?.supplier_id || "general"}_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
+    inactivarSinMovimiento: (ids: string[], dias: number) =>
+      client.post<{ inactivados: number; pedidos: number }>("/api/reports/comercial/sin_movimiento/inactivar", { ids, dias }),
     comercial: (cual: string, params?: Record<string, string | number | undefined>) =>
       client.get<InformeComercial>(`/api/reports/comercial/${cual}`, params),
     downloadComercial: (cual: string, params?: Record<string, string | number | undefined>) =>

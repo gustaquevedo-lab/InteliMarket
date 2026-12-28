@@ -10,7 +10,7 @@ param que cualquiera podria falsificar.
 import io
 import uuid
 from typing import Literal
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from datetime import date, timedelta
 from sqlalchemy import text
@@ -599,9 +599,9 @@ async def export_sales_daily_consolidation_pdf(
 
 @router.get("/comercial/{cual}")
 async def informe_comercial(
-    cual: Literal["descuentos", "sin_compra", "dias_stock"],
+    cual: Literal["descuentos", "sin_compra", "dias_stock", "stock_kardex", "sin_movimiento"],
     fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None),
-    por: Literal["vendedor", "cliente", "actividad", "nota"] = "vendedor", dias: int = Query(30, ge=1, le=730),
+    por: Literal["vendedor", "cliente", "actividad", "nota"] = "vendedor", dias: int = Query(30, ge=1, le=3650),
     supplier_id: uuid.UUID | None = None, warehouse_id: uuid.UUID | None = None, fmt: Literal["json", "xlsx"] = "json",
     db: AsyncSession = Depends(get_db), user=Depends(require_permission("reports:view")),
 ):
@@ -610,3 +610,12 @@ async def informe_comercial(
         raise HTTPException(status_code=400, detail="Elegí un período de hasta un año.")
     inf = await comercial.informe(db, user["company_id"], cual, fecha_desde, fecha_hasta, por, dias, supplier_id, warehouse_id)
     return inf if fmt == "json" else _excel_response(comercial.a_excel(inf), f"{cual}.xlsx")
+
+
+@router.post("/comercial/sin_movimiento/inactivar")
+async def inactivar_sin_movimiento(
+    ids: list[uuid.UUID] = Body(min_length=1, max_length=5000, embed=True), dias: int = Body(300, ge=30, le=3650, embed=True),
+    db: AsyncSession = Depends(get_db), user=Depends(require_permission("products:write")),
+):
+    """06-19: inactiva los productos elegidos del listado, salvo los que ya no cumplan la condición."""
+    return {"inactivados": await comercial.inactivar(db, user["company_id"], ids, dias), "pedidos": len(ids)}

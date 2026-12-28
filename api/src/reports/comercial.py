@@ -141,6 +141,61 @@ async def dias_de_stock(db: AsyncSession, company_id, supplier_id: str | None = 
         ("dias", "Alcanza para (días)", "numero"), ("valor", "Valor al costo", "gs")], [dict(f) for f in filas])
 
 
+async def stock_kardex(db: AsyncSession, company_id, warehouse_id: str | None = None) -> dict:
+    """06-18: la última foto de fin de mes más los movimientos posteriores tiene que dar la existencia de hoy. Lista solo lo que no cierra.
+    Los depósitos que no salieron en esa foto quedan afuera: no se sabe con cuánto arrancaron."""
+    p = {"c": str(company_id), "w": warehouse_id or None}
+    foto = (await db.execute(text("""SELECT max(fecha) FROM stock_fotos WHERE company_id = :c AND fecha < CAST(:lim AS date)
+        AND fecha = (date_trunc('month', fecha) + interval '1 month - 1 day')::date"""), {"c": p["c"], "lim": hoy_py() - timedelta(days=5)})).scalar()
+    filas = [] if not foto else (await db.execute(text("""
+        WITH f AS (SELECT warehouse_id, product_id, sum(cantidad) AS n FROM stock_fotos WHERE company_id = :c AND fecha = :foto GROUP BY 1, 2),
+        m AS (SELECT warehouse_id, product_id, sum(cantidad) AS n FROM inventory_movements
+              WHERE company_id = :c AND created_at >= (CAST(:foto AS date) + 1)::timestamp AT TIME ZONE 'America/Asuncion' GROUP BY 1, 2),
+        h AS (SELECT s.warehouse_id, s.product_id, sum(s.cantidad) AS n FROM stock s JOIN warehouses w ON w.id = s.warehouse_id
+              WHERE w.company_id = :c GROUP BY 1, 2)
+        SELECT w.nombre AS deposito, p.sku AS codigo, p.nombre AS producto, COALESCE(f.n, 0)::float AS foto, COALESCE(m.n, 0)::float AS movimientos,
+               (COALESCE(f.n, 0) + COALESCE(m.n, 0))::float AS esperado, COALESCE(h.n, 0)::float AS stock,
+               (COALESCE(h.n, 0) - COALESCE(f.n, 0) - COALESCE(m.n, 0))::float AS diferencia,
+               ceil((COALESCE(h.n, 0) - COALESCE(f.n, 0) - COALESCE(m.n, 0)) * COALESCE(p.costo_promedio, 0))::bigint AS valor
+        FROM f FULL JOIN m USING (warehouse_id, product_id) FULL JOIN h USING (warehouse_id, product_id)
+        JOIN products p ON p.id = product_id JOIN warehouses w ON w.id = warehouse_id
+        WHERE p.activo AND COALESCE(p.tipo, 'producto') <> 'servicio' AND (CAST(:w AS uuid) IS NULL OR warehouse_id = CAST(:w AS uuid))
+          AND COALESCE(h.n, 0) <> COALESCE(f.n, 0) + COALESCE(m.n, 0)
+          AND warehouse_id IN (SELECT warehouse_id FROM stock_fotos WHERE company_id = :c AND fecha = :foto)
+        ORDER BY abs((COALESCE(h.n, 0) - COALESCE(f.n, 0) - COALESCE(m.n, 0)) * COALESCE(p.costo_promedio, 0)) DESC"""), p | {"foto": foto})).mappings().all()
+    return _informe(f"Existencia contra movimientos desde el {foto:%d/%m/%Y}" if foto else "Falta una foto de fin de mes para comparar", [
+        ("deposito", "Depósito", "texto"), ("codigo", "Código", "texto"), ("producto", "Producto", "texto"), ("foto", "En la foto", "numero"),
+        ("movimientos", "Movimientos", "numero"), ("esperado", "Debería haber", "numero"), ("stock", "Hay", "numero"),
+        ("diferencia", "Diferencia", "numero"), ("valor", "Valor al costo", "gs")], [dict(f) for f in filas])
+
+
+SIN_MOVIMIENTO = """
+    SELECT p.id::text AS id, u.razon_social AS proveedor, p.sku AS codigo, p.nombre AS producto, c.ultima::text AS ultima, CAST(:hoy AS date) - c.ultima AS dias
+    FROM products p JOIN LATERAL (
+        SELECT max((o.fecha AT TIME ZONE 'America/Asuncion')::date) AS ultima FROM purchase_order_items i JOIN purchase_orders o ON o.id = i.purchase_order_id
+        WHERE i.product_id = p.id AND o.estado NOT IN ('cancelado', 'rechazado', 'borrador')) c ON true
+    LEFT JOIN suppliers u ON u.id = p.supplier_id
+    WHERE p.company_id = :c AND p.activo AND COALESCE(p.tipo, 'producto') <> 'servicio' AND CAST(:hoy AS date) - c.ultima > :dias
+      AND NOT EXISTS (SELECT 1 FROM stock s WHERE s.product_id = p.id AND s.cantidad <> 0)"""
+
+
+async def sin_movimiento(db: AsyncSession, company_id, dias: int = 300, supplier_id: str | None = None) -> dict:
+    """06-19: sin existencia en ningún depósito y sin compras hace más de `dias`. Los que nunca se compraron no entran, igual que en el legacy."""
+    filas = (await db.execute(text(SIN_MOVIMIENTO + " AND (CAST(:s AS uuid) IS NULL OR p.supplier_id = CAST(:s AS uuid)) ORDER BY dias DESC, codigo"),
+                              {"c": str(company_id), "hoy": hoy_py(), "dias": dias, "s": supplier_id or None})).mappings().all()
+    return _informe("Productos sin existencia ni compras", [
+        ("proveedor", "Proveedor", "texto"), ("codigo", "Código", "texto"), ("producto", "Producto", "texto"),
+        ("ultima", "Última compra", "fecha"), ("dias", "Días", "numero")], [dict(f) for f in filas])
+
+
+async def inactivar(db: AsyncSession, company_id, ids: list[uuid.UUID], dias: int = 300) -> int:
+    """Inactiva solo los que siguen cumpliendo la condición: entre que se listaron y se confirmó pudo entrar mercadería."""
+    r = await db.execute(text(f"UPDATE products SET activo = false, updated_at = now() WHERE id IN (SELECT CAST(id AS uuid) FROM ({SIN_MOVIMIENTO}) x) AND id = ANY(CAST(:ids AS uuid[]))"),
+                         {"c": str(company_id), "hoy": hoy_py(), "dias": dias, "ids": [str(i) for i in ids]})
+    await db.commit()
+    return r.rowcount
+
+
 async def informe(db: AsyncSession, company_id, cual: str, desde: date | None, hasta: date | None, por: str, dias: int,
                   supplier_id: uuid.UUID | None, warehouse_id: uuid.UUID | None) -> dict:
     s, w = (str(x) if x else None for x in (supplier_id, warehouse_id))
@@ -148,6 +203,10 @@ async def informe(db: AsyncSession, company_id, cual: str, desde: date | None, h
         return await clientes_sin_compra(db, company_id, dias, s)
     if cual == "dias_stock":
         return await dias_de_stock(db, company_id, s, w)
+    if cual == "stock_kardex":
+        return await stock_kardex(db, company_id, w)
+    if cual == "sin_movimiento":
+        return await sin_movimiento(db, company_id, dias, s)
     hasta = hasta or hoy_py()
     return await descuentos(db, company_id, desde or hasta.replace(day=1), hasta, por)
 

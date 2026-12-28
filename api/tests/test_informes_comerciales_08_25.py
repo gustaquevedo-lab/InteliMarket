@@ -42,3 +42,22 @@ async def test_excel_lleva_todas_las_filas():
 def test_devoluciones_restan_y_servicios_afuera():
     f = inspect.getsource(K.dias_de_stock)
     assert "THEN -i.cantidad" in f and "'servicio'" in f and "p.activo" in f
+
+
+@pytest.mark.asyncio
+async def test_inactivar_vuelve_a_mirar_la_condicion():
+    """06-19: entre que se lista y se confirma pudo entrar mercadería; el UPDATE repite el filtro del listado."""
+    class Db(_Db):
+        rowcount = 2
+        async def commit(self): self.guardado = True
+    db = Db([])
+    assert await K.inactivar(db, "c", ["a", "b", "x"], 300) == 2 and db.guardado
+    assert "cantidad <> 0" in db.sql[0] and "p.activo" in db.sql[0] and "ANY" in db.sql[0]
+
+
+@pytest.mark.asyncio
+async def test_sin_foto_de_fin_de_mes_no_inventa_diferencias():
+    class Db(_Db):
+        def scalar(self): return None
+    r = await K.stock_kardex(Db([{"valor": 1}]), "c")
+    assert r["filas"] == [] and "Falta una foto" in r["titulo"]

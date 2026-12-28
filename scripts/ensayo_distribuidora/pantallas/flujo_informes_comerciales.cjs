@@ -22,6 +22,11 @@ let mal = 0; const ver = (q, ok, d = "") => { console.log(ok ? "BIEN " : "MAL  "
     r = inf("dias_stock", "warehouse_id"); await p.getByLabel("Depósito").selectOption({ label: "Santa Rosa" }); d = await r; await filas(d.filas.length); ver("solo ese deposito", d.filas.every(f => f.deposito === "Santa Rosa"), `${d.filas.length} productos`)
     await p.screenshot({ path: `${out}/dias_stock.png` })
     const [x] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Excel", exact: true }).click()]); await x.saveAs(`${out}/dias_stock.xlsx`); ver("baja el Excel", fs.statSync(`${out}/dias_stock.xlsx`).size > 5000)
+    r = inf("sin_movimiento"); await p.getByRole("button", { name: "Productos muertos" }).click(); d = await r; await filas(d.filas.length); ver("productos muertos", d.filas.length > 0, `${d.filas.length}`)
+    const cod = d.filas[0].codigo; await p.getByPlaceholder("Buscar en el informe").fill(d.filas[0].producto); await p.getByRole("button", { name: "Inactivar los de la lista" }).click()
+    await p.screenshot({ path: `${out}/muertos.png` }); const n = d.filas.filter(f => Object.values(f).some(v => String(v ?? "").toLowerCase().includes(d.filas[0].producto.toLowerCase()))).length
+    r = inf("sin_movimiento?"); await p.getByRole("button", { name: "Sí, inactivar" }).click(); const d2 = await r; ver("inactiva solo los filtrados", d2.filas.length === d.filas.length - n && !d2.filas.some(f => f.codigo === cod), `${d.filas.length} -> ${d2.filas.length}`)
+    await p.getByPlaceholder("Buscar en el informe").fill(""); r = inf("stock_kardex"); await p.getByRole("button", { name: "Existencia que no cierra" }).click(); d = await r; await p.waitForTimeout(500); ver("existencia que no cierra", true, `${d.filas.length}: ${d.titulo}`); await p.screenshot({ path: `${out}/kardex.png` })
   } catch (e) { ver("FALLO", false, String(e).slice(0, 500)); await p.screenshot({ path: `${out}/fallo.png` }) }
   console.log(mal ? `${mal} MAL` : "TODO BIEN"); await b.close()
 })()
