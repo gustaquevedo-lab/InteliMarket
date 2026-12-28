@@ -630,6 +630,7 @@ export interface Product360Response {
   margen_ponderado_analisis?: {
     precio_lista: number
     precio_promedio_real: number
+    promedio_desde?: string | null
     precio_promedio_30d: number
     costo_promedio_ppp: number
     ultimo_costo: number
