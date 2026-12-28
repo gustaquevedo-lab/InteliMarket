@@ -122,7 +122,6 @@ from api.src.distribuidora.tracking_router import router as distribuidora_tracki
 from api.src.distribuidora.cargos_router import router as distribuidora_cargos_router
 from api.src.ruta_caja.router import router as ruta_caja_router
 from api.src.viajes.router import router as viajes_router
-from api.src.pagares.router import router as pagares_router
 from api.src.delivery_notes.router import router as delivery_notes_router
 from api.src.intelientregas.fase2_router import router as intelientregas_fase2_router
 from api.src.client_app.router import router as client_app_router
@@ -490,7 +489,6 @@ app.include_router(distribuidora_tracking_router)
 app.include_router(distribuidora_cargos_router)
 app.include_router(ruta_caja_router)
 app.include_router(viajes_router, prefix="/api/v1/distribuidora")
-app.include_router(pagares_router)
 app.include_router(delivery_notes_router)
 app.include_router(intelientregas_fase2_router)
 app.include_router(client_app_router)

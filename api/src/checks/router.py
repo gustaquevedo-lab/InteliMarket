@@ -9,6 +9,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.checks import service
+from api.src.sales_orders import permisos
 from api.src.checks.schemas import (
     CheckCreate, CheckResponse, CheckChangeStatus, CheckReplace, CheckEventResponse,
     ChequeAuthorizationCreate, ChequeAuthorizationResponse,
@@ -18,10 +19,17 @@ from api.src.checks.schemas import (
 router = APIRouter(prefix="/api/v1/checks", tags=["checks"])
 
 
+async def _solo_por_caja(db: AsyncSession, company_id) -> None:
+    """Con control estricto el documento entra y se cobra en la rendición de caja, que mueve la plata y hace el asiento (05-13)."""
+    if await permisos.regla_empresa(db, company_id, permisos.CONTROL_ESTRICTO):
+        raise HTTPException(status_code=409, detail="Los cheques y pagarés se reciben y se cobran en la rendición de caja")
+
+
 @router.post("", response_model=CheckResponse)
 async def create_check(
     data: CheckCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth),
 ):
+    await _solo_por_caja(db, user["company_id"])
     data.company_id = user["company_id"]
     exception_by = None
     exception_motivo = None
@@ -158,6 +166,7 @@ async def collect_check(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_permission("ruta_caja:operate")),
 ):
+    await _solo_por_caja(db, user["company_id"])
     res = await service.collect_check(
         db, user["company_id"], check_id, body.monto, body.forma_pago, user.get("id"),
         route_session_id=body.route_session_id, observaciones=body.observaciones,
@@ -212,6 +221,7 @@ async def change_status(
 async def replace_check(
     check_id: str, data: CheckReplace, db: AsyncSession = Depends(get_db), user=Depends(require_auth),
 ):
+    await _solo_por_caja(db, user["company_id"])
     result = await service.replace_check(db, check_id, data)
     if not result:
         raise HTTPException(status_code=400, detail="Solo se puede reemplazar un cheque/pagare rechazado")

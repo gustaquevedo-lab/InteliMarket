@@ -42,7 +42,7 @@ async def main():
         a = await ch.list_maturing_checks(db, CID, datetime.date(2030, 1, 1)); igual("cartera a plazo", (a["count"], int(a["total"])), ab["plazo"])
         s = (await caja.get_treasury_daily_summary(db, CID, datetime.date(2026, 12, 24)))["pending_checks_al_dia"]; igual("al dia sin depositar, en Tesoreria", (len(s), sum(x["monto"] for x in s)), ab["dia"])
         s = await ch.list_checks(db, CID, vigente_only=True, limit=2000); d = [x for x in s if x["tipo"] == "cheque" and x["estado"] == "rechazado"]; todos = await ch.list_checks(db, CID, estado="rechazado", limit=2000)
-        igual("en la pantalla de Cheques aparecen todos los devueltos", len(d), len(todos)); igual("devueltos", (len(todos), int(sum(x["monto"] for x in todos))), ab["dev"]); print(f"       en la pantalla de Cheques: {len(s)} documentos de 2026")
+        igual("en la pantalla de Cheques aparecen todos los devueltos", len(d), len(todos)); igual("devueltos", (len(todos), int(sum(x["monto"] - x["monto_cobrado"] for x in todos))), ab["dev"]); print(f"       en la pantalla de Cheques: {len(s)} documentos de 2026")
 
         # 05-14: la ficha de cada deudor (la que ve el vendedor) contra las cuatro tablas de deuda, y buscar por numero y por cliente
         from api.src.inteliforce.service import get_customer_360
@@ -61,7 +61,7 @@ async def main():
         perd = []
         for x in mu:
             for f in (dict(search=(x["NOCHEQUE"] or "0").strip()), dict(customer_id=cli(x))):
-                if not any(int(y["monto"]) == ent(x["m"]) and str(y["customer_id"]) == cli(x) and (y["estado"] == "rechazado") == (x["e"] == "rechazado") for y in await ch.list_checks(db, CID, limit=2000, **f)): perd.append((x["NOCHEQUE"], x["e"], list(f)[0]))
+                if not any(int(y["monto"] - y["monto_cobrado"]) == ent(x["m"]) and str(y["customer_id"]) == cli(x) and (y["estado"] == "rechazado") == (x["e"] == "rechazado") for y in await ch.list_checks(db, CID, limit=2000, **f)): perd.append((x["NOCHEQUE"], x["e"], list(f)[0]))
         igual(f"{len(mu)} cheques buscados por numero y por cliente: sin encontrar", len(perd), 0, perd)
 
         # 2) una semana y media, dia por dia

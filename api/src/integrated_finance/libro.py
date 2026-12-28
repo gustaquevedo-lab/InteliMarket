@@ -582,37 +582,7 @@ async def asentar_cierre_caja(db, liquidation_id):
     return await contabilizar(db, cid, "cierre_caja", liquidation_id, construir)
 
 
-# ── Pagare y cheque ─────────────────────────────────────────────────────────
-
-async def asentar_pagare(db, pagare_id):
-    p = await _fila(db, "SELECT company_id, numero_pagare, fecha_emision, monto_original, receivable_account_id FROM pagares WHERE id = :i",
-                    i=pagare_id)
-    if not p or es_migrado(pagare_id):
-        return False
-
-    async def construir():
-        if not p.receivable_account_id:
-            raise CuentaFaltante("Pagaré sin factura de origen: no se conoce la cuenta a cancelar")
-        return await asentar(db, p.company_id, "pagare", pagare_id, p.fecha_emision, f"Pagaré {p.numero_pagare}",
-                             [("pagares", "debe", p.monto_original), ("factura_firmada", "haber", p.monto_original)],
-                             numero=p.numero_pagare)
-
-    return await contabilizar(db, p.company_id, "pagare", pagare_id, construir)
-
-
-async def asentar_cobro_pagare(db, payment_id):
-    p = await _fila(db, """SELECT g.company_id, g.numero_pagare, x.fecha, x.monto_aplicado FROM pagare_payments x
-                           JOIN pagares g ON g.id = x.pagare_id WHERE x.id = :i""", i=payment_id)
-    if not p or es_migrado(payment_id):
-        return False
-
-    async def construir():
-        return await asentar(db, p.company_id, "cobro_pagare", payment_id, p.fecha, f"Cobro pagaré {p.numero_pagare}",
-                             [("efectivo", "debe", p.monto_aplicado), ("cobros_pagares", "haber", p.monto_aplicado)],
-                             numero=p.numero_pagare)
-
-    return await contabilizar(db, p.company_id, "cobro_pagare", payment_id, construir)
-
+# ── Cheque ──────────────────────────────────────────────────────────────────
 
 TRANSFERIDO = "Transferido de cheque a plazo a cheque al día"
 
@@ -724,7 +694,7 @@ async def listar_pendientes(db, company_id) -> list[dict]:
 ASENTADORES = {
     "venta": asentar_venta, "devolucion": asentar_devolucion, "compra": asentar_compra, "cobro": asentar_cobro,
     "pago_proveedor": asentar_pago_proveedor, "deposito": asentar_deposito, "cierre_caja": asentar_cierre_caja,
-    "ajuste_inventario": asentar_ajuste_inventario, "pagare": asentar_pagare, "cobro_pagare": asentar_cobro_pagare,
+    "ajuste_inventario": asentar_ajuste_inventario,
     "cheque_al_dia": asentar_cheque_al_dia, "cheque_rechazado": asentar_cheque_rechazado,
 }
 

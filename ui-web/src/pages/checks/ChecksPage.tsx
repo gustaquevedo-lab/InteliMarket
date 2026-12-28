@@ -40,10 +40,13 @@ const REJECTION_REASONS = [
   "Causal 6: Caducidad de plazo de presentación",
 ]
 
+// lo que se escribió al recibir el documento, sin la marca de los que vienen del sistema anterior
+const motivoDe = (c: any) => String(c.observaciones || "").replace(/^LEGACY:\w+:\d+\s*/, "").trim()
+
 const saldoCheque = (c: any) => Number(c.monto || 0) - Number(c.monto_cobrado || 0)
 
 export default function ChecksPage() {
-  const [activeTab, setActiveTab] = useState<"cartera" | "depositados" | "rechazados" | "pagares" | "todos">("cartera")
+  const [activeTab, setActiveTab] = useState<"cartera" | "depositados" | "rechazados" | "pagares" | "todos">(new URLSearchParams(window.location.search).get("ver") === "pagares" ? "pagares" : "cartera")
   const [universePreset, setUniversePreset] = useState<"vigentes" | "30days" | "month" | "all">("vigentes")
   const [dateFrom, setDateFrom] = useState<string>("2026-01-01")
   const [dateTo, setDateTo] = useState<string>("")
@@ -155,7 +158,8 @@ export default function ChecksPage() {
       (c.banco || "").toLowerCase().includes(term) ||
       (c.titular || "").toLowerCase().includes(term) ||
       custName.toLowerCase().includes(term) ||
-      custRuc.toLowerCase().includes(term)
+      custRuc.toLowerCase().includes(term) ||
+      motivoDe(c).toLowerCase().includes(term)
 
     if (!matchSearch) return false
 
@@ -503,7 +507,7 @@ export default function ChecksPage() {
               <tr className="table-header">
                 <th className="table-cell">Tipo / Número</th>
                 <th className="table-cell">Cliente / Librador</th>
-                <th className="table-cell">Banco / Plaza</th>
+                <th className="table-cell">{estricto && activeTab === "pagares" ? "Motivo" : "Banco / Plaza"}</th>
                 <th className="table-cell">F. Vencimiento</th>
                 <th className="table-cell text-right">Monto (₲)</th>
                 <th className="table-cell text-center">Plazo / Vencimiento</th>
@@ -551,7 +555,7 @@ export default function ChecksPage() {
                             <span>{c.banco}</span>
                           </div>
                         ) : (
-                          <span className="text-gray-400 italic">Pagaré Notarial</span>
+                          <span className={estricto ? "block min-w-[10rem] max-w-[16rem] whitespace-normal" : "text-gray-400 italic"}>{(estricto && motivoDe(c)) || (estricto ? "Sin motivo" : "Pagaré Notarial")}</span>
                         )}
                         {c.titular && <div className="text-[10px] text-gray-400">Tit: {c.titular}</div>}
                       </td>
@@ -563,7 +567,7 @@ export default function ChecksPage() {
                         {Number(c.monto_cobrado || 0) > 0 && <div className="text-[10px] font-normal text-gray-400">cobrado {formatPYG(c.monto_cobrado)} de {formatPYG(c.monto)}</div>}
                       </td>
                       <td className="table-td text-center font-mono text-[11px]">
-                        {c.estado === "rechazado" ? (
+                        {!["cartera", "depositado", "rechazado"].includes(c.estado) ? "—" : c.estado === "rechazado" ? (
                           <span className="text-red-600 font-bold bg-red-100 dark:bg-red-900/40 px-2 py-0.5 rounded-full">
                             {diasVencido > 0 ? `${diasVencido}d en mora` : "Rechazado"}
                           </span>
@@ -727,10 +731,10 @@ export default function ChecksPage() {
                 </div>
               </div>
 
-              {selected.observaciones && (
+              {motivoDe(selected) && (
                 <div className="p-3 bg-amber-50 dark:bg-amber-950/20 rounded-lg border border-amber-200 dark:border-amber-900/40">
                   <span className="text-[10px] font-bold uppercase text-amber-800 dark:text-amber-300 block mb-1">Observaciones / Notas:</span>
-                  <p className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap font-mono">{selected.observaciones}</p>
+                  <p className="text-gray-800 dark:text-gray-200 whitespace-pre-wrap font-mono">{motivoDe(selected)}</p>
                 </div>
               )}
 

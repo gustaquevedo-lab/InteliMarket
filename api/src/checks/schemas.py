@@ -52,6 +52,8 @@ class CheckResponse(BaseModel):
     accounts_receivable_id: Optional[uuid.UUID] = None
     reemplaza_check_id: Optional[uuid.UUID] = None
     observaciones: Optional[str] = None
+    dias_vencido: int = 0
+    dias_para_cobro: int = 0
     created_at: datetime
     updated_at: Optional[datetime] = None
 

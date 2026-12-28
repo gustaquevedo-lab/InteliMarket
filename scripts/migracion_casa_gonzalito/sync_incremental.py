@@ -2732,7 +2732,7 @@ def sync_cheques_deuda(pg, my):
         devueltos = cur.fetchall()
 
         cur.execute(
-            "SELECT IDPAGARES, IDCLIENTES, NUMERO, MONTO, COBRO, FECHA, FECHA_VENCIMIENTO, IDFUNCIONARIOS "
+            "SELECT IDPAGARES, IDCLIENTES, NUMERO, MONTO, COBRO, FECHA, FECHA_VENCIMIENTO, IDFUNCIONARIOS, MOTIVO "
             "FROM pagares WHERE MONTO - COBRO <> 0"
         )
         pagares = cur.fetchall()
@@ -2778,7 +2778,7 @@ def sync_cheques_deuda(pg, my):
             "rechazado", False, f"LEGACY:chk_dev:{iid}", plazas.get(plaza), persona(cobr),
         ))
 
-    for (iid, idcli, numero, monto, cobro, fecha, fecven, cobr) in pagares:
+    for (iid, idcli, numero, monto, cobro, fecha, fecven, cobr, motivo) in pagares:
         idc = txt_keep(idcli, 15)
         if not idc or idc not in clientes_validos:
             continue
@@ -2791,7 +2791,7 @@ def sync_cheques_deuda(pg, my):
             txt_keep(numero, 50) or f"PAG-{iid}", None,
             money(monto), money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
-            "cartera", False, f"LEGACY:pagare:{iid}", None, persona(cobr),
+            "cartera", False, f"LEGACY:pagare:{iid} {txt_keep(motivo, 150) or ''}".strip(), None, persona(cobr),
         ))
 
     for (iid, idcli, idbanco, nocheque, valor, fecha, plaza) in al_dia:

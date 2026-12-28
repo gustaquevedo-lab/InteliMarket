@@ -65,3 +65,19 @@ async def test_no_cierra_con_un_documento_que_no_corresponde(ch, tipo, montos, c
 async def test_cierra_con_el_saldo_justo_y_sin_documento_no_consulta():
     await _validar_documentos(_db(_doc("pagare", "cartera", 1000, 300)), CIA, [{"tipo": "cobro_pagare", "check_id": uuid.uuid4(), "monto": 700}])
     db = _db(None); await _validar_documentos(db, CIA, [{"tipo": "cobro_pagare", "monto": 700}]); db.get.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto", [True, False])
+async def test_con_control_estricto_no_se_cobra_suelto(estricto):
+    """05-13: por fuera de la caja bajaría la deuda sin plata ni asiento. Sin control estricto sigue como estaba."""
+    from api.src.checks import router
+    regla = patch("api.src.sales_orders.permisos.regla_empresa", new=AsyncMock(return_value=estricto))
+    with regla, patch.object(router.service, "collect_check", new=AsyncMock(return_value={"ok": True})) as cobro:
+        pide = router.collect_check(str(uuid.uuid4()), MagicMock(monto=1, forma_pago="efectivo"), AsyncMock(), {"id": "u", "company_id": str(CIA)})
+        if estricto:
+            with pytest.raises(HTTPException) as e:
+                await pide
+            assert e.value.status_code == 409 and cobro.await_count == 0
+        else:
+            assert (await pide)["ok"]

@@ -1,5 +1,6 @@
 import { getEmpresa } from "../../utils/company"
 import { useState, useEffect, useMemo } from "react"
+import { useNavigate } from "react-router-dom"
 import {
   Search, ReceiptText, Clock, AlertTriangle, DollarSign, FileText, Loader2,
   Calendar, Eye, X, Package, Wallet, Sparkles, PhoneCall, CreditCard, Plus,
@@ -8,7 +9,7 @@ import {
   Printer, QrCode, ExternalLink, CheckSquare, Square, Building2, Building,
   Users, Send, Landmark, ArrowRight, DownloadCloud, FileCheck, Layers, Filter
 } from "lucide-react"
-import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount, type Pagare, type DeliveryNote, type RouteCobranzaClient, COMPANY_ID } from "../../api"
+import { api, type AccountsReceivable, type Sale, type SaleItem, type CreditAccount, type DeliveryNote, type RouteCobranzaClient, COMPANY_ID } from "../../api"
 import { useAuth } from "../../context/AuthContext"
 import { useFeatures } from "../../context/FeatureContext"
 import { useToast } from "../../context/ToastContext"
@@ -18,7 +19,7 @@ import CustomerSearchInput from "../../components/CustomerSearchInput"
 import CarteraPorCobrador from "./CarteraPorCobrador"
 
 
-type TabType = "documentos" | "aging" | "scoring" | "recibos" | "empresas_vinculadas" | "reportes" | "pagares" | "notas_credito" | "por_ruta"
+type TabType = "documentos" | "aging" | "scoring" | "recibos" | "empresas_vinculadas" | "reportes" | "notas_credito" | "por_ruta"
 
 const BANCOS_PARAGUAY = [
   "BANCO CONTINENTAL", "BANCO ITAÚ PARAGUAY", "BANCO GNB PARAGUAY",
@@ -104,20 +105,13 @@ interface CollectionAction {
 }
 
 export default function AccountsReceivablePage() {
+  const navigate = useNavigate()
   const { user } = useAuth()
   const { verticalSlug } = useFeatures()
   const companyId = COMPANY_ID
 
   const [tab, setTab] = useState<TabType>("documentos")
 
-  // Pagarés
-  const [pagares, setPagares] = useState<Pagare[]>([])
-  const [loadingPagares, setLoadingPagares] = useState(false)
-  const [showEmitirPagareModal, setShowEmitirPagareModal] = useState(false)
-  const [showCobrarPagareModal, setShowCobrarPagareModal] = useState(false)
-  const [selectedPagare, setSelectedPagare] = useState<Pagare | null>(null)
-  const [pagareForm, setPagareForm] = useState({ numero_pagare: "", monto_original: "", fecha_vencimiento: "", motivo: "", customer_id: "" })
-  const [pagarePagForm, setPagarePagForm] = useState({ monto: "", observaciones: "" })
 
   // Notas de crédito de entrega
   const [deliveryNotes, setDeliveryNotes] = useState<DeliveryNote[]>([])
@@ -502,16 +496,6 @@ export default function AccountsReceivablePage() {
     return () => clearTimeout(t)
   }, [repCustSearchInput])
 
-  const loadPagares = async () => {
-    setLoadingPagares(true)
-    try {
-      const data = await api.distribuidora.pagares.list(companyId)
-      setPagares(data || [])
-    } catch (e: any) {
-      toast.error("Error", e?.message || "No se pudo cargar pagarés")
-    } finally { setLoadingPagares(false) }
-  }
-
   const loadDeliveryNotes = async () => {
     setLoadingNotes(true)
     try {
@@ -589,7 +573,6 @@ export default function AccountsReceivablePage() {
       fetchAgreements()
       fetchRemissions()
     }
-    if (tab === "pagares") loadPagares()
     if (tab === "notas_credito") loadDeliveryNotes()
   }, [tab])
 
@@ -1325,7 +1308,7 @@ export default function AccountsReceivablePage() {
           return (
             <button
               key={t.key}
-              onClick={() => setTab(t.key as TabType)}
+              onClick={() => t.key === "pagares" ? navigate("/cheques-recibidos?ver=pagares") : setTab(t.key as TabType)}
               className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
                 active
                   ? "bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm ring-1 ring-slate-200 dark:ring-slate-700 font-extrabold"
@@ -2605,69 +2588,6 @@ export default function AccountsReceivablePage() {
               </div>
             </div>
           )}
-          {/* TAB 6: PAGARÉS */}
-          {tab === "pagares" && (
-            <div className="space-y-4">
-              <div className="flex justify-between items-center">
-                <h2 className="font-bold text-slate-800 dark:text-white">Pagarés</h2>
-                <button onClick={() => setShowEmitirPagareModal(true)} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">
-                  <Plus className="w-3.5 h-3.5" /> Emitir Pagaré
-                </button>
-              </div>
-              {loadingPagares ? (
-                <div className="flex justify-center py-10"><Loader2 className="w-6 h-6 animate-spin text-primary" /></div>
-              ) : (
-                <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead className="bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-700">
-                      <tr>
-                        {["Número", "Cliente", "Monto Orig.", "Saldo", "Vencimiento", "Estado", "Acciones"].map(h => (
-                          <th key={h} className="px-3 py-2.5 text-left text-xs font-bold text-slate-500 uppercase whitespace-nowrap">{h}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {pagares.length === 0 && (
-                        <tr><td colSpan={7} className="text-center py-10 text-slate-400 text-sm">No hay pagarés registrados</td></tr>
-                      )}
-                      {pagares.map(p => (
-                        <tr key={p.id} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/40">
-                          <td className="px-3 py-3 font-mono text-xs">{p.numero_pagare}</td>
-                          <td className="px-3 py-3 text-xs text-slate-500 font-mono">{p.customer_id.slice(0, 8)}…</td>
-                          <td className="px-3 py-3 text-right text-xs font-mono">{formatPYG(p.monto_original)}</td>
-                          <td className="px-3 py-3 text-right text-xs font-mono font-bold text-amber-700">{formatPYG(p.saldo_pendiente)}</td>
-                          <td className="px-3 py-3 text-xs">{p.fecha_vencimiento}</td>
-                          <td className="px-3 py-3">
-                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                              p.estado === "vigente" ? "bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300" :
-                              p.estado === "pagado" ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300" :
-                              p.estado === "protestado" ? "bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300" :
-                              "bg-slate-100 text-slate-500"
-                            }`}>{p.estado}</span>
-                          </td>
-                          <td className="px-3 py-3">
-                            {p.estado === "vigente" && (
-                              <div className="flex gap-1">
-                                <button onClick={() => { setSelectedPagare(p); setShowCobrarPagareModal(true) }} className="px-2 py-1 rounded text-xs bg-emerald-100 text-emerald-700 font-semibold hover:bg-emerald-200">Cobrar</button>
-                                <button onClick={async () => {
-                                  const motivo = window.prompt("Motivo del protesto:")
-                                  if (!motivo) return
-                                  await api.distribuidora.pagares.protest(p.id, { motivo })
-                                  await loadPagares()
-                                  toast.success("Protestado", "Pagaré marcado como protestado")
-                                }} className="px-2 py-1 rounded text-xs bg-red-100 text-red-700 font-semibold hover:bg-red-200">Protestar</button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* TAB 7: NOTAS DE CRÉDITO DE ENTREGA */}
           {tab === "notas_credito" && (
             <div className="space-y-4">
@@ -2782,74 +2702,6 @@ export default function AccountsReceivablePage() {
           )}
 
         </>
-      )}
-
-      {/* MODAL: Emitir Pagaré */}
-      {showEmitirPagareModal && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-slate-900 dark:text-white">Emitir Pagaré</h3>
-              <button onClick={() => setShowEmitirPagareModal(false)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
-            </div>
-            <div className="space-y-3">
-              <input placeholder="Número de Pagaré" value={pagareForm.numero_pagare} onChange={e => setPagareForm(f => ({...f, numero_pagare: e.target.value}))} className="input-field" />
-              <input placeholder="Cliente ID (UUID)" value={pagareForm.customer_id} onChange={e => setPagareForm(f => ({...f, customer_id: e.target.value}))} className="input-field" />
-              <input placeholder="Monto original (Gs.)" value={pagareForm.monto_original} onChange={e => setPagareForm(f => ({...f, monto_original: e.target.value}))} className="input-field font-mono" />
-              <input type="date" value={pagareForm.fecha_vencimiento} onChange={e => setPagareForm(f => ({...f, fecha_vencimiento: e.target.value}))} className="input-field" />
-              <input placeholder="Motivo (opcional)" value={pagareForm.motivo} onChange={e => setPagareForm(f => ({...f, motivo: e.target.value}))} className="input-field" />
-            </div>
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setShowEmitirPagareModal(false)} className="btn-ghost text-xs">Cancelar</button>
-              <button onClick={async () => {
-                await api.distribuidora.pagares.create({
-                  company_id: companyId,
-                  customer_id: pagareForm.customer_id,
-                  numero_pagare: pagareForm.numero_pagare,
-                  monto_original: parseInt(pagareForm.monto_original) || 0,
-                  fecha_emision: new Date().toISOString().split("T")[0],
-                  fecha_vencimiento: pagareForm.fecha_vencimiento,
-                  motivo: pagareForm.motivo || undefined,
-                })
-                setShowEmitirPagareModal(false)
-                setPagareForm({ numero_pagare: "", monto_original: "", fecha_vencimiento: "", motivo: "", customer_id: "" })
-                await loadPagares()
-                toast.success("Pagaré emitido", pagareForm.numero_pagare)
-              }} className="btn-primary text-xs">Emitir</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: Cobrar Pagaré */}
-      {showCobrarPagareModal && selectedPagare && (
-        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 w-full max-w-sm shadow-2xl space-y-4" onClick={e => e.stopPropagation()}>
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-slate-900 dark:text-white">Cobrar Pagaré {selectedPagare.numero_pagare}</h3>
-              <button onClick={() => setShowCobrarPagareModal(false)} className="text-slate-400 hover:text-slate-600"><X className="w-5 h-5" /></button>
-            </div>
-            <p className="text-xs text-slate-500">Saldo: <span className="font-mono font-bold text-amber-700">{formatPYG(selectedPagare.saldo_pendiente)}</span></p>
-            <div className="space-y-3">
-              <input placeholder="Monto a cobrar (Gs.)" value={pagarePagForm.monto} onChange={e => setPagarePagForm(f => ({...f, monto: e.target.value}))} className="input-field font-mono" />
-              <input placeholder="Observaciones" value={pagarePagForm.observaciones} onChange={e => setPagarePagForm(f => ({...f, observaciones: e.target.value}))} className="input-field" />
-            </div>
-            <div className="flex gap-2 justify-end">
-              <button onClick={() => setShowCobrarPagareModal(false)} className="btn-ghost text-xs">Cancelar</button>
-              <button onClick={async () => {
-                await api.distribuidora.pagares.pay(selectedPagare.id, {
-                  monto: parseInt(pagarePagForm.monto) || 0,
-                  fecha: new Date().toISOString().split("T")[0],
-                  observaciones: pagarePagForm.observaciones || undefined,
-                })
-                setShowCobrarPagareModal(false)
-                setPagarePagForm({ monto: "", observaciones: "" })
-                await loadPagares()
-                toast.success("Cobro registrado", `₲ ${pagarePagForm.monto}`)
-              }} className="btn-primary text-xs bg-emerald-600 hover:bg-emerald-700">Confirmar Cobro</button>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* MODAL: Registrar Nota de Crédito de Entrega */}

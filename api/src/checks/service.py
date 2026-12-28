@@ -224,6 +224,9 @@ async def get_check(db: AsyncSession, check_id: str) -> Check | None:
     return result.scalar_one_or_none()
 
 
+HOY = "(now() AT TIME ZONE 'America/Asuncion')::date"
+
+
 async def _vigentes(db: AsyncSession, company_id: str, t: str = "") -> str:
     from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
     desde = f"{t}fecha_vencimiento >= '2026-01-01'"
@@ -280,11 +283,11 @@ async def list_checks(
             ch.fecha_emision, ch.fecha_vencimiento, ch.payment_id, ch.accounts_receivable_id,
             ch.reemplaza_check_id, ch.es_diferido, ch.plaza, ch.monto_cobrado, ch.bank_deposit_id, ch.estado, ch.observaciones, ch.created_at, ch.updated_at,
             CASE 
-                WHEN ch.fecha_vencimiento IS NOT NULL AND ch.fecha_vencimiento < CURRENT_DATE THEN (CURRENT_DATE - ch.fecha_vencimiento)::int 
+                WHEN ch.fecha_vencimiento IS NOT NULL AND ch.fecha_vencimiento < {HOY} THEN ({HOY} - ch.fecha_vencimiento)::int 
                 ELSE 0 
             END as dias_vencido,
             CASE 
-                WHEN ch.fecha_vencimiento > CURRENT_DATE THEN (ch.fecha_vencimiento - CURRENT_DATE)::int 
+                WHEN ch.fecha_vencimiento > {HOY} THEN (ch.fecha_vencimiento - {HOY})::int 
                 ELSE 0 
             END as dias_para_cobro
         FROM checks ch
@@ -304,6 +307,10 @@ async def list_checks(
 async def get_checks_summary(db: AsyncSession, company_id: str, vigente_only: bool = False, fecha_desde: date | None = None, fecha_hasta: date | None = None) -> dict:
     where_extra = ""
     params: dict = {"cid": uuid.UUID(company_id)}
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    vencido = "tipo = 'pagare' AND estado = 'rechazado'"
+    if await regla_empresa(db, company_id, CONTROL_ESTRICTO):  # el pagaré no se rechaza: queda en cartera y vence (05-13)
+        vencido = f"tipo = 'pagare' AND estado IN ('cartera', 'rechazado') AND fecha_vencimiento < {HOY}"
     if vigente_only:
         where_extra += " AND " + await _vigentes(db, company_id)
     if fecha_desde:
@@ -338,8 +345,8 @@ async def get_checks_summary(db: AsyncSession, company_id: str, vigente_only: bo
             -- Pagarés
             COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares_activos,
             COALESCE(COUNT(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado') THEN id END), 0) as cant_pagares_activos,
-            COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares_vencidos,
-            COALESCE(COUNT(CASE WHEN tipo = 'pagare' AND estado = 'rechazado' THEN id END), 0) as cant_pagares_vencidos,
+            COALESCE(SUM(CASE WHEN {vencido} THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares_vencidos,
+            COALESCE(COUNT(CASE WHEN {vencido} THEN id END), 0) as cant_pagares_vencidos,
             COALESCE(SUM(CASE WHEN tipo = 'pagare' THEN monto ELSE 0 END), 0) as total_pagares_historico
         FROM checks
         WHERE company_id = :cid {where_extra}
