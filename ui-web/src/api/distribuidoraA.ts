@@ -1,8 +1,10 @@
 import { client, downloadAuthenticated, COMPANY_ID } from "./index"
 
+export interface RangoNumeracion { tipo: string; fecha: string; desde: string; hasta: string; cantidad: number; salto: number; exenta: number; gravada_5: number; iva_5: number; gravada_10: number; iva_10: number; total: number }
+
 export const rg90Api = {
   ventas: (p: { fecha_desde: string; fecha_hasta: string }) =>
-    client.get<{ total_registros: number; total_iva_10: number; total_iva_5: number; total_general: number; a_revisar?: { fecha_emision: string; tipo_comprobante_label: string; numero_comprobante: string; nombre_comprador: string; total: number; motivo: string }[] }>("/api/reports/fiscal/rg90/ventas", p),
+    client.get<{ total_registros: number; total_iva_10: number; total_iva_5: number; total_general: number; rangos?: RangoNumeracion[]; a_revisar?: { fecha_emision: string; tipo_comprobante_label: string; numero_comprobante: string; nombre_comprador: string; total: number; motivo: string }[] }>("/api/reports/fiscal/rg90/ventas", p),
   descargar: (ext: "xlsx" | "zip", p: { fecha_desde: string; fecha_hasta: string }) =>
     downloadAuthenticated(`/api/reports/export/rg90/ventas.${ext}`, p, `libro_ventas_rg90_${p.fecha_desde}_${p.fecha_hasta}.${ext}`),
 }

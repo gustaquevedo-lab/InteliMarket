@@ -112,6 +112,27 @@ export default function SifenPage() {
             <div>IVA 5%<p className="text-lg font-bold font-mono">{formatPYG(totales.total_iva_5)}</p></div>
           </div>
         ))}
+        {!!totales?.rangos?.length && (
+          <details className="text-xs" data-panel="numeracion-usada">
+            <summary className="cursor-pointer font-semibold">Numeración usada por día</summary>
+            <p className="text-gray-500 my-1">Cuando la numeración salta se abre otro renglón; «sin usar» son los números que no aparecen en todo el período. Gravadas sin IVA; las notas de crédito van en negativo.</p>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left">
+                <thead><tr className="text-gray-500">{["Fecha", "Tipo", "Primer número", "Último número", "Cant.", "Exentas", "Gravadas 5%", "IVA 5%", "Gravadas 10%", "IVA 10%", "Total"].map((h, i) => <th key={h} className={`p-1 ${i > 3 ? "text-right" : ""}`}>{h}</th>)}</tr></thead>
+                <tbody>
+                  {totales.rangos.map((r, i) => (
+                    <tr key={i} className="border-t border-gray-100 dark:border-gray-800">
+                      <td className="p-1 whitespace-nowrap">{r.fecha}</td><td className="p-1">{r.tipo}</td>
+                      <td className="p-1 whitespace-nowrap font-mono">{r.desde}{r.salto > 0 && <span className="block font-sans text-amber-600">{r.salto === 1 ? "1 número sin usar antes" : `${r.salto} números sin usar antes`}</span>}</td>
+                      <td className="p-1 whitespace-nowrap font-mono">{r.hasta}</td><td className="p-1 text-right">{r.cantidad}</td>
+                      {[r.exenta, r.gravada_5, r.iva_5, r.gravada_10, r.iva_10, r.total].map((n, j) => <td key={j} className="p-1 text-right whitespace-nowrap font-mono">{formatPYG(n)}</td>)}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        )}
         {!!totales?.a_revisar?.length && (
           <div className="text-xs" data-panel="libro-a-revisar">
             <p className="font-semibold text-amber-600 mb-1">Revisar antes de declarar: {totales.a_revisar.length} comprobantes</p>

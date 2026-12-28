@@ -12,6 +12,7 @@ Nota: consultas migradas a los nombres reales del esquema (modelos ORM):
   anulado=false → estado <> 'cancelado'.
 """
 
+from bisect import bisect_left
 from collections import Counter
 from datetime import date, timedelta
 from typing import Optional
@@ -1283,6 +1284,37 @@ def _numero_fiscal(cdc, numero_legacy, numero) -> str:
     return str(numero or "")
 
 
+def numeracion_usada(registros: list) -> list:
+    """Regla 03-25 (Facvent.exe): por día, los tramos corridos de números usados con sus exentas y gravadas.
+    Cuando la numeración salta se abre otro renglón; `salto` dice cuántos números justo
+    antes del tramo no aparecen en ningún día del período (una fecha adelantada no es un número perdido)."""
+    def clave(x):
+        partes = str(x["numero_comprobante"]).split("-")
+        corrido = len(partes) == 3 and partes[2].isdigit()
+        d, m, a = (x["fecha_emision"] or "01/01/1900").split("/")
+        return x["tipo_comprobante_label"], "-".join(partes[:2]) if corrido else "", int(partes[2]) if corrido else 0, f"{a}-{m}-{d}"
+    filas, usados = [], {}
+    for x in registros:
+        usados.setdefault(clave(x)[:2], set()).add(clave(x)[2])
+    usados = {k: sorted(v) for k, v in usados.items()}
+    for x in sorted(registros, key=lambda x: (clave(x)[0], clave(x)[1], clave(x)[3], clave(x)[2])):
+        tipo, punto, n, dia = clave(x)
+        f = filas[-1] if filas else None
+        if not (f and (f["tipo"], f["punto"], f["_dia"]) == (tipo, punto, dia) and n - f["_ultimo"] in (0, 1)):
+            serie = usados[(tipo, punto)]
+            i = bisect_left(serie, n)
+            f = {"tipo": tipo, "punto": punto, "_dia": dia, "fecha": x["fecha_emision"], "desde": x["numero_comprobante"], "cantidad": 0,
+                 "salto": n - serie[i - 1] - 1 if punto and i else 0,
+                 "exenta": 0, "gravada_5": 0, "iva_5": 0, "gravada_10": 0, "iva_10": 0, "total": 0}
+            filas.append(f)
+        f["_ultimo"], f["hasta"] = n, x["numero_comprobante"]
+        f["cantidad"] += 1
+        for k in ("exenta", "gravada_5", "iva_5", "gravada_10", "iva_10", "total"):
+            f[k] += x[k]
+    filas.sort(key=lambda f: (f["_dia"], f["tipo"], f["punto"], f["_ultimo"]))
+    return [{k: v for k, v in f.items() if k[0] != "_"} for f in filas]
+
+
 def _identidad_fiscal(ruc, ci) -> tuple:
     """(tipo, numero, dv) segun RG90: 11 RUC, 12 cedula, 15 sin nombre."""
     r = str(ruc or "").strip()
@@ -1386,6 +1418,7 @@ async def get_fiscal_rg90_ventas(
                | {"motivo": "Número repetido" if veces[(x["tipo_comprobante"], x["numero_comprobante"])] > 1 else "Sin código electrónico"}
                for x in registros if veces[(x["tipo_comprobante"], x["numero_comprobante"])] > 1 or (hay_cdc and not x["cdc"])]
     return {
+        "rangos": numeracion_usada(registros),
         "a_revisar": revisar[:200],
         "periodo": {"fecha_desde": str(fecha_desde) if fecha_desde else None,
                     "fecha_hasta": str(fecha_hasta) if fecha_hasta else None,

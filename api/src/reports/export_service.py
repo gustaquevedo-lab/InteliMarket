@@ -981,6 +981,20 @@ def export_fiscal_rg90_ventas_xlsx(data: dict) -> bytes:
         tot_cell.border = Border(top=Side(style="thin", color="065F46"), bottom=Side(style="double", color="065F46"))
 
     _auto_width(ws)
+    if data.get("rangos"):
+        ws2 = wb.create_sheet("Numeración usada")
+        cols = [("Fecha", "fecha"), ("Tipo", "tipo"), ("Primer número", "desde"), ("Último número", "hasta"), ("Cantidad", "cantidad"),
+                ("Números sin usar antes", "salto"), ("Exentas", "exenta"), ("Gravadas 5%", "gravada_5"), ("IVA 5%", "iva_5"),
+                ("Gravadas 10%", "gravada_10"), ("IVA 10%", "iva_10"), ("Total", "total")]
+        ws2.append([h for h, _ in cols])
+        for c in ws2[1]:
+            c.font = BOLD_FONT
+        for r in data["rangos"]:
+            ws2.append([r[k] for _, k in cols])
+        for fila in ws2.iter_rows(min_row=2, min_col=5):
+            for c in fila:
+                c.number_format = CURRENCY_FMT
+        _auto_width(ws2)
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
