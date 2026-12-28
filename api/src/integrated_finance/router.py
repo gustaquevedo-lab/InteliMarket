@@ -20,6 +20,7 @@ from api.src.integrated_finance.schemas import (
     AutoReconcileResult, ConsolidatedDashboard,
     CashReconciliationResponse, PnlReconciliationResponse,
 )
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa, tiene_permiso
 from api.src.integrated_finance import service, auto_posting, pdf_reports, libro
 from datetime import date
 from fastapi.responses import StreamingResponse
@@ -39,7 +40,10 @@ async def _require_ledger_role(db: AsyncSession, user: dict):
     from api.src.rbac.service import get_user_roles
 
     roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user["id"]), uuid.UUID(user["tenant_id"]))}
-    if not roles & _LEDGER_ROLES:
+    if roles & _LEDGER_ROLES:
+        return
+    # Con control estricto manda el permiso, que es lo que tiene el rol Contabilidad (09-16)
+    if not (await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO) and await tiene_permiso(db, user, "accounting:write")):
         raise HTTPException(status_code=403, detail="Se requiere rol Finanzas o Gerente para esta acción contable")
 
 

@@ -1809,6 +1809,7 @@ export const api = {
     posSupervisorPins: () => client.get<{ supervisors: { id: string; nombre: string; rol: string; pin_hash: string }[] }>("/v1/auth/pos-supervisor-pins"),
     users: {
       list: () => client.get<TenantUser[]>("/v1/auth/users"),
+      ingresos: (id: string) => client.get<{ cuando: string; ip: string | null; equipo: string | null }[]>(`/v1/auth/users/${id}/ingresos`),
       create: (data: { email: string; password?: string; nombre: string; telefono?: string; rol?: string; role_id?: string }) =>
         client.post<{ id: string; email: string; nombre: string; rol: string; temporary_password?: string }>("/v1/auth/users", data),
       update: (id: string, data: { nombre?: string; telefono?: string; rol?: string; role_id?: string; activo?: boolean; foto_url?: string }) =>

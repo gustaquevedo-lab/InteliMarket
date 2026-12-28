@@ -1,4 +1,4 @@
-import { formatDate } from "../../utils/format"
+import { formatDate, formatDateTime } from "../../utils/format"
 import { useState, useEffect, useMemo, useCallback } from "react"
 import {
   Users, Plus, Edit, KeyRound, Search, Loader2, Power, Copy, Check,
@@ -23,6 +23,7 @@ export default function UsuariosPage() {
   const [deleting, setDeleting] = useState(false)
   const [tempPasswordFor, setTempPasswordFor] = useState<{ email: string; password: string } | null>(null)
   const [resetPasswordFor, setResetPasswordFor] = useState<TenantUser | null>(null)
+  const [ingresosDe, setIngresosDe] = useState<TenantUser | null>(null)
   const toast = useToast()
 
   const fetchData = useCallback(async () => {
@@ -451,7 +452,11 @@ export default function UsuariosPage() {
                         {u.telefono || "—"}
                       </td>
                       <td className="p-3.5 font-mono text-slate-400 text-[11px]">
-                        {u.last_login ? formatDate(u.last_login) : "Sin registro"}
+                        {u.last_login ? (
+                          <button type="button" onClick={() => setIngresosDe(u)} title="Ver ingresos y equipos" className="cursor-pointer underline decoration-dotted underline-offset-4 hover:text-blue-600">
+                            {formatDate(u.last_login)}
+                          </button>
+                        ) : "Sin registro"}
                       </td>
                       <td className="p-3.5 text-center">
                         <button
@@ -515,6 +520,7 @@ export default function UsuariosPage() {
       </div>
 
       {/* ── MODAL DE CREACIÓN / EDICIÓN ── */}
+      {ingresosDe && <IngresosModal usuario={ingresosDe} onClose={() => setIngresosDe(null)} />}
       {showModal && (
         <UserModal
           user={editingUser}
@@ -901,6 +907,43 @@ function ResetPasswordModal({
           </button>
         </div>
       </div>
+    </Modal>
+  )
+}
+
+/** "Chrome en Windows": lo que alcanza para reconocer el equipo. El texto completo queda al pasar el mouse. */
+function nombreEquipo(ua: string | null): string {
+  if (!ua) return "Sin datos"
+  const sistema = /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iPhone o iPad" : /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : ""
+  const programa = /Electron/.test(ua) ? "Programa de caja" : /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Aplicación"
+  return sistema ? `${programa} en ${sistema}` : ua.slice(0, 40)
+}
+
+function IngresosModal({ usuario, onClose }: { usuario: TenantUser; onClose: () => void }) {
+  const [filas, setFilas] = useState<{ cuando: string; ip: string | null; equipo: string | null }[] | null>(null)
+  const [error, setError] = useState("")
+  useEffect(() => { api.auth.users.ingresos(usuario.id).then(setFilas).catch((e) => setError(e?.message || "No se pudo cargar")) }, [usuario.id])
+  return (
+    <Modal open onClose={onClose} title={`Ingresos de ${usuario.nombre}`}>
+      {error ? <p className="text-sm text-rose-600">{error}</p>
+        : !filas ? <Loader2 className="mx-auto my-8 h-5 w-5 animate-spin text-slate-400" />
+        : !filas.length ? <p className="py-6 text-center text-sm text-slate-500">Todavía no hay ingresos anotados. Se anotan desde el próximo.</p>
+        : (
+          <div className="max-h-96 overflow-y-auto">
+            <table className="w-full text-sm">
+              <thead className="text-left text-xs text-slate-500"><tr><th className="py-2">Fecha y hora</th><th>Equipo</th><th>IP</th></tr></thead>
+              <tbody>
+                {filas.map((f, i) => (
+                  <tr key={i} data-ingreso className="border-t border-slate-100 dark:border-slate-800">
+                    <td className="whitespace-nowrap py-2 pr-4 tabular-nums">{formatDateTime(f.cuando)}</td>
+                    <td className="pr-4" title={f.equipo || ""}>{nombreEquipo(f.equipo)}</td>
+                    <td className="tabular-nums">{f.ip || "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
     </Modal>
   )
 }

@@ -32,14 +32,15 @@ async def _get_customer_email_phone(db: AsyncSession, customer_id: str) -> tuple
 
 
 async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo: str = "venta.creada", extra: dict | None = None):
-    if not customer_phone or not sale.company_id:
+    # Apagado por decisión del dueño: solo sale en la empresa que lo prenda en su configuración.
+    if not customer_phone or not sale.company_id or not await permisos.regla_empresa(db, sale.company_id, "whatsapp_ventas"):
         return
     template = await get_wa_template(db, sale.company_id, tipo)
     if not template:
         return
 
     from sqlalchemy import select, func, or_
-    import pytz
+    from zoneinfo import ZoneInfo
     from datetime import datetime, timezone
 
     # 1. Ticket / Número
@@ -121,10 +122,10 @@ async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo
         pass
 
     # 6. Fecha local Paraguay (America/Asuncion)
-    py_tz = pytz.timezone("America/Asuncion")
+    py_tz = ZoneInfo("America/Asuncion")
     sale_date = getattr(sale, "created_at", None) or datetime.now(timezone.utc)
     if sale_date.tzinfo is None:
-        sale_date = pytz.utc.localize(sale_date).astimezone(py_tz)
+        sale_date = sale_date.replace(tzinfo=timezone.utc).astimezone(py_tz)
     else:
         sale_date = sale_date.astimezone(py_tz)
     fecha_str = sale_date.strftime("%d/%m/%Y %H:%M")
@@ -196,8 +197,13 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
         except Exception:
             pass
 
-    # WhatsApp notification
-    await _send_sale_wa(db, sale, customer_phone)
+    # WhatsApp: si falla el aviso, el asiento y la factura electrónica siguen
+    try:
+        await _send_sale_wa(db, sale, customer_phone)
+    except Exception:
+        logging.getLogger("intelimarket.sales").exception("No se envió el aviso de la venta %s", sale.id)
+        await db.rollback()
+        await db.refresh(sale)
 
     # Auto-generate InteliCont entry
     await _asentar_venta(db, sale)
@@ -208,7 +214,6 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
     if tipo_comprobante in ("ticket", "factura"):
         try:
             from api.src.intelifact import emision
-            import logging
             _log = logging.getLogger("intelimarket.sales")
             if await emision.config_activa(db, sale.company_id):
                 await emision.emitir_venta(db, str(sale.id))
@@ -216,7 +221,6 @@ async def fire_sale_side_effects(db: AsyncSession, sale, tipo_comprobante: str) 
                 # Regla 03-12: solo emisión vía Intelifact; no caer al cliente SIFEN legacy.
                 _log.info("Intelifact inactivo para empresa %s; venta %s queda sin emitir", sale.company_id, sale.id)
         except Exception:
-            import logging
             logging.getLogger("intelimarket.sales").exception("Fallo la emision electronica de la venta %s", sale.id)
             await db.rollback()
 
@@ -264,8 +268,8 @@ async def create_sale(body: SaleCreate, db: AsyncSession = Depends(get_db)):
         await fire_sale_side_effects(db, sale, body.tipo_comprobante)
     except Exception:
         # La venta ya esta guardada (commit de arriba); un efecto secundario
-        # que falle no debe convertirse en un 500 para el cajero.
-        pass
+        # que falle no debe convertirse en un 500 para el cajero, pero tiene que verse.
+        logging.getLogger("intelimarket.sales").exception("Fallaron los pasos posteriores de la venta %s", sale.id)
     return sale
 
 

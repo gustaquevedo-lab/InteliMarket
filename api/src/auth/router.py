@@ -1,9 +1,10 @@
 """Auth API router"""
 
+import logging
 import secrets
 import uuid
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Request, status, UploadFile, File
 from sqlalchemy import select, update, delete, text
 from sqlalchemy.sql import func
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +27,7 @@ from api.src.common.rate_limit import login_rate_limit
 from api.src.tenants.service import create_tenant_with_schema, get_user_tenants, get_tenant_by_id
 from api.src.tenants.models import UserTenant
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/auth", tags=["auth"])
 
 
@@ -70,8 +72,19 @@ async def register(
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
 
 
+async def _anotar_ingreso(db: AsyncSession, user_id, request: Request) -> None:
+    """Equipo e IP de cada ingreso (11-17). Si no se puede anotar, el ingreso sigue igual."""
+    from api.src.plataforma.audit import client_ip
+    try:
+        async with db.begin_nested():
+            await db.execute(text("INSERT INTO user_ingresos (user_id, ip, equipo) VALUES (:u, :ip, :e)"),
+                             {"u": str(user_id), "ip": client_ip(request), "e": (request.headers.get("user-agent") or "")[:300] or None})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("No se anotó el ingreso de %s: %s", user_id, e)
+
+
 @router.post("/login", response_model=TokenResponse, dependencies=[Depends(login_rate_limit)])
-async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     clean_input = (body.email or "").strip().lower()
     auto_email = f"{clean_input}@intelimarket.com.py" if "@" not in clean_input else clean_input
 
@@ -109,6 +122,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
             current_session_id=session_id
         )
     )
+    await _anotar_ingreso(db, user.id, request)
     await db.commit()
 
     # Get user's primary tenant
@@ -586,6 +600,17 @@ async def list_tenant_users(
         )
         for user, tenant_rol in rows
     ]
+
+
+@router.get("/users/{user_id}/ingresos")
+async def ingresos_de_usuario(user_id: uuid.UUID, token_data: dict = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    """Últimos 100 ingresos de un usuario de la empresa, con equipo e IP (11-17)."""
+    if not _is_tenant_admin(token_data):
+        raise HTTPException(status_code=403, detail="Solo administradores pueden ver los ingresos")
+    filas = (await db.execute(text("""SELECT i.cuando, i.ip, i.equipo FROM user_ingresos i
+        WHERE i.user_id = :u AND EXISTS (SELECT 1 FROM user_tenants t WHERE t.user_id = i.user_id AND t.tenant_id = :t)
+        ORDER BY i.cuando DESC LIMIT 100"""), {"u": str(user_id), "t": str(token_data.get("tenant_id"))})).mappings().all()
+    return [dict(f) for f in filas]
 
 
 async def _rol_estricto(db: AsyncSession, token_data: dict, role_id, texto):
