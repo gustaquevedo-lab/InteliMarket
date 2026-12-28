@@ -386,10 +386,6 @@ export default function ImprimirChequeContinentalModal({
       toast.error("Monto inválido", "El monto del cheque debe ser mayor a cero.")
       return
     }
-    if (!beneficiario.trim()) {
-      toast.error("Falta beneficiario", "Ingrese la persona o razón social a favor de quien se libra el cheque.")
-      return
-    }
 
     setImprimiendo(true)
     try {
@@ -1182,7 +1178,7 @@ export default function ImprimirChequeContinentalModal({
             {/* Beneficiario ("Páguese a la orden de") */}
             <div className="sm:col-span-8">
               <label className="text-xs font-black text-slate-700 dark:text-slate-300 block mb-1">
-                Páguese a la orden de (Beneficiario / Razón Social) *
+                Páguese a la orden de (Opcional — vacío = al portador)
               </label>
               <input
                 type="text"
@@ -1337,7 +1333,7 @@ export default function ImprimirChequeContinentalModal({
                             {noALaOrden && <span className="ml-2 font-bold text-purple-800">*** NO A LA ORDEN ***</span>}
                           </>
                         ) : (
-                          <span className="text-slate-400 italic font-normal">Nombre o razón social del proveedor</span>
+                          <span className="text-slate-400 italic font-normal">En blanco (al portador)</span>
                         )}
                       </div>
                     </div>
@@ -1433,7 +1429,7 @@ export default function ImprimirChequeContinentalModal({
             <button
               type="button"
               onClick={handleImprimirOficial}
-              disabled={imprimiendo || monto <= 0 || !beneficiario.trim()}
+              disabled={imprimiendo || monto <= 0}
               className="px-5 py-2.5 rounded-xl text-xs font-black bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/20 disabled:opacity-50 disabled:cursor-not-allowed transition flex items-center gap-2"
             >
               {imprimiendo ? (
