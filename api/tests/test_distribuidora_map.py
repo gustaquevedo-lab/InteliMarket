@@ -54,7 +54,7 @@ async def test_get_map_customers_excludes_without_coords():
     even when they're the only rows returned (empty mock result ↔ DB filtered them).
     """
     db = _make_db_session()
-    # Simulate DB returning 0 rows (WHERE lat IS NOT NULL filtered them out)
+    # Simulate DB returning 0 rows (WHERE latitud IS NOT NULL filtered them out)
     db.execute.return_value = _mock_result([])
 
     result = await get_map_customers(db, "00000000-0000-0000-0000-000000000099")
@@ -70,8 +70,8 @@ async def test_get_map_customers_includes_geocoded():
     customer = MagicMock()
     customer.id = customer_id
     customer.razon_social = "Distribuidora Norte SA"
-    customer.lat = Decimal("-25.30001234")
-    customer.lng = Decimal("-57.50001234")
+    customer.latitud = Decimal("-25.30001234")
+    customer.longitud = Decimal("-57.50001234")
     customer.direccion = "Av. Mariscal 123"
     customer.ciudad = "Asuncion"
     customer.telefono = "0981000000"

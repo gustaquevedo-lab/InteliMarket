@@ -18,6 +18,8 @@ class FichaComercial(BaseModel):
     contribuyente: Optional[str] = Field(default=None, max_length=120)
     telefono2: Optional[str] = Field(default=None, max_length=25)
     observacion: Optional[str] = None
+    latitud: Optional[float] = Field(default=None, ge=-90, le=90)
+    longitud: Optional[float] = Field(default=None, ge=-180, le=180)
 
 
 class CustomerCreate(FichaComercial):
@@ -99,6 +101,8 @@ class CustomerResponse(BaseModel):
     ci: Optional[str] = None
     razon_social: str
     codigo_legacy: Optional[str] = None
+    latitud: Optional[float] = None
+    longitud: Optional[float] = None
     nombre_fantasia: Optional[str] = None
     condicion_iva: Optional[str] = None
     direccion: Optional[str] = None

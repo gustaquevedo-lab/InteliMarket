@@ -218,15 +218,17 @@ class CustomerAgreementResponse(BaseModel):
 # ─── Sales Routes ────────────────────────────────────────────
 
 class SalesRouteCreate(BaseModel):
-    nombre: str
-    codigo: Optional[str] = None
-    user_id: UUID
-    dias_semana: Optional[list[int]] = None
-    zona: Optional[str] = None
+    nombre: str = Field(min_length=1, max_length=100)
+    codigo: str = Field(min_length=1, max_length=20)
+    funcionario_codigo: str
+    division_id: int
+    dias_semana: list[int] = []
+    zona: Optional[str] = Field(None, max_length=100)
 
 
 class RouteCustomerCreate(BaseModel):
     customer_id: UUID
+    confirmar: bool = False
     orden_visita: int = 0
     dia_semana: Optional[int] = None
 

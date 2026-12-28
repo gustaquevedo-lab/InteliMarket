@@ -266,8 +266,10 @@ class SalesRoute(Base):
     company_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     nombre = Column(String(100), nullable=False)
     codigo = Column(String(20))
-    user_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    # Sales rep assigned to this route
+    user_id = Column(UUID(as_uuid=True), index=True)  # vacío si el vendedor todavía no tiene usuario
+    funcionario_codigo = Column(String(20))
+    codigo_legacy = Column(String(20))
+    division_id = Column(Integer, comment="sales_divisions.codigo")
 
     dias_semana = Column(JSON, comment="[1,3,5] for Monday, Wednesday, Friday")
     zona = Column(String(100))
@@ -278,6 +280,15 @@ class SalesRoute(Base):
 
     customers = relationship("RouteCustomer", back_populates="route", cascade="all, delete-orphan")
     visits = relationship("RouteVisit", back_populates="route", cascade="all, delete-orphan")
+
+
+class SalesDivision(Base):
+    """División de venta: un cliente puede estar en una ruta de cada una."""
+    __tablename__ = "sales_divisions"
+
+    company_id = Column(UUID(as_uuid=True), primary_key=True)
+    codigo = Column(Integer, primary_key=True, autoincrement=False)
+    nombre = Column(String(100), nullable=False)
 
 
 class RouteCustomer(Base):

@@ -2226,17 +2226,23 @@ def sync_vendedores(pg, my):
 
 def sync_rutas(pg, my):
     with my.cursor() as cur:
-        cur.execute("SELECT ID, IDFUNCIONARIO, DIAS, DESCRIPCION, ZONA, IDRUTA FROM rutas WHERE ID > 0")
+        cur.execute("SELECT ID, IDFUNCIONARIO, DIAS, DESCRIPCION, ZONA, IDDIVISION FROM rutas WHERE ID > 0")
         legacy_rows = cur.fetchall()
+        cur.execute("SELECT ID, DESCRIPTION FROM division")
+        divisiones = [(COMPANY_ID, d, (txt(n) or f"División {d}")[:100]) for d, n in cur.fetchall()]
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            cur.executemany("INSERT INTO sales_divisions (company_id, codigo, nombre) VALUES (%s, %s, %s) "
+                            "ON CONFLICT (company_id, codigo) DO UPDATE SET nombre = excluded.nombre", divisiones)
     rows = []
-    for (rid, idfunc, dias, descr, zona, idruta) in legacy_rows:
+    for (rid, idfunc, dias, descr, zona, div) in legacy_rows:
         rows.append((
             uuid.uuid5(NS, f"ruta:{rid}"), COMPANY_ID, (txt(descr) or f"Ruta {rid}")[:100],
             str(rid)[:20], txt_keep(idfunc, 20), json.dumps(decode_dias_semana(dias)),
-            txt_keep(zona, 100), "activo",
+            txt_keep(zona, 100), "activo", int(div or 0) or None,
         ))
     n = upsert(pg, "sales_routes", ["id", "company_id", "nombre", "codigo_legacy",
-                                     "funcionario_codigo", "dias_semana", "zona", "estado"], rows)
+                                     "funcionario_codigo", "dias_semana", "zona", "estado", "division_id"], rows)
     # La ruta cambia de vendedor en el legacy (5014 -> 5018): la app la busca por usuario y se la mostraba al anterior.
     if not DRY_RUN:
         with pg.cursor() as cur:
@@ -2292,7 +2298,7 @@ def sync_zparruta(pg, my, rutas_validas):
             cur.execute(
                 "DELETE FROM route_customers rc "
                 "USING sales_routes sr "
-                "WHERE rc.route_id = sr.id AND sr.company_id = %s "
+                "WHERE rc.route_id = sr.id AND sr.company_id = %s AND sr.codigo_legacy IS NOT NULL "
                 "AND NOT (rc.id = ANY(%s)) "
                 "AND NOT EXISTS (SELECT 1 FROM route_visits rv WHERE rv.route_customer_id = rc.id)",
                 (COMPANY_ID, active_ids),
@@ -3114,7 +3120,7 @@ def _coordenadas(lat, lon):
 
 
 def sync_paresa_maestros(pg, my):
-    """Reglas 08-01..08-09, 11-08: CODISAP, cuenta servicio, ramo/subramo/zparruta, equipos de frio y division de rutas."""
+    """Reglas 08-01..08-09, 11-08: CODISAP, cuenta servicio, ramo/subramo/zparruta, equipos de frio."""
     with my.cursor() as cur:
         cur.execute("SELECT CODIGO, CODISAP, CODCTASERVICIO FROM productos WHERE CODISAP IS NOT NULL OR CODCTASERVICIO IS NOT NULL")
         prod_rows = cur.fetchall()
@@ -3134,8 +3140,6 @@ def sync_paresa_maestros(pg, my):
         mats = cur.fetchall()
         cur.execute("SELECT IDTIPOMAT, TIPOMATERIAL FROM tipomateriales")
         tipos = {k: txt_keep(v, 80) for (k, v) in cur.fetchall()}
-        cur.execute("SELECT IDRUTA, IDDIVISION FROM rutas")
-        rutas_div = cur.fetchall()
 
     if DRY_RUN:
         log(f"  paresa_maestros (DRY_RUN): prod={len(prod_rows)} zpar={len(zpar)} mat={len(mats)}")
@@ -3180,10 +3184,6 @@ def sync_paresa_maestros(pg, my):
                    WHERE id = %s""",
                 c_upd,
             )
-
-        r_upd = [(int(div or 0), uuid.uuid5(NS, f"ruta:{idr}")) for (idr, div) in rutas_div if idr is not None]
-        if r_upd:
-            cur.executemany("UPDATE sales_routes SET division_id = %s WHERE id = %s", r_upd)
     pg.commit()
 
     mat_rows = []

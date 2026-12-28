@@ -5,7 +5,7 @@ const campo = "w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark
 
 export const FICHA_VACIA: CustomerFicha = {
   cod_subramo: null, cobrador_id: null, precio_politica: 0, credito_preventa_habilitado: false, canal_venta: null, categoria_cliente: null,
-  barrio: null, zona: null, contribuyente: null, telefono2: null, observacion: null,
+  barrio: null, zona: null, contribuyente: null, telefono2: null, observacion: null, latitud: null, longitud: null,
 }
 
 export const fichaDe = (c: Customer & Partial<CustomerFicha>) =>
@@ -18,6 +18,27 @@ export function cambios<T extends object>(antes: T, ahora: T): Partial<T> {
 
 function Campo({ titulo, children }: { titulo: string; children: ReactNode }) {
   return <label className="block"><span className="block font-black uppercase text-[10px] text-slate-400 mb-1">{titulo}</span>{children}</label>
+}
+
+/** Se pega tal como la da Google Maps: «-22.547012, -55.733215». */
+function Ubicacion({ value, onChange }: { value: CustomerFicha; onChange: (v: CustomerFicha) => void }) {
+  const actual = value.latitud != null && value.longitud != null ? `${value.latitud}, ${value.longitud}` : ""
+  const [txt, setTxt] = useState(actual)
+  const [mal, setMal] = useState(false)
+  useEffect(() => { if (!mal) setTxt(actual) }, [actual]) // eslint-disable-line react-hooks/exhaustive-deps
+  const salir = () => {
+    const [la, lo, resto] = txt.split(",").map(x => (x.trim() ? Number(x) : NaN))
+    if (!txt.trim()) { setMal(false); return onChange({ ...value, latitud: null, longitud: null }) }
+    const ok = resto === undefined && Math.abs(la) <= 90 && Math.abs(lo) <= 180 && la !== 0 && lo !== 0
+    setMal(!ok)
+    if (ok) onChange({ ...value, latitud: la, longitud: lo })
+  }
+  return (
+    <>
+      <input className={campo} data-campo="ubicacion" placeholder="-22.547012, -55.733215" value={txt} onChange={e => setTxt(e.target.value)} onBlur={salir} />
+      {mal && <span className="block text-[10px] text-rose-600 mt-1">Pegá latitud y longitud separadas por una coma. No se guarda hasta corregirla.</span>}
+    </>
+  )
 }
 
 /** Pestaña «Comercial» de la ficha del cliente, solo para la distribuidora (11-01). */
@@ -67,6 +88,7 @@ export default function FichaComercialCliente({ value, onChange }: { value: Cust
             onChange={e => poner("credito_preventa_habilitado", e.target.checked)} />
           Puede comprar a crédito desde la preventa
         </label>
+        <Campo titulo="Ubicación (latitud, longitud)"><Ubicacion value={value} onChange={onChange} /></Campo>
         <Campo titulo="Canal de venta">{texto("canal_venta", 40, cat.canales)}</Campo>
         <Campo titulo="Categoría">{texto("categoria_cliente", 10, cat.categorias)}</Campo>
         <Campo titulo="Barrio">{texto("barrio", 60, cat.barrios)}</Campo>

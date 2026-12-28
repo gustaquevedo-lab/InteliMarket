@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select, func, and_, or_, cast, Date
+from sqlalchemy import select, func, and_, or_, cast, update, text, Date
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
@@ -435,17 +435,85 @@ async def list_routes(db: AsyncSession, company_id: str, user_id: str | None = N
     q = select(m.SalesRoute).where(m.SalesRoute.company_id == UUID(company_id))
     if user_id:
         q = q.where(m.SalesRoute.user_id == UUID(user_id))
-    q = q.order_by(m.SalesRoute.nombre).limit(100)
-    result = await db.execute(q)
-    return result.scalars().all()
+    rutas = (await db.execute(q.order_by(m.SalesRoute.nombre).limit(1000))).scalars().all()
+    vend = {k: v.nombre for k, v in (await _vendedores(db, company_id)).items()}
+    divs = {d.codigo: d.nombre for d in await _divisiones(db, company_id)}
+    clientes = dict((await db.execute(select(m.RouteCustomer.route_id, func.count()).group_by(m.RouteCustomer.route_id))).all())
+    return [{**{c.name: getattr(r, c.name) for c in m.SalesRoute.__table__.columns}, "vendedor": vend.get(r.funcionario_codigo),
+             "division": divs.get(r.division_id), "clientes": clientes.get(r.id, 0)} for r in rutas]
+
+
+async def _vendedores(db: AsyncSession, company_id) -> dict:
+    """{código: vendedor}. Mostrador y otros dueños de rutas no son vendedores del sistema: salen del padrón del personal."""
+    return {v.codigo: v for v in (await db.execute(text("""
+        SELECT r.funcionario_codigo AS codigo, r.nombre, r.user_id, r.activo FROM sales_reps r
+         WHERE r.company_id = :c AND r.funcionario_codigo IS NOT NULL
+        UNION ALL
+        SELECT e.codigo, e.nombre, NULL, true FROM employees e
+         WHERE e.company_id = :c AND e.codigo IN (SELECT funcionario_codigo FROM sales_routes WHERE company_id = :c)
+           AND NOT EXISTS (SELECT 1 FROM sales_reps r WHERE r.company_id = e.company_id AND r.funcionario_codigo = e.codigo)
+        ORDER BY 2"""), {"c": str(company_id)})).all()}
+
+
+async def _divisiones(db: AsyncSession, company_id):
+    return (await db.execute(select(m.SalesDivision).where(m.SalesDivision.company_id == UUID(str(company_id)))
+                             .order_by(m.SalesDivision.nombre))).scalars().all()
+
+
+async def route_options(db: AsyncSession, company_id: str):
+    return {"vendedores": [{"codigo": v.codigo, "nombre": v.nombre} for v in (await _vendedores(db, company_id)).values() if v.activo],
+            "divisiones": [{"codigo": d.codigo, "nombre": d.nombre} for d in await _divisiones(db, company_id)]}
+
+
+async def _datos_ruta(db: AsyncSession, company_id, data: dict, route_id: UUID | None = None) -> dict:
+    """Las reglas del alta de rutas del legacy: con división y sin repetir el número."""
+    rep = (await _vendedores(db, company_id)).get(data["funcionario_codigo"])
+    if not rep:
+        raise HTTPException(400, "Elegí el vendedor de la ruta")
+    if data["division_id"] not in {d.codigo for d in await _divisiones(db, company_id)}:
+        raise HTTPException(400, "Falta asignar la división")
+    if any(d not in range(7) for d in data["dias_semana"]):
+        raise HTTPException(400, "Día de la semana no válido")
+    q = select(m.SalesRoute.id).where(m.SalesRoute.company_id == UUID(str(company_id)),
+                                      or_(m.SalesRoute.codigo == data["codigo"], m.SalesRoute.codigo_legacy == data["codigo"]))
+    if route_id:
+        q = q.where(m.SalesRoute.id != route_id)
+    if (await db.execute(q.limit(1))).scalar_one_or_none():
+        raise HTTPException(409, f"Ya figura la ruta {data['codigo']}: elegí otro número")
+    return {**data, "user_id": rep.user_id}
 
 
 async def create_route(db: AsyncSession, company_id: str, data: dict):
-    obj = m.SalesRoute(company_id=UUID(company_id), **data)
+    obj = m.SalesRoute(company_id=UUID(company_id), **await _datos_ruta(db, company_id, data))
     db.add(obj)
     await db.commit()
     await db.refresh(obj)
     return obj
+
+
+async def _ruta(db: AsyncSession, route_id) -> m.SalesRoute:
+    obj = await db.get(m.SalesRoute, UUID(str(route_id)))
+    if not obj:
+        raise HTTPException(404, "Ruta no encontrada")
+    return obj
+
+
+async def update_route(db: AsyncSession, route_id, data: dict):
+    obj = await _ruta(db, route_id)
+    for k, v in (await _datos_ruta(db, obj.company_id, data, obj.id)).items():
+        setattr(obj, k, v)
+    await db.commit()
+    await db.refresh(obj)
+    return obj
+
+
+async def delete_route(db: AsyncSession, route_id):
+    obj = await _ruta(db, route_id)
+    for modelo, motivo in ((m.RouteCustomer, "contiene clientes"), (m.RouteVisit, "tiene visitas registradas")):
+        if (await db.execute(select(modelo.id).where(modelo.route_id == obj.id).limit(1))).scalar_one_or_none():
+            raise HTTPException(409, f"No se puede eliminar una ruta que {motivo}")
+    await db.delete(obj)
+    await db.commit()
 
 
 async def get_route(db: AsyncSession, route_id: str):
@@ -472,6 +540,7 @@ async def list_route_customers(db: AsyncSession, route_id: str):
             "orden_visita": rc.orden_visita,
             "dia_semana": rc.dia_semana,
             "created_at": rc.created_at.isoformat() if rc.created_at else None,
+            "customer_codigo": c.codigo_legacy if c else None,
             "customer_nombre": (c.razon_social or c.nombre) if c else "Cliente desconocido",
             "customer_direccion": (c.direccion or "") if c else "",
             "latitud": float(c.latitud) if c and c.latitud is not None else None,
@@ -482,7 +551,31 @@ async def list_route_customers(db: AsyncSession, route_id: str):
 
 
 async def add_route_customer(db: AsyncSession, route_id: str, data: dict):
-    obj = m.RouteCustomer(route_id=UUID(route_id), **data)
+    """Las reglas de RUTA.exe, en su orden: no repetir el cliente, que tenga ubicación (salvo rutas de mostrador) y que no
+    esté en otra ruta de la misma división: si es del mismo vendedor se confirma, si es de otro no se puede."""
+    from api.src.customers.models import Customer
+    confirmar = data.pop("confirmar", False)
+    ruta = await _ruta(db, route_id)
+    cliente = await db.get(Customer, data["customer_id"])
+    if not cliente or cliente.company_id != ruta.company_id:
+        raise HTTPException(404, "Cliente no encontrado")
+    otras = (await db.execute(
+        select(m.SalesRoute).join(m.RouteCustomer, m.RouteCustomer.route_id == m.SalesRoute.id)
+        .where(m.SalesRoute.company_id == ruta.company_id, m.RouteCustomer.customer_id == cliente.id))).scalars().all()
+    if any(o.id == ruta.id for o in otras):
+        raise HTTPException(409, "El cliente ya figura en esta ruta")
+    vend = {k: v.nombre for k, v in (await _vendedores(db, ruta.company_id)).items()}
+    if not (cliente.latitud and cliente.longitud) and "MOSTRAD" not in (vend.get(ruta.funcionario_codigo) or "").upper():
+        raise HTTPException(400, "El cliente no tiene ubicación: cargala en su ficha antes de agregarlo a la ruta")
+    if ruta.division_id is not None:
+        misma = [o for o in otras if o.division_id == ruta.division_id]
+        ajena = next((o for o in misma if o.funcionario_codigo != ruta.funcionario_codigo), None)
+        if ajena:
+            raise HTTPException(409, f"El cliente ya figura en la ruta {ajena.nombre}, de la misma división, "
+                                     f"del vendedor {vend.get(ajena.funcionario_codigo) or ajena.funcionario_codigo}")
+        if misma and not confirmar:
+            return {"confirmar": f"El cliente ya figura en la ruta {misma[0].nombre}, de la misma división y vendedor. ¿Agregarlo también a esta?"}
+    obj = m.RouteCustomer(route_id=ruta.id, **data)
     db.add(obj)
     await db.commit()
     await db.refresh(obj)
@@ -494,6 +587,7 @@ async def remove_route_customer(db: AsyncSession, rc_id: str):
     obj = result.scalar_one_or_none()
     if not obj:
         raise HTTPException(404, "Cliente de ruta no encontrado")
+    await db.execute(update(m.RouteVisit).where(m.RouteVisit.route_customer_id == obj.id).values(route_customer_id=None))
     await db.delete(obj)
     await db.commit()
     return True
@@ -1113,8 +1207,8 @@ async def get_map_routes(db: AsyncSession, company_id: str) -> list[dict]:
                 "customer_id": str(c.id),
                 "razon_social": c.razon_social,
                 "orden_visita": rc.orden_visita,
-                "lat": float(c.lat) if c.lat is not None else None,
-                "lng": float(c.lng) if c.lng is not None else None,
+                "lat": float(c.latitud) if c.latitud is not None else None,
+                "lng": float(c.longitud) if c.longitud is not None else None,
                 "visit_status": stops_by_customer.get(str(c.id), "pending"),
             })
 
@@ -1155,8 +1249,8 @@ async def get_map_customers(db: AsyncSession, company_id: str) -> list[dict]:
         )
         .where(
             Customer.company_id == UUID(company_id),
-            Customer.lat.isnot(None),
-            Customer.lng.isnot(None),
+            Customer.latitud.isnot(None),
+            Customer.longitud.isnot(None),
         )
         .order_by(Customer.razon_social)
     )
@@ -1212,8 +1306,8 @@ async def get_map_customers(db: AsyncSession, company_id: str) -> list[dict]:
         output.append({
             "customer_id": cid,
             "razon_social": customer.razon_social,
-            "lat": float(customer.lat),
-            "lng": float(customer.lng),
+            "lat": float(customer.latitud),
+            "lng": float(customer.longitud),
             "route_id": route_id,
             "color_index": color_idx,
             "visit_status": stops_by_customer.get(cid, "pending"),

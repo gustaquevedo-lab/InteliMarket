@@ -1,5 +1,4 @@
 import { useEntityLookup, getCustomerName } from "../../hooks/useEntityLookup"
-import { usePermissions } from "../../context/PermissionsContext"
 import { useState, useEffect } from "react"
 import { useNavigate } from "react-router-dom"
 import { api, COMPANY_ID } from "../../api"
@@ -15,6 +14,10 @@ import {
 import CustomerSearchInput, { CustomerOption } from "../../components/CustomerSearchInput"
 import SupplierSearchInput from "../../components/SupplierSearchInput"
 import CurrencyInput from "../../components/CurrencyInput"
+import { useConfirm } from "../../components/ConfirmDialog"
+
+const DIAS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
+const RUTA_VACIA = { id: "", nombre: "", codigo: "", funcionario_codigo: "", division_id: "", zona: "", dias_semana: [] as number[] }
 
 type Tab = "dashboard" | "importacion" | "acuerdos" | "rutas" | "credito"
 
@@ -48,10 +51,7 @@ const StatusBadge = ({ status }: { status: string }) => {
 export default function DistribuidoraPage() {
   const navigate = useNavigate()
   useEntityLookup()
-  const { hasPermission } = usePermissions()
   const [custMap, setCustMap] = useState<Record<string, string>>({})
-  const [usersMap, setUsersMap] = useState<Record<string, string>>({})
-  const [sellersList, setSellersList] = useState<any[]>([])
 
   useEffect(() => {
     api.customers.list({ limit: 1000 }).then((res: any) => {
@@ -60,19 +60,12 @@ export default function DistribuidoraPage() {
       list.forEach((c: any) => { if (c.id) map[c.id] = c.razon_social || c.nombre || c.ruc })
       setCustMap(map)
     }).catch(() => {})
-
-    if (hasPermission("users:manage")) api.auth.users.list().then((list: any) => {
-      const map: Record<string, string> = {}
-      const userArr = Array.isArray(list) ? list : []
-      userArr.forEach((u: any) => { if (u.id) map[u.id] = u.nombre || u.email })
-      setUsersMap(map)
-      setSellersList(userArr)
-    }).catch(() => {})
   }, [])
 
   const { user } = useAuth()
   const companyId = COMPANY_ID
   const toast = useToast()
+  const confirm = useConfirm()
   const [tab, setTab] = useState<Tab>("dashboard")
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState("")
@@ -92,7 +85,9 @@ export default function DistribuidoraPage() {
   const [showAgreementForm, setShowAgreementForm] = useState(false)
   const [agrForm, setAgrForm] = useState<any>({ customer_id: "", numero: "", nombre: "", tipo: "precio_especial", fecha_inicio: "", fecha_fin: "", descuento_general_pct: 0, plazo_pago_dias: 0, limite_credito: 0 })
   const [showRouteForm, setShowRouteForm] = useState(false)
-  const [routeForm, setRouteForm] = useState<any>({ nombre: "", codigo: "", user_id: "", zona: "", dias_semana: [] })
+  const [routeForm, setRouteForm] = useState(RUTA_VACIA)
+  const [opcionesRuta, setOpcionesRuta] = useState<{ vendedores: { codigo: string; nombre: string }[]; divisiones: { codigo: number; nombre: string }[] }>({ vendedores: [], divisiones: [] })
+  const [buscarRuta, setBuscarRuta] = useState("")
   const [showVisitModal, setShowVisitModal] = useState(false)
   const [visitForm, setVisitForm] = useState<any>({ customer_id: "", fecha_planificada: "", estado: "pendiente" })
   const [showAuthForm, setShowAuthForm] = useState(false)
@@ -140,11 +135,12 @@ export default function DistribuidoraPage() {
         const a = await api.distribuidora.customerAgreements.list(companyId)
         setCustomerAgreements(a)
       } else if (tab === "rutas") {
-        const [r, v] = await Promise.all([
+        const [r, v, o] = await Promise.all([
           api.distribuidora.routes.list(companyId),
           api.distribuidora.visits.list(companyId),
+          api.distribuidora.routes.opciones(companyId),
         ])
-        setRoutes(r); setVisits(v)
+        setRoutes(r); setVisits(v); setOpcionesRuta(o)
         if (selectedRoute) {
           const rc = await api.distribuidora.routes.customers.list(selectedRoute)
           setRouteCustomers(rc)
@@ -194,12 +190,24 @@ export default function DistribuidoraPage() {
     } catch (e: any) { toast.error("Error", e.message) }
   }
 
-  const handleCreateRoute = async () => {
+  const handleSaveRoute = async () => {
+    const { id, ...datos } = { ...routeForm, nombre: routeForm.nombre.trim(), codigo: routeForm.codigo.trim(), division_id: Number(routeForm.division_id) }
+    if (!datos.nombre || !datos.codigo || !datos.funcionario_codigo || !datos.division_id) return toast.error("Faltan datos", "Cargá nombre, número, vendedor y división.")
     try {
-      await api.distribuidora.routes.create(companyId, routeForm)
-      toast.success("Ruta creada")
+      if (id) await api.distribuidora.routes.update(id, datos)
+      else await api.distribuidora.routes.create(companyId, datos)
+      toast.success(id ? "Ruta actualizada" : "Ruta creada")
       setShowRouteForm(false)
-      setRouteForm({ nombre: "", codigo: "", user_id: "", zona: "", dias_semana: [] })
+      fetchAll()
+    } catch (e: any) { toast.error("Error", e.message) }
+  }
+
+  const handleDeleteRoute = async (r: any) => {
+    if (!await confirm({ title: "Eliminar ruta", message: `¿Eliminar la ruta ${r.nombre}?`, confirmText: "Eliminar" })) return
+    try {
+      await api.distribuidora.routes.remove(r.id)
+      toast.success("Ruta eliminada")
+      setSelectedRoute("")
       fetchAll()
     } catch (e: any) { toast.error("Error", e.message) }
   }
@@ -226,14 +234,21 @@ export default function DistribuidoraPage() {
   const handleAddRouteCustomer = async () => {
     if (!selectedRoute || !addCustomerRoute) return
     try {
-      await api.distribuidora.routes.customers.add(selectedRoute, { customer_id: addCustomerRoute })
+      const datos = { customer_id: addCustomerRoute }
+      const r = await api.distribuidora.routes.customers.add(selectedRoute, datos)
+      if (r.confirmar) {
+        if (!await confirm({ title: "Cliente en otra ruta", message: r.confirmar, confirmText: "Agregar", variant: "warning" })) return
+        await api.distribuidora.routes.customers.add(selectedRoute, { ...datos, confirmar: true })
+      }
       toast.success("Cliente agregado a ruta")
       setAddCustomerRoute("")
+      setSelectedCustomerToAdd(null)
       fetchAll()
-    } catch (e: any) { toast.error("Error", e.message) }
+    } catch (e: any) { toast.error("No se agregó", e.message) }
   }
 
   const handleRemoveRouteCustomer = async (rcId: string) => {
+    if (!await confirm({ title: "Quitar cliente", message: "¿Quitar este cliente de la ruta?", confirmText: "Quitar" })) return
     try {
       await api.distribuidora.routes.customers.remove(rcId)
       toast.success("Cliente removido de la ruta")
@@ -302,7 +317,7 @@ export default function DistribuidoraPage() {
         <div className="flex gap-2">
           {tab === "importacion" && <button onClick={() => setShowContainerForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" />Nuevo contenedor</button>}
           {tab === "acuerdos" && <button onClick={() => setShowAgreementForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" />Nuevo acuerdo</button>}
-          {tab === "rutas" && <button onClick={() => setShowRouteForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" />Nueva ruta</button>}
+          {tab === "rutas" && <button onClick={() => { setRouteForm(RUTA_VACIA); setShowRouteForm(true) }} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" />Nueva ruta</button>}
           {tab === "credito" && <button onClick={() => setShowAuthForm(true)} className="btn-primary flex items-center gap-2"><Plus className="w-4 h-4" />Solicitar autorización</button>}
         </div>
       </div>
@@ -520,16 +535,17 @@ export default function DistribuidoraPage() {
               <h3 className="font-bold text-gray-900 dark:text-white">Rutas de Preventa</h3>
               <span className="text-xs text-slate-500">{routes.length} configuradas</span>
             </div>
-            <div className="space-y-2">
-              {routes.map(r => (
+            <input className="input-field" name="buscar_ruta" placeholder="Buscar por ruta, vendedor o división" value={buscarRuta} onChange={e => setBuscarRuta(e.target.value)} />
+            <div className="space-y-2 max-h-[70vh] overflow-y-auto">
+              {routes.filter(r => [r.nombre, r.codigo, r.codigo_legacy, r.vendedor, r.funcionario_codigo, r.division].join(" ").toLowerCase().includes(buscarRuta.trim().toLowerCase())).map(r => (
                 <button key={r.id} onClick={() => setSelectedRoute(r.id)}
                   className={"w-full text-left p-3.5 rounded-2xl border transition-all " + (selectedRoute === r.id ? "border-blue-500 bg-blue-50/50 dark:bg-blue-950/20 shadow-sm" : "border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300")}>
                   <p className="font-bold text-sm text-slate-900 dark:text-white">{r.nombre}</p>
-                  <p className="text-xs text-slate-500">{r.codigo} — {r.zona || "Sin zona asignada"}</p>
+                  <p className="text-xs text-slate-500">{r.codigo || r.codigo_legacy} · {r.division || "Sin división"} · {(r.dias_semana || []).map((d: number) => DIAS[d]).join(", ") || "Todos los días"} · {r.clientes} clientes</p>
                   <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80">
                     <UserIcon className="w-3.5 h-3.5 text-slate-400" />
                     <span>Preventista:</span>
-                    <span className="font-bold text-slate-800 dark:text-slate-200">{usersMap[r.user_id] || r.user_id?.slice(0, 8) || "No asignado"}</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-200">{r.vendedor || r.funcionario_codigo || "No asignado"}</span>
                   </div>
                 </button>
               ))}
@@ -554,6 +570,12 @@ export default function DistribuidoraPage() {
                         El supervisor estructura el orden de visita; el preventista lo recibe estructurado en su app Inteliforce.
                       </p>
                     </div>
+                    {(() => { const r = routes.find(x => x.id === selectedRoute); return r && (
+                      <div className="flex gap-2 ml-auto">
+                        <button className="btn-secondary text-xs" onClick={() => { setRouteForm({ id: r.id, nombre: r.nombre, codigo: r.codigo || r.codigo_legacy || "", funcionario_codigo: r.funcionario_codigo || "", division_id: String(r.division_id || ""), zona: r.zona || "", dias_semana: r.dias_semana || [] }); setShowRouteForm(true) }}>Editar ruta</button>
+                        <button className="btn-secondary text-xs" onClick={() => handleDeleteRoute(r)}>Eliminar ruta</button>
+                      </div>
+                    ) })()}
                     <button
                       onClick={handleOptimizeRoute}
                       disabled={optimizingRoute || routeCustomers.filter((rc: any) => rc.tiene_gps).length < 2}
@@ -634,7 +656,7 @@ export default function DistribuidoraPage() {
                               <p className="font-semibold text-xs text-gray-900 dark:text-white">
                                 {rc.customer_nombre || getCustomerName(rc.customer_id)}
                               </p>
-                              <p className="font-mono text-[10px] text-gray-400">{rc.customer_id.slice(0, 13)}...</p>
+                              <p className="font-mono text-[10px] text-gray-400">Cód. {rc.customer_codigo || "-"}</p>
                             </td>
                             <td className="table-td text-xs text-gray-500 max-w-[180px] truncate">
                               {rc.customer_direccion || "-"}
@@ -653,7 +675,7 @@ export default function DistribuidoraPage() {
                               )}
                             </td>
                             <td className="table-td text-xs">
-                              {rc.dia_semana != null ? ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"][rc.dia_semana] : "-"}
+                              {rc.dia_semana != null ? DIAS[rc.dia_semana] : "-"}
                             </td>
                             <td className="table-td text-right">
                               <button
@@ -952,31 +974,31 @@ export default function DistribuidoraPage() {
       {showRouteForm && (
         <div className="fixed inset-0 bg-black/40 z-50 flex items-center justify-center p-4" onClick={() => setShowRouteForm(false)}>
           <div className="bg-white dark:bg-slate-800 rounded-2xl p-6 w-full max-w-lg" onClick={e => e.stopPropagation()}>
-            <h2 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">Nueva Ruta de Preventa</h2>
+            <h2 className="text-lg font-bold mb-4 text-slate-900 dark:text-white">{routeForm.id ? "Editar ruta" : "Nueva Ruta de Preventa"}</h2>
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="label-field">Nombre de la Ruta *</label>
-                  <input className="input-field" placeholder="Ej: Zona Norte - Mayoristas" value={routeForm.nombre} onChange={e => setRouteForm({ ...routeForm, nombre: e.target.value })} />
+                  <input name="nombre_ruta" maxLength={100} className="input-field" placeholder="Ej: Zona Norte - Mayoristas" value={routeForm.nombre} onChange={e => setRouteForm({ ...routeForm, nombre: e.target.value })} />
                 </div>
                 <div>
-                  <label className="label-field">Código de Ruta *</label>
-                  <input className="input-field font-mono uppercase" placeholder="RUT-NORTE" value={routeForm.codigo} onChange={e => setRouteForm({ ...routeForm, codigo: e.target.value })} />
+                  <label className="label-field">Número de Ruta *</label>
+                  <input name="codigo_ruta" maxLength={20} className="input-field font-mono" placeholder="Ej: 460" value={routeForm.codigo} onChange={e => setRouteForm({ ...routeForm, codigo: e.target.value })} />
                 </div>
               </div>
               <div>
-                <label className="label-field">Preventista Asignado *</label>
-                <select
-                  className="input-field"
-                  value={routeForm.user_id}
-                  onChange={e => setRouteForm({ ...routeForm, user_id: e.target.value })}
-                >
-                  <option value="">-- Seleccionar preventista --</option>
-                  {sellersList.map((u: any) => (
-                    <option key={u.id} value={u.id}>
-                      {u.nombre || u.email} {u.rol ? `(${u.rol})` : ""}
-                    </option>
-                  ))}
+                <label className="label-field">Vendedor *</label>
+                <select name="vendedor_ruta" className="input-field" value={routeForm.funcionario_codigo} onChange={e => setRouteForm({ ...routeForm, funcionario_codigo: e.target.value })}>
+                  <option value="">Elegir vendedor</option>
+                  {opcionesRuta.vendedores.map(v => <option key={v.codigo} value={v.codigo}>{v.codigo} · {v.nombre}</option>)}
+                  {routeForm.funcionario_codigo && !opcionesRuta.vendedores.some(v => v.codigo === routeForm.funcionario_codigo) && <option value={routeForm.funcionario_codigo}>{routeForm.funcionario_codigo} (inactivo)</option>}
+                </select>
+              </div>
+              <div>
+                <label className="label-field">División *</label>
+                <select name="division_ruta" className="input-field" value={routeForm.division_id} onChange={e => setRouteForm({ ...routeForm, division_id: e.target.value })}>
+                  <option value="">Elegir división</option>
+                  {opcionesRuta.divisiones.map(d => <option key={d.codigo} value={d.codigo}>{d.nombre}</option>)}
                 </select>
               </div>
               <div>
@@ -986,7 +1008,7 @@ export default function DistribuidoraPage() {
               <div>
                 <label className="label-field">Días de Semana de Recorrido</label>
                 <div className="flex gap-2">
-                  {["Dom","Lun","Mar","Mié","Jue","Vie","Sáb"].map((d, i) => (
+                  {DIAS.map((d, i) => (
                     <button key={i} type="button" onClick={() => {
                       const arr = [...(routeForm.dias_semana || [])]
                       const idx = arr.indexOf(i)
@@ -1002,7 +1024,7 @@ export default function DistribuidoraPage() {
             </div>
             <div className="flex gap-3 mt-6">
               <button onClick={() => setShowRouteForm(false)} className="btn-secondary flex-1">Cancelar</button>
-              <button onClick={handleCreateRoute} className="btn-primary flex-1">Crear Ruta</button>
+              <button onClick={handleSaveRoute} className="btn-primary flex-1">{routeForm.id ? "Guardar" : "Crear Ruta"}</button>
             </div>
           </div>
         </div>

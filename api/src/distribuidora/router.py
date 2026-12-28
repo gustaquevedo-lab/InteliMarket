@@ -363,6 +363,23 @@ async def create_route(
     return await service.create_route(db, company_id, body.model_dump())
 
 
+@router.get("/routes/opciones/{company_id}")
+async def route_options(company_id: str, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
+    """Vendedores y divisiones que se pueden elegir para una ruta."""
+    return await service.route_options(db, company_id)
+
+
+@router.put("/routes/{route_id}")
+async def update_route(route_id: UUID, body: sc.SalesRouteCreate, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
+    return await service.update_route(db, route_id, body.model_dump())
+
+
+@router.delete("/routes/{route_id}")
+async def delete_route(route_id: UUID, db: AsyncSession = Depends(get_db), _=Depends(require_auth)):
+    await service.delete_route(db, route_id)
+    return {"success": True}
+
+
 @router.get("/routes/detail/{route_id}")
 async def get_route(
     route_id: str,
