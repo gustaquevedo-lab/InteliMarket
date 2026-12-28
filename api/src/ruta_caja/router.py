@@ -43,6 +43,31 @@ async def _ve_todas(db: AsyncSession, user: dict) -> bool:
     return await tiene_permiso(db, user, "ruta_caja:operate") or await tiene_permiso(db, user, "ruta_caja:authorize")
 
 
+async def _solo_su_sucursal(db: AsyncSession, user: dict, sucursal: str | None = None, sesion: str | None = None, autorizacion: str | None = None,
+                            liquidaciones: list | None = None) -> None:
+    """11-13: quien tiene sucursal en el padrón cierra, autoriza y deposita solo las cajas de esa sucursal. Gerentes y directores, todas;
+    quien no está en el padrón no tiene límite (hay que cargarle la sucursal en su ficha)."""
+    if not await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO):
+        return
+    propia = (await db.execute(text(
+        "SELECT sucursal_codigo FROM employees WHERE company_id = :c AND user_id = :u AND sucursal_codigo IS NOT NULL ORDER BY activo DESC LIMIT 1"),
+        {"c": str(user["company_id"]), "u": str(user["id"])})).scalar()
+    if not propia:
+        return
+    cuales = {str(sucursal).strip() or "1"} if sucursal is not None else set()
+    if sesion or autorizacion or liquidaciones:
+        cuales |= {f[0] for f in (await db.execute(text("""
+            SELECT DISTINCT COALESCE(s.sucursal, '1') FROM route_sessions s
+            WHERE s.company_id = :c AND (s.id = CAST(:s AS uuid)
+               OR s.id IN (SELECT route_session_id FROM route_session_authorizations WHERE id = CAST(:a AS uuid))
+               OR s.id IN (SELECT route_session_id FROM route_liquidations WHERE id = ANY(CAST(:l AS uuid[]))))"""),
+            {"c": str(user["company_id"]), "s": sesion, "a": autorizacion, "l": [str(x) for x in liquidaciones or []]})).all()}
+    if cuales - {propia}:
+        from api.src.credit_accounts.service import resolve_user_approval_level
+        if await resolve_user_approval_level(db, user["id"], user["tenant_id"]) < 2:
+            raise HTTPException(status_code=403, detail="Esa caja es de otra sucursal: la maneja su encargado o un gerente")
+
+
 # ───────────────────── Route Sessions ─────────────────────────
 
 @router.post("/route-sessions", response_model=RouteSessionResponse)
@@ -97,6 +122,7 @@ async def cambiar_sucursal(
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
+    await _solo_su_sucursal(db, user, sucursal=body.sucursal, sesion=session_id)
     return await service.cambiar_sucursal(db, user["company_id"], session_id, body.sucursal)
 
 
@@ -119,6 +145,7 @@ async def approve_preclose_auth(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
+    await _solo_su_sucursal(db, current_user, autorizacion=auth_id)
     return await service.approve_preclose_authorization(
         db, auth_id, current_user["id"], body.observaciones if body else ""
     )
@@ -128,8 +155,9 @@ async def approve_preclose_auth(
 async def virtual_close_session(
     session_id: str,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_permission("ruta_caja:operate")),
+    current_user: dict = Depends(require_permission("ruta_caja:operate")),
 ):
+    await _solo_su_sucursal(db, current_user, sesion=session_id)
     detail = await service.virtual_close_session(db, session_id)
     session = detail["session"]
     liq = detail.get("liquidation")
@@ -221,6 +249,7 @@ async def close_session(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:operate")),
 ):
+    await _solo_su_sucursal(db, current_user, sesion=session_id)
     override_sup = None
     if body.diferencia_aprobada_motivo:
         from api.src.credit_accounts.service import resolve_user_approval_level
@@ -268,6 +297,7 @@ async def authorize_liquidation(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
+    await _solo_su_sucursal(db, current_user, liquidaciones=[liquidation_id])
     liq = await service.authorize_liquidation(db, liquidation_id, supervisor_id=current_user["id"])
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
@@ -282,6 +312,7 @@ async def observe_liquidation(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
+    await _solo_su_sucursal(db, current_user, liquidaciones=[liquidation_id])
     liq = await service.observe_liquidation(db, liquidation_id, current_user["id"], body.observaciones)
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
@@ -296,6 +327,7 @@ async def reject_liquidation(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:authorize")),
 ):
+    await _solo_su_sucursal(db, current_user, liquidaciones=[liquidation_id])
     liq = await service.reject_liquidation(db, liquidation_id, current_user["id"], body.observaciones)
     return RouteLiquidationResponse(
         **{c.key: getattr(liq, c.key) for c in liq.__table__.columns},
@@ -321,6 +353,7 @@ async def create_bank_deposit(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:deposit")),
 ):
+    await _solo_su_sucursal(db, current_user, liquidaciones=body.route_liquidation_ids)
     safe_body = body.model_copy(update={"company_id": current_user["company_id"], "created_by": current_user["id"]})
     return await service.create_bank_deposit(db, safe_body)
 
@@ -331,6 +364,7 @@ async def create_global_close(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_permission("ruta_caja:deposit")),
 ):
+    await _solo_su_sucursal(db, current_user, sucursal=body.sucursal or "1", liquidaciones=body.route_liquidation_ids)
     return await service.create_global_closing(
         db,
         company_id=current_user["company_id"],
