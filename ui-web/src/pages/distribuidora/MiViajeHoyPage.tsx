@@ -1,12 +1,11 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { MapPin, CheckCircle, XCircle, AlertCircle, Clock, ChevronDown, ChevronUp } from "lucide-react"
+import { MapPin, CheckCircle, XCircle, AlertCircle, Clock } from "lucide-react"
 import { useAuth } from "../../context/AuthContext"
 import { api, COMPANY_ID } from "../../api"
+import { formatPYG } from "../../utils/format"
 import type { Trip, TripStop, TripStopItem } from "../../api"
 
-const formatPYG = (n?: number | null) =>
-  n != null ? "Gs " + Math.round(n).toLocaleString("es-PY") : "–"
 
 type StopEstado = TripStop["estado"]
 
@@ -14,8 +13,8 @@ function estadoBadge(estado: StopEstado) {
   const map: Record<StopEstado, { label: string; cls: string }> = {
     pendiente: { label: "Pendiente", cls: "bg-gray-100 text-gray-600" },
     entregado: { label: "Entregado", cls: "bg-green-100 text-green-700" },
-    rechazado_parcial: { label: "Rchazo parcial", cls: "bg-orange-100 text-orange-700" },
-    rechazado_total: { label: "Rchazo total", cls: "bg-red-100 text-red-700" },
+    rechazado_parcial: { label: "Rechazo parcial", cls: "bg-orange-100 text-orange-700" },
+    rechazado_total: { label: "Rechazo total", cls: "bg-red-100 text-red-700" },
     faltante: { label: "Faltante", cls: "bg-yellow-100 text-yellow-700" },
   }
   const { label, cls } = map[estado] || { label: estado, cls: "bg-gray-100 text-gray-600" }
@@ -45,16 +44,18 @@ function ItemRow({
   const diferencia = asignada - entregada
 
   function setEntregada(v: string) {
-    const n = Math.min(Number(v) || 0, asignada)
+    const n = Math.max(0, Math.min(Number(v) || 0, asignada))
     const diff = asignada - n
-    onChange({ entregada: String(n), rechazada: value.rechazada, faltante: String(diff) })
+    // la diferencia va entera a lo que ya estaba marcado; si no, rechazo, que es lo habitual
+    const falta = Number(value.faltante) > 0
+    onChange({ entregada: v === "" ? "" : String(n), rechazada: falta ? "0" : String(diff), faltante: falta ? String(diff) : "0" })
   }
 
   return (
     <div className="border rounded-lg p-3 mb-2">
       <div className="flex justify-between text-sm mb-2">
-        <span className="font-medium text-gray-700">{item.product_id.slice(0, 12)}…</span>
-        <span className="text-gray-500">Asig: {asignada}</span>
+        <span className="font-medium text-gray-700">{item.producto || item.sku}</span>
+        <span className="text-gray-500">Lleva: {asignada}</span>
       </div>
       <div className="flex items-center gap-2">
         <label className="text-xs text-gray-500 w-20">Entregado</label>
@@ -70,7 +71,7 @@ function ItemRow({
       </div>
       {diferencia > 0 && (
         <div className="mt-2 flex items-center gap-3">
-          <span className="text-xs text-red-600 font-medium">Diferencia: {diferencia.toFixed(3)}</span>
+          <span className="text-xs text-red-600 font-medium">Diferencia: {Number(diferencia.toFixed(3))}</span>
           <div className="flex gap-2">
             <label className="flex items-center gap-1 text-xs">
               <input
@@ -113,7 +114,7 @@ function StopModal({
 }) {
   const items = stop.items || []
   const [itemInputs, setItemInputs] = useState<Record<string, { entregada: string; rechazada: string; faltante: string }>>(
-    () => Object.fromEntries(items.map((i) => [i.id, { entregada: String(i.cantidad_asignada), rechazada: "0", faltante: "0" }]))
+    () => Object.fromEntries(items.map((i) => [i.id, { entregada: String(Number(i.cantidad_asignada)), rechazada: "0", faltante: "0" }]))
   )
   const [firmado, setFirmado] = useState(false)
   const [obs, setObs] = useState("")
@@ -153,7 +154,7 @@ function StopModal({
         <div className="flex items-center justify-between p-4 border-b">
           <div>
             <h2 className="font-semibold text-base">Confirmar parada</h2>
-            <p className="text-xs text-gray-500">Pedido {stop.sales_order_id.slice(0, 8)}</p>
+            <p className="text-xs text-gray-500">{stop.cliente} · Factura {stop.factura || "sin emitir"}</p>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
         </div>
@@ -246,8 +247,8 @@ export default function MiViajeHoyPage() {
     if (!trip || !km) return
     setSavingKm(true)
     try {
-      const updated = await api.distribuidora.viajes.registerSalida(trip.id, Number(km), companyId)
-      setTrip(updated)
+      await api.distribuidora.viajes.registerSalida(trip.id, Number(km), companyId)
+      await loadTrip()
       setShowKmInput(false)
       setKm("")
     } catch (e: any) {
@@ -304,7 +305,7 @@ export default function MiViajeHoyPage() {
             <h1 className="font-bold text-base flex items-center gap-2">
               <MapPin className="h-4 w-4 text-blue-600" /> Mi Viaje
             </h1>
-            <p className="text-xs text-gray-500">{trip.patente} · {new Date().toLocaleDateString("es-PY")}</p>
+            <p className="text-xs text-gray-500">{trip.patente} · {trip.fecha.split("-").reverse().join("/")}</p>
           </div>
           <div className="text-right">
             <p className="text-sm font-semibold text-blue-700">{completadas}/{totalStops}</p>
@@ -370,14 +371,15 @@ export default function MiViajeHoyPage() {
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-medium text-sm truncate">
-                  Parada {stop.orden_visita} · {stop.customer_id.slice(0, 8)}
+                  {stop.orden_visita}. {stop.cliente}
                 </span>
                 {estadoBadge(stop.estado)}
               </div>
-              <p className="text-xs text-gray-500 mt-0.5">Pedido {stop.sales_order_id.slice(0, 8)}</p>
+              {stop.direccion && <p className="text-xs text-gray-500 mt-0.5">{stop.direccion}</p>}
+              <p className="text-xs text-gray-500 mt-0.5">{stop.factura || stop.pedido} · {stop.condicion === "credito" ? "Crédito" : "Contado"} · <b>{formatPYG(stop.total || 0)}</b></p>
               {stop.visited_at && (
                 <p className="text-xs text-gray-400">
-                  Confirmado {new Date(stop.visited_at).toLocaleTimeString("es-PY", { hour: "2-digit", minute: "2-digit" })}
+                  Confirmado {new Date(stop.visited_at).toLocaleTimeString("es-PY", { hour: "2-digit", minute: "2-digit", timeZone: "America/Asuncion" })}
                 </p>
               )}
             </div>

@@ -9,7 +9,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import select, delete, func, text
+from sqlalchemy import case, select, delete, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.viajes.models import Trip, TripStop, TripStopItem, TripVehicle
@@ -639,17 +639,37 @@ async def confirm_trip(db: AsyncSession, trip_id: str, company_id: str, aceptar_
     return trip
 
 
-async def get_mi_viaje_hoy(
-    db: AsyncSession, company_id: str, cobrador_id: str, fecha: date
-) -> Optional[Trip]:
-    result = await db.execute(
-        select(Trip).where(
-            Trip.company_id == company_id,
-            Trip.cobrador_id == cobrador_id,
-            Trip.fecha == fecha,
-        )
-    )
-    return result.scalar_one_or_none()
+async def get_mi_viaje_hoy(db: AsyncSession, company_id: str, cobrador_id: str, fecha: date) -> Optional[Trip]:
+    """El viaje del día del repartidor, con sus paradas. Puede tener más de uno: primero el que está en la calle, después el
+    listo para salir, y los terminados al final."""
+    trip = (await db.execute(
+        select(Trip)
+        .where(Trip.company_id == company_id, Trip.cobrador_id == cobrador_id, Trip.fecha == fecha, Trip.estado != "cancelado")
+        .order_by(case({"en_ruta": 0, "listo": 1, "armando": 2}, value=Trip.estado, else_=3), Trip.created_at)
+        .limit(1)
+    )).scalar_one_or_none()
+    if trip:
+        trip.stops = await _paradas(db, trip.id)
+    return trip
+
+
+async def _paradas(db: AsyncSession, trip_id) -> list[dict]:
+    """Las paradas con lo que el repartidor necesita leer: cliente, dirección, factura y nombre de cada producto."""
+    paradas = [dict(r) for r in (await db.execute(text("""
+        SELECT ts.id, ts.trip_id, ts.sales_order_id, ts.customer_id, ts.orden_visita, ts.estado, ts.firmado, ts.observaciones, ts.visited_at,
+               c.razon_social AS cliente, c.direccion, c.telefono, o.numero AS pedido, s.numero AS factura, o.condicion,
+               COALESCE(s.total, o.total)::bigint AS total
+        FROM trip_stops ts LEFT JOIN customers c ON c.id = ts.customer_id LEFT JOIN sales_orders o ON o.id = ts.sales_order_id
+        LEFT JOIN sales s ON s.id = o.sale_id
+        WHERE ts.trip_id = :t ORDER BY ts.orden_visita"""), {"t": str(trip_id)})).mappings()]
+    renglones: dict = {}
+    for r in (await db.execute(text("""
+            SELECT i.*, p.nombre AS producto, p.sku FROM trip_stop_items i JOIN trip_stops ts ON ts.id = i.stop_id
+            LEFT JOIN products p ON p.id = i.product_id WHERE ts.trip_id = :t ORDER BY p.nombre, i.id"""), {"t": str(trip_id)})).mappings():
+        renglones.setdefault(r["stop_id"], []).append(dict(r))
+    for x in paradas:
+        x["items"] = renglones.get(x["id"], [])
+    return paradas
 
 
 async def register_salida(

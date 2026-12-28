@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -91,7 +92,7 @@ async def get_mi_viaje_hoy(
     db: AsyncSession = Depends(get_db),
     current_user: dict = Depends(require_auth),
 ):
-    today = date.today()
+    today = datetime.now(ZoneInfo("America/Asuncion")).date()
     return await service.get_mi_viaje_hoy(db, company_id, current_user["sub"], today)
 
 

@@ -97,6 +97,8 @@ class TripStopItemResponse(BaseModel):
     cantidad_rechazada: Decimal
     cantidad_faltante: Decimal
     nc_id: Optional[IdStr] = None
+    producto: Optional[str] = None
+    sku: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -112,6 +114,13 @@ class TripStopResponse(BaseModel):
     firmado: bool
     observaciones: Optional[str] = None
     visited_at: Optional[datetime] = None
+    cliente: Optional[str] = None
+    direccion: Optional[str] = None
+    telefono: Optional[str] = None
+    pedido: Optional[str] = None
+    factura: Optional[str] = None
+    condicion: Optional[str] = None
+    total: Optional[int] = None
     items: Optional[List[TripStopItemResponse]] = None
 
     class Config:

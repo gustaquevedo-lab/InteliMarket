@@ -95,7 +95,7 @@ async def pedido(h, fs, its, iva, control):
     """Un pedido por el mismo camino que la oficina. Devuelve el pedido aprobado."""
     f = fs[0]; cred = f["IDTIPO_VENTA"] == 2
     dias = plazo_pactado(f)
-    c = dict(company_id=CID, warehouse_id=u5(f"wh:{f['IDDEPOSITO']}"), customer_id=u5(f"cli:{f['IDCLIENTE']}"), condicion="credito" if cred else "contado",
+    c = dict(company_id=CID, warehouse_id=u5(f"wh:{f['IDDEPOSITO']}"), customer_id=u5(f"cli:{f['IDCLIENTE']}"), condicion="credito" if cred else "contado", vendedor_codigo=cod(f["IDVENDEDOR"]) or None,
              usar_precios_servidor=False, items=[dict(product_id=u5(f"prod:{cod(i['IDPRODUCTOS'])}"), cantidad=i["CANTIDAD"], precio_unitario=i["PRECVENTA"],
              descuento_unitario=i["DESCUENTO"], iva_tasa=iva.get(u5(f"prod:{cod(i['IDPRODUCTOS'])}"), 10)) for i in its])
     if cred: c["plazo_dias"] = dias
@@ -326,6 +326,9 @@ async def cajas(h, D):
                         if mias and a.status_code == 200:
                             det = f"caja {i} factura {nfac[s[1]]:.0f}"; HECHAS.update(x["IDNOTACREDITO"] for x in mias); nc = await q("SELECT r.id,r.total,r.estado,r.route_session_id::text FROM returns r WHERE r.sale_id=:v", v=venta[nfac[s[1]]])
                             igual("el rechazo deja una nota aprobada, de su factura y en su caja", [x[2:] for x in nc], [("aprobado", str(sid))], det); cerca("total de la nota del rechazo", int(sum(x[1] for x in nc)), sum(ent(x["MONTO"]) for x in mias), 2 * len(lin), det)
+                            # 04-19: la base de comision suma los renglones negativos de cada vendedor
+                            com = await q("SELECT COALESCE(sum(-n.total),0), bool_and(n.vendedor_codigo IS NOT DISTINCT FROM v.vendedor_codigo), max(v.vendedor_codigo) FROM sales v JOIN returns r ON r.sale_id=v.id JOIN notas_credito_debito d ON d.id=r.nota_credito_id LEFT JOIN sales n ON n.numero='NC'||d.numero AND n.company_id=v.company_id AND n.total<0 WHERE v.id=:v", v=venta[nfac[s[1]]])
+                            igual("el rechazo resta en la comision del mismo vendedor", (int(com[0][0]), com[0][1], bool(com[0][2])), (int(sum(x[1] for x in nc)), True, True), det)
                             igual("unidades que vuelven al deposito", int((await hay_())[0][0] - st), sum(math.ceil(z["CANTIDAD"]) for z in lin), det)
                             todo = all(float(x[1]) == rec[x[0]] for x in its); igual("estado de la parada", (await q("SELECT estado FROM trip_stops WHERE id=:s", s=s[0]))[0][0], "rechazado_total" if todo else "rechazado_parcial", det)
                     como("sup"); a = await h.post(p(RUTA["llegada"]), json=dict(km_llegada=int(rs[-1]["KILOMLLEGADA"]))); cierto("llegada registrada", a.status_code == 200, a.text[:200])
