@@ -271,7 +271,7 @@ export default function CreditAccountsPage() {
       const result = await api.writeoffRequests.approve(id)
       toast.success(
         result.completo ? "Baja aprobada" : "Aprobación registrada",
-        result.completo ? "Ambas aprobaciones completas — el documento pasó a incobrable" : "Falta la segunda aprobación"
+        result.completo ? "El documento pasó a incobrable" : "Falta la segunda aprobación"
       )
       fetchData()
     } catch (e: any) {
@@ -836,7 +836,7 @@ export default function CreditAccountsPage() {
                       <FileX className="w-5 h-5 text-red-500" />
                       Bajas de Incobrables Pendientes (Write-offs)
                     </h3>
-                    <p className="text-xs text-gray-500 mt-0.5">Requiere doble aprobación de Gerencia y Finanzas antes de castigar la deuda</p>
+                    <p className="text-xs text-gray-500 mt-0.5">Intervienen dos personas distintas antes de castigar la deuda</p>
                   </div>
                   <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-red-50 text-red-700">
                     {writeoffRequests.length} pendientes

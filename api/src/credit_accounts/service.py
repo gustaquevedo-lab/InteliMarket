@@ -23,6 +23,7 @@ from api.src.credit_accounts.schemas import (
     DunningConfig, CustomerAdvanceCreate, AuthorizeExcessRequest, ApprovalTiersConfig,
 )
 from api.src.customers.models import Customer
+from api.src.integrated_finance import libro
 
 VALID_TIPOS_CREDITO = {"L", "C", "N", "S", "D"}
 LEVEL_LABELS = {1: "Encargado", 2: "Gerente", 3: "Director"}
@@ -1309,7 +1310,7 @@ async def apply_mora_surcharges(db: AsyncSession, company_id: str, user_id: str)
 
 async def request_writeoff(db: AsyncSession, company_id: str, data, user_id: str | None) -> dict:
     ar_result = await db.execute(
-        text("SELECT id, customer_id, saldo_pendiente, estado, numero_documento FROM accounts_receivable WHERE id = :id AND company_id = :cid"),
+        text("SELECT id, customer_id, saldo_pendiente, estado, numero_documento, fecha_vencimiento FROM accounts_receivable WHERE id = :id AND company_id = :cid"),
         {"id": str(data.accounts_receivable_id), "cid": company_id},
     )
     ar = ar_result.fetchone()
@@ -1317,6 +1318,8 @@ async def request_writeoff(db: AsyncSession, company_id: str, data, user_id: str
         return {"error": "Documento no encontrado"}
     if ar.estado != "pendiente":
         return {"error": f"El documento ya está en estado '{ar.estado}', no se puede dar de baja"}
+    if await libro.libro_activo(db, company_id) and (not ar.fecha_vencimiento or (libro.hoy() - ar.fecha_vencimiento).days <= MORA_BLOQUEO_DIAS):
+        return {"error": f"Solo se dan de baja documentos con más de {MORA_BLOQUEO_DIAS} días de vencidos"}
 
     existing = await db.execute(
         text("SELECT id FROM receivable_writeoff_requests WHERE accounts_receivable_id = :id AND estado = 'pendiente'"),
@@ -1357,6 +1360,33 @@ async def list_writeoff_requests(db: AsyncSession, company_id: str, estado: str 
     return [dict(row._mapping) for row in result.fetchall()]
 
 
+async def _aprobar_baja_con_asiento(db: AsyncSession, request: ReceivableWriteoffRequest, user_id: str, tenant_id: str) -> dict:
+    """05-19, empresas con libro único: la pide uno y la aprueba un gerente o director distinto; el saldo sale de Facturas firmadas a Incobrables.
+    Lo que se cobre después entra por la caja como otro ingreso, cuenta 3117 (Incobrables Recuperados)."""
+    if await resolve_user_approval_level(db, user_id, tenant_id) < 2:
+        return {"error": "No autorizado: la baja la aprueba un gerente o director"}
+    if str(request.solicitado_por or "") == str(user_id):
+        return {"error": "No autorizado: la aprueba una persona distinta de la que la pidió"}
+    ar = (await db.execute(text("""
+        SELECT a.saldo_pendiente, a.estado, a.numero_documento, c.razon_social FROM accounts_receivable a
+        LEFT JOIN customers c ON c.id = a.customer_id WHERE a.id = :id FOR UPDATE OF a"""), {"id": str(request.accounts_receivable_id)})).fetchone()
+    if not ar or ar.estado != "pendiente" or ar.saldo_pendiente <= 0:
+        return {"error": "El documento ya no está pendiente"}
+    request.monto = ar.saldo_pendiente  # pudo cobrarse una parte después del pedido
+    request.estado, request.aprobado_gerente_id, request.aprobado_gerente_at = "aprobado", uuid.UUID(user_id), datetime.now(timezone.utc)
+    await db.execute(text("UPDATE accounts_receivable SET estado = 'incobrable' WHERE id = :id"), {"id": str(request.accounts_receivable_id)})
+    try:
+        await libro.asentar(db, request.company_id, "incobrable", str(request.id), libro.hoy(),
+                            f"Incobrable {ar.numero_documento or ''} {ar.razon_social or ''}".strip(),
+                            [("4218", "debe", ar.saldo_pendiente), ("1124", "haber", ar.saldo_pendiente)], numero=ar.numero_documento)
+    except (libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+        await db.rollback()
+        return {"error": str(e)}
+    await db.commit()
+    await db.refresh(request)
+    return {"success": True, "request": request, "completo": True}
+
+
 async def approve_writeoff(db: AsyncSession, request_id: str, user_id: str, tenant_id: str) -> dict:
     from api.src.rbac.service import get_user_roles
 
@@ -1366,6 +1396,9 @@ async def approve_writeoff(db: AsyncSession, request_id: str, user_id: str, tena
         return {"error": "Solicitud no encontrada"}
     if request.estado != "pendiente":
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
+
+    if await libro.libro_activo(db, request.company_id):
+        return await _aprobar_baja_con_asiento(db, request, user_id, tenant_id)
 
     roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user_id), uuid.UUID(tenant_id))}
     # Mismo control de dos slots que approve_credit_request -- un llamado
@@ -1431,7 +1464,9 @@ async def reject_writeoff(db: AsyncSession, request_id: str, user_id: str, tenan
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
 
     roles = {r["role_name"] for r in await get_user_roles(db, uuid.UUID(user_id), uuid.UUID(tenant_id))}
-    if "Gerente" not in roles and "Finanzas" not in roles:
+    if "Gerente" not in roles and "Finanzas" not in roles and not (
+        await libro.libro_activo(db, request.company_id) and await resolve_user_approval_level(db, user_id, tenant_id) >= 2
+    ):
         return {"error": "No autorizado: se requiere rol Gerente o Finanzas"}
 
     request.estado = "rechazado"
