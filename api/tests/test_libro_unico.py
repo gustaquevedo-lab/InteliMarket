@@ -46,6 +46,7 @@ supplier_invoices(id, company_id, supplier_id, numero_factura, fecha_emision, fe
     receipt_id, estado, asiento_lineas)
 suppliers(id, cuenta_contable)
 purchase_receipt_items(receipt_id, product_id, cantidad_recibida, costo_unitario)
+inventory_movements(referencia_id, product_id, tipo, costo_unitario)
 products(id, tipo, iva_tasa, cuenta_servicio, costo_promedio)
 bank_accounts(id, company_id, account_code)
 bank_deposits(id, company_id, fecha, referencia, bank_account_id, monto_efectivo, monto_menudo, monto_cheques)
@@ -190,6 +191,16 @@ def test_cierre_de_caja_cancela_el_transito_con_devolucion_credito_y_faltante():
             "SELECT SUM(CASE WHEN tipo='debe' THEN monto END), SUM(CASE WHEN tipo='haber' THEN monto END) FROM general_ledger_entries"
         ))).one()
         assert debe == haber
+
+        # 09-14: rehacer con la caja ya cerrada no mueve la devolución a efectivo
+        assert (await libro.regenerar(db, EMPRESA, "devolucion", dev, "x"))["cambio"] is False
+        assert (await libro.regenerar(db, EMPRESA, "cierre_caja", liq, "x"))["cambio"] is False
+        # y si la nota cambia de importe, el cierre se rehace con ella: el tránsito sigue en cero
+        await db.execute(text("UPDATE returns SET total = 22000, iva_10 = 2000"))
+        await db.execute(text("UPDATE return_items SET total = 22000"))
+        assert (await libro.regenerar(db, EMPRESA, "devolucion", dev, "importe corregido"))["cambio"] is True
+        assert "1127" not in await saldos(db)
+        assert (await saldos(db, "cierre_caja"))["1127"] == -143000
 
     correr(p)
 
@@ -448,4 +459,68 @@ def test_cobro_con_retencion_lleva_lo_retenido_a_iva():
                       forma_pago="efectivo", monto_total=2109255, monto_retencion=57524)
         assert await libro.asentar_cobro(db, pago) is True
         assert await saldos(db) == {"1115": 2051731, "1213": 57524, "1124": -2109255}
+    correr(p)
+
+
+def test_regenerar_igual_no_toca_nada_y_distinto_deja_el_anterior_con_su_reverso():
+    async def p(db):
+        sid = await venta(db)
+        await libro.asentar_venta(db, sid)
+        antes = await saldos(db)
+        lineas = "SELECT id, monto FROM general_ledger_entries ORDER BY id"
+        filas = (await db.execute(text(lineas))).fetchall()
+        assert (await libro.regenerar(db, EMPRESA, "venta", sid, "prueba"))["cambio"] is False
+        assert (await db.execute(text(lineas))).fetchall() == filas
+
+        await db.execute(text("UPDATE sale_items SET costo_unitario = 30000"))
+        res = await libro.regenerar(db, EMPRESA, "venta", sid, "costo corregido")
+        assert res["cambio"] is True and res["reverso"].startswith("R")
+        ahora = await saldos(db)
+        assert ahora["4233"] == 90000 and ahora["1212"] == -90000 and ahora["1115"] == antes["1115"]
+        fechas = {str(f)[:10] for f in (await db.execute(text("SELECT DISTINCT fecha FROM general_ledger_entries"))).scalars()}
+        assert fechas == {"2026-12-10"}  # el reverso va en la fecha del original: el mes queda bien
+        assert (await libro.regenerar(db, EMPRESA, "venta", sid, "otra vez"))["cambio"] is False
+
+    correr(p)
+
+
+def test_regenerar_no_pierde_el_asiento_si_falla():
+    import pytest
+
+    async def p(db):
+        sid = await venta(db)
+        await libro.asentar_venta(db, sid)
+        antes = await saldos(db)
+        await db.execute(text("UPDATE accounting_role_mappings SET account_code = '0' WHERE role_key = 'costo_de_ventas_gravadas'"))
+        with pytest.raises(ValueError, match="costo_de_ventas_gravadas"):
+            await libro.regenerar(db, EMPRESA, "venta", sid, "x")
+        assert await saldos(db) == antes
+        with pytest.raises(ValueError, match="Columbia"):
+            await libro.regenerar(db, EMPRESA, "venta", str(uuid.uuid5(uuid.NAMESPACE_DNS, "x")), "x")
+        with pytest.raises(ValueError, match="reversándolo"):
+            await libro.regenerar(db, EMPRESA, "manual", sid, "x")
+
+    correr(p)
+
+
+def test_controles_encuentra_descuadre_sin_cuenta_duplicado_y_documento_sin_asiento():
+    async def p(db):
+        async def linea(grupo, cuenta, tipo, monto, doc, fecha="2026-12-05"):
+            await _insert(db, "general_ledger_entries", id=nuevo(), company_id=EMPRESA, account_id=cuenta and f"acc-{cuenta}", numero_documento=doc,
+                          fecha=fecha, fecha_doc=fecha, concepto="Compra", monto=monto, tipo=tipo, origen_legacy="x", grupo_comprobante=grupo)
+        for g in (1, 2):                                    # repetido de verdad
+            await linea(g, "1212", "debe", 100, "77")
+            await linea(g, "2116", "haber", 100, "77")
+        for g, m in ((3, 50), (4, 50), (5, -50)):           # repetido y ya anulado en otro mes
+            await linea(g, "1212", "debe", m, "88", "2026-12-05" if m > 0 else "2027-01-03")
+            await linea(g, "2116", "haber", m, "88", "2026-12-05" if m > 0 else "2027-01-03")
+        await linea(6, "1212", "debe", 900, "99")
+        await linea(6, None, "haber", 500, "99")
+        sid = await venta(db)
+        r = await libro.controles(db, EMPRESA, date(2026, 12, 1), date(2026, 12, 31))
+        assert [(d["numero"], d["repetido_en"]) for d in r["duplicados"]] == [("1", ["2"])]
+        assert [(d["numero"], d["diferencia"]) for d in r["descuadrados"]] == [("6", 400)]
+        assert [(d["numero"], d["monto"]) for d in r["sin_cuenta"]] == [("6", 500)]
+        assert r["sin_asiento"] == [{"doc_tipo": "venta", "doc_id": sid}]
+
     correr(p)

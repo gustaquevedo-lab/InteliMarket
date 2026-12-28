@@ -57,6 +57,41 @@ export function AsientosPendientes({ version, onCambio }: { version: number; onC
   )
 }
 
+const origen = (o: string): string => ORIGEN[o] || DOCUMENTO[o] || (o.startsWith("reemplazado_") ? `${origen(o.slice(12))} · reemplazado` : o.startsWith("anulacion_") ? `Anulación: ${origen(o.slice(10))}` : o.replace(/_/g, " "))
+
+type Control = { clave: string; numero: string; fecha: string; concepto: string; diferencia?: number; monto?: number; repetido_en?: string[] }
+type Controles = { comprobantes: number; descuadrados: Control[]; sin_cuenta: Control[]; duplicados: Control[]; sin_asiento: { doc_tipo: string; doc_id: string }[] }
+
+/** Lo que hay que mirar antes de cerrar el mes. */
+export function ControlesLibro({ desde, hasta, version }: { desde: string; hasta: string; version: number }) {
+  const [datos, setDatos] = useState<Controles | null>(null)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let vivo = true
+    setDatos(null); setError("")
+    api.integratedFinance.getLedgerChecks(desde, hasta).then((d) => vivo && setDatos(d)).catch((e) => vivo && setError(e?.message || "error"))
+    return () => { vivo = false }
+  }, [desde, hasta, version])
+  if (error) return <p className="text-sm text-red-600">No se pudo revisar el libro: {error}</p>
+  if (!datos) return <p className="text-sm text-slate-500">Revisando los asientos del período…</p>
+  const sinAsiento = Object.entries(datos.sin_asiento.reduce<Record<string, number>>((a, d) => ({ ...a, [d.doc_tipo]: (a[d.doc_tipo] || 0) + 1 }), {}))
+  const listas: [string, string, Control[]][] = [
+    ["descuadrados", "Debe distinto del haber", datos.descuadrados], ["sin-cuenta", "Con una cuenta que no está en el plan", datos.sin_cuenta], ["duplicados", "Probables repetidos", datos.duplicados],
+  ]
+  const total = datos.sin_asiento.length + listas.reduce((a, l) => a + l[2].length, 0)
+  return (
+    <div data-panel="controles-libro" className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-sm p-4">
+      <h3 className="text-sm font-bold text-slate-900 dark:text-white">Control del período <span className="font-normal text-slate-500">· {datos.comprobantes.toLocaleString("es-PY")} asientos revisados{!total && ", sin observaciones"}</span></h3>
+      {listas.filter((l) => l[2].length).map(([id, titulo, filas]) => (
+        <details key={id} data-control={id} className="mt-2 text-sm"><summary className="cursor-pointer font-semibold text-amber-800 dark:text-amber-300">{titulo}: {filas.length}</summary>
+          <div className="mt-1 max-h-72 overflow-y-auto"><table className="w-full text-left"><tbody>{filas.map((f) => <tr key={f.clave} className="border-t border-slate-100 dark:border-slate-800">
+            <td className="p-2 font-mono">{f.numero || "s/n"}</td><td className="p-2 whitespace-nowrap">{formatDate(f.fecha)}</td>
+            <td className="p-2">{f.concepto && f.concepto !== "0" ? f.concepto : "Sin concepto"}{f.repetido_en && ` · igual a ${f.repetido_en.join(", ")}`}</td><td className="p-2 text-right font-mono">{formatPYG(f.diferencia ?? f.monto ?? 0)}</td></tr>)}</tbody></table></div></details>))}
+      {sinAsiento.length > 0 && <p data-control="sin-asiento" className="mt-2 text-sm font-semibold text-amber-800 dark:text-amber-300">Documentos sin asiento: {sinAsiento.map(([t, n]) => `${DOCUMENTO[t] || t} ${n}`).join(", ")}</p>}
+    </div>
+  )
+}
+
 /** Asientos del período, uno por comprobante; al tocarlo se ven sus líneas. */
 export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string; hasta: string; version: number; onCambio: () => void }) {
   const toast = useToast()
@@ -95,6 +130,16 @@ export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string
     } catch (e: any) { toast.error("No se pudo reversar", e?.message) }
   }
 
+  const regenerar = async (c: Comprobante) => {
+    const motivo = window.prompt(`Se rehace el asiento con los datos actuales del documento. Si cambia, el anterior queda con su reverso. ¿Por qué?`)?.trim()
+    if (!motivo) return
+    try {
+      const r = await api.integratedFinance.regenerateEntry(c.clave, motivo)
+      if (r.cambio) { toast.success("Asiento rehecho", `El anterior quedó anulado con ${r.reverso}`); onCambio() }
+      else toast.info("El asiento ya estaba bien", "Coincide con el documento; no se cambió nada")
+    } catch (e: any) { toast.error("No se pudo rehacer el asiento", e?.message) }
+  }
+
   const exportar = async () => {
     setBajando(true)
     try { await api.integratedFinance.downloadJournal(rango.desde, rango.hasta) }
@@ -124,7 +169,7 @@ export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string
             <Fragment key={c.clave}>
               <tr data-asiento={c.numero} onClick={() => ver(c.clave)} className="cursor-pointer border-t border-slate-100 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50">
                 <td className="p-3 font-mono font-semibold">{c.numero || "s/n"}</td><td className="p-3 whitespace-nowrap">{formatDate(c.fecha)}</td>
-                <td className="p-3 max-w-md truncate" title={c.concepto}>{c.concepto}</td><td className="p-3 text-slate-500">{ORIGEN[c.origen] || c.origen.replace(/_/g, " ")}{c.reversado && " · reversado"}</td>
+                <td className="p-3 max-w-md truncate" title={c.concepto}>{c.concepto}</td><td className="p-3 text-slate-500">{origen(c.origen)}{c.reversado && " · reversado"}</td>
                 <td className="p-3 text-right font-mono">{formatPYG(c.total_debe)}</td>
                 <td className={`p-3 text-right font-mono ${c.total_debe !== c.total_haber ? "text-red-600 font-bold" : ""}`}>{formatPYG(c.total_haber)}</td>
               </tr>
@@ -132,6 +177,7 @@ export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string
                 {!lineas ? <Loader2 className="h-4 w-4 animate-spin text-slate-400" /> : <table className="w-full text-sm"><tbody>{lineas.map((l, i) => (
                   <tr key={i}><td className="p-1.5 font-mono w-20">{l.cuenta}</td><td className="p-1.5">{l.nombre}</td><td className="p-1.5 text-slate-500">{l.concepto}</td>
                     <td className="p-1.5 text-right font-mono w-36">{l.debe ? formatPYG(l.debe) : ""}</td><td className="p-1.5 text-right font-mono w-36">{l.haber ? formatPYG(l.haber) : ""}</td></tr>))}</tbody></table>}
+                {c.clave.includes(":") && DOCUMENTO[c.origen] && <button type="button" name="regenerar-asiento" onClick={() => regenerar(c)} className="btn-outline mt-2 py-1.5 px-3 text-xs">Rehacer desde el documento</button>}
                 {c.se_puede_reversar && <button type="button" onClick={() => reversar(c)} className="btn-outline mt-2 py-1.5 px-3 text-xs">Reversar este asiento</button>}
               </td></tr>}
             </Fragment>))}

@@ -581,6 +581,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                 variant_id=item.variant_id,
                 tipo="entrada_devolucion",
                 cantidad=qty,
+                costo_unitario=select(Product.costo_promedio).where(Product.id == item.product_id).scalar_subquery(),  # con el que asienta
                 referencia_type="return",
                 referencia_id=return_obj.id,
                 user_id=data.aprobado_por,

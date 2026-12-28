@@ -268,7 +268,8 @@ async def asentar_ajuste_inventario(db, adjustment_id):
 
 # ── Devolucion / nota de credito (09-06) ────────────────────────────────────
 
-async def asentar_devolucion(db, return_id):
+async def asentar_devolucion(db, return_id, en_transito: bool | None = None):
+    """en_transito: al regenerar se conserva la contrapartida original; el cierre de la caja ya la tomó en cuenta."""
     r = await _fila(db, """SELECT r.company_id, r.numero, r.sale_id, r.total, r.iva_10, r.iva_5, r.es_descuento, r.estado,
                                   r.fecha_aprobacion, s.condicion, s.trip_id, r.aplicar_a_sale_id,
                                   COALESCE(r.route_session_id, s.route_session_id) AS route_session_id
@@ -281,7 +282,9 @@ async def asentar_devolucion(db, return_id):
         iva = gs(r.iva_10) + gs(r.iva_5)
         # La mercaderia vuelve al stock al costo promedio de hoy, como itemnotacredito.COSTOPROMEDIO
         items = await _filas(db, """SELECT ri.cantidad, ri.total, ri.iva_tasa,
-                                           COALESCE(NULLIF(p.costo_promedio, 0), si.costo_unitario) AS costo_unitario
+                                           COALESCE(NULLIF((SELECT MAX(m.costo_unitario) FROM inventory_movements m WHERE m.referencia_id = ri.return_id
+                                                      AND m.product_id = ri.product_id AND m.tipo = 'entrada_devolucion'), 0),
+                                                    NULLIF(p.costo_promedio, 0), si.costo_unitario) AS costo_unitario
                                     FROM return_items ri LEFT JOIN sale_items si ON si.id = ri.sale_item_id
                                     LEFT JOIN products p ON p.id = ri.product_id WHERE ri.return_id = :i""", i=return_id)
         exenta = costo_g = costo_e = Decimal(0)
@@ -299,11 +302,11 @@ async def asentar_devolucion(db, return_id):
         if not items and not iva:
             exenta = total
 
-        en_transito = (r.route_session_id or r.trip_id) and not (r.route_session_id and await _fila(
+        transito = en_transito if en_transito is not None else (r.route_session_id or r.trip_id) and not (r.route_session_id and await _fila(
             db, """SELECT 1 FROM general_ledger_entries e JOIN route_liquidations l ON l.id = e.doc_id
                    WHERE e.company_id = :c AND e.doc_tipo = 'cierre_caja' AND l.route_session_id = :s LIMIT 1""",
             c=r.company_id, s=r.route_session_id))
-        if en_transito:
+        if transito:
             acreedora = "mercaderias_en_transito_ventas"
         else:
             acreedora = "factura_firmada" if r.condicion == "credito" or r.aplicar_a_sale_id else "efectivo"
@@ -650,22 +653,21 @@ async def asentar_cheque_rechazado(db, event_id, bank_account_id=None):
 
 # ── Barrido: documentos propios sin asiento y anulaciones ───────────────────
 
-async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> dict:
-    """Reintenta todo documento propio del rango sin asiento (tambien los de pantallas que no asientan al grabar)
-    y revierte lo anulado."""
-    rango = {"c": company_id, "d": desde, "h": hasta}
+def _fuentes(db) -> tuple:
+    """(tipo, función que asienta, consulta de los documentos del rango) de cada operación que va al libro."""
     dia = "date({} AT TIME ZONE 'America/Asuncion')"
     if db.get_bind().dialect.name != "postgresql":
         dia = "date({})"
-    fuentes = (
-        ("venta", asentar_venta, f"SELECT id FROM sales WHERE company_id = :c AND {dia.format('fecha')} BETWEEN :d AND :h"),
+    return (
+        ("venta", asentar_venta, f"""SELECT id FROM sales WHERE company_id = :c AND {dia.format('fecha')} BETWEEN :d AND :h
+             AND estado IN {ESTADOS_VENTA} AND COALESCE(tipo_comprobante, '') <> 'notacredito'"""),
         ("devolucion", asentar_devolucion,
          f"SELECT id FROM returns WHERE company_id = :c AND estado = 'aprobado' AND {dia.format('fecha_aprobacion')} BETWEEN :d AND :h"),
-        ("compra", asentar_compra, "SELECT id FROM supplier_invoices WHERE company_id = :c AND fecha_emision BETWEEN :d AND :h"),
-        ("cobro", asentar_cobro, "SELECT id FROM receivable_payments WHERE company_id = :c AND fecha BETWEEN :d AND :h"),
+        ("compra", asentar_compra, "SELECT id FROM supplier_invoices WHERE company_id = :c AND fecha_emision BETWEEN :d AND :h AND COALESCE(estado, '') <> 'cancelada'"),
+        ("cobro", asentar_cobro, "SELECT id FROM receivable_payments WHERE company_id = :c AND fecha BETWEEN :d AND :h AND COALESCE(anulado, false) = false"),
         ("pago_proveedor", asentar_pago_proveedor,
          """SELECT p.id FROM supplier_invoice_payments p JOIN supplier_invoices i ON i.id = p.invoice_id
-            WHERE i.company_id = :c AND p.fecha_pago BETWEEN :d AND :h"""),
+            WHERE i.company_id = :c AND p.fecha_pago BETWEEN :d AND :h AND p.route_session_id IS NULL"""),
         ("deposito", asentar_deposito, "SELECT id FROM bank_deposits WHERE company_id = :c AND fecha BETWEEN :d AND :h"),
         ("cheque_rechazado", asentar_cheque_rechazado,
          f"""SELECT e.id FROM check_events e JOIN checks k ON k.id = e.check_id
@@ -677,8 +679,14 @@ async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> d
          """SELECT l.id FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
             WHERE s.company_id = :c AND l.estado = 'autorizada' AND s.fecha BETWEEN :d AND :h"""),
     )
+
+
+async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> dict:
+    """Reintenta todo documento propio del rango sin asiento (tambien los de pantallas que no asientan al grabar)
+    y revierte lo anulado."""
+    rango = {"c": company_id, "d": desde, "h": hasta}
     res: dict = {}
-    for tipo, fn, sql in fuentes:
+    for tipo, fn, sql in _fuentes(db):
         hechos = 0
         for (doc_id,) in await _filas(db, sql, **rango):
             if not es_migrado(doc_id) and not await existe(db, company_id, tipo, doc_id):
@@ -713,23 +721,148 @@ async def listar_pendientes(db, company_id) -> list[dict]:
     return [{"doc_tipo": r.doc_tipo, "doc_id": str(r.doc_id), "motivo": r.motivo, "numero": r.numero, "fecha": r.fecha} for r in rows]
 
 
+ASENTADORES = {
+    "venta": asentar_venta, "devolucion": asentar_devolucion, "compra": asentar_compra, "cobro": asentar_cobro,
+    "pago_proveedor": asentar_pago_proveedor, "deposito": asentar_deposito, "cierre_caja": asentar_cierre_caja,
+    "ajuste_inventario": asentar_ajuste_inventario, "pagare": asentar_pagare, "cobro_pagare": asentar_cobro_pagare,
+    "cheque_al_dia": asentar_cheque_al_dia, "cheque_rechazado": asentar_cheque_rechazado,
+}
+
+
 async def reintentar_pendientes(db, company_id) -> dict:
     """Vuelve a intentar cada operación que no pudo asentar, sin importar su fecha (03-10)."""
-    asentadores = {
-        "venta": asentar_venta, "devolucion": asentar_devolucion, "compra": asentar_compra, "cobro": asentar_cobro,
-        "pago_proveedor": asentar_pago_proveedor, "deposito": asentar_deposito, "cierre_caja": asentar_cierre_caja,
-        "ajuste_inventario": asentar_ajuste_inventario, "pagare": asentar_pagare, "cobro_pagare": asentar_cobro_pagare,
-        "cheque_al_dia": asentar_cheque_al_dia, "cheque_rechazado": asentar_cheque_rechazado,
-    }
     antes = await listar_pendientes(db, company_id)
     for p in antes:
         tipo = p["doc_tipo"].removeprefix("anulacion_")
         if tipo != p["doc_tipo"]:
             await revertir(db, company_id, tipo, uuid.UUID(p["doc_id"]))
-        elif tipo in asentadores:
-            await asentadores[tipo](db, uuid.UUID(p["doc_id"]))
+        elif tipo in ASENTADORES:
+            await ASENTADORES[tipo](db, uuid.UUID(p["doc_id"]))
     quedan = await listar_pendientes(db, company_id)
     return {"asentados": len(antes) - len(quedan), "pendientes": quedan}
+
+
+# ── Regenerar y listas de control (09-14) ───────────────────────────────────
+
+async def _lineas_de(db, company_id, doc_tipo, doc_id) -> list:
+    return await _filas(
+        db, """SELECT a.codigo_legacy, e.tipo, e.monto, e.concepto, e.fecha, e.numero_documento FROM general_ledger_entries e
+               JOIN general_ledger_accounts a ON a.id = e.account_id
+               WHERE e.company_id = :c AND e.doc_tipo = :t AND e.doc_id = :d ORDER BY e.doc_linea""", c=company_id, t=doc_tipo, d=doc_id)
+
+
+async def regenerar(db, company_id, doc_tipo: str, doc_id, motivo: str) -> dict:
+    """Vuelve a armar el asiento desde su documento. Si sale igual no toca nada; si cambió, el anterior queda en el
+    libro con su reverso en la misma fecha, y entra el nuevo."""
+    if doc_tipo not in ASENTADORES:
+        raise ValueError("Ese asiento no sale de un documento: se corrige reversándolo")
+    if es_migrado(doc_id):
+        raise ValueError("Ese documento viene de Columbia: su asiento no se regenera")
+    numero = await numero_a_mano(db, company_id, "R", hoy())  # toma el candado antes de leer
+    viejas = await _lineas_de(db, company_id, doc_tipo, doc_id)
+    if not viejas:
+        raise ValueError("Ese documento no tiene asiento")
+    if await existe(db, company_id, f"anulacion_{doc_tipo}", doc_id):
+        raise ValueError("El documento está anulado y su asiento ya fue revertido")
+    guardado = await db.begin_nested()
+    try:
+        reemplazo = uuid.uuid4()
+        await _filas_sin_retorno(
+            db, "UPDATE general_ledger_entries SET doc_tipo = :n, doc_id = :r WHERE company_id = :c AND doc_tipo = :t AND doc_id = :d",
+            n=f"reemplazado_{doc_tipo}", r=reemplazo, c=company_id, t=doc_tipo, d=doc_id)
+        if doc_tipo == "devolucion":
+            transito = await _codigo(db, company_id, "mercaderias_en_transito_ventas")
+            await asentar_devolucion(db, doc_id, en_transito=any(r.codigo_legacy == transito for r in viejas))
+        else:
+            await ASENTADORES[doc_tipo](db, doc_id)
+        nuevas = await _lineas_de(db, company_id, doc_tipo, doc_id)
+        if not nuevas:
+            p = await _fila(db, "SELECT motivo FROM accounting_pending WHERE company_id = :c AND doc_tipo = :t AND doc_id = :d",
+                            c=company_id, t=doc_tipo, d=doc_id)
+            raise ValueError(p[0] if p else "El documento ya no genera asiento")
+        def firma(ls):
+            return sorted((r.codigo_legacy, r.tipo, int(r.monto), str(_fecha(r.fecha))) for r in ls)
+        if firma(viejas) == firma(nuevas):
+            await guardado.rollback()
+            return {"cambio": False, "lineas": len(viejas)}
+        await asentar(db, company_id, "reversal", reemplazo, viejas[0].fecha, f"Reemplazado: {motivo}",
+                      [(r.codigo_legacy, "haber" if r.tipo == "debe" else "debe", r.monto) for r in viejas], numero)
+        # la caja que ya rindió este documento se rehace con él
+        cierre = await _fila(
+            db, f"""SELECT l.id FROM route_liquidations l WHERE l.route_session_id = ({
+                        'SELECT route_session_id FROM sales WHERE id = :d' if doc_tipo == 'venta' else
+                        'SELECT COALESCE(r.route_session_id, s.route_session_id) FROM returns r LEFT JOIN sales s ON s.id = r.sale_id WHERE r.id = :d'})
+                    AND EXISTS (SELECT 1 FROM general_ledger_entries e WHERE e.company_id = :c AND e.doc_tipo = 'cierre_caja' AND e.doc_id = l.id)""",
+            c=company_id, d=doc_id) if doc_tipo in ("venta", "devolucion") else None
+        if cierre:
+            await regenerar(db, company_id, "cierre_caja", cierre[0], motivo)
+        await guardado.commit()
+    except Exception:
+        if guardado.is_active:
+            await guardado.rollback()
+        raise
+    return {"cambio": True, "lineas": len(nuevas), "reverso": numero}
+
+
+async def _sigue_repetido(db, company_id, lineas) -> bool:
+    """El contraasiento de un repetido suele tener otra fecha: si en todo el libro el documento quedó una sola vez, no es repetido."""
+    for r in lineas:
+        if not r.numero_documento or r.numero_documento == "0" or not r.codigo_legacy:
+            continue
+        neto = await _fila(
+            db, """SELECT SUM(CASE WHEN LOWER(e.tipo) = LOWER(:t) THEN e.monto ELSE -e.monto END) FROM general_ledger_entries e
+                   JOIN general_ledger_accounts a ON a.id = e.account_id WHERE e.company_id = :c AND e.numero_documento = :n AND a.codigo_legacy = :k""",
+            c=company_id, t=r.tipo, n=r.numero_documento, k=r.codigo_legacy)
+        if float(neto[0] or 0) / float(r.monto) > 1.5:
+            return True
+    return False
+
+
+async def controles(db, company_id, desde: date, hasta: date) -> dict:
+    """Lo que hay que mirar antes de cerrar un mes: comprobantes descuadrados, líneas sin cuenta, probables duplicados
+    y documentos propios sin asiento."""
+    p = {"c": company_id, "d": desde, "h": hasta}
+    rows = await _filas(
+        db, """SELECT e.id, e.grupo_comprobante, e.doc_tipo, e.doc_id, e.numero_documento, COALESCE(e.fecha_doc, e.fecha) AS fecha, e.concepto,
+                      e.tipo, e.monto, a.codigo_legacy FROM general_ledger_entries e
+               LEFT JOIN general_ledger_accounts a ON a.id = e.account_id
+               WHERE e.company_id = :c AND e.monto <> 0 AND (
+                 (e.grupo_comprobante IS NULL AND COALESCE(e.fecha_doc, e.fecha) BETWEEN :d AND :h) OR e.grupo_comprobante IN (
+                    SELECT x.grupo_comprobante FROM general_ledger_entries x WHERE x.company_id = :c AND COALESCE(x.fecha_doc, x.fecha) BETWEEN :d AND :h))""", **p)
+    grupos: dict = {}
+    for r in rows:
+        clave = str(r.grupo_comprobante) if r.grupo_comprobante is not None else f"{r.doc_tipo}:{r.doc_id}" if r.doc_id else str(r.id)
+        grupos.setdefault(clave, []).append(r)
+
+    def ficha(clave, ls, **extra):
+        return {"clave": clave, "numero": str(ls[0].grupo_comprobante or ls[0].numero_documento or ""), "fecha": str(max(_fecha(r.fecha) for r in ls)),
+                "concepto": ls[0].concepto, **extra}
+
+    descuadrados, sin_cuenta, firmas = [], [], {}
+    for clave, ls in grupos.items():
+        dif = sum(int(r.monto) if "debe" in r.tipo.lower() else -int(r.monto) for r in ls)
+        # lo copiado trae centavos redondeados: hasta 1 Gs por línea no es descuadre
+        if abs(dif) > (len(ls) if ls[0].grupo_comprobante is not None else 0):
+            descuadrados.append(ficha(clave, ls, diferencia=dif))
+        sueltas = [r for r in ls if r.codigo_legacy is None]
+        if sueltas:
+            sin_cuenta.append(ficha(clave, sueltas, monto=sum(int(r.monto) for r in sueltas)))
+        firmas.setdefault(tuple(sorted((r.codigo_legacy or "", r.tipo, int(r.monto), r.numero_documento or "", str(_fecha(r.fecha))) for r in ls)), []).append(clave)
+    duplicados = []
+    for k in firmas.values():
+        if len(k) > 1 and await _sigue_repetido(db, company_id, grupos[k[0]]):
+            duplicados.append(ficha(k[0], grupos[k[0]], repetido_en=k[1:], monto=sum(int(r.monto) for r in grupos[k[0]] if "debe" in r.tipo.lower())))
+    sin_asiento = []
+    for tipo, _fn, sql in _fuentes(db):
+        for (doc_id,) in await _filas(db, sql, **p):
+            if not es_migrado(doc_id) and not await existe(db, company_id, tipo, doc_id):
+                if tipo == "cierre_caja" and await _fila(db, """SELECT 1 FROM route_liquidations l WHERE l.id = :i AND COALESCE(l.efectivo_declarado, 0) = 0
+                        AND COALESCE(l.cheques_declarado, 0) = 0 AND COALESCE(l.efectivo_esperado, 0) = 0
+                        AND NOT EXISTS (SELECT 1 FROM route_liquidation_items i WHERE i.liquidation_id = l.id)
+                        AND NOT EXISTS (SELECT 1 FROM accounting_pending p WHERE p.doc_id = l.id)""", i=doc_id):
+                    continue  # todo devuelto: no hubo nada que rendir
+                sin_asiento.append({"doc_tipo": tipo, "doc_id": str(doc_id)})
+    return {"comprobantes": len(grupos), "descuadrados": descuadrados, "sin_cuenta": sin_cuenta, "duplicados": duplicados, "sin_asiento": sin_asiento}
 
 
 # ── Diario a Excel (09-17) ──────────────────────────────────────────────────

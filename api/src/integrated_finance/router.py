@@ -633,6 +633,32 @@ async def export_diary(
     )
 
 
+@router.get("/accounting/controles")
+async def get_controles_libro(
+    fecha_desde: date = Query(), fecha_hasta: date = Query(), db: AsyncSession = Depends(get_db), user=Depends(require_auth),
+):
+    """Descuadrados, sin cuenta, probables duplicados y documentos sin asiento de un rango (09-14)."""
+    if (fecha_hasta - fecha_desde).days > 366:
+        raise HTTPException(status_code=400, detail="El rango máximo es de un año")
+    return await libro.controles(db, user["company_id"], fecha_desde, fecha_hasta)
+
+
+@router.post("/accounting/journal/{clave}/regenerar")
+async def regenerar_asiento(clave: str, body: EntryReversalBody, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    """Rehace el asiento desde su documento (09-14)."""
+    await _require_ledger_role(db, user)
+    tipo, _, doc = clave.partition(":")
+    if not body.motivo.strip():
+        raise HTTPException(status_code=400, detail="Escribí el motivo")
+    try:
+        res = await libro.regenerar(db, user["company_id"], tipo, uuid.UUID(doc), body.motivo.strip())
+    except (ValueError, libro.CuentaFaltante, libro.PeriodoCerrado) as e:
+        await db.rollback()
+        raise HTTPException(status_code=400, detail=str(e) if doc else "Ese asiento no sale de un documento: se corrige reversándolo")
+    await db.commit()
+    return res
+
+
 @router.get("/accounting/pendientes")
 async def list_asientos_pendientes(
     company_id: str | None = Query(None),

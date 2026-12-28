@@ -4267,6 +4267,8 @@ export const api = {
     downloadJournal: (fecha_desde: string, fecha_hasta: string) =>
       downloadAuthenticated("/v1/integrated-finance/accounting/diary/export", { fecha_desde, fecha_hasta }, `Asientos_${fecha_desde}_${fecha_hasta}.xlsx`),
     listPendingEntries: () => client.get<{ doc_tipo: string; doc_id: string; motivo: string; numero: string | null; fecha: string | null }[]>("/v1/integrated-finance/accounting/pendientes"),
+    getLedgerChecks: (fecha_desde: string, fecha_hasta: string) => client.get<any>("/v1/integrated-finance/accounting/controles", { fecha_desde, fecha_hasta }),
+    regenerateEntry: (clave: string, motivo: string) => client.post<{ cambio: boolean; lineas: number; reverso?: string }>(`/v1/integrated-finance/accounting/journal/${encodeURIComponent(clave)}/regenerar`, { motivo }),
     retryPendingEntries: () => client.post<{ asentados: number; pendientes: unknown[] }>("/v1/integrated-finance/accounting/pendientes/reintentar"),
     getJournalEntry: (clave: string) => client.get<any[]>(`/v1/integrated-finance/accounting/journal/${encodeURIComponent(clave)}`),
     postAccountingEntry: (data: any) => client.post<any>("/v1/integrated-finance/accounting/entries", data),
