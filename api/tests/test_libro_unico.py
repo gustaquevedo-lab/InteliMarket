@@ -451,6 +451,24 @@ def test_cheque_a_plazo_pasa_al_dia_y_el_devuelto_sale_del_banco_elegido():
     correr(p)
 
 
+def test_cheques_de_la_caja_se_asientan_una_vez_y_por_el_dia_de_la_caja():
+    """05-24. Caja 272746: cheque del 14/11 que vence el 15/11, caja cerrada el 16/11: en Columbia es a plazo.
+    El devuelto dentro de una caja va en el asiento de su cierre: el repaso de pendientes no lo asienta otra vez."""
+    async def p(db):
+        s, l, ch, ev = nuevo(), nuevo(), nuevo(), nuevo()
+        await _insert(db, "route_sessions", id=s, company_id=EMPRESA, fecha="2026-11-14", closed_at="2026-11-16")
+        await _insert(db, "route_liquidations", id=l, route_session_id=s, cheques_declarado=6002400, efectivo_declarado=0, efectivo_esperado=6002400)
+        for tipo, monto, vence in (("cheque", 6002400, "2026-11-15"), ("cheque_devuelto", 900000, None), ("cobro_pagare", 900000, None)):
+            await _insert(db, "route_liquidation_items", liquidation_id=l, tipo=tipo, monto=monto, vencimiento=vence)
+        assert await libro.asentar_cierre_caja(db, l) is True
+        assert await saldos(db) == {"1115": -6002400, "1121": 6002400, "1122": -900000, "1125": 900000}
+        await _insert(db, "checks", id=ch, company_id=EMPRESA, numero="1", monto=900000, tipo="cheque", es_diferido=False)
+        await _insert(db, "check_events", id=ev, check_id=ch, estado_anterior="cartera", estado_nuevo="rechazado", motivo=f"{libro.EN_CAJA} 14/11/2026", created_at="2026-11-16")
+        assert await libro.asentar_cheque_rechazado(db, ev) is False
+        assert await saldos(db, "cheque_rechazado") == {} and (await db.execute(text("SELECT count(*) FROM accounting_pending"))).scalar() == 0
+    correr(p)
+
+
 def test_cobro_con_retencion_lleva_lo_retenido_a_iva():
     """El legacy asienta en 1213 lo que el cliente le retiene a la empresa (837 lineas en 2026)."""
     async def p(db):

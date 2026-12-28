@@ -488,7 +488,7 @@ async def asentar_cierre_caja(db, liquidation_id):
     """Rinde lo que las facturas de la carga dejaron en transito (1127) contra lo entregado. Los cobros
     registrados en el sistema ya tienen su asiento; aca entra lo cargado en la liquidacion, con los pagos a proveedor.
     Va con la fecha en que se cerro la caja, como el legacy (FECCIERE), no con la de la salida."""
-    liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, COALESCE(s.closed_at, s.fecha) AS fecha, s.legacy_caja_id, l.cheques_declarado,
+    liq = await _fila(db, """SELECT s.company_id, s.id AS session_id, COALESCE(s.closed_at, s.fecha) AS fecha, s.fecha AS salida, s.legacy_caja_id, l.cheques_declarado,
                                     l.efectivo_declarado, l.efectivo_esperado
                              FROM route_liquidations l JOIN route_sessions s ON s.id = l.route_session_id
                              WHERE l.id = :i""", i=liquidation_id)
@@ -563,8 +563,9 @@ async def asentar_cierre_caja(db, liquidation_id):
                   ("cobros_pagares", suma.get("cobro_pagare", 0))]
 
         cheques = max(Decimal(0), gs(liq.cheques_declarado) - sum(gs(c.monto_total) for c in cobros if c.forma_pago == "cheque"))
+        # a plazo es el que vence despues del dia de la caja, aunque se cierre mas tarde: asi entra tambien a la cartera
         plazo = min(cheques, sum(gs(it.monto) for it in items
-                                 if it.tipo == "cheque" and it.vencimiento and _fecha(it.vencimiento) > _fecha(liq.fecha)))
+                                 if it.tipo == "cheque" and it.vencimiento and _fecha(it.vencimiento) > _fecha(liq.salida)))
         debe += [("cheques_a_plazo", plazo), ("cheques_al_dia", cheques - plazo)]
 
         dif = gs(liq.efectivo_declarado) + gs(liq.cheques_declarado) - gs(liq.efectivo_esperado)
@@ -585,6 +586,7 @@ async def asentar_cierre_caja(db, liquidation_id):
 # ── Cheque ──────────────────────────────────────────────────────────────────
 
 TRANSFERIDO = "Transferido de cheque a plazo a cheque al día"
+EN_CAJA = "Rendición de caja"
 
 
 async def asentar_cheque_al_dia(db, event_id):
@@ -603,11 +605,13 @@ async def asentar_cheque_al_dia(db, event_id):
 
 async def asentar_cheque_rechazado(db, event_id, bank_account_id=None):
     e = await _fila(db, """SELECT c.company_id, c.numero, c.monto, c.tipo, c.es_diferido, e.estado_anterior, e.created_at,
-                                  d.bank_account_id
+                                  d.bank_account_id, e.motivo
                            FROM check_events e JOIN checks c ON c.id = e.check_id
                            LEFT JOIN bank_deposits d ON d.id = c.bank_deposit_id
                            WHERE e.id = :i AND e.estado_nuevo = 'rechazado'""", i=event_id)
     if not e or es_migrado(event_id) or e.tipo != "cheque":
+        return False
+    if (e.motivo or "").startswith(EN_CAJA):  # ya está en el asiento del cierre de esa caja (05-24)
         return False
 
     async def construir():

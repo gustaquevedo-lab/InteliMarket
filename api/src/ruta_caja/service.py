@@ -791,7 +791,7 @@ async def _pagares_y_devueltos(db: AsyncSession, session: RouteSession, liq: Rou
         RouteLiquidationItem.customer_id.isnot(None)))).scalars().all()
     for it in items:
         devuelto, ch, monto = it.tipo == "cheque_devuelto", None, Decimal(str(it.monto))
-        nota = f"Rendición de caja {session.fecha:%d/%m/%Y}" + (f": {it.concepto}" if it.concepto else "")
+        nota = f"{libro.EN_CAJA} {session.fecha:%d/%m/%Y}" + (f": {it.concepto}" if it.concepto else "")
         if devuelto:
             ch = (await db.execute(select(Check).where(
                 Check.company_id == session.company_id, Check.customer_id == it.customer_id, Check.tipo == "cheque",
