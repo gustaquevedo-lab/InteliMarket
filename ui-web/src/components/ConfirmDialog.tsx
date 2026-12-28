@@ -50,7 +50,7 @@ export function ConfirmProvider({ children }: { children: React.ReactNode }) {
     <ConfirmContext.Provider value={{ confirm }}>
       {children}
       {state.open && (
-        <div className="modal-overlay" onClick={handleCancel}>
+        <div className="modal-overlay confirmacion" onClick={handleCancel}>
           <div className="modal-content max-w-sm" onClick={(e) => e.stopPropagation()}>
             <div className="p-6">
               <div className={`w-12 h-12 rounded-full flex items-center justify-center mb-4 ${

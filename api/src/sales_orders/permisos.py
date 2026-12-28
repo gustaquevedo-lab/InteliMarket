@@ -59,6 +59,7 @@ ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permi
     (r"intelifact/(ventas|notas)/", ("sales:write", "viajes:operate", "accounting:write")),
     (r"inventory/adjustments/[^/]+/(approve-|reject)", ("inventory:approve_gerencia", "inventory:approve_administracion", "inventory:adjust")),   # quien firma no necesita poder ajustar
     (r"(supermer/)?inventory/", ("inventory:adjust", "inventory:cycle_count", "inventory:transfer")),
+    (r"distribuidora/viajes/facturas/impresion", ("viajes:operate", "ruta_caja:operate", "sales:write")),
     (r"(distribuidora/routes|distribuidora/viajes/vehicles|logistics/routes|intelientregas/(vehicles|zones|fleet)|intelientregas/routes(?!/[^/]+/(start|complete)))(/|$)",
      ("viajes:operate",)),
 ]]

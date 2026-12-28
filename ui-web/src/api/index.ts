@@ -1274,6 +1274,8 @@ export interface TripVehicle { id: string; company_id: string; patente: string; 
 export interface TripStopItem { id: string; stop_id: string; sales_order_item_id: string; product_id: string; cantidad_asignada: number; cantidad_entregada: number; cantidad_rechazada: number; cantidad_faltante: number; nc_id?: string }
 export interface TripStop { id: string; trip_id: string; sales_order_id: string; customer_id: string; orden_visita: number; estado: 'pendiente' | 'entregado' | 'rechazado_parcial' | 'rechazado_total' | 'faltante'; firmado: boolean; observaciones?: string; visited_at?: string; items?: TripStopItem[] }
 export interface Trip { id: string; company_id: string; cobrador_id: string; chofer_id?: string; chofer_nombre?: string; ayudante_id?: string; ayudante_nombre?: string; warehouse_id?: string; punto_emision?: string; patente: string; fecha: string; estado: 'armando' | 'listo' | 'en_ruta' | 'completado' | 'cancelado'; km_salida?: number; km_llegada?: number; peso_total_kg?: number; total_monto?: number; orden_carga_impresa?: boolean; facturado_at?: string; observaciones?: string; route_session_id?: string; despachante_id: string; created_at: string; stops?: TripStop[] }
+export interface FacturaParaImprimir extends Sale { razon_social?: string; ruc?: string; direccion?: string; telefono?: string; codigo_legacy?: string; orden: number | null; impresiones: number; ultima_impresion: string | null; items: any[] }
+export interface FacturasParaImprimir { facturas: FacturaParaImprimir[]; saltos: { punto: string; desde: number; hasta: number; cantidad: number; usados: number | null }[]; anuladas: number }
 export interface TripRomaneo { trip_id: string; fecha: string; patente: string; chofer_nombre?: string; ayudante_nombre?: string; orden_carga_impresa: boolean; total_pedidos: number; total_monto: number; total_peso_kg: number; sectores: Array<{ sector: string; productos: Array<{ product_id: string; sku?: string; nombre: string; unidades_por_caja: number; cantidad_total: number; cajas: number; unidades_sueltas: number; peso_kg: number; monto_total: number }> }>; detalle_clientes: Array<{ orden_visita: number; customer_id: string; customer_nombre: string; ruc?: string; direccion?: string; order_numero: string; factura_numero?: string; condicion?: string; total: number; peso_kg: number; items_count: number }> }
 export interface PendingOrderForDispatch { id: string; trip_id?: string; customer_id: string; customer_name: string; numero: string; total: number; peso_kg: number; zona?: string; condicion?: string; vendedor_codigo?: string; warehouse_id?: string }
 
@@ -4189,6 +4191,10 @@ export const api = {
         client.post<Trip>('/v1/distribuidora/viajes/', data),
       validateTrip: (trip_id: string, company_id: string) =>
         client.get<{ ok: boolean; errores: string[]; faltantes: any[]; total_pedidos: number; total_monto: number; total_peso_kg: number }>(`/v1/distribuidora/viajes/${trip_id}/validate`, { company_id } as any),
+      facturasParaImprimir: (de: { trip_id?: string; session_id?: string; sale_id?: string }) =>
+        client.get<FacturasParaImprimir>('/v1/distribuidora/viajes/facturas/impresion', de as any),
+      registrarImpresion: (sale_ids: string[], copias: number) =>
+        client.post<{ registradas: number }>('/v1/distribuidora/viajes/facturas/impresion', { sale_ids, copias }),
       getRomaneo: (trip_id: string, company_id: string, mark_printed = false) =>
         client.get<TripRomaneo>(`/v1/distribuidora/viajes/${trip_id}/romaneo`, { company_id, mark_printed: String(mark_printed) } as any),
       invoiceTrip: (trip_id: string, company_id: string, data: { punto_emision?: string; emitir_sifen?: boolean; abrir_caja?: boolean } = {}) =>

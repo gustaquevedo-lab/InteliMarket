@@ -164,6 +164,11 @@
     padding-bottom: 2rem !important;
   }
 
+  /* La confirmación va encima de Modal (z 9999): si no, queda tapada y no se puede apretar */
+  .modal-overlay.confirmacion {
+    z-index: 10000 !important;
+  }
+
   .modal-content {
     @apply bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-slate-700 w-full overflow-hidden my-auto;
     max-height: calc(100vh - 6.5rem) !important;

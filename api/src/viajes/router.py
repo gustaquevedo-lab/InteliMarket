@@ -11,10 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.auth.middleware import require_auth
 from api.src.db import get_db
 from api.src.sales_orders.permisos import exigir
-from api.src.viajes import service
+from api.src.viajes import impresion, service
 from api.src.viajes.models import Trip, TripStop
 from api.src.viajes.schemas import (
     BatchInvoiceRequest,
+    ImpresionInput,
     KmLlegadaInput,
     KmSalidaInput,
     PendingOrderForDispatch,
@@ -124,6 +125,24 @@ async def update_trip_stops(
 ):
     await _operar(db, current_user)
     return await service.update_trip_stops(db, trip_id, body.stops, company_id)
+
+
+@router.get("/facturas/impresion")
+async def facturas_para_imprimir(
+    trip_id: Optional[uuid.UUID] = None,
+    session_id: Optional[uuid.UUID] = None,
+    sale_id: Optional[uuid.UUID] = None,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_auth),
+):
+    """03-11: facturas de una carga, de una caja o una sola, en orden de reparto, con lo que hace falta para la hoja."""
+    x = {k: str(v) if v else None for k, v in (("trip_id", trip_id), ("session_id", session_id), ("sale_id", sale_id))}
+    return await impresion.facturas_para_imprimir(db, str(user["company_id"]), **x)
+
+
+@router.post("/facturas/impresion")
+async def registrar_impresion(body: ImpresionInput, db: AsyncSession = Depends(get_db), user: dict = Depends(require_auth)):
+    return {"registradas": await impresion.registrar_impresion(db, str(user["company_id"]), str(user["id"]), [str(i) for i in body.sale_ids], body.copias)}
 
 
 @router.get("/{trip_id}/validate")

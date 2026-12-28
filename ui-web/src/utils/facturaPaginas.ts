@@ -2,6 +2,8 @@
 
 /** Renglones que entran en una hoja A4, contando los de transporte. */
 export const RENGLONES_POR_HOJA = 40
+/** Con factura electrónica el pie lleva el QR: entran dos renglones menos, y cuatro si son varias hojas (lleva además «Hoja 1 de 2»). */
+export const renglonesPorHoja = (conQr: boolean, items: number) => RENGLONES_POR_HOJA - (!conQr ? 0 : items <= RENGLONES_POR_HOJA - 2 ? 2 : 4)
 
 export interface Columnas { exenta: number; iva5: number; iva10: number }
 

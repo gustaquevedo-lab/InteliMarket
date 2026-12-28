@@ -14,6 +14,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } 
 import { useDroppable } from "@dnd-kit/core"
 import { CSS } from "@dnd-kit/utilities"
 import { Truck, Check, AlertTriangle, Plus, FileText, Receipt, X, Printer } from "lucide-react"
+import ImprimirFacturasModal from "../sales/ImprimirFacturasModal"
 import { useAuth } from "../../context/AuthContext"
 import { api, COMPANY_ID } from "../../api"
 import { formatDate, getTodayAsuncion } from "../../utils/format"
@@ -79,6 +80,7 @@ function DroppableColumn({
   orders,
   onRomaneo,
   onInvoice,
+  onImprimir,
   invoicing,
   cobrador,
   bloqueado,
@@ -90,6 +92,7 @@ function DroppableColumn({
   orders: PendingOrderForDispatch[]
   onRomaneo: (trip: Trip) => void
   onInvoice: (trip: Trip) => void
+  onImprimir: (trip: Trip) => void
   invoicing: boolean
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: trip.id, disabled: cerrada(trip) })
@@ -145,6 +148,11 @@ function DroppableColumn({
           >
             <Receipt className="h-3.5 w-3.5" /> {trip.facturado_at ? "Emitido" : invoicing ? "..." : "Facturar Lote"}
           </button>
+          {trip.facturado_at && (
+            <button type="button" onClick={() => onImprimir(trip)} className="flex flex-1 items-center justify-center gap-1 rounded-md bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-700">
+              <Printer className="h-3.5 w-3.5" /> Facturas
+            </button>
+          )}
         </div>
       </div>
       <SortableContext items={orders.map((o) => o.id)} strategy={verticalListSortingStrategy}>
@@ -219,6 +227,7 @@ export default function DespachoPage() {
   const [notice, setNotice] = useState<string | null>(null)
   const [showNewTrip, setShowNewTrip] = useState(false)
   const [showNewVehicle, setShowNewVehicle] = useState(false)
+  const [imprimiendo, setImprimiendo] = useState<Trip | null>(null)
   const [romaneo, setRomaneo] = useState<TripRomaneo | null>(null)
   const [tripForm, setTripForm] = useState({ patente: "", cobrador_id: "", chofer_nombre: "", ayudante_nombre: "", punto_emision: "001", observaciones: "" })
   const [vehicleForm, setVehicleForm] = useState({ patente: "", descripcion: "", max_weight_kg: "3500" })
@@ -528,6 +537,7 @@ export default function DespachoPage() {
               orders={tripStops[trip.id] || []}
               onRomaneo={handleOpenRomaneo}
               onInvoice={handleInvoiceTrip}
+              onImprimir={setImprimiendo}
               invoicing={invoicingTripId === trip.id}
               bloqueado={sinConfirmar}
               cobrador={cobradores.find((c) => c.user_id === trip.cobrador_id)?.nombre}
@@ -618,6 +628,7 @@ export default function DespachoPage() {
         </div>
       )}
 
+      {imprimiendo && <ImprimirFacturasModal de={{ trip_id: imprimiendo.id }} titulo={`Carga ${imprimiendo.patente} del ${formatDate(imprimiendo.fecha)}`} onClose={() => setImprimiendo(null)} />}
       {romaneo && createPortal(
         <div id="hoja-carga" className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
           {/* Al imprimir sale solo esta hoja y sigue en las que hagan falta */}

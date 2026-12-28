@@ -6,11 +6,12 @@ import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatDate, formatDateTime, formatPYG } from "../../utils/format"
 import { imprimirComprobantePersonal } from "../../utils/comprobantePersonal"
+import ImprimirFacturasModal from "../sales/ImprimirFacturasModal"
 import { AbrirCajaModal, CAMPO, CobroModal, DevolucionModal, FirmaModal, LineaModal, Monto, NotaOtraFacturaModal, PagoProveedorModal, ServicioModal } from "./rendicion/Modales"
 import { COMPONENTES, MOVIMIENTOS, TIPOS_LINEA, montosAutorizables, suma } from "./rendicion/tipos"
 
 type Factura = PlanillaCaja["facturas"][number]
-type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" | "nota" | "pago" } | { m: "firma" | "devolucion"; f: Factura } | null
+type Abierto = { m: "cobro" | "cheque" | "mov" | "servicio" | "abrir" | "nota" | "pago" | "facturas" } | { m: "firma" | "devolucion"; f: Factura } | null
 
 const ESTADO: Record<string, string> = { abierta: "bg-blue-100 text-blue-800", cerrada: "bg-amber-100 text-amber-800" }
 const BOTON = "inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 print:hidden"
@@ -162,6 +163,7 @@ export default function RendicionesPage() {
             {cajas.map((c) => <option key={c.id} value={c.id}>{nombreCaja(c)}</option>)}
           </select>
           {opera && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "abrir" })}><Plus className="h-4 w-4" /> Abrir caja</button>}
+          {caja && <button type="button" className={BOTON} onClick={() => setAbierto({ m: "facturas" })}><Printer className="h-4 w-4" /> Facturas</button>}
           {caja && <button type="button" className={BOTON} onClick={() => window.print()}><Printer className="h-4 w-4" /> Imprimir</button>}
         </div>
       </div>
@@ -258,6 +260,7 @@ export default function RendicionesPage() {
       {caja && abierto?.m === "firma" && <FirmaModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && abierto?.m === "devolucion" && <DevolucionModal session={caja} factura={abierto.f} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && plan && abierto?.m === "nota" && <NotaOtraFacturaModal session={caja} propias={plan.facturas} onClose={() => setAbierto(null)} onDone={recargar} />}
+      {caja && abierto?.m === "facturas" && <ImprimirFacturasModal de={{ session_id: caja.id }} titulo={`Caja del ${formatDate(fecha)}`} onClose={() => setAbierto(null)} />}
       {caja && abierto?.m === "servicio" && <ServicioModal session={caja} onClose={() => setAbierto(null)} onDone={recargar} />}
       {caja && (abierto?.m === "cheque" || abierto?.m === "mov") && <LineaModal cheque={abierto.m === "cheque"} session={caja} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, l], efectivo)} />}
       {caja && abierto?.m === "pago" && <PagoProveedorModal cargadas={lineas} onClose={() => setAbierto(null)} onAdd={(l) => borrador([...lineas, ...l], efectivo)} />}

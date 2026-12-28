@@ -4,7 +4,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, List, Optional
 from uuid import UUID
-from pydantic import BaseModel, BeforeValidator
+from pydantic import BaseModel, BeforeValidator, Field
 
 
 # La base devuelve UUID; las respuestas lo entregan como texto.
@@ -43,6 +43,11 @@ class TripCreate(BaseModel):
     warehouse_id: Optional[str] = None
     punto_emision: Optional[str] = None
     observaciones: Optional[str] = None
+
+
+class ImpresionInput(BaseModel):
+    sale_ids: list[UUID] = Field(min_length=1, max_length=500)
+    copias: int = Field(default=1, ge=1, le=5)
 
 
 class BatchInvoiceRequest(BaseModel):
