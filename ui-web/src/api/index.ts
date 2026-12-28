@@ -3049,7 +3049,7 @@ export const api = {
     list: (params?: { estado?: string; search?: string; limit?: number }) => client.get<Return[]>(`/v1/companies/${COMPANY_ID}/returns`, params as any),
     kpi: () => client.get<Record<string, number>>(`/v1/companies/${COMPANY_ID}/returns/kpi`),
     get: (id: string) => client.get<Return>(`/v1/returns/${id}`),
-    create: (data: Partial<Return> & { company_id?: string; tipo?: string; es_descuento?: boolean; monto_descuento?: number; iva_tasa_descuento?: number }) =>
+    create: (data: Partial<Return> & { company_id?: string; warehouse_id?: string; tipo?: string; es_descuento?: boolean; monto_descuento?: number; iva_tasa_descuento?: number }) =>
       client.post<Return>("/v1/returns", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<Return>) => client.patch<Return>(`/v1/returns/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/returns/${id}`),

@@ -11,6 +11,7 @@ import { useAuth } from "../../context/AuthContext"
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
+import { gs } from "../../utils/money"
 import { DevolucionProveedorPrintModal } from "../purchases/DevolucionProveedorPrintModal"
 
 interface SupplierCreditNote {
@@ -43,6 +44,18 @@ interface SupplierReturn {
 }
 
 const MOTIVOS_LABELS: Record<string, string> = {
+  no_es_su_pedido: "No es su pedido",
+  faltante: "Faltante en depósito",
+  corto_vencimiento: "Corto vencimiento o averiado",
+  sin_dinero: "Sin dinero",
+  pvd_cerrado: "PVD cerrado",
+  acuerdo_comercial: "Acuerdo comercial",
+  promocion_2x1: "Acciones 2x1",
+  diferencia_precio: "Descuento por diferencia de precio",
+  averia_transporte: "Avería en transporte",
+  vencido: "Vencidos o por vencer",
+  devolucion_parcial: "Devolución parcial",
+  devolucion_total: "Devolución total",
   producto_defectuoso: "Producto Defectuoso",
   producto_equivocado: "Producto Equivocado",
   vencimiento: "Vencimiento / Caducidad",
@@ -53,6 +66,12 @@ const MOTIVOS_LABELS: Record<string, string> = {
   garantia: "Garantía de Calidad",
   otro: "Otro Motivo",
 }
+
+/** Facturas a las que se les puede hacer una nota: las propias quedan "confirmado" y las del sistema anterior "completado". */
+const devolvible = (s: Sale) => ["confirmado", "completado"].includes(s.estado || "") && s.tipo_comprobante !== "notacredito"
+
+/** Lo que el cliente pago por unidad (con el descuento del renglon), que es lo que se acredita. */
+const precioPagado = (i: any) => (i.cantidad > 0 && (Number(i.descuento_monto) > 0 || (i.total > 0 && i.total < i.precio_unitario * i.cantidad)) ? gs(i.total / i.cantidad) : i.precio_unitario)
 
 const CONDICION_LABELS: Record<string, string> = {
   buen_estado: "Buen Estado (Apto Reventa)",
@@ -115,6 +134,7 @@ export default function ReturnsPage() {
   const [selectedItems, setSelectedItems] = useState<Record<string, { cantidad: number; condicion: string; motivo_detalle: string }>>({})
   const [motivo, setMotivo] = useState("")
   const [motivoDetalle, setMotivoDetalle] = useState("")
+  const [depositoId, setDepositoId] = useState("")
   const [esDescuento, setEsDescuento] = useState(false)
   const [montoDescuento, setMontoDescuento] = useState("")
   const [ivaTasaDescuento, setIvaTasaDescuento] = useState(10)
@@ -234,7 +254,7 @@ export default function ReturnsPage() {
 
     const term = saleSearch.trim()
     if (!term) {
-      setModalSales(sales.slice(0, 10))
+      setModalSales(sales.filter(devolvible).slice(0, 10))
       setSearchingSales(false)
       return
     }
@@ -245,10 +265,9 @@ export default function ReturnsPage() {
         const results = await api.sales.list({
           search: term,
           all_dates: true,
-          estado: "confirmado",
-          limit: 20,
+          limit: 40,
         })
-        setModalSales(results || [])
+        setModalSales((results || []).filter(devolvible).slice(0, 20))
       } catch (err) {
         console.error("Error buscando ventas para devolución:", err)
         setModalSales([])
@@ -344,9 +363,11 @@ export default function ReturnsPage() {
       setSaleItems(items)
       const sel: Record<string, { cantidad: number; condicion: string; motivo_detalle: string }> = {}
       items.forEach((i: any) => {
-        sel[i.id] = { cantidad: i.cantidad, condicion: "buen_estado", motivo_detalle: "" }
+        sel[i.id] = { cantidad: 0, condicion: "buen_estado", motivo_detalle: "" }
       })
       setSelectedItems(sel)
+      const tasas = [...new Set(items.map((i: any) => Number(i.iva_tasa)))]
+      if (tasas.length === 1) setIvaTasaDescuento(tasas[0])
     } catch {
       setSaleItems([])
       toast.error("Error", "No se pudieron cargar los productos de la venta")
@@ -421,6 +442,7 @@ export default function ReturnsPage() {
         customer_id: sale?.customer_id || undefined,
         motivo,
         observaciones: motivoDetalle || undefined,
+        warehouse_id: depositoId || undefined,
         items,
       })
       toast.success("Devolución registrada", "La solicitud fue creada correctamente")
@@ -443,6 +465,7 @@ export default function ReturnsPage() {
     setSelectedItems({})
     setMotivo("")
     setMotivoDetalle("")
+    setDepositoId("")
     setEsDescuento(false)
     setMontoDescuento("")
     setIvaTasaDescuento(10)
@@ -1071,7 +1094,7 @@ export default function ReturnsPage() {
                         Venta #{selectedSale?.numero || sales.find(s => s.id === selectedSaleId)?.numero || selectedSaleId.slice(0, 8)}
                       </span>
                       <p className="text-[11px] text-slate-400 font-mono">
-                        Cliente: {selectedSale?.customer?.razon_social || (selectedSale as any)?.customer_name || sales.find(s => s.id === selectedSaleId)?.customer?.razon_social || (sales.find(s => s.id === selectedSaleId) as any)?.customer_name || "Consumidor Final"} · Total: {formatPYG(Number(selectedSale?.total || sales.find(s => s.id === selectedSaleId)?.total || 0))}
+                        Cliente: {selectedSale?.customer?.razon_social || selectedSale?.customer_nombre || "Consumidor Final"} · Total: {formatPYG(Number(selectedSale?.total || sales.find(s => s.id === selectedSaleId)?.total || 0))}
                       </p>
                     </div>
                     <button
@@ -1124,7 +1147,7 @@ export default function ReturnsPage() {
                                   )}
                                 </p>
                                 <p className="text-[10px] text-slate-400 font-mono">
-                                  {s.customer?.razon_social || (s as any).customer_name || "Consumidor Final"} · RUC {s.customer?.ruc || (s as any).customer_ruc || "—"}
+                                  {s.customer?.razon_social || s.customer_nombre || "Consumidor Final"} · RUC {s.customer?.ruc || s.customer_doc || "—"}
                                 </p>
                               </div>
                               <span className="font-mono font-bold text-emerald-600 text-xs">{formatPYG(Number(s.total || 0))}</span>
@@ -1184,7 +1207,13 @@ export default function ReturnsPage() {
 
               {!esDescuento && saleItems.length > 0 && (
                 <div>
-                  <label className="block font-black uppercase text-[10px] text-slate-400 mb-1.5">Ítems a Devolver & Condición Física</label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block font-black uppercase text-[10px] text-slate-400">Ítems a Devolver & Condición Física</label>
+                    <button type="button" className="text-[11px] font-bold text-rose-600 hover:underline"
+                      onClick={() => setSelectedItems(prev => Object.fromEntries(saleItems.map((i: any) => [i.id, { ...prev[i.id], cantidad: i.cantidad_disponible ?? i.cantidad }])))}>
+                      Devolver todo
+                    </button>
+                  </div>
                   <div className="border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden max-h-48 overflow-y-auto">
                     <table className="w-full text-xs">
                       <thead className="bg-slate-50 dark:bg-slate-800 uppercase text-[9px] font-black text-slate-400 border-b border-slate-200 dark:border-slate-800">
@@ -1202,17 +1231,17 @@ export default function ReturnsPage() {
                             <tr key={item.id} className="hover:bg-slate-50/50">
                               <td className="p-2.5">
                                 <p className="font-bold">{item.product_name || item.descripcion || "Producto"}</p>
-                                <p className="text-[10px] text-slate-400 font-mono">Comprado: {item.cantidad} un. @ {formatPYG(item.precio_unitario)}</p>
+                                <p className="text-[10px] text-slate-400 font-mono">Comprado: {item.cantidad} un. @ {formatPYG(precioPagado(item))}{item.cantidad_devuelta > 0 ? ` · Ya devuelto: ${item.cantidad_devuelta}` : ""}</p>
                               </td>
                               <td className="p-2.5 text-center">
                                 <input
                                   type="number"
                                   min={0}
-                                  max={item.cantidad}
+                                  max={item.cantidad_disponible ?? item.cantidad}
                                   value={sel.cantidad}
                                   onChange={e => setSelectedItems(prev => ({
                                     ...prev,
-                                    [item.id]: { ...prev[item.id], cantidad: Math.min(item.cantidad, Math.max(0, parseInt(e.target.value) || 0)) }
+                                    [item.id]: { ...prev[item.id], cantidad: Math.min(item.cantidad_disponible ?? item.cantidad, Math.max(0, Number(e.target.value) || 0)) }
                                   }))}
                                   className="w-16 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl p-1 text-center font-mono font-bold text-xs"
                                 />
@@ -1232,7 +1261,7 @@ export default function ReturnsPage() {
                                 </select>
                               </td>
                               <td className="p-2.5 text-right font-mono font-bold text-slate-900 dark:text-white">
-                                {formatPYG(sel.cantidad * item.precio_unitario)}
+                                {formatPYG(gs(sel.cantidad * precioPagado(item)))}
                               </td>
                             </tr>
                           )
@@ -1240,6 +1269,21 @@ export default function ReturnsPage() {
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+
+              {!esDescuento && saleItems.length > 0 && (
+                <div>
+                  <label className="block font-black uppercase text-[10px] text-slate-400 mb-1">Depósito al que vuelve</label>
+                  <select
+                    name="deposito"
+                    value={depositoId}
+                    onChange={e => setDepositoId(e.target.value)}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-bold"
+                  >
+                    <option value="">El de la factura</option>
+                    {warehouses.map(w => <option key={w.id} value={w.id}>{w.nombre}</option>)}
+                  </select>
                 </div>
               )}
 

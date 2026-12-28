@@ -1409,6 +1409,36 @@ def sync_devoluciones(pg):
     log(f"  devoluciones: {cab} notas y {items} items agregados a returns{' [DRY RUN]' if DRY_RUN else ''}")
 
 
+def vincular_devoluciones(pg, my):
+    """Ata cada nota a su factura (IDFACVENTA) y la marca como descuento segun el legacy (DESCUENTO), no segun el concepto.
+    Sin esto InteliMarket dejaba devolver de nuevo lo ya devuelto alla (03-16). La primera vez recorre todas por tandas de PK."""
+    desde, _ = get_watermark(pg, "notas_vinculo")
+    atadas = 0
+    while True:
+        with my.cursor() as cur:
+            cur.execute("SELECT IDNOTACREDITO, IDFACVENTA, DESCUENTO FROM notacredito WHERE IDNOTACREDITO > %s "
+                        "ORDER BY IDNOTACREDITO LIMIT 10000", (desde,))
+            filas = cur.fetchall()
+        if not filas:
+            break
+        with pg.cursor() as cur:
+            cur.execute("""
+                UPDATE returns r SET sale_id = COALESCE(r.sale_id, f.id), es_descuento = v.d,
+                       tipo = CASE WHEN v.d THEN 'ajuste_financiero' ELSE r.tipo END,
+                       impacto_stock = CASE WHEN v.d THEN 'sin_movimiento' ELSE r.impacto_stock END
+                FROM unnest(%s::uuid[], %s::uuid[], %s::boolean[]) v(id, fac, d) LEFT JOIN sales f ON f.id = v.fac
+                WHERE r.id = v.id AND r.company_id = %s
+                  AND (r.es_descuento IS DISTINCT FROM v.d OR (r.sale_id IS NULL AND f.id IS NOT NULL))
+            """, ([str(uuid.uuid5(NS, f"nc:{i}")) for i, _, _ in filas], [str(uuid.uuid5(NS, f"fac:{f or 0}")) for _, f, _ in filas],
+                  [bool(d) for _, _, d in filas], COMPANY_ID))
+            atadas += cur.rowcount
+        (pg.rollback if DRY_RUN else pg.commit)()
+        desde = filas[-1][0]
+        set_watermark(pg, "notas_vinculo", last_id=desde)
+    if atadas:
+        log(f"  devoluciones: {atadas} notas atadas a su factura o marcadas como descuento{' [DRY RUN]' if DRY_RUN else ''}")
+
+
 def sync_items_notas(pg, my):
     last_id, _ = get_watermark(pg, "item_notas")
     with my.cursor() as cur:
@@ -4121,6 +4151,7 @@ def main():
         notas_ids |= n_ids
         sync_items_notas(pg, my)
         sync_devoluciones(pg)
+        vincular_devoluciones(pg, my)
     if not ONLY or ONLY == "sifen":
         sync_sifen_datos(pg, my)
     if not ONLY or ONLY == "borrados":

@@ -60,7 +60,7 @@ async def test_returns_max_hours_supermercado_vs_distribuidora():
     db.add = MagicMock()
     db.execute.side_effect = [_res_scalar(sale), _res_scalar(None)]
     with patch("api.src.returns.service.generate_return_number", return_value="DEV-20261225-000001"), \
-         patch("api.src.returns.service.get_returned_quantities", return_value={}):
+         patch("api.src.returns.service._acreditado", return_value={}):
         with pytest.raises(ValueError, match="48 horas"):
             await create_return(db, data)
 
@@ -75,7 +75,8 @@ async def test_returns_max_hours_supermercado_vs_distribuidora():
         _res_scalar(Decimal("0")), # ya acreditado
     ]
     with patch("api.src.returns.service.generate_return_number", return_value="DEV-20261225-000002"), \
-         patch("api.src.returns.service.get_returned_quantities", return_value={}):
+         patch("api.src.returns.service.regla_empresa", return_value=False), \
+         patch("api.src.returns.service._acreditado", return_value={}):
         ret = await create_return(db2, data)
     assert ret.vendedor_codigo == "4059"
     assert ret.total == Decimal("100000")
@@ -116,6 +117,59 @@ async def test_create_return_blocks_exceeding_original_invoice():
     with patch("api.src.returns.service.generate_return_number", return_value="DEV-1"):
         with pytest.raises(ValueError, match="supera el total"):
             await create_return(db, data)
+
+
+# ── 03-16: lo devuelto en el sistema anterior tambien cuenta ─────────────────
+
+async def _acreditado_de(estricto):
+    from api.src.returns.service import _acreditado
+    cid, pid, l1, l2, otra = (uuid.uuid4() for _ in range(5)); D = Decimal
+    db = AsyncMock()
+    db.execute.side_effect = [
+        _res_list([(cid, False, l1, pid, D(2), D(2000)),        # nota propia, con su renglon
+                   (cid, False, None, pid, D(3), D(3000)),      # nota importada: solo dice el producto
+                   (cid, False, otra, pid, D(2), D(2000)),      # nota importada vieja: apunta a su propio renglon
+                   (cid, True, l1, pid, D(9), D(900))]),        # descuento: no gasta cantidad
+        _res_list([(l1, pid, D(4)), (l2, pid, D(10))]),
+    ]
+    with patch("api.src.returns.service.regla_empresa", return_value=estricto):
+        r = await _acreditado(db, uuid.uuid4())
+    return r.get(str(l1)), r.get(str(l2))
+
+
+@pytest.mark.asyncio
+async def test_lo_devuelto_en_el_sistema_anterior_se_reparte_por_producto():
+    assert await _acreditado_de(True) == ((Decimal(4), Decimal(4000)), (Decimal(3), Decimal(3000)))
+
+
+@pytest.mark.asyncio
+async def test_sin_control_estricto_las_devoluciones_cuentan_como_antes():
+    assert await _acreditado_de(False) == ((Decimal(11), Decimal(2900)), None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pedido,ya,espera", [
+    ([1], (Decimal(2), Decimal(668)), 332),      # 3 unidades por 1000: 334 + 334 + 332, nunca 1002
+    ([1, 1], (Decimal(2), Decimal(668)), None),  # el mismo renglon dos veces no pasa el saldo
+    ([1], (Decimal(0), Decimal(0)), 334),
+])
+async def test_la_ultima_nota_del_renglon_se_lleva_el_saldo(pedido, ya, espera):
+    from api.src.returns.service import create_return
+    cid, pid = uuid.uuid4(), uuid.uuid4()
+    sale = Sale(id=uuid.uuid4(), company_id=cid, numero="1", total=Decimal(1000), warehouse_id=uuid.uuid4())
+    si = SaleItem(id=uuid.uuid4(), sale_id=sale.id, product_id=pid, cantidad=Decimal(3), precio_unitario=Decimal(400), descuento_monto=Decimal(200), total=Decimal(1000))
+    data = ReturnCreate(company_id=cid, sale_id=sale.id, motivo="faltante", items=[
+        ReturnItemInput(product_id=pid, descripcion="x", cantidad=Decimal(c), precio_unitario=Decimal(400)) for c in pedido])
+    db = AsyncMock(); db.add = MagicMock()
+    db.execute.side_effect = [_res_scalar(sale), _res_list([si]), _res_scalar(ya[1])]
+    with patch("api.src.returns.service.generate_return_number", return_value="DEV-1"), \
+         patch("api.src.returns.service.regla_empresa", return_value=True), \
+         patch("api.src.returns.service._acreditado", return_value={str(si.id): ya}):
+        if espera is None:
+            with pytest.raises(ValueError, match="Disponible para devolver"):
+                await create_return(db, data)
+        else:
+            assert (await create_return(db, data)).total == espera
 
 
 # ── 03-19: NC por descuento sin mercadería no toca stock ─────────────────────
@@ -295,3 +349,17 @@ async def test_confirm_stop_requires_real_invoice_and_creates_return():
     assert mock_cr.call_args.args[1].sale_id == sale_id
     mock_ap.assert_called_once()
     assert stop_item.nc_id == fake_nc_id
+
+
+@pytest.mark.asyncio
+async def test_devolver_un_producto_sin_existencia_en_el_deposito():
+    """Se caia: Stock no tiene company_id."""
+    from api.src.returns.service import approve_return
+    ret = Return(id=uuid.uuid4(), company_id=uuid.uuid4(), numero="DEV-1", estado="pendiente", tipo="devolucion", motivo="faltante", es_descuento=False, warehouse_id=uuid.uuid4(), total=Decimal(1000))
+    added, db = [], AsyncMock()
+    db.add = MagicMock(side_effect=added.append)
+    db.execute.side_effect = [_res_list([ReturnItem(product_id=uuid.uuid4(), cantidad=Decimal(2), total=Decimal(1000), iva_monto=Decimal(91), iva_tasa=Decimal(10))]), _res_scalar(None)]
+    with patch("api.src.returns.service.get_return", return_value=ret), patch("api.src.returns.service.libro.libro_activo", return_value=False), \
+         patch("api.src.fiscal.service.get_fiscal_config", return_value=None):
+        await approve_return(db, str(ret.id), ReturnApprove(aprobado_por=uuid.uuid4()))
+    assert [x.cantidad for x in added if isinstance(x, Stock)] == [2]

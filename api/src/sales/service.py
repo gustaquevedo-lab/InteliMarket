@@ -1621,6 +1621,7 @@ async def list_sales(
         query = query.where(
             or_(
                 Sale.numero.ilike(s_term),
+                Sale.factura_numero.ilike(s_term),
                 Sale.numero_interno.ilike(s_term),
                 Sale.cdc.ilike(s_term),
                 Customer.razon_social.ilike(s_term),
@@ -1853,7 +1854,6 @@ async def cancel_sale(
 
 
 async def get_sale_items(db: AsyncSession, sale_id: str) -> list[dict]:
-    from api.src.returns.models import Return, ReturnItem
     from api.src.products.models import Product
 
     result = await db.execute(
@@ -1868,13 +1868,8 @@ async def get_sale_items(db: AsyncSession, sale_id: str) -> list[dict]:
     # sin esto la pantalla de devolucion en caja no tiene forma de saber
     # que parte de un item ya fue devuelta antes, y deja devolver de nuevo
     # lo mismo.
-    devueltos_result = await db.execute(
-        select(ReturnItem.sale_item_id, func.coalesce(func.sum(ReturnItem.cantidad), 0))
-        .join(Return, Return.id == ReturnItem.return_id)
-        .where(Return.sale_id == uuid.UUID(sale_id), Return.estado.in_(["pendiente", "aprobado"]))
-        .group_by(ReturnItem.sale_item_id)
-    )
-    devueltos = {str(sid): float(qty) for sid, qty in devueltos_result.all() if sid is not None}
+    from api.src.returns.service import get_returned_quantities
+    devueltos = {sid: float(qty) for sid, qty in (await get_returned_quantities(db, uuid.UUID(sale_id))).items()}
 
     # Búsqueda complementaria de código de barras para productos que no lo tengan directo
     product_ids_without_bc = [p.id for _, p in rows if p and not p.codigo_barra]

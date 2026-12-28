@@ -80,19 +80,58 @@ async def generate_return_number(db: AsyncSession, company_id: str) -> str:
     return f"DEV-{date_part}-{seq:06d}"
 
 
+async def _acreditado(db: AsyncSession, sale_id) -> dict[str, tuple[Decimal, Decimal]]:
+    """Por linea de la factura: (cantidad devuelta, monto acreditado) de las notas pendientes o aprobadas.
+    Con control estricto las notas por descuento no gastan cantidad, y las que no apuntan a una linea de la
+    factura (las notas del sistema anterior: vacias, o con la linea de la propia nota) se reparten por producto."""
+    filas = (await db.execute(
+        select(Return.company_id, Return.es_descuento, ReturnItem.sale_item_id, ReturnItem.product_id,
+               func.coalesce(func.sum(ReturnItem.cantidad), 0), func.coalesce(func.sum(ReturnItem.total), 0))
+        .join(Return, Return.id == ReturnItem.return_id)
+        .where(Return.sale_id == sale_id, Return.estado.in_(["pendiente", "aprobado"]))
+        .group_by(Return.company_id, Return.es_descuento, ReturnItem.sale_item_id, ReturnItem.product_id)
+    )).all()
+    estricto = bool(filas) and await regla_empresa(db, filas[0][0], CONTROL_ESTRICTO)
+    lineas = (await db.execute(
+        select(SaleItem.id, SaleItem.product_id, SaleItem.cantidad)
+        .where(SaleItem.sale_id == sale_id).order_by(SaleItem.created_at, SaleItem.id)
+    )).all() if estricto else []
+    propias = {l[0] for l in lineas}
+    r: dict[str, tuple[Decimal, Decimal]] = {}
+
+    def sumar(sid, cant, monto):
+        a = r.get(sid, (Decimal(0), Decimal(0)))
+        r[sid] = (a[0] + cant, a[1] + monto)
+
+    sueltas: dict = {}
+    for _, descuento, sid, pid, cant, monto in filas:
+        cant, monto = Decimal(str(cant)), Decimal(str(monto))
+        if estricto and descuento:
+            continue
+        if sid is not None and (not estricto or sid in propias):
+            sumar(str(sid), cant, monto)
+        elif estricto:
+            a = sueltas.get(pid, (Decimal(0), Decimal(0)))
+            sueltas[pid] = (a[0] + cant, a[1] + monto)
+    if sueltas:
+        for lid, pid, vendida in lineas:
+            resta, monto = sueltas.get(pid, (Decimal(0), Decimal(0)))
+            toma = min(resta, Decimal(str(vendida)) - r.get(str(lid), (Decimal(0),))[0])
+            if toma <= 0:
+                continue
+            parte = monto if toma == resta else gs(monto * toma / resta)
+            sumar(str(lid), toma, parte)
+            sueltas[pid] = (resta - toma, monto - parte)
+    return r
+
+
 async def get_returned_quantities(db: AsyncSession, sale_id) -> dict[str, Decimal]:
     """Cuanto ya se devolvio de cada sale_item de una venta, sumando solo
     devoluciones pendientes o aprobadas (una rechazada no bloquea nada --
     libera la cantidad de nuevo). Es la fuente unica de verdad para no
     permitir devolver dos veces el mismo item, tanto al crear una devolucion
     nueva como al mostrar cuanto queda disponible en la pantalla de caja."""
-    result = await db.execute(
-        select(ReturnItem.sale_item_id, func.coalesce(func.sum(ReturnItem.cantidad), 0))
-        .join(Return, Return.id == ReturnItem.return_id)
-        .where(Return.sale_id == sale_id, Return.estado.in_(["pendiente", "aprobado"]))
-        .group_by(ReturnItem.sale_item_id)
-    )
-    return {str(sid): Decimal(str(qty)) for sid, qty in result.all() if sid is not None}
+    return {sid: cant for sid, (cant, _) in (await _acreditado(db, sale_id)).items()}
 
 
 async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
@@ -106,7 +145,8 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
 
     sale_obj = None
     if data.sale_id:
-        sale_res = await db.execute(select(Sale).where(Sale.id == data.sale_id))
+        # con la fila tomada: dos notas a la vez no se reparten el mismo saldo
+        sale_res = await db.execute(select(Sale).where(Sale.id == data.sale_id).with_for_update())
         sale_obj = sale_res.scalar_one_or_none()
         if sale_obj and sale_obj.fecha:
             max_hours = await _get_returns_max_hours(db, data.company_id)
@@ -144,38 +184,50 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
     db.add(return_obj)
     await db.flush()
 
-    control: bool | None = None
-    tope_linea: dict[str, Decimal] = {}
+    control = False
+    tope_linea: dict[int, Decimal] = {}
     # ── Anti doble-devolucion (cuando hay ítems físicos) ──────────────────
     if data.sale_id and data.items:
-        ya_devuelto = await get_returned_quantities(db, data.sale_id)
+        control = await regla_empresa(db, data.company_id, CONTROL_ESTRICTO)
+        if control and not es_descuento and not return_obj.warehouse_id:
+            raise ValueError("La factura no tiene depósito: indicá a cuál vuelve la mercadería")
+    if data.sale_id and data.items and not (control and es_descuento):
+        acreditado = await _acreditado(db, data.sale_id)
+        ya_devuelto = {k: v[0] for k, v in acreditado.items()}
         sale_items_result = await db.execute(select(SaleItem).where(SaleItem.sale_id == data.sale_id))
         lineas = {str(si.id): si for si in sale_items_result.scalars().all()}
         original_qty = {k: Decimal(str(si.cantidad)) for k, si in lineas.items()}
 
         for item_data in data.items:
+            solicitado = Decimal(str(item_data.cantidad))
+            if control and str(item_data.sale_item_id) not in lineas:
+                mismas = [si for si in lineas.values() if si.product_id == item_data.product_id]
+                if not mismas:
+                    raise ValueError(f"{item_data.descripcion or 'El producto'} no está en la factura original")
+                libre = lambda si: original_qty[str(si.id)] - ya_devuelto.get(str(si.id), Decimal(0))
+                item_data.sale_item_id = next((si for si in mismas if libre(si) >= solicitado), max(mismas, key=libre)).id
             if not item_data.sale_item_id:
                 continue
             sid = str(item_data.sale_item_id)
             if sid not in original_qty:
                 continue
             disponible = original_qty[sid] - ya_devuelto.get(sid, Decimal("0"))
-            solicitado = Decimal(str(item_data.cantidad))
             if solicitado > disponible:
                 desc = item_data.descripcion or "este ítem"
                 raise ValueError(
                     f"{desc}: ya se devolvió {ya_devuelto.get(sid, Decimal(0))} de {original_qty[sid]}. "
                     f"Disponible para devolver: {disponible}."
                 )
-            # Vendido con descuento: se acredita lo que el cliente pago, no el precio de lista.
+            ya_devuelto[sid] = ya_devuelto.get(sid, Decimal(0)) + solicitado  # el mismo renglon dos veces en el pedido
+            # Vendido con descuento: se acredita lo que el cliente pago, no el precio de lista. La ultima devolucion
+            # del renglon se lleva lo que queda: redondear hacia arriba en cada nota no puede pasar el total.
             si = lineas[sid]
-            if (si.descuento_monto or 0) > 0 and original_qty[sid] > 0:
-                if control is None:
-                    control = await regla_empresa(db, data.company_id, CONTROL_ESTRICTO)
-                if control:
-                    neto = Decimal(str(si.total)) / original_qty[sid]
-                    item_data.precio_unitario = gs(neto)
-                    tope_linea[sid] = gs(neto * solicitado)
+            cobrado = si.total or 0  # 0 sin descuento: el sistema anterior dejo renglones sin subtotal
+            if control and original_qty[sid] > 0 and ((si.descuento_monto or 0) > 0 or 0 < cobrado < si.precio_unitario * original_qty[sid]):
+                neto = Decimal(str(si.total)) / original_qty[sid]
+                item_data.precio_unitario = gs(neto)
+                queda = Decimal(str(si.total)) - acreditado.get(sid, (0, Decimal(0)))[1]
+                tope_linea[id(item_data)] = max(Decimal(0), min(gs(neto * solicitado), queda))
 
     if es_descuento and not data.items:
         monto_desc = gs(Decimal(str(data.monto_descuento or 0)))
@@ -197,7 +249,7 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
         for item_data in data.items:
             iva_tasa = Decimal(str(item_data.iva_tasa if item_data.iva_tasa is not None else 10))
             item_total = gs(gs(Decimal(str(item_data.precio_unitario))) * Decimal(str(item_data.cantidad)))
-            item_total = min(item_total, tope_linea.get(str(item_data.sale_item_id), item_total))
+            item_total = min(item_total, tope_linea.get(id(item_data), item_total))
             if iva_tasa == Decimal("0"):
                 item_base = item_total
                 iva_monto = Decimal("0")
@@ -457,7 +509,6 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
                 stock.updated_at = datetime.now(timezone.utc)
             else:
                 stock = Stock(
-                    company_id=return_obj.company_id,
                     warehouse_id=warehouse_id,
                     product_id=item.product_id,
                     cantidad=qty,
