@@ -6,6 +6,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import text
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
@@ -456,7 +457,10 @@ async def get_credit_limit(
     obj = await service.get_credit_limit(db, company_id, customer_id)
     if not obj:
         return {"limite_credito": 0, "limite_disponible": 0, "saldo_utilizado": 0, "bloqueado_por_mora": False}
-    return obj
+    from api.src.credit_accounts.models import pedidos_abiertos_sql
+    libre = (await db.execute(text(f"SELECT saldo_disponible - {pedidos_abiertos_sql('ca')} FROM credit_accounts ca WHERE company_id = :c AND customer_id = :k"),
+                              {"c": company_id, "k": customer_id})).scalar()
+    return {**{c.key: getattr(obj, c.key) for c in obj.__table__.columns}, **({} if libre is None else {"limite_disponible": libre})}
 
 
 @router.put("/credit/{company_id}/{customer_id}")

@@ -62,6 +62,7 @@ class CreditAccountResponse(BaseModel):
     empresa_vinculada_nombre: Optional[str] = None
     limite_credito: float
     saldo_disponible: float
+    pedidos_abiertos: float = 0
     saldo_utilizado: float
     dias_plazo: int
     tipo_credito: str = "N"

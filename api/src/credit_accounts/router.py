@@ -98,6 +98,8 @@ async def get_account_by_customer(
     user=Depends(require_auth),
 ):
     account = await service.get_credit_account_by_customer(db, user["company_id"], customer_id)
+    if account:
+        await service._pedidos_abiertos(db, [account])
     return account
 
 
@@ -131,6 +133,7 @@ async def get_account(
     account = await service.get_credit_account(db, account_id)
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
+    await service._pedidos_abiertos(db, [account])
     return account
 
 

@@ -7,6 +7,14 @@ from sqlalchemy.sql import func
 from api.src.db import Base
 
 
+def pedidos_abiertos_sql(cuenta: str) -> str:
+    """Pedidos a crédito todavía sin facturar del cliente: ocupan límite igual que la deuda (regla 01-13).
+    `cuenta` es el alias SQL de una tabla con company_id y customer_id."""
+    return (f"(SELECT COALESCE(SUM(so.total), 0) FROM sales_orders so WHERE so.company_id = {cuenta}.company_id"
+            f" AND so.customer_id = {cuenta}.customer_id AND so.condicion = 'credito'"
+            " AND so.estado IN ('pendiente_aprobacion', 'aprobado', 'en_preparacion', 'listo'))")
+
+
 class CustomerAdvance(Base):
     """Dinero que un cliente adelanta antes de tener una factura contra la
     cual aplicarlo — queda como saldo a favor disponible (Fase 5)."""

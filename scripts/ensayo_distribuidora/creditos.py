@@ -80,7 +80,7 @@ async def ficha(db, q):
     for k in ks:
         t0 = asyncio.get_event_loop().time(); f = await ficha_credito(db, CID, u("cli", k)); ms.append(asyncio.get_event_loop().time() - t0)
         if not f: dif["sin ficha"].append(k); continue
-        pend = {t: leg(s, k) for t, s in dict(factura="SELECT NUMERO n, MONTO-COBRO m FROM ctas_a_cobrar WHERE MONTO>COBRO AND IDCLIENTES=%s", cheque="SELECT NOCHEQUE n, VALOR-COBRO m FROM cheques_recibidos WHERE VALOR>COBRO AND IDCLIENTES=%s",
+        pend = {t: leg(s, k) for t, s in dict(factura="SELECT NUMERO n, MONTO-COBRO m FROM ctas_a_cobrar WHERE MONTO<>COBRO AND IDCLIENTES=%s", cheque="SELECT NOCHEQUE n, VALOR-COBRO m FROM cheques_recibidos WHERE VALOR>COBRO AND IDCLIENTES=%s",
             pagare="SELECT NUMERO n, MONTO-COBRO m FROM pagares WHERE MONTO>COBRO AND IDCLIENTES=%s", devuelto="SELECT NOCHEQUE n, VALOR-COBRO m FROM chequesdevuelta WHERE VALOR>COBRO AND IDCLIENTES=%s").items()}
         for t, l in pend.items():
             a, b = sorted(int(d["saldo"]) for d in f["documentos"] if d["tipo"] == t), sorted(ent(x["m"]) for x in l)

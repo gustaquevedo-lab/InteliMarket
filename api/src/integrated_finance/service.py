@@ -536,7 +536,7 @@ async def get_control_reconciliation(db: AsyncSession, company_id: str, fecha_co
             {"cid": cid, "cod": code, "fec": fecha_corte},
         )).scalar() or 0)
 
-    aux_1121 = float((await db.execute(text("SELECT COALESCE(SUM(monto), 0) FROM checks WHERE company_id=:cid AND tipo='cheque' AND estado='cartera' AND COALESCE(es_diferido,true)=true"), {"cid": cid})).scalar() or 0)
+    aux_1121 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='cheque' AND estado='cartera' AND COALESCE(es_diferido,true)=true"), {"cid": cid})).scalar() or 0)
     aux_1122 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='pagare' AND estado='cartera'"), {"cid": cid})).scalar() or 0)
     aux_1124 = float((await db.execute(text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id=:cid AND estado IN ('pendiente','parcial')"), {"cid": cid})).scalar() or 0)
     aux_1125 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='cheque' AND estado='rechazado'"), {"cid": cid})).scalar() or 0)

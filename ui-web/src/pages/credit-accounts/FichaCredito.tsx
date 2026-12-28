@@ -14,7 +14,7 @@ function Bloque({ titulo, vacio, children }: { titulo: string; vacio?: string; c
 }
 
 /** Lo que debe, lo que pagó y lo que compra el cliente, para decidir un crédito o un cheque. */
-export function FichaCreditoCliente({ customerId, pedido = 0 }: { customerId: string; pedido?: number }) {
+export function FichaCreditoCliente({ customerId, pedido = 0, yaContado = false }: { customerId: string; pedido?: number; yaContado?: boolean }) {
   const [f, setF] = useState<FichaCredito | null>(null)
   const [error, setError] = useState("")
   const toast = useToast()
@@ -34,12 +34,14 @@ export function FichaCreditoCliente({ customerId, pedido = 0 }: { customerId: st
       toast.success(r.habilitada ? "El vendedor ya puede venderle a crédito" : "El vendedor ya no puede venderle a crédito")
     } catch (e: any) { toast.error("No se pudo cambiar", e?.message) }
   }
-  const pasa = f.deuda + pedido - f.limite
+  const pasa = f.deuda + f.pedidos_abiertos + (yaContado ? 0 : pedido) - f.limite  // el pedido retenido ya está entre los abiertos
   return (
     <div data-ficha={f.codigo || f.customer_id} className="space-y-4 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-4">
       <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1 text-sm">
         <span>Debe <b className="font-mono text-base">{formatPYG(f.deuda)}</b></span>
+        {f.pedidos_abiertos > 0 && <span>Pedidos sin facturar <b className="font-mono">{formatPYG(f.pedidos_abiertos)}</b></span>}
         <span>Límite <b className="font-mono">{formatPYG(f.limite)}</b></span>
+        <span>Disponible <b className={`font-mono ${f.disponible < 0 ? "text-red-600" : ""}`}>{formatPYG(f.disponible)}</b></span>
         <span>Plazo <b>{f.dias_plazo ? `${f.dias_plazo} días` : "sin cargar"}</b></span>
         <span>Mayor atraso <b className={f.atraso_maximo > 0 ? "text-red-600" : ""}>{dias(f.atraso_maximo)}</b></span>
         {pasa > 0 && f.tipo_credito !== "L" && <span className="font-semibold text-red-600">{pedido ? "Con este pedido se" : "Se"} pasa del límite por {formatPYG(pasa)}</span>}

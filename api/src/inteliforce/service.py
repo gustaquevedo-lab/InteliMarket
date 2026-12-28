@@ -23,6 +23,7 @@ SUELDOK_BASE_URL = settings.sueldok_base_url
 SUELDOK_API_KEY = settings.sueldok_api_key
 _SUELDOK_CACHE: dict = {"data": None, "timestamp": 0}
 
+from api.src.credit_accounts.models import pedidos_abiertos_sql
 from api.src.inteliforce.models import (
     InteliforceServiceKey, InteliforceDevice, InteliforceSyncRecord,
     InteliforceVisit, InteliforceIncident, InteliforceMedia, InteliforceLotExpiry,
@@ -105,7 +106,7 @@ def visita_uuid(rep: SalesRep, visit_id: str) -> uuid.UUID:
 async def _clientes_de_rutas(db: AsyncSession, rep: SalesRep, hoy: date, dow: int | None = None) -> list[dict]:
     """Clientes activos de las rutas del vendedor en orden de visita, con los días (0=domingo) que le toca a cada uno.
     Con `dow`, solo los de ese día."""
-    query = text("""
+    query = text(f"""
         SELECT rc.customer_id,
                COALESCE(c.precio_politica, 0) as politica, c.credito_preventa_habilitado as credito,
                ARRAY(SELECT d FROM generate_series(0, 6) d
@@ -118,7 +119,7 @@ async def _clientes_de_rutas(db: AsyncSession, rep: SalesRep, hoy: date, dow: in
                c.latitud::float as latitud, c.longitud::float as longitud,
                COALESCE(ca.limite_credito, c.credito_limite, 0)::float as credito_limite,
                COALESCE(ca.saldo_utilizado, c.credito_usado, 0)::float as credito_usado,
-               COALESCE(ca.saldo_disponible, 0)::float as saldo_disponible,
+               (COALESCE(ca.saldo_disponible, 0) - {pedidos_abiertos_sql('ca')})::float as saldo_disponible,
                COALESCE(NULLIF(ca.dias_plazo, 0), 15) as dias_plazo,
                COALESCE((
                    SELECT COUNT(*) 
@@ -452,9 +453,9 @@ async def suele_llevar(
 
 async def get_customer_360(db: AsyncSession, company_id: str, customer_id: str) -> dict | None:
     # 1. Datos consolidados de cliente, crédito, cuentas por cobrar y cheques en una sola pasada
-    cust_query = text("""
+    cust_query = text(f"""
         SELECT c.*,
-               ca.limite_credito, ca.saldo_utilizado, ca.saldo_disponible, ca.dias_plazo,
+               ca.limite_credito, ca.saldo_utilizado, ca.saldo_disponible - {pedidos_abiertos_sql('ca')} as saldo_disponible, ca.dias_plazo,
                COALESCE(ar.pendiente, 0) as ar_pendiente,
                COALESCE(ar.vencidos, 0) as ar_vencidos,
                COALESCE(ch.cartera, 0) as checks_cartera,

@@ -40,6 +40,8 @@ const REJECTION_REASONS = [
   "Causal 6: Caducidad de plazo de presentación",
 ]
 
+const saldoCheque = (c: any) => Number(c.monto || 0) - Number(c.monto_cobrado || 0)
+
 export default function ChecksPage() {
   const [activeTab, setActiveTab] = useState<"cartera" | "depositados" | "rechazados" | "pagares" | "todos">("cartera")
   const [universePreset, setUniversePreset] = useState<"vigentes" | "30days" | "month" | "all">("vigentes")
@@ -557,7 +559,8 @@ export default function ChecksPage() {
                         {formatDate(c.fecha_vencimiento)}
                       </td>
                       <td className="table-td text-right font-mono font-black text-sm text-gray-900 dark:text-white">
-                        {formatPYG(c.monto)}
+                        {formatPYG(["cartera", "depositado", "rechazado"].includes(c.estado) ? saldoCheque(c) : c.monto)}
+                        {Number(c.monto_cobrado || 0) > 0 && <div className="text-[10px] font-normal text-gray-400">cobrado {formatPYG(c.monto_cobrado)} de {formatPYG(c.monto)}</div>}
                       </td>
                       <td className="table-td text-center font-mono text-[11px]">
                         {c.estado === "rechazado" ? (
@@ -909,7 +912,7 @@ export default function ChecksPage() {
                 <DollarSign className="w-5 h-5" />
                 Recupero en Efectivo Directo
               </h3>
-              <p className="text-xs text-emerald-200 mt-1">Cheque #{selected.numero} · ₲ {formatPYG(selected.monto)}</p>
+              <p className="text-xs text-emerald-200 mt-1">Cheque #{selected.numero} · ₲ {formatPYG(saldoCheque(selected))}</p>
             </div>
 
             <div className="p-6 space-y-4 text-xs">
@@ -920,7 +923,7 @@ export default function ChecksPage() {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-500">Monto a Ingresar en Caja:</span>
-                  <span className="font-mono font-black text-emerald-600 text-sm">{formatPYG(selected.monto)}</span>
+                  <span className="font-mono font-black text-emerald-600 text-sm">{formatPYG(saldoCheque(selected))}</span>
                 </div>
               </div>
 

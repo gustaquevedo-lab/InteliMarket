@@ -84,6 +84,6 @@ async def main():
             p = subprocess.run([sys.executable, "../sync_desde_copia.py", "--base=" + os.environ["DATABASE_URL"].rsplit("/", 1)[1], "--once=" + paso], capture_output=True, text=True); print("      ", (p.stdout + p.stderr).strip().splitlines()[-3:])
         im = await cuentas(); difs = {k: (im.get(k), v) for k, v in leg.items() if im.get(k) != v}; igual("despues del conector: distintos", len(difs), 0); print("      ", list(difs.items())[:3])
         igual("el conector no reactiva la cuenta suspendida", (await q("SELECT activo FROM credit_accounts WHERE id=:i", i=a.id)).scalar(), False)
-        igual("disponible recalculado: distintos", (await q("SELECT count(*) FROM credit_accounts WHERE company_id=:c AND saldo_disponible<>GREATEST(limite_credito-saldo_utilizado,0)")).scalar(), 0)
+        igual("disponible recalculado: distintos", (await q("SELECT count(*) FROM credit_accounts WHERE company_id=:c AND saldo_disponible<>limite_credito-saldo_utilizado")).scalar(), 0)
     print("CON DIFERENCIAS" if mal else "COMPLETO")
 asyncio.run(main())

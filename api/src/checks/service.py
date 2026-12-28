@@ -318,10 +318,10 @@ async def get_checks_summary(db: AsyncSession, company_id: str, vigente_only: bo
             COUNT(id) as total_documentos,
             
             -- Cartera (Custodia)
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' THEN monto ELSE 0 END), 0) as total_cartera,
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_cartera,
             COALESCE(COUNT(CASE WHEN tipo = 'cheque' AND estado = 'cartera' THEN id END), 0) as cant_cartera,
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' AND fecha_vencimiento <= CURRENT_DATE THEN monto ELSE 0 END), 0) as total_cartera_al_dia,
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' AND fecha_vencimiento > CURRENT_DATE THEN monto ELSE 0 END), 0) as total_cartera_diferido,
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' AND fecha_vencimiento <= CURRENT_DATE THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_cartera_al_dia,
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'cartera' AND fecha_vencimiento > CURRENT_DATE THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_cartera_diferido,
             
             -- Depositados (En Clearing Bancario)
             COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'depositado' THEN monto ELSE 0 END), 0) as total_depositado,
@@ -332,13 +332,13 @@ async def get_checks_summary(db: AsyncSession, company_id: str, vigente_only: bo
             COALESCE(COUNT(CASE WHEN tipo = 'cheque' AND estado = 'acreditado' THEN id END), 0) as cant_acreditado,
             
             -- Rechazados (Riesgo y Deuda Reabierta)
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN monto ELSE 0 END), 0) as total_rechazado,
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_rechazado,
             COALESCE(COUNT(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN id END), 0) as cant_rechazado,
             
             -- Pagarés
-            COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado') THEN monto ELSE 0 END), 0) as total_pagares_activos,
+            COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares_activos,
             COALESCE(COUNT(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado') THEN id END), 0) as cant_pagares_activos,
-            COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado = 'rechazado' THEN monto ELSE 0 END), 0) as total_pagares_vencidos,
+            COALESCE(SUM(CASE WHEN tipo = 'pagare' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares_vencidos,
             COALESCE(COUNT(CASE WHEN tipo = 'pagare' AND estado = 'rechazado' THEN id END), 0) as cant_pagares_vencidos,
             COALESCE(SUM(CASE WHEN tipo = 'pagare' THEN monto ELSE 0 END), 0) as total_pagares_historico
         FROM checks
@@ -529,7 +529,7 @@ async def list_maturing_checks(db: AsyncSession, company_id: str, hasta: date) -
     res = await db.execute(
         text("""
             SELECT ch.id, ch.customer_id, c.razon_social AS customer_name, ch.numero, ch.banco,
-                   ch.titular, ch.monto, ch.fecha_emision, ch.fecha_vencimiento, ch.plaza, ch.estado
+                   ch.titular, (ch.monto - COALESCE(ch.monto_cobrado, 0)) AS monto, ch.fecha_emision, ch.fecha_vencimiento, ch.plaza, ch.estado
             FROM checks ch
             LEFT JOIN customers c ON c.id = ch.customer_id
             WHERE ch.company_id = :cid

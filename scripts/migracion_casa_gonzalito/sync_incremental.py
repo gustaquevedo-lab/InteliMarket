@@ -2624,7 +2624,7 @@ def sync_saldo_credito(pg, my):
         cur.execute("""
             UPDATE credit_accounts ca SET
               saldo_utilizado = COALESCE(d.monto, 0) + COALESCE(im.monto, 0),
-              saldo_disponible = GREATEST(ca.limite_credito - COALESCE(d.monto, 0) - COALESCE(im.monto, 0), 0)
+              saldo_disponible = ca.limite_credito - COALESCE(d.monto, 0) - COALESCE(im.monto, 0)  -- negativo si está pasado: recortado a 0, un pago parcial le abría crédito
             FROM credit_accounts ca2
             LEFT JOIN _deuda d ON d.customer_id = ca2.customer_id
             LEFT JOIN (SELECT ar.customer_id, SUM(ar.saldo_pendiente) monto FROM accounts_receivable ar
@@ -2698,7 +2698,7 @@ def sync_cheques_deuda(pg, my):
         rows.append((
             rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
             txt_keep(nocheque, 50) or f"CHR-{iid}", bancos.get(idbanco, "SIN BANCO"),
-            money(valor) - money(cobro), "PYG",
+            money(valor), money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
             "cartera", True, f"LEGACY:chk_rec:{iid}", plazas.get(plaza), persona(cobr),
         ))
@@ -2713,7 +2713,7 @@ def sync_cheques_deuda(pg, my):
         rows.append((
             rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
             txt_keep(nocheque, 50) or f"CHD-{iid}", bancos.get(idbanco, "SIN BANCO"),
-            money(valor) - money(cobro), "PYG",
+            money(valor), money(cobro), "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
             "rechazado", False, f"LEGACY:chk_dev:{iid}", plazas.get(plaza), persona(cobr),
         ))
@@ -2729,7 +2729,7 @@ def sync_cheques_deuda(pg, my):
         rows.append((
             rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "pagare",
             txt_keep(numero, 50) or f"PAG-{iid}", None,
-            money(monto) - money(cobro), "PYG",
+            money(monto), money(cobro), "PYG",
             fe.date() if fe else None, fv.date() if fv else None,
             "cartera", False, f"LEGACY:pagare:{iid}", None, persona(cobr),
         ))
@@ -2744,7 +2744,7 @@ def sync_cheques_deuda(pg, my):
         rows.append((
             rid, COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"), "cheque",
             txt_keep(nocheque, 50) or f"CH-{iid}", bancos.get(idbanco, "SIN BANCO"),
-            money(valor), "PYG",
+            money(valor), 0, "PYG",
             fe.date() if fe else None, fe.date() if fe else None,
             "cartera", False, f"LEGACY:chk_dia:{iid}", plazas.get(plaza), None,
         ))
@@ -2752,7 +2752,7 @@ def sync_cheques_deuda(pg, my):
     n = upsert(
         pg, "checks",
         ["id", "company_id", "customer_id", "tipo", "numero", "banco",
-         "monto", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones", "plaza", "cobrador_id"],
+         "monto", "monto_cobrado", "moneda", "fecha_emision", "fecha_vencimiento", "estado", "es_diferido", "observaciones", "plaza", "cobrador_id"],
         rows,
     )
     closed = 0

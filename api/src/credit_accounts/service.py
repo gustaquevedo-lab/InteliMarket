@@ -1,7 +1,7 @@
 """Credit account service"""
 
 from api.src.common.money import gs
-from sqlalchemy import func, select, text, or_
+from sqlalchemy import func, literal_column, select, text, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Any
 from datetime import datetime, timezone, date
@@ -16,6 +16,7 @@ from api.src.credit_accounts.models import (
     CreditApprovalRequest,
     ReceivableWriteoffRequest,
     CustomerAdvance,
+    pedidos_abiertos_sql,
 )
 from api.src.credit_accounts.schemas import (
     CreditAccountCreate, CreditAccountUpdate, CreditPayment, MoraConfig,
@@ -60,14 +61,27 @@ async def create_credit_account(db: AsyncSession, data: CreditAccountCreate) -> 
 
 async def resumen_credito(db: AsyncSession, company_id: str) -> dict:
     """Totales de todas las cuentas de la empresa, no solo de las que muestra la pantalla."""
+    from api.src.sales_orders import permisos
+    libre = CreditAccount.saldo_disponible
+    if await permisos.regla_empresa(db, company_id, permisos.CONTROL_ESTRICTO):
+        # quien está pasado de su límite no le resta crédito a los demás, y los pedidos sin facturar ya lo ocupan
+        libre = func.greatest(libre - literal_column(pedidos_abiertos_sql("credit_accounts")), 0)
     fila = (await db.execute(select(
         func.count().label("cuentas"),
         func.coalesce(func.sum(CreditAccount.limite_credito), 0).label("limite"),
         func.coalesce(func.sum(CreditAccount.saldo_utilizado), 0).label("utilizado"),
-        func.coalesce(func.sum(CreditAccount.saldo_disponible), 0).label("disponible"),
+        func.coalesce(func.sum(libre), 0).label("disponible"),
         func.count().filter(CreditAccount.saldo_utilizado > CreditAccount.limite_credito).label("excedidas"),
     ).where(CreditAccount.company_id == company_id))).mappings().one()
     return dict(fila)
+
+
+async def _pedidos_abiertos(db: AsyncSession, accounts: list[CreditAccount]) -> None:
+    """Lo que ocupan los pedidos a crédito sin facturar, para mostrar el mismo disponible que usa el control."""
+    ocupado = dict((await db.execute(text(
+        f"SELECT ca.id, {pedidos_abiertos_sql('ca')} FROM credit_accounts ca WHERE ca.id = ANY(:ids)"), {"ids": [a.id for a in accounts]})).all())
+    for a in accounts:
+        a.pedidos_abiertos = ocupado.get(a.id, 0)
 
 
 async def list_credit_accounts(
@@ -120,6 +134,7 @@ async def list_credit_accounts(
             {"cid": company_id},
         )
         mora_map = {str(r.customer_id): r.max_mora for r in mora_result.fetchall()}
+        await _pedidos_abiertos(db, accounts)
         for account in accounts:
             account.dias_mora_max = mora_map.get(str(account.customer_id), 0)
             account.en_mora = account.dias_mora_max > MORA_BLOQUEO_DIAS
@@ -406,6 +421,7 @@ async def evaluate_credit_control(
                 SELECT COUNT(*) FROM checks
                 WHERE company_id = :cid AND customer_id = :custid
                   AND tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'pendiente')
+                  AND COALESCE(monto_cobrado, 0) = 0
             """),
             {"cid": str(company_id), "custid": str(customer_id)},
         )
@@ -418,6 +434,7 @@ async def evaluate_credit_control(
                 WHERE company_id = :cid AND customer_id = :custid
                   AND tipo = 'cheque' AND estado IN ('cartera', 'depositado')
                   AND COALESCE(es_diferido, true) = true
+                  AND COALESCE(monto_cobrado, 0) = 0
             """),
             {"cid": str(company_id), "custid": str(customer_id)},
         )
@@ -456,13 +473,7 @@ async def evaluate_credit_control(
     facturas_abiertas = int(ar_row.facturas_abiertas or 0) if ar_row else 0
 
     ped_res = await db.execute(
-        text("""
-            SELECT COALESCE(SUM(total), 0)
-            FROM sales_orders
-            WHERE company_id = :cid AND customer_id = :custid
-              AND condicion = 'credito'
-              AND estado IN ('pendiente_aprobacion', 'aprobado', 'en_preparacion', 'listo')
-        """),
+        text(f"SELECT {pedidos_abiertos_sql('ca')} FROM credit_accounts ca WHERE ca.company_id = :cid AND ca.customer_id = :custid"),
         {"cid": str(company_id), "custid": str(customer_id)},
     )
     pedidos_pendientes = Decimal(str(ped_res.scalar() or 0))
@@ -478,6 +489,7 @@ async def evaluate_credit_control(
         "facturas_abiertas": facturas_abiertas,
         "facturas_permitidas": permitidas,
         "pedidos_pendientes": pedidos_pendientes,
+        "saldo_disponible": base["saldo_disponible"] - pedidos_pendientes,
         "deuda_total": deuda_total,
     }
 

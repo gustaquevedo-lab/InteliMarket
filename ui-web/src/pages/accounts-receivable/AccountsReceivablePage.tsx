@@ -1626,7 +1626,7 @@ export default function AccountsReceivablePage() {
                                         <span className="font-bold text-gray-700 dark:text-gray-300">Documentos del Cliente ({customerDocs.length})</span>
                                         {creditAccount && (
                                           <span className="px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300 font-semibold">
-                                            Límite: {formatPYG(creditAccount.limite_credito)} (Disponible: {formatPYG(creditAccount.saldo_disponible)})
+                                            Límite: {formatPYG(creditAccount.limite_credito)} (Disponible: {formatPYG(Number(creditAccount.saldo_disponible || 0) - Number(creditAccount.pedidos_abiertos || 0))})
                                           </span>
                                         )}
                                       </div>

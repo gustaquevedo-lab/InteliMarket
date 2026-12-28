@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Dict, Any, List
 import uuid
 
+from api.src.credit_accounts.models import pedidos_abiertos_sql
 from api.src.customers.models import Customer
 from api.src.customers.schemas import CustomerCreate, CustomerUpdate
 
@@ -253,7 +254,7 @@ async def list_consolidated_debts(
             COALESCE(ch.pagares, 0) as pagares,
             (COALESCE(ar.facturas_pendiente, 0) + COALESCE(ch.cheques_cartera, 0) + COALESCE(ch.cheques_rechazados, 0) + COALESCE(ch.pagares, 0)) as deuda_total,
             COALESCE(ca.limite_credito, c.credito_limite, 0) as limite_credito,
-            COALESCE(ca.saldo_disponible, 0) as saldo_disponible,
+            COALESCE(ca.saldo_disponible, 0) - {pedidos_abiertos_sql('ca')} as saldo_disponible,
             s.last_numero, s.last_fecha, s.last_total
         FROM customers c
         LEFT JOIN (
@@ -267,9 +268,9 @@ async def list_consolidated_debts(
         ) ar ON ar.customer_id = c.id
         LEFT JOIN (
             SELECT customer_id,
-                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN monto ELSE 0 END) as cheques_cartera,
-                   SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN monto ELSE 0 END) as cheques_rechazados,
-                   SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'rechazado') THEN monto ELSE 0 END) as pagares
+                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as cheques_cartera,
+                   SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as cheques_rechazados,
+                   SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'rechazado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as pagares
             FROM checks
             GROUP BY customer_id
         ) ch ON ch.customer_id = c.id
@@ -301,9 +302,9 @@ async def list_consolidated_debts(
 
     checks_summary = text("""
         SELECT 
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN monto ELSE 0 END), 0) as total_cheques_cartera,
-            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN monto ELSE 0 END), 0) as total_cheques_rechazados,
-            COALESCE(SUM(CASE WHEN tipo = 'pagare' THEN monto ELSE 0 END), 0) as total_pagares
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_cheques_cartera,
+            COALESCE(SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_cheques_rechazados,
+            COALESCE(SUM(CASE WHEN tipo = 'pagare' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END), 0) as total_pagares
         FROM checks WHERE company_id = :company_id
     """)
     ch_res = await db.execute(checks_summary, {"company_id": cid})
@@ -366,7 +367,7 @@ async def get_customer_consolidated_debt(db: AsyncSession, company_id: str, cust
         return None
 
     # Query 4 sources & credit
-    query = text("""
+    query = text(f"""
         SELECT 
             COALESCE(ar.facturas_pendiente, 0) as facturas_pendiente,
             COALESCE(ar.monto_vencido, 0) as monto_vencido,
@@ -376,7 +377,7 @@ async def get_customer_consolidated_debt(db: AsyncSession, company_id: str, cust
             COALESCE(ch.pagares, 0) as pagares,
             COALESCE(ca.limite_credito, c.credito_limite, 0) as limite_credito,
             COALESCE(ca.saldo_utilizado, c.credito_usado, 0) as saldo_utilizado,
-            COALESCE(ca.saldo_disponible, 0) as saldo_disponible
+            COALESCE(ca.saldo_disponible, 0) - {pedidos_abiertos_sql('ca')} as saldo_disponible
         FROM customers c
         LEFT JOIN (
             SELECT customer_id,
@@ -389,9 +390,9 @@ async def get_customer_consolidated_debt(db: AsyncSession, company_id: str, cust
         ) ar ON ar.customer_id = c.id
         LEFT JOIN (
             SELECT customer_id,
-                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN monto ELSE 0 END) as cheques_cartera,
-                   SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN monto ELSE 0 END) as cheques_rechazados,
-                   SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'rechazado') THEN monto ELSE 0 END) as pagares
+                   SUM(CASE WHEN tipo = 'cheque' AND estado IN ('cartera', 'depositado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as cheques_cartera,
+                   SUM(CASE WHEN tipo = 'cheque' AND estado = 'rechazado' THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as cheques_rechazados,
+                   SUM(CASE WHEN tipo = 'pagare' AND estado IN ('cartera', 'depositado', 'rechazado') THEN (monto - COALESCE(monto_cobrado, 0)) ELSE 0 END) as pagares
             FROM checks
             WHERE customer_id = :cust_id
             GROUP BY customer_id

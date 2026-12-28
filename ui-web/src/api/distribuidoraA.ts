@@ -35,7 +35,7 @@ export const compraDirectaApi = {
 
 export interface FichaCredito {
   customer_id: string; razon_social: string; ruc: string | null; codigo: string | null; tipo_credito: string; limite: number; preventa_habilitada: boolean | null; dias_plazo: number | null
-  deuda: number; disponible: number; atraso_maximo: number
+  deuda: number; disponible: number; pedidos_abiertos: number; atraso_maximo: number
   totales: Record<"factura" | "cheque" | "devuelto" | "pagare", number>
   documentos: { tipo: string; nombre: string; numero: string | null; vence: string | null; saldo: number; atraso: number }[]
   cobrados: { numero: string | null; monto: number; vence: string | null; pagado: string | null; atraso: number | null }[]
