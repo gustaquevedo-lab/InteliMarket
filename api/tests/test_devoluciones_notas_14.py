@@ -400,3 +400,21 @@ async def test_empresa_sin_catalogo_conserva_la_lista_general():
     db = _db_motivos([])
     assert [m["codigo"] for m in await catalogo_motivos(db, uuid.uuid4())] == RETURN_MOTIVOS
     await validar_motivo(db, ReturnCreate(company_id=uuid.uuid4(), sale_id=uuid.uuid4(), motivo="garantia", items=[]))
+
+
+def test_rechazo_toma_el_renglon_que_corresponde():
+    """03-23: el mismo producto cobrado y bonificado en la misma factura: cada renglon rechazado va contra su linea."""
+    from decimal import Decimal
+    from types import SimpleNamespace as N
+
+    from api.src.viajes.service import _linea_facturada
+
+    cobrada = N(id=1, product_id="p", cantidad=Decimal(10), precio_unitario=Decimal(1000), total=Decimal(10000))
+    regalo = N(id=2, product_id="p", cantidad=Decimal(1), precio_unitario=Decimal(1000), total=Decimal(0))
+    lineas = [cobrada, regalo]
+    pedido = lambda n, total: (N(product_id="p", cantidad_asignada=Decimal(n)), N(precio_unitario=Decimal(1000), total=Decimal(total)))
+    assert _linea_facturada(lineas, *pedido(1, 0)).id == 2
+    assert _linea_facturada(lineas, *pedido(10, 10000)).id == 1
+    iguales = [N(id=k, product_id="p", cantidad=Decimal(5), precio_unitario=Decimal(1000), total=Decimal(5000)) for k in (1, 2)]
+    assert {_linea_facturada(iguales, *pedido(5, 5000)).id for _ in range(2)} == {1, 2}
+    assert _linea_facturada([], *pedido(1, 0)) is None

@@ -663,6 +663,20 @@ async def register_salida(
     return trip
 
 
+def _linea_facturada(lineas: list, item, pedido):
+    """La linea de la factura que corresponde a este renglon del reparto. Un producto puede ir en dos lineas (la cobrada
+    y la bonificada): se elige la que coincide con el pedido en cantidad y precio, y cada linea se usa una sola vez."""
+    mismas = [x for x in lineas if x.product_id == item.product_id]
+    if not mismas:
+        return None
+    n = lambda v: Decimal(str(v or 0))
+    si = min(mismas, key=lambda x: (n(x.cantidad) != n(item.cantidad_asignada), pedido is not None and n(x.total) != n(pedido.total),
+                                    pedido is not None and n(x.precio_unitario) != n(pedido.precio_unitario)))
+    if len(mismas) > 1:
+        lineas.remove(si)
+    return si
+
+
 async def confirm_stop(
     db: AsyncSession,
     stop_id: str,
@@ -696,11 +710,10 @@ async def confirm_stop(
             detail="La parada no tiene una factura emitida sobre la cual generar la nota de crédito",
         )
 
-    sale_items_by_prod = {}
+    lineas_venta = []
     if has_rech_or_falt and order and order.sale_id:
         from api.src.sales.models import SaleItem
-        si_rows = (await db.execute(select(SaleItem).where(SaleItem.sale_id == order.sale_id))).scalars().all()
-        sale_items_by_prod = {si.product_id: si for si in si_rows}
+        lineas_venta = list((await db.execute(select(SaleItem).where(SaleItem.sale_id == order.sale_id))).scalars().all())
 
     rech_items_payload = []
     falt_items_payload = []
@@ -735,7 +748,7 @@ async def confirm_stop(
             soi = (await db.execute(
                 select(SalesOrderItem).where(SalesOrderItem.id == item.sales_order_item_id)
             )).scalar_one_or_none()
-            si = sale_items_by_prod.get(item.product_id)
+            si = _linea_facturada(lineas_venta, item, soi)
             precio = Decimal(str(si.precio_unitario if si else (soi.precio_unitario if soi else 0)))
             iva_tasa = Decimal(str(si.iva_tasa if si else (soi.iva_tasa if soi else 10)))
             if item_input.cantidad_rechazada > 0:

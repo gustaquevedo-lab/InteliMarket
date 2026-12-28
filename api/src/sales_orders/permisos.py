@@ -2,6 +2,7 @@
 
 Sin la clave en la empresa no se exige nada: el vertical Supermercado queda igual.
 """
+import re
 import uuid
 
 from fastapi import HTTPException
@@ -32,6 +33,42 @@ async def tiene_permiso(db: AsyncSession, user: dict, permiso: str) -> bool:
 async def exigir(db: AsyncSession, user: dict, company_id, permiso: str) -> None:
     """Igual que rbac.require_permission, pero solo en empresas con control estricto."""
     if await regla_empresa(db, company_id, CONTROL_ESTRICTO) and not await tiene_permiso(db, user, permiso):
+        raise HTTPException(status_code=403, detail="No tienes permiso para esta acción")
+
+
+# Que permiso pide cada modulo para escribir (11-10): alcanza con uno. Gana la primera fila que coincide; None = sin control
+# aca (lo resuelve la ruta). Lo que no figura sigue como estaba. Solo rige en empresas con control estricto.
+COMPRAS = ("purchases:create", "purchases:approve", "purchases:receive")
+FINANZAS = ("accounting:write", "ruta_caja:deposit")
+ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permisos) for patron, permisos in [
+    (r"(promotions/calculate|client-app/|supplier-portal/(?!admin/)|commissions/simulate)", None),
+    (r"(warehouses|intelifact/config|caja/config|delivery-integrations/config|demand-forecast/config|intelligent-routing/|sueldok/"
+     r"|supplier-portal/admin/|purchase-inbox-config|distribuidora/cargos-columbia/config)", ("companies:write",)),
+    (r"(currencies|exchange-rates)(/|$)", ("companies:write", "accounting:write")),
+    (r"(suppliers|purchase-orders|purchases|purchase-inbox)(/|$)", COMPRAS),
+    (r"imports/customers", ("customers:write",)),
+    (r"imports/", ("products:write",)),
+    (r"(promotions|smart-pricing)(/|$)", ("price_lists:write",)),
+    (r"customer360/", ("customers:write", "customers:update")),
+    (r"integrated-finance/accounting/", ("accounting:write",)),
+    (r"(expenses|financial|petty-cash-funds|accounts-receivable/corporate-\w+)(/|$)", FINANZAS),
+    (r"accounts-receivable/payments(/|$)", ("ruta_caja:operate", *FINANZAS)),
+    (r"checks(/|$)", ("ruta_caja:operate", "credit:approve", *FINANZAS)),
+    (r"commissions/", ("accounting:write",)),
+    (r"(supermer/)?inventory/", ("inventory:adjust", "inventory:cycle_count", "inventory:transfer")),
+    (r"(distribuidora/routes|distribuidora/viajes/vehicles|logistics/routes|intelientregas/(vehicles|zones|fleet)|intelientregas/routes(?!/[^/]+/(start|complete)))(/|$)",
+     ("viajes:operate",)),
+]]
+
+
+async def exigir_escritura(db: AsyncSession, user: dict, metodo: str, ruta: str) -> None:
+    if metodo in ("GET", "HEAD", "OPTIONS") or user.get("is_superadmin"):
+        return
+    permisos = next((p for patron, p in ESCRITURA if patron.match(ruta)), None)
+    if not permisos or not await regla_empresa(db, user["company_id"], CONTROL_ESTRICTO):
+        return
+    propios = await get_effective_permissions(db, uuid.UUID(str(user["id"])), uuid.UUID(str(user["tenant_id"])))
+    if not set(permisos) & set(propios):
         raise HTTPException(status_code=403, detail="No tienes permiso para esta acción")
 
 
