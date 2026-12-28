@@ -1,0 +1,26 @@
+// Visitas del día: pedido del celular con y sin GPS, cobertura por vendedor y detalle por cliente (01-23, 01-24, 01-25).
+const { chromium } = require(process.env.PW || "playwright-core"), fs = require("fs")
+const out = process.argv[2], UI = process.env.UI || "http://127.0.0.1:5199"; fs.mkdirSync(out, { recursive: true })
+;(async () => {
+  let mal = 0; const bien = (q, ok, d = "") => { if (!ok) mal++; console.log(ok ? "OK   " : "FALLA", q, d) }
+  const ven = await (await fetch(`${UI}/api/ensayo/vendedor?codigo=${process.env.VEND || "4413"}`)).json(), t = await (await fetch(`${UI}/api/ensayo/entrar?rol=admin`)).json()
+  const api = async (tok, m, r, c) => { const x = await fetch(`${UI}/api/v1/inteliforce${r}`, { method: m, headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" }, body: c && JSON.stringify(c) }); return [x.status, await x.json().catch(() => null)] }
+  const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
+  const antes = (await api(t.access_token, "GET", `/reports/daily?fecha=${hoy}`))[1], yo = r => r.find(x => x.vendedor_codigo === (process.env.VEND || "4413"))
+  const [, ruta] = await api(ven.access_token, "GET", "/me/routes/today"); bien("clientes del dia = la ruta que ve en el celular", yo(antes).clientes_dia >= ruta.length, `${yo(antes).clientes_dia} / ${ruta.length}`)
+  const [, prods] = await api(ven.access_token, "GET", "/products?limit=200&search=coca"), lista = prods.items || prods, pr = lista.find(x => x.stock > 20 && x.precio_venta > 0)
+  const visitados = (await api(ven.access_token, "GET", "/visits/today"))[1].map(v => v.customer_id)
+  const libres = ruta.filter(r => !visitados.includes(r.customer_id)), conUbic = libres.filter(r => r.latitud), pedir = (cli, gps) => api(ven.access_token, "POST", "/orders", { customer_id: cli.customer_id, condicion: "contado", forma_pago: "efectivo", client_op_id: "cob" + Math.random(), items: [{ product_id: pr.id, cantidad: 1, precio_unitario: Number(pr.precio_venta) }], ...gps })
+  const [e1, d1] = await pedir(conUbic[0], { lat: Number(conUbic[0].latitud) + 0.01, lng: Number(conUbic[0].longitud), accuracy: 10 }); bien("pedido con GPS", e1 < 300, e1 < 300 ? "" : JSON.stringify(d1))
+  const [e2, d2] = await pedir(conUbic[1], {}); bien("pedido de la app publicada, sin GPS", e2 < 300, e2 < 300 ? "" : JSON.stringify(d2))
+  bien("latitud imposible: rechazada", (await pedir(conUbic[2], { lat: 200, lng: 0 }))[0] === 422); bien("el vendedor no ve el informe", (await api(ven.access_token, "GET", `/reports/daily?fecha=${hoy}`))[0] === 403)
+  const despues = (await api(t.access_token, "GET", `/reports/daily?fecha=${hoy}`))[1]; bien("dos no visitados menos", yo(antes).no_visitados - yo(despues).no_visitados === 2, `${yo(antes).no_visitados} -> ${yo(despues).no_visitados}`)
+  const v2 = (await api(ven.access_token, "GET", "/visits/today"))[1]; bien("el celular los marca atendidos", [0, 1].every(i => v2.some(v => v.customer_id === conUbic[i].customer_id && v.estado === "cerrada")))
+  const b = await chromium.launch(), ctx = await b.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: "America/Asuncion", locale: "es-PY", serviceWorkers: "block" })
+  await ctx.addInitScript(t => { localStorage.setItem("access_token", t.access_token); localStorage.setItem("refresh_token", t.refresh_token) }, t)
+  const p = await ctx.newPage(); p.setDefaultTimeout(30000); p.on("pageerror", e => { mal++; console.log("ERROR de pantalla:", String(e).slice(0, 200)) })
+  await p.goto(UI + "/personal/visitas-dia"); const nombre = p.getByRole("button", { name: new RegExp("^" + yo(despues).vendedor_codigo + " ") }); await nombre.click()
+  await p.getByLabel("Estado").selectOption("pedido"); await p.getByText(/1\.11\d m/).first().waitFor(); bien("muestra la distancia", true); bien("y el que no tuvo GPS", await p.getByText("Sin GPS").count() > 0); await p.screenshot({ path: out + "/detalle.png" })
+  await p.getByLabel("Estado").selectOption("no_visitado"); bien("no visitados en la lista", (await p.getByRole("cell", { name: "No visitado", exact: true }).count()) === yo(despues).no_visitados); await p.screenshot({ path: out + "/no_visitados.png" })
+  await b.close(); console.log(mal ? "CON FALLAS" : "COMPLETO")
+})().catch(e => { console.log("CORTADO", String(e).slice(0, 500)); process.exit(1) })

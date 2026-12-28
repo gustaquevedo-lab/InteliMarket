@@ -1,6 +1,6 @@
 """Inteliforce schemas"""
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from typing import Optional, Any
 from decimal import Decimal
 from datetime import date, datetime
@@ -165,6 +165,9 @@ class MobileOrderCreate(BaseModel):
     observaciones: Optional[str] = None
     credit_authorization_id: Optional[uuid.UUID] = None
     client_op_id: Optional[str] = None  # generado una vez en el celular; reenvíos devuelven la misma venta
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)  # vacío = sin GPS: el pedido entra igual
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    accuracy: Optional[float] = Field(default=None, ge=0, lt=1_000_000)
 
 
 class ProductSearchResult(BaseModel):

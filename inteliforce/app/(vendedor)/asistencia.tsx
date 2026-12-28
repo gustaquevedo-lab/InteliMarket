@@ -19,6 +19,8 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { useTheme } from '@/hooks/useTheme';
 import { useLocation } from '@/hooks/useLocation';
+import { useRutaHoy } from '@/hooks/useClientes';
+import { visitaTerminada } from '@/components/visita/VisitCard';
 import { api } from '@/lib/api';
 import { leerJornada, marcarJornada } from '@/lib/jornada';
 
@@ -90,6 +92,8 @@ export default function AsistenciaScreen() {
   const { theme, isDark } = useTheme();
   const queryClient = useQueryClient();
   const { location, accuracy, posicionActual, isLocating } = useLocation();
+  const { data: ruta = [] } = useRutaHoy();
+  const sinVisitar = ruta.filter((p) => !visitaTerminada(p.estado)).length;
 
   const [activeTab, setActiveTab] = useState<'mi_jornada' | 'equipo'>('mi_jornada');
   const [teamSearch, setTeamSearch] = useState('');
@@ -398,7 +402,9 @@ export default function AsistenciaScreen() {
                       onPress={() =>
                         Alert.alert(
                           'Finalizar Jornada',
-                          '¿Estás seguro de registrar tu salida del día?',
+                          sinVisitar > 0
+                            ? `Te falta${sinVisitar === 1 ? '' : 'n'} ${sinVisitar} de los ${ruta.length} clientes de tu ruta de hoy. Se recomienda completarla. ¿Marcar la salida igual?`
+                            : '¿Estás seguro de registrar tu salida del día?',
                           [
                             { text: 'Cancelar', style: 'cancel' },
                             { text: 'Sí, Salir', onPress: () => punchMutation.mutate('salida') },

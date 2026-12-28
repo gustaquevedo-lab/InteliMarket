@@ -72,6 +72,10 @@ class SalesOrderCreate(BaseModel):
     vendedor_codigo: Optional[str] = None
     origen: Optional[str] = "oficina"
     client_op_id: Optional[str] = None
+    latitud: Optional[float] = None
+    longitud: Optional[float] = None
+    precision_gps: Optional[float] = None
+    distancia_m: Optional[int] = None
     estado: Optional[str] = None
     retencion_motivo: Optional[str] = None
     retencion_detalle: Optional[Any] = None

@@ -170,6 +170,21 @@ async def run_fotos_stock():
                 logger.exception("Fallo la foto de stock de la empresa %s", cid)
 
 
+async def run_rutas_del_dia():
+    """A quién le tocaba visita hoy, por empresa con control estricto (01-23)."""
+    from api.src.inteliforce import service as inteliforce
+    from api.src.sales_orders import permisos
+    async with async_session_factory() as db:
+        for cid in (await db.execute(text("SELECT DISTINCT company_id FROM sales_reps WHERE activo"))).scalars().all():
+            try:
+                if await permisos.regla_empresa(db, cid, permisos.CONTROL_ESTRICTO):
+                    await inteliforce.guardar_ruta_del_dia(db, cid, inteliforce.hoy_paraguay())
+                    await db.commit()
+            except Exception:
+                await db.rollback()
+                logger.exception("Fallo la ruta del dia de la empresa %s", cid)
+
+
 async def run_weekly_analytics_report():
     """Generate weekly delivery analytics PDF for all active tenants."""
     logger.info("Starting weekly analytics report job...")
@@ -348,6 +363,17 @@ def update_schedule(config: dict):
             name="Foto de existencia al cierre del dia",
             replace_existing=True,
             misfire_grace_time=6 * 3600,
+        )
+
+    # 23:40: queda la ruta de hoy para medir la cobertura; antes de medianoche, asi es la que valio en el dia
+    if not scheduler.get_job("rutas_del_dia"):
+        scheduler.add_job(
+            run_rutas_del_dia,
+            trigger=CronTrigger(hour=23, minute=40, timezone=ASUNCION_TZ),
+            id="rutas_del_dia",
+            name="Ruta del dia para la cobertura",
+            replace_existing=True,
+            misfire_grace_time=15 * 60,
         )
 
     # Weekly analytics report — every Monday at 6:00 AM

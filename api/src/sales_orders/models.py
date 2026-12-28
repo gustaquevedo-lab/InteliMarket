@@ -1,4 +1,4 @@
-from sqlalchemy import SmallInteger, Column, String, DateTime, Numeric, Text, Date, ForeignKey
+from sqlalchemy import SmallInteger, Integer, Column, String, DateTime, Numeric, Text, Date, ForeignKey
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.sql import func
@@ -40,6 +40,10 @@ class SalesOrder(Base):
     origen = Column(String(50))
     sale_id = Column(UUID(as_uuid=True))
     client_op_id = Column(String(100))
+    latitud = Column(Numeric(10, 7))  # dónde estaba el vendedor al tomarlo; vacío = sin GPS
+    longitud = Column(Numeric(10, 7))
+    precision_gps = Column(Numeric(8, 2))
+    distancia_m = Column(Integer)  # hasta la ubicación registrada del cliente
     retencion_motivo = Column(String(100))
     retencion_detalle = Column(JSONB)
     aprobado_por = Column(UUID(as_uuid=True))

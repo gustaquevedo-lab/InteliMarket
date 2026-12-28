@@ -14,6 +14,7 @@ import { CartItem } from '@/components/pedido/CartItem';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
+import { useLocation } from '@/hooks/useLocation';
 import { useVisit } from '@/hooks/useVisit';
 import { enviarPedido } from '@/hooks/useOfflineQueue';
 import { usePedidoActual } from '@/hooks/usePedidoActual';
@@ -80,6 +81,7 @@ export default function ConfirmarPedidoScreen() {
   const [observaciones, setObservaciones] = useState('');
   const [verTodas, setVerTodas] = useState(false);
   const [loading, setLoading] = useState(false);
+  const { posicionActual } = useLocation();
 
   // Actividades vigentes que alcanzan a algún producto del pedido. Las elige el vendedor: son acuerdos
   // con clientes o canales puntuales y no corresponden a cualquiera.
@@ -141,6 +143,11 @@ export default function ConfirmarPedidoScreen() {
     }
 
     setLoading(true);
+    // Solo informa dónde se tomó: sin GPS el pedido sale igual.
+    const gps = await Promise.race([
+      posicionActual().catch(() => null),
+      new Promise<null>((listo) => setTimeout(() => listo(null), 5000)),
+    ]);
     const payload = {
       customer_id: customerId,
       condicion,
@@ -165,6 +172,9 @@ export default function ConfirmarPedidoScreen() {
         })),
       ],
       observaciones: observaciones.trim() || undefined,
+      lat: gps?.latitude,
+      lng: gps?.longitude,
+      accuracy: gps?.accuracy,
       // El mismo código en cada reenvío: el servidor nunca carga dos veces el mismo pedido.
       client_op_id: `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`,
     };

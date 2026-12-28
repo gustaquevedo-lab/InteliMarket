@@ -958,6 +958,23 @@ async def _get_customer_coords(db: AsyncSession, customer_id: str) -> tuple[floa
     return None
 
 
+PRECISION_PARA_UBICAR_M = 100
+
+
+async def ubicar_pedido(db: AsyncSession, company_id, customer_id, lat: float | None, lng: float | None, accuracy: float | None) -> int | None:
+    """Regla 01-24: metros entre el pedido y el cliente; solo informa. El cliente sin ubicación toma la del pedido, como en el legacy."""
+    if lat is None or lng is None:
+        return None
+    coords = await _get_customer_coords(db, str(customer_id))
+    if coords:
+        return round(_haversine_m(lat, lng, *coords))
+    if (accuracy or 0) <= PRECISION_PARA_UBICAR_M:
+        await db.execute(
+            text("UPDATE customers SET latitud = :lat, longitud = :lng, updated_at = now() WHERE id = :id AND company_id = :cid"),
+            {"lat": lat, "lng": lng, "id": str(customer_id), "cid": str(company_id)})
+    return None
+
+
 async def checkin(
     db: AsyncSession, company_id: str, rep: SalesRep,
     customer_id: str, lat: float | None, lng: float | None, accuracy: float | None,
@@ -1027,11 +1044,83 @@ def resolver_motivo(catalogo: list[dict], codigo: int | None, notas: str | None)
     raise ValueError(f"Falta el motivo de no venta. Elija uno o escriba su número en las notas: {opciones}.")
 
 
+_RUTA_DEL_DIA = """
+    ruta AS (
+        SELECT sales_rep_id AS rid, customer_ids AS clientes FROM inteliforce_route_days WHERE company_id = :cid AND fecha = :f
+        UNION ALL
+        SELECT r.id, array_agg(DISTINCT rc.customer_id)
+        FROM sales_reps r
+        JOIN sales_routes sr ON sr.company_id = r.company_id AND sr.estado = 'activo'
+             AND (sr.user_id = r.user_id OR (sr.user_id IS NULL AND sr.funcionario_codigo = r.funcionario_codigo))
+             AND (sr.dias_semana IS NULL OR sr.dias_semana::jsonb @> to_jsonb(CAST(:dow AS integer)))
+        JOIN route_customers rc ON rc.route_id = sr.id AND (rc.dia_semana IS NULL OR rc.dia_semana = CAST(:dow AS integer))
+        JOIN customers c ON c.id = rc.customer_id AND c.activo
+        WHERE r.company_id = :cid AND r.activo
+          AND NOT EXISTS (SELECT 1 FROM inteliforce_route_days d WHERE d.sales_rep_id = r.id AND d.fecha = :f)
+        GROUP BY 1
+    ), atendido AS (
+        SELECT rid, cliente, bool_or(pedido) AS pedido FROM (
+            SELECT sales_rep_id AS rid, customer_id AS cliente, false AS pedido FROM inteliforce_visits
+            WHERE company_id = :cid AND (checkin_at AT TIME ZONE 'America/Asuncion')::date = :f
+            UNION ALL
+            SELECT r.id, o.customer_id, true FROM sales_orders o
+            JOIN sales_reps r ON r.company_id = o.company_id AND r.funcionario_codigo = o.vendedor_codigo
+            WHERE o.company_id = :cid AND o.origen = 'inteliforce' AND o.estado <> 'cancelado' AND o.customer_id IS NOT NULL
+              AND (o.fecha AT TIME ZONE 'America/Asuncion')::date = :f
+        ) t GROUP BY 1, 2
+    )"""
+
+
+def _dow(fecha: date) -> int:
+    return (fecha.weekday() + 1) % 7  # las rutas usan 0=domingo
+
+
+async def guardar_ruta_del_dia(db: AsyncSession, company_id, fecha: date) -> int:
+    """Regla 01-23: deja fijo a quién le tocaba visita ese día; después la ruta puede cambiar."""
+    r = await db.execute(text(f"""
+        WITH {_RUTA_DEL_DIA}
+        INSERT INTO inteliforce_route_days (sales_rep_id, fecha, company_id, customer_ids)
+        SELECT rid, :f, :cid, clientes FROM ruta ON CONFLICT DO NOTHING"""), {"cid": str(company_id), "f": fecha, "dow": _dow(fecha)})
+    return r.rowcount
+
+
+async def reporte_diario_clientes(db: AsyncSession, company_id: str, sales_rep_id: uuid.UUID, fecha: date) -> list[dict]:
+    """Regla 01-25: cliente por cliente, qué pasó ese día con un vendedor: pedido, visita sin pedido o no visitado."""
+    r = await db.execute(text(f"""
+        WITH {_RUTA_DEL_DIA}, p AS (
+            SELECT o.customer_id, SUM(o.total) AS total, MIN(o.fecha) AS hora, MAX(o.distancia_m) AS distancia_m, bool_or(o.latitud IS NOT NULL) AS con_gps
+            FROM sales_orders o JOIN sales_reps r ON r.company_id = o.company_id AND r.funcionario_codigo = o.vendedor_codigo
+            WHERE o.company_id = :cid AND r.id = :rid AND o.origen = 'inteliforce' AND o.estado <> 'cancelado'
+              AND (o.fecha AT TIME ZONE 'America/Asuncion')::date = :f GROUP BY 1
+        ), v AS (
+            SELECT customer_id, MIN(checkin_at) AS entrada, MAX(checkout_at) AS salida, MAX(motivo_no_venta) AS motivo
+            FROM inteliforce_visits WHERE company_id = :cid AND sales_rep_id = :rid
+              AND (checkin_at AT TIME ZONE 'America/Asuncion')::date = :f GROUP BY 1
+        ), todos AS (
+            SELECT unnest(clientes) AS cliente, true AS en_ruta FROM ruta WHERE rid = :rid
+            UNION ALL SELECT cliente, false FROM atendido WHERE rid = :rid
+        )
+        SELECT c.codigo_legacy AS codigo, c.razon_social AS cliente, bool_or(t.en_ruta) AS en_ruta,
+               CASE WHEN p.customer_id IS NOT NULL THEN 'pedido' WHEN v.customer_id IS NOT NULL THEN 'sin_pedido' ELSE 'no_visitado' END AS estado,
+               COALESCE(p.total, 0)::float AS total_gs, COALESCE(v.entrada, p.hora) AS entrada, v.salida, v.motivo, p.distancia_m, COALESCE(p.con_gps, false) AS con_gps
+        FROM todos t JOIN customers c ON c.id = t.cliente LEFT JOIN p ON p.customer_id = c.id LEFT JOIN v ON v.customer_id = c.id
+        GROUP BY c.id, p.customer_id, p.total, p.hora, p.distancia_m, p.con_gps, v.customer_id, v.entrada, v.salida, v.motivo
+        ORDER BY COALESCE(v.entrada, p.hora) NULLS LAST, c.razon_social"""),
+        {"cid": str(company_id), "rid": str(sales_rep_id), "f": fecha, "dow": _dow(fecha)})
+    return [dict(f) for f in r.mappings().all()]
+
+
 async def reporte_diario(db: AsyncSession, company_id: str, fecha: date) -> list[dict]:
-    """Regla 01-25: visitas y pedidos de la app por vendedor en un día (America/Asuncion)."""
+    """Reglas 01-23 y 01-25: visitas, pedidos y cobertura de la ruta por vendedor en un día (America/Asuncion)."""
     r = await db.execute(
-        text("""
-            WITH v AS (
+        text(f"""
+            WITH {_RUTA_DEL_DIA}, cob AS (
+                SELECT rid, COUNT(*) AS clientes_dia, COUNT(*) FILTER (WHERE NOT atendido) AS no_visitados
+                FROM (SELECT rid, cliente, bool_or(atendido) AS atendido FROM (
+                        SELECT rid, unnest(clientes) AS cliente, false AS atendido FROM ruta
+                        UNION ALL SELECT rid, cliente, true FROM atendido) x GROUP BY 1, 2) y
+                GROUP BY 1
+            ), v AS (
                 SELECT sales_rep_id AS rid,
                        COUNT(*) AS visitas,
                        COUNT(*) FILTER (WHERE estado = 'sin_pedido') AS sin_pedido,
@@ -1041,25 +1130,27 @@ async def reporte_diario(db: AsyncSession, company_id: str, fecha: date) -> list
                 WHERE company_id = :cid AND (checkin_at AT TIME ZONE 'America/Asuncion')::date = :f
                 GROUP BY 1
             ), p AS (
-                SELECT vendedor_codigo AS cod, COUNT(*) AS pedidos,
+                SELECT vendedor_codigo AS cod, COUNT(*) AS pedidos, MIN(fecha) AS primera, MAX(fecha) AS ultima,
                        COUNT(DISTINCT customer_id) AS clientes_con_pedido, SUM(total) AS total_gs
                 FROM sales_orders
                 WHERE company_id = :cid AND origen = 'inteliforce' AND estado <> 'cancelado'
                   AND (fecha AT TIME ZONE 'America/Asuncion')::date = :f
                 GROUP BY 1
             )
-            SELECT sr.funcionario_codigo AS vendedor_codigo, sr.nombre,
+            SELECT sr.id::text AS sales_rep_id, sr.funcionario_codigo AS vendedor_codigo, sr.nombre,
+                   COALESCE(cob.clientes_dia, 0) AS clientes_dia, COALESCE(cob.no_visitados, 0) AS no_visitados,
                    COALESCE(v.visitas, 0) AS visitas, COALESCE(v.sin_pedido, 0) AS sin_pedido,
-                   v.primera, v.ultima, v.motivos,
+                   LEAST(v.primera, p.primera) AS primera, GREATEST(v.ultima, p.ultima) AS ultima, v.motivos,
                    COALESCE(p.pedidos, 0) AS pedidos, COALESCE(p.clientes_con_pedido, 0) AS clientes_con_pedido,
                    COALESCE(p.total_gs, 0) AS total_gs
             FROM sales_reps sr
+            LEFT JOIN cob ON cob.rid = sr.id
             LEFT JOIN v ON v.rid = sr.id
             LEFT JOIN p ON p.cod = sr.funcionario_codigo
-            WHERE sr.company_id = :cid AND (v.rid IS NOT NULL OR p.cod IS NOT NULL)
+            WHERE sr.company_id = :cid AND (cob.rid IS NOT NULL OR v.rid IS NOT NULL OR p.cod IS NOT NULL)
             ORDER BY sr.nombre
         """),
-        {"cid": company_id, "f": fecha},
+        {"cid": company_id, "f": fecha, "dow": _dow(fecha)},
     )
     out = []
     for row in r.mappings().all():
@@ -1067,6 +1158,7 @@ async def reporte_diario(db: AsyncSession, company_id: str, fecha: date) -> list
         motivos = d.pop("motivos") or []
         d["motivos"] = {m: motivos.count(m) for m in motivos}
         d["total_gs"] = int(gs(d["total_gs"]))
+        d["efectividad"] = round(100 * d["clientes_con_pedido"] / d["clientes_dia"], 1) if d["clientes_dia"] else 0
         out.append(d)
     return out
 
@@ -1116,9 +1208,17 @@ async def get_visits_today(db: AsyncSession, company_id: str, rep: SalesRep) -> 
             JOIN customers c ON c.id = v.customer_id
             WHERE v.company_id = :cid AND v.sales_rep_id = :rid
             AND (v.checkin_at AT TIME ZONE 'America/Asuncion')::date = :today
-            ORDER BY v.checkin_at DESC
+            UNION ALL
+            -- El pedido tomado sin marcar llegada también cuenta como cliente atendido.
+            SELECT DISTINCT ON (o.customer_id) o.id, o.customer_id, c.razon_social, 'cerrada', o.fecha, o.fecha, NULL, o.id
+            FROM sales_orders o JOIN customers c ON c.id = o.customer_id
+            WHERE o.company_id = :cid AND o.vendedor_codigo = :cod AND o.origen = 'inteliforce' AND o.estado <> 'cancelado'
+              AND (o.fecha AT TIME ZONE 'America/Asuncion')::date = :today
+              AND NOT EXISTS (SELECT 1 FROM inteliforce_visits x WHERE x.sales_rep_id = :rid AND x.customer_id = o.customer_id
+                              AND (x.checkin_at AT TIME ZONE 'America/Asuncion')::date = :today)
+            ORDER BY checkin_at DESC
         """),
-        {"cid": company_id, "rid": str(rep.id), "today": today},
+        {"cid": company_id, "rid": str(rep.id), "today": today, "cod": rep.funcionario_codigo},
     )
     return [dict(row._mapping) for row in r.fetchall()]
 

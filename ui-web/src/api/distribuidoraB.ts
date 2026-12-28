@@ -81,6 +81,7 @@ export const comisionesApi = {
 
 export const visitasApi = {
   reporteDiario: (fecha: string) => client.get<any[]>("/v1/inteliforce/reports/daily", { fecha }),
+  clientesDelDia: (repId: string, fecha: string) => client.get<any[]>(`/v1/inteliforce/reports/daily/${repId}`, { fecha }),
 }
 
 /** Fecha de hoy (yyyy-mm-dd) en America/Asuncion. */

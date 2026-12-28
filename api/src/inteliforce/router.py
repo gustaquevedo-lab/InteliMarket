@@ -305,6 +305,7 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         retencion_motivo = None
         retencion_detalle = None
 
+    distancia = await service.ubicar_pedido(db, rep.company_id, data.customer_id, data.lat, data.lng, data.accuracy)
     order_data = SalesOrderCreate(
         id=order_id,
         company_id=rep.company_id,
@@ -321,6 +322,10 @@ async def create_order(data: MobileOrderCreate, db: AsyncSession = Depends(get_d
         vendedor_codigo=rep.funcionario_codigo,
         origen="inteliforce",
         client_op_id=data.client_op_id,
+        latitud=data.lat if data.lng is not None else None,
+        longitud=data.lng if data.lat is not None else None,
+        precision_gps=data.accuracy,
+        distancia_m=distancia,
         estado=estado_inicial,
         retencion_motivo=retencion_motivo,
         retencion_detalle=retencion_detalle,
@@ -454,6 +459,16 @@ async def reporte_diario(
     user=Depends(require_role("admin", "gerente", "gerente_comercial", "supervisor", "encargado", "tesoreria")),
 ):
     return await service.reporte_diario(db, user["company_id"], fecha)
+
+
+@router.get("/reports/daily/{sales_rep_id}")
+async def reporte_diario_clientes(
+    sales_rep_id: uuid_lib.UUID,
+    fecha: date,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_role("admin", "gerente", "gerente_comercial", "supervisor", "encargado", "tesoreria")),
+):
+    return await service.reporte_diario_clientes(db, user["company_id"], sales_rep_id, fecha)
 
 
 # ── Media (fotos / videos) ────────────────────────────────────────────────────
