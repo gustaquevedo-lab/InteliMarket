@@ -64,6 +64,34 @@ async def main():
 
             return
 
+        if sys.argv[1] == "pedidos":   # se anula la factura de un pedido del viaje: el pedido vuelve y se factura en otra carga
+            from api.src.sales_orders.schemas import SalesOrderCreate
+            from api.src.sales_orders.service import create_order
+            from api.src.viajes import service as vj
+            from api.src.viajes.schemas import BatchInvoiceRequest, TripCreate, TripStopAssign
+            cli = (await q("SELECT id FROM customers WHERE company_id=:c AND activo AND NOT credito_preventa_habilitado LIMIT 1")).scalar()
+            prods = (await q("SELECT s.product_id, s.warehouse_id FROM stock s JOIN products p ON p.id=s.product_id WHERE p.company_id=:c AND p.activo AND s.cantidad-s.cantidad_reservada>500 AND p.iva_tasa=10 AND s.warehouse_id=(SELECT warehouse_id FROM stock GROUP BY 1 ORDER BY SUM(cantidad) DESC LIMIT 1) ORDER BY s.product_id LIMIT 3")).all(); dep, P = prods[0][1], [x[0] for x in prods]
+            st = lambda: q("SELECT SUM(cantidad), SUM(cantidad_reservada) FROM stock WHERE warehouse_id=:d AND product_id = ANY(:p)", d=dep, p=P); s0 = tuple((await st()).one())
+            async def pedido(n):
+                o = await create_order(db, SalesOrderCreate(company_id=C, customer_id=cli, warehouse_id=dep, user_id=usr, estado="aprobado", usar_precios_servidor=False, evaluar_credito=False, items=[dict(product_id=x, cantidad=n, precio_unitario=11000, iva_tasa=10) for x in P])); await db.commit(); return o.id
+            async def viaje(ids):
+                t = await vj.create_trip(db, TripCreate(company_id=CID, cobrador_id=str(usr), patente="ENS001", fecha=date.today(), despachante_id=str(usr), warehouse_id=str(dep))); tid = str(t.id)
+                await vj.update_trip_stops(db, tid, [TripStopAssign(sales_order_id=str(i), customer_id=str(cli), orden_visita=n + 1) for n, i in enumerate(ids)], CID)
+                return tid, await vj.invoice_trip_batch(db, tid, CID, str(usr), BatchInvoiceRequest(emitir_sifen=False))
+            ped = lambda i: q("SELECT o.estado, o.sale_id::text, (SELECT SUM(cantidad_pendiente) FROM sales_order_items WHERE order_id=o.id)::int, (SELECT COUNT(*) FROM trip_stops WHERE sales_order_id=o.id), o.rechazado_motivo FROM sales_orders o WHERE o.id=:i", i=i)
+            via = lambda t: q("SELECT t.total_monto::int, r.monto_a_rendir::int, (SELECT COUNT(*) FROM trip_stops WHERE trip_id=t.id) FROM trips t LEFT JOIN route_sessions r ON r.id=t.route_session_id WHERE t.id=:t", t=t)
+            a, b = await pedido(2), await pedido(5); t1, f1 = await viaje([a, b]); ver("viaje con dos pedidos facturado", tuple((await via(t1)).one()) == (231000, 231000, 2) and tuple((await st()).one()) == (s0[0] - 21, s0[1]), tuple((await via(t1)).one()))
+            fb = (await ped(b)).one()[1]; db.expire_all(); await cancel_sale(db, fb, "error de carga", str(usr)); await db.commit()
+            r = tuple((await ped(b)).one()); ver("anulada la factura, el pedido vuelve a aprobado, pendiente y fuera del viaje", r[:4] == ("aprobado", None, 15, 0), r)
+            ver("el otro sigue facturado", (await ped(a)).one()[0] == "facturado"); ver("viaje y caja bajan por esa factura", tuple((await via(t1)).one()) == (66000, 66000, 1), tuple((await via(t1)).one()))
+            ver("la mercaderia vuelve y queda apartada", tuple((await st()).one()) == (s0[0] - 6, s0[1] + 15), tuple((await st()).one()))
+            db.expire_all(); t2, f2 = await viaje([b]); r = tuple((await ped(b)).one()); ver("se factura en otro viaje, con otra factura", r[0] == "facturado" and r[1] not in (None, fb) and tuple((await via(t2)).one()) == (165000, 165000, 1), r)
+            ver("la mercaderia salio una sola vez y no queda nada apartado", tuple((await st()).one()) == (s0[0] - 21, s0[1]), tuple((await st()).one()))
+            m = (await q("SELECT COALESCE(SUM(CASE WHEN tipo='debe' THEN monto ELSE -monto END),0), COUNT(*) FROM general_ledger_entries WHERE doc_id=CAST(:s AS uuid)", s=fb)).one(); g = (await q("SELECT COALESCE(SUM(ABS(x)),0) FROM (SELECT SUM(CASE WHEN tipo='debe' THEN monto ELSE -monto END) x FROM general_ledger_entries WHERE doc_id=CAST(:s AS uuid) GROUP BY account_id) z", s=fb)).scalar(); ver("la factura anulada no deja nada en el libro", g == 0, f"{m[1]} lineas")
+            fb2 = r[1]; await q("UPDATE stock SET cantidad_reservada = cantidad_reservada + 1000000 WHERE warehouse_id=:d AND product_id=:p", d=dep, p=P[0]); await db.commit(); db.expire_all()
+            await cancel_sale(db, fb2, "otra vez", str(usr)); await db.commit(); r = tuple((await ped(b)).one()); ver("si la mercaderia ya esta comprometida, se anula igual y el pedido queda rechazado con el motivo", r[0] == "rechazado" and "insuficiente" in (r[4] or ""), r)
+            return
+
         if sys.argv[1] == "juntas":   # 24 personas haciendo su nota a la vez, con los mismos productos en distinto orden
             ps = (await q("SELECT s.product_id, s.warehouse_id FROM stock s JOIN products p ON p.id=s.product_id WHERE p.company_id=:c AND p.activo AND s.cantidad>1000 AND p.iva_tasa=10 AND s.warehouse_id=(SELECT warehouse_id FROM stock GROUP BY 1 ORDER BY SUM(cantidad) DESC LIMIT 1) LIMIT 8")).all()
             cli = (await q("SELECT id FROM customers WHERE company_id=:c LIMIT 1")).scalar(); dep = ps[0][1]; total = lambda: q("SELECT SUM(cantidad) FROM stock WHERE warehouse_id=:d AND product_id = ANY(:p)", d=dep, p=[x[0] for x in ps]); vs = []

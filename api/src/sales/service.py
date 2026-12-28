@@ -1867,6 +1867,9 @@ async def cancel_sale(
     await liberar(db, sale.id)
 
     await db.flush()
+    if estricto:
+        from api.src.sales_orders.service import reabrir_pedido
+        await reabrir_pedido(db, sale)
     from api.src.integrated_finance import libro
     if await libro.libro_activo(db, sale.company_id):
         await libro.revertir(db, sale.company_id, "venta", sale.id)

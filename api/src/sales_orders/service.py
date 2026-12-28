@@ -734,6 +734,36 @@ async def change_order_status(
     return order
 
 
+async def reabrir_pedido(db: AsyncSession, sale) -> None:
+    """Regla 03-22: anulada la factura, su pedido vuelve a «aprobado» con la mercadería apartada y sale del viaje, para
+    corregirlo y facturarlo en otra carga. Si ya no alcanza la mercadería queda rechazado, con el motivo."""
+    order = (await db.execute(
+        select(SalesOrder).where(SalesOrder.sale_id == sale.id, SalesOrder.company_id == sale.company_id).with_for_update()
+    )).scalar_one_or_none()
+    if order is None:
+        return
+    lineas = (await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
+    order.sale_id, order.estado = None, "aprobado"
+    for li in lineas:
+        li.cantidad_facturada, li.cantidad_pendiente = Decimal("0"), li.cantidad
+    if order.warehouse_id:
+        try:
+            await reserve_stock_for_order(db, order.warehouse_id, _cantidades(lineas))
+        except ValueError as e:
+            order.estado, order.rechazado_motivo = "rechazado", f"Se anuló su factura {sale.factura_numero or sale.numero}. {e}"
+    order.updated_at = datetime.now(timezone.utc)
+    if sale.trip_id:
+        await db.execute(text("DELETE FROM trip_stops WHERE trip_id = :t AND sales_order_id = :o AND estado = 'pendiente'"),
+                         {"t": sale.trip_id, "o": order.id})
+        await db.execute(text("""
+            UPDATE trips SET total_monto = GREATEST(total_monto - :m, 0), peso_total_kg = GREATEST(peso_total_kg - (
+                SELECT COALESCE(SUM(i.cantidad * COALESCE(p.peso_kg, 0)), 0) FROM sales_order_items i JOIN products p ON p.id = i.product_id
+                WHERE i.order_id = :o), 0) WHERE id = :t"""), {"m": sale.total or 0, "o": order.id, "t": sale.trip_id})
+        await db.execute(text("UPDATE route_sessions SET monto_a_rendir = GREATEST(monto_a_rendir - :m, 0) WHERE id = :s"),
+                         {"m": sale.total or 0, "s": sale.route_session_id})
+    await db.flush()
+
+
 async def carga_del_pedido(db: AsyncSession, order_id) -> str | None:
     """Patente del viaje activo que lleva el pedido, si hay."""
     from api.src.viajes.models import Trip, TripStop
