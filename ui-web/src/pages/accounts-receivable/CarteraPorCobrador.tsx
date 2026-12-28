@@ -13,6 +13,7 @@ const titulo = (g: CarteraGrupo, por: ModoCartera) => g.nombre || (g.id ? "Sin n
 export default function CarteraPorCobrador() {
   const toast = useToast()
   const [por, setPor] = useState<ModoCartera>("cobrador")
+  const [plazo, setPlazo] = useState(false)
   const [grupos, setGrupos] = useState<CarteraGrupo[] | null>(null)
   const [elegido, setElegido] = useState<CarteraGrupo | null>(null)
   const [docs, setDocs] = useState<CarteraDocumento[] | null>(null)
@@ -26,19 +27,19 @@ export default function CarteraPorCobrador() {
   const cargar = useCallback(async () => {
     setError("")
     try {
-      const g = await carteraApi.resumen(por)
+      const g = await carteraApi.resumen(por, plazo)
       setGrupos(g)
       setElegido((e) => e && (g.find((x) => x.id === e.id) ?? null))
     } catch (e: any) { setError(e?.message || "No se pudo leer la cartera") }
-  }, [por])
+  }, [por, plazo])
   useEffect(() => { setGrupos(null); setElegido(null); cargar() }, [cargar])
   useEffect(() => { carteraApi.cobradores().then(setCobradores).catch(() => setCobradores([])) }, [])
   useEffect(() => {
     let vivo = true
     setDocs(null); setMarcados(new Set())
-    if (elegido) carteraApi.documentos(por, elegido.id).then((d) => vivo && setDocs(d)).catch((e) => vivo && setError(e?.message || "No se pudieron leer los documentos"))
+    if (elegido) carteraApi.documentos(por, elegido.id, plazo).then((d) => vivo && setDocs(d)).catch((e) => vivo && setError(e?.message || "No se pudieron leer los documentos"))
     return () => { vivo = false }
-  }, [elegido, por])
+  }, [elegido, por, plazo])
 
   const seleccion = useMemo(() => (docs ?? []).filter((d) => marcados.has(d.id)), [docs, marcados])
   const marcar = (ids: string[], si: boolean) => setMarcados((m) => { const n = new Set(m); ids.forEach((i) => (si ? n.add(i) : n.delete(i))); return n })
@@ -59,7 +60,8 @@ export default function CarteraPorCobrador() {
       <div className="card flex flex-wrap items-center gap-2 p-3">
         {MODOS.map(([k, n]) => (
           <button key={k} type="button" aria-pressed={por === k} onClick={() => setPor(k)} className={por === k ? "btn-primary text-sm" : "btn-ghost text-sm"}>{n}</button>))}
-        {grupos && <span className="ml-auto text-sm text-gray-600 dark:text-gray-300">{por === "ruta" ? "Un cliente de varias rutas figura en cada una" : <>Facturas, cheques devueltos y pagarés: <b className="font-mono">{formatPYG(suma(grupos))}</b></>}</span>}
+        <label className="ml-2 flex items-center gap-2 text-sm"><input name="plazo" type="checkbox" checked={plazo} onChange={(e) => setPlazo(e.target.checked)} />Sumar los cheques a plazo</label>
+        {grupos && <span className="ml-auto text-sm text-gray-600 dark:text-gray-300">{por === "ruta" ? "Un cliente de varias rutas figura en cada una" : <>{plazo ? "Con cheques a plazo" : "Facturas, cheques devueltos y pagarés"}: <b className="font-mono">{formatPYG(suma(grupos))}</b></>}</span>}
       </div>
       {error && <p className="text-sm text-red-600">{error}</p>}
       {!grupos ? !error && <Loader2 className="h-5 w-5 animate-spin text-gray-400" /> : (
@@ -81,7 +83,7 @@ export default function CarteraPorCobrador() {
             {!elegido ? <p className="text-sm text-gray-500">Elegí {por === "ruta" ? "una ruta" : "una persona"} para ver sus documentos.</p> : !docs ? <Loader2 className="h-5 w-5 animate-spin text-gray-400" /> : (<>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <h3 className="text-base font-bold text-gray-900 dark:text-white">{titulo(elegido, por)}: {docs.length} documentos, <span className="font-mono">{formatPYG(suma(docs))}</span></h3>
-                <button type="button" className="btn-ghost flex items-center gap-1.5 text-sm" onClick={() => carteraApi.excel(por, elegido.id, titulo(elegido, por)).catch((e) => toast.error("No se pudo descargar", e?.message))}><Download className="h-4 w-4" />Excel</button>
+                <button type="button" className="btn-ghost flex items-center gap-1.5 text-sm" onClick={() => carteraApi.excel(por, elegido.id, titulo(elegido, por), plazo).catch((e) => toast.error("No se pudo descargar", e?.message))}><Download className="h-4 w-4" />Excel</button>
               </div>
               {seleccion.length > 0 && (
                 <div className="flex flex-wrap items-center gap-3 rounded-xl bg-gray-50 p-3 text-sm dark:bg-gray-800/60">

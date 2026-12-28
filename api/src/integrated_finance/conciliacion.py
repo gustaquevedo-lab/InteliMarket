@@ -1,4 +1,4 @@
-"""Saldo contable de las cuentas de control contra los documentos pendientes (09-20, 05-23).
+"""Saldo contable de las cuentas de control contra los documentos pendientes (09-20, 05-23) y de cada proveedor (02-20, Deudas.exe).
 
 Los documentos solo se conocen al día de hoy (un cobro baja el saldo y no deja el anterior), así que, como hace Columbia en
 cada cierre global, se guarda una foto: la toma el programador cada noche. Una fecha sin foto se dice, no se estima."""
@@ -31,7 +31,22 @@ CUENTAS = [
         + COALESCE((SELECT SUM(v.total) FROM sales v WHERE v.company_id = :c AND {VENTA_EN_CAJA}), 0)
         - COALESCE((SELECT SUM(d.total) FROM returns d JOIN sales v ON v.id = d.sale_id
                     WHERE d.company_id = :c AND {PROPIO.format(t='d')} AND d.estado = 'aprobado' AND {VENTA_EN_CAJA}), 0)"""),
+    ("1131", "Anticipos al personal", """SELECT SUM(CASE WHEN signo = 'debito' THEN monto ELSE -monto END) FROM employee_account_movements
+        WHERE company_id = :c AND NOT cerrado AND NOT anulado AND contramovimiento_id IS NULL"""),
+    ("1212", "Mercaderías al costo promedio", """SELECT SUM(s.cantidad * p.costo_promedio) FROM stock s JOIN products p ON p.id = s.product_id
+        WHERE p.company_id = :c AND p.activo AND p.tipo_producto <> 'servicio'"""),
 ]
+# Varios proveedores pueden compartir cuenta: se comparan juntos. Solo las de deuda (21…); otras fichas apuntan a caja o a gastos.
+PROVEEDORES = """
+    WITH d AS (SELECT s.cuenta_contable AS cuenta, SUM(i.saldo) AS saldo
+               FROM suppliers s LEFT JOIN (SELECT supplier_id, SUM(saldo_pendiente) AS saldo FROM supplier_invoices
+                                           WHERE company_id = :c AND estado NOT IN ('anulada', 'anulado', 'cancelada') GROUP BY 1) i ON i.supplier_id = s.id
+               WHERE s.company_id = :c AND s.cuenta_contable LIKE '21%' GROUP BY 1),
+         l AS (SELECT a.codigo_legacy AS cuenta, SUM(CASE WHEN e.tipo = 'haber' THEN e.monto ELSE -e.monto END) AS saldo
+               FROM general_ledger_accounts a JOIN general_ledger_entries e ON e.account_id = a.id
+               WHERE a.company_id = :c AND a.codigo_legacy IN (SELECT cuenta FROM d) AND e.origen_legacy IS DISTINCT FROM 'assientohist' GROUP BY 1)
+    SELECT d.cuenta, COALESCE(l.saldo, 0) AS contable, COALESCE(d.saldo, 0) AS documentos FROM d LEFT JOIN l USING (cuenta)
+    WHERE COALESCE(l.saldo, 0) <> 0 OR COALESCE(d.saldo, 0) <> 0"""
 
 
 def hoy() -> date:
@@ -45,7 +60,8 @@ async def _ahora(db: AsyncSession, company_id) -> dict[str, tuple[int, int]]:
            JOIN general_ledger_entries e ON e.account_id = a.id
            WHERE a.company_id = :c AND a.codigo_legacy = ANY(:q) AND e.origen_legacy IS DISTINCT FROM 'assientohist' GROUP BY 1"""),
         {**c, "q": [x[0] for x in CUENTAS]})).all())
-    return {cta: (int(gs(libro.get(cta) or 0)), int(gs((await db.execute(text(sql), c)).scalar() or 0))) for cta, _, sql in CUENTAS}
+    datos = {cta: (int(gs(libro.get(cta) or 0)), int(gs((await db.execute(text(sql), c)).scalar() or 0))) for cta, _, sql in CUENTAS}
+    return datos | {r.cuenta: (int(gs(r.contable)), int(gs(r.documentos))) for r in (await db.execute(text(PROVEEDORES), c)).all()}
 
 
 async def tomar_foto(db: AsyncSession, company_id) -> int:
@@ -68,6 +84,12 @@ async def conciliar(db: AsyncSession, company_id, fecha: date) -> dict:
     else:
         datos = {r.cuenta: (int(r.contable), int(r.documentos)) for r in (await db.execute(text(
             "SELECT cuenta, contable, documentos FROM conciliacion_fotos WHERE company_id = :c AND fecha = :f"), p)).all()}
-    return {"fecha_corte": str(fecha), "fechas": fechas, "sin_foto": not datos, "items": [
-        {"cuenta": cta, "descripcion": nombre, "saldo_contable": datos[cta][0], "saldo_auxiliar": datos[cta][1],
-         "diferencia": datos[cta][0] - datos[cta][1]} for cta, nombre, _ in CUENTAS if cta in datos]}
+    fila = lambda cta, nombre: {"cuenta": cta, "descripcion": nombre, "saldo_contable": datos[cta][0], "saldo_auxiliar": datos[cta][1],
+                                "diferencia": datos[cta][0] - datos[cta][1]}
+    control = [cta for cta, _, _ in CUENTAS]
+    de_proveedor = sorted((k for k in datos if k not in control), key=lambda k: -abs(datos[k][1] or datos[k][0]))
+    nombres = {} if not de_proveedor else dict((await db.execute(text("""SELECT cuenta_contable, string_agg(DISTINCT razon_social, ', ') FROM suppliers
+        WHERE company_id = :c AND cuenta_contable = ANY(:q) GROUP BY 1"""), {"c": p["c"], "q": de_proveedor})).all())
+    return {"fecha_corte": str(fecha), "fechas": fechas, "sin_foto": not datos,
+            "items": [fila(cta, nombre) for cta, nombre, _ in CUENTAS if cta in datos],
+            "proveedores": [fila(k, nombres.get(k) or "Proveedor") for k in de_proveedor]}

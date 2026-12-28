@@ -550,19 +550,19 @@ def _modo(por: str) -> str:
 
 
 @router.get("/accounts-receivable/cartera")
-async def cartera_resumen(por: str = Query("cobrador"), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+async def cartera_resumen(por: str = Query("cobrador"), plazo: bool = Query(False), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
     """Lo pendiente de cada cobrador, vendedor o ruta (05-18)."""
-    return await cartera.resumen(db, user["company_id"], _modo(por))
+    return await cartera.resumen(db, user["company_id"], _modo(por), plazo)
 
 
 @router.get("/accounts-receivable/cartera/documentos")
-async def cartera_documentos(por: str = Query("cobrador"), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    return await cartera.detalle(db, user["company_id"], _modo(por), str(quien) if quien else None)
+async def cartera_documentos(por: str = Query("cobrador"), plazo: bool = Query(False), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await cartera.detalle(db, user["company_id"], _modo(por), str(quien) if quien else None, plazo)
 
 
 @router.get("/accounts-receivable/cartera/documentos.xlsx")
-async def cartera_excel(por: str = Query("cobrador"), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
-    xlsx = await cartera.excel(db, user["company_id"], _modo(por), str(quien) if quien else None)
+async def cartera_excel(por: str = Query("cobrador"), plazo: bool = Query(False), quien: UUID | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    xlsx = await cartera.excel(db, user["company_id"], _modo(por), str(quien) if quien else None, plazo)
     return StreamingResponse(iter([xlsx]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": "attachment; filename=cartera.xlsx"})
 

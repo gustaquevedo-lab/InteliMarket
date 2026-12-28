@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState } from "react"
 import { Download, Loader2 } from "lucide-react"
 import { api } from "../../api"
 import { useToast } from "../../context/ToastContext"
@@ -7,7 +7,7 @@ import { formatDate, formatPYG } from "../../utils/format"
 type Mov = { id: string; fecha: string; grupo_comprobante: number | null; numero_documento: string | null; concepto: string | null; debe: number; haber: number; saldo: number }
 type Libro = { account_code: string; nombre?: string; saldo_anterior: number; saldo_final: number; movimientos: Mov[] }
 type Fila = { cuenta: string; descripcion: string; saldo_contable: number; saldo_auxiliar: number; diferencia: number }
-type Conciliacion = { fechas: string[]; sin_foto: boolean; items: Fila[] }
+type Conciliacion = { fechas: string[]; sin_foto: boolean; items: Fila[]; proveedores: Fila[] }
 
 const hoy = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
 const TARJETA = "rounded-2xl border border-slate-200/80 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
@@ -59,12 +59,13 @@ export function Mayor({ cuentas }: { cuentas: { codigo: string; nombre: string }
         {errorConc ? <p className="mt-3 text-sm text-red-600">{errorConc}</p> : (
           <div className="mt-3 overflow-x-auto"><table className="w-full text-left text-sm">
             <thead><tr className="text-xs text-slate-500"><th className="p-2">Cuenta</th><th className="p-2 text-right">Contabilidad</th><th className="p-2 text-right">Documentos</th><th className="p-2 text-right">Diferencia</th></tr></thead>
-            <tbody>{conc?.items.map((f) => (
+            <tbody>{[...(conc?.items ?? []), ...(conc?.proveedores ?? [])].map((f, i) => (<Fragment key={f.cuenta}>
+              {i === conc?.items.length && <tr className="border-t border-slate-200 dark:border-slate-700"><td colSpan={4} className="p-2 pt-4 text-xs font-bold">Lo que se debe a proveedores: {formatPYG(conc.proveedores.reduce((t, x) => t + x.saldo_auxiliar, 0))}</td></tr>}
               <tr key={f.cuenta} data-cuenta={f.cuenta} className="border-t border-slate-100 dark:border-slate-800">
                 <td className="p-2"><button type="button" onClick={() => abrir(f.cuenta)} className="text-left hover:underline"><span className="font-mono">{f.cuenta}</span> {f.descripcion}</button></td>
                 <td className="p-2 text-right font-mono">{formatPYG(f.saldo_contable)}</td><td className="p-2 text-right font-mono">{formatPYG(f.saldo_auxiliar)}</td>
                 <td className={`p-2 text-right font-mono ${f.diferencia ? "font-bold text-amber-700 dark:text-amber-300" : ""}`}>{formatPYG(f.diferencia)}</td>
-              </tr>))}</tbody></table></div>)}
+              </tr></Fragment>))}</tbody></table></div>)}
         <p className="mt-2 text-xs text-slate-500">Se guarda cada noche. Las cajas de Columbia sin cerrar ya tienen sus documentos pero todavía no su asiento, y aparecen como diferencia.</p>
       </section>
 

@@ -1,7 +1,8 @@
 """Cartera pendiente por cobrador, vendedor o ruta y cambio de cobrador (regla 05-18, Document.Exe).
 
 La persona se identifica por employees.user_id, la misma clave que usan las cajas y los viajes. El cobrador de un documento nuevo
-es el de la ficha del cliente. Por persona se listan facturas, cheques devueltos y pagarés; el cheque a plazo todavía no se cobra."""
+es el de la ficha del cliente. Por persona se listan facturas, cheques devueltos y pagarés; el cheque a plazo todavía no se cobra y
+se suma solo si se pide (02-20, Deudas.exe)."""
 
 import io
 import uuid
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.accounts_receivable.export_service import _auto_width, _write_data, _write_title
 from api.src.inteliforce.service import hoy_paraguay
 
-TIPOS = {"factura": "Factura", "devuelto": "Cheque devuelto", "pagare": "Pagaré"}
+TIPOS = {"factura": "Factura", "devuelto": "Cheque devuelto", "pagare": "Pagaré", "plazo": "Cheque a plazo"}
 MODOS = ("cobrador", "vendedor", "ruta")
 
 _DOCUMENTOS = """
@@ -27,6 +28,13 @@ _DOCUMENTOS = """
     FROM checks k WHERE k.company_id = :c AND COALESCE(k.es_emitido, false) = false AND k.monto <> COALESCE(k.monto_cobrado, 0)
       AND ((k.tipo = 'cheque' AND k.estado = 'rechazado') OR (k.tipo = 'pagare' AND k.estado IN ('cartera', 'depositado', 'pendiente')))"""
 
+_A_PLAZO = """
+    UNION ALL
+    SELECT k.id, 'plazo', k.numero, k.customer_id, k.fecha_emision::date, k.fecha_vencimiento::date, k.monto::bigint,
+           (k.monto - COALESCE(k.monto_cobrado, 0))::bigint, COALESCE(k.cobrador_id, c.cobrador_id), COALESCE(k.cobrador_id, c.cobrador_id)
+    FROM checks k LEFT JOIN customers c ON c.id = k.customer_id WHERE k.company_id = :c AND COALESCE(k.es_emitido, false) = false
+      AND k.tipo = 'cheque' AND k.estado = 'cartera' AND k.es_diferido AND k.monto <> COALESCE(k.monto_cobrado, 0)"""
+
 _GRUPO = {
     "cobrador": ("d.cobrador_id", ""),
     "vendedor": ("d.vendedor_id", ""),
@@ -35,12 +43,12 @@ _GRUPO = {
 }
 
 
-async def _documentos(db: AsyncSession, company_id: str, por: str) -> list[dict]:
+async def _documentos(db: AsyncSession, company_id: str, por: str, plazo: bool = False) -> list[dict]:
     clave, union = _GRUPO[por]
     filas = await db.execute(text(f"""
         SELECT d.id::text, d.tipo, d.numero, d.customer_id::text, c.razon_social AS cliente, c.codigo_legacy AS cliente_codigo, c.telefono,
                d.fecha, d.vence, d.monto, d.saldo, d.cobrador_id::text, {clave}::text AS grupo
-        FROM ({_DOCUMENTOS}) d LEFT JOIN customers c ON c.id = d.customer_id {union}
+        FROM ({_DOCUMENTOS}{_A_PLAZO if plazo else ''}) d LEFT JOIN customers c ON c.id = d.customer_id {union}
         ORDER BY c.razon_social, d.vence NULLS LAST, d.numero"""), {"c": str(company_id)})
     return [dict(f._mapping) for f in filas.fetchall()]
 
@@ -71,17 +79,17 @@ def resumir(documentos: list[dict], hoy: date) -> dict[str | None, dict]:
     return grupos
 
 
-async def resumen(db: AsyncSession, company_id: str, por: str) -> list[dict]:
-    grupos = resumir(await _documentos(db, company_id, por), hoy_paraguay())
+async def resumen(db: AsyncSession, company_id: str, por: str, plazo: bool = False) -> list[dict]:
+    grupos = resumir(await _documentos(db, company_id, por, plazo), hoy_paraguay())
     nombres = await _nombres(db, company_id, {k for k in grupos if k}, por)
     vacio = {"codigo": None, "nombre": None, "activo": True}
     filas = [{"id": k, **{x: (nombres.get(k) or vacio)[x] for x in vacio}, **g} for k, g in grupos.items()]
     return sorted(filas, key=lambda f: -f["saldo"])
 
 
-async def detalle(db: AsyncSession, company_id: str, por: str, quien: str | None) -> list[dict]:
+async def detalle(db: AsyncSession, company_id: str, por: str, quien: str | None, plazo: bool = False) -> list[dict]:
     hoy = hoy_paraguay()
-    docs = [d for d in await _documentos(db, company_id, por) if d["grupo"] == quien]
+    docs = [d for d in await _documentos(db, company_id, por, plazo) if d["grupo"] == quien]
     nombres = await _nombres(db, company_id, {d["cobrador_id"] for d in docs if d["cobrador_id"]}, "cobrador")
     for d in docs:
         d["nombre"] = TIPOS[d["tipo"]]
@@ -91,8 +99,8 @@ async def detalle(db: AsyncSession, company_id: str, por: str, quien: str | None
     return docs
 
 
-async def excel(db: AsyncSession, company_id: str, por: str, quien: str | None) -> bytes:
-    docs = await detalle(db, company_id, por, quien)
+async def excel(db: AsyncSession, company_id: str, por: str, quien: str | None, plazo: bool = False) -> bytes:
+    docs = await detalle(db, company_id, por, quien, plazo)
     nombre = ((await _nombres(db, company_id, {quien}, por)).get(quien) or {}).get("nombre") if quien else None
     wb = Workbook()
     ws = wb.active
