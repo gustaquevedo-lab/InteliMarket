@@ -150,6 +150,23 @@ async def run_intelifact_retries():
             logger.exception("Fallo el reintento de facturas electronicas")
 
 
+async def run_fotos_stock():
+    """Foto de existencia y costo al cierre de ayer, por empresa con control estricto (06-16)."""
+    from api.src.inventory import fotos
+    from api.src.sales_orders import permisos
+    async with async_session_factory() as db:
+        for cid in (await db.execute(text("SELECT DISTINCT company_id FROM warehouses"))).scalars().all():
+            try:
+                if await permisos.regla_empresa(db, cid, permisos.CONTROL_ESTRICTO):
+                    hechas = await fotos.tomar_pendientes(db, cid)
+                    await db.commit()
+                    if hechas:
+                        logger.info("Foto de stock: %s", hechas)
+            except Exception:
+                await db.rollback()
+                logger.exception("Fallo la foto de stock de la empresa %s", cid)
+
+
 async def run_weekly_analytics_report():
     """Generate weekly delivery analytics PDF for all active tenants."""
     logger.info("Starting weekly analytics report job...")
@@ -317,6 +334,17 @@ def update_schedule(config: dict):
             replace_existing=True,
             max_instances=1,
             coalesce=True,
+        )
+
+    # 00:30: despues de la sincronizacion de las 00:00, que trae lo ultimo del dia. Si el servidor estaba apagado, se completa al otro dia
+    if not scheduler.get_job("fotos_stock"):
+        scheduler.add_job(
+            run_fotos_stock,
+            trigger=CronTrigger(hour=0, minute=30, timezone=ASUNCION_TZ),
+            id="fotos_stock",
+            name="Foto de existencia al cierre del dia",
+            replace_existing=True,
+            misfire_grace_time=6 * 3600,
         )
 
     # Weekly analytics report — every Monday at 6:00 AM

@@ -8,7 +8,7 @@ param que cualquiera podria falsificar.
 """
 
 import io
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from datetime import date
 from sqlalchemy import text
@@ -193,6 +193,13 @@ async def inventory_cost_comparison(product_id: str | None = Query(None), wareho
     return await service.get_cost_comparison(db, user["company_id"], product_id, warehouse_id)
 
 
+async def _valorizado(db, company_id, warehouse_id, supplier_id, fecha_corte):
+    try:
+        return await service.get_inventory_valuation(db, company_id, warehouse_id, supplier_id, fecha_corte)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 @router.get("/inventory/valuation")
 async def inventory_valuation(
     warehouse_id: str | None = Query(None),
@@ -201,7 +208,7 @@ async def inventory_valuation(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth)
 ):
-    return await service.get_inventory_valuation(db, user["company_id"], warehouse_id, supplier_id, fecha_corte)
+    return await _valorizado(db, user["company_id"], warehouse_id, supplier_id, fecha_corte)
 
 
 # ==================== EXPORT ENDPOINTS ====================
@@ -321,7 +328,7 @@ async def export_inventory_valuation_pdf(
     user=Depends(require_auth)
 ):
     company_id = user["company_id"]
-    data = await service.get_inventory_valuation(db, company_id, warehouse_id, supplier_id, fecha_corte)
+    data = await _valorizado(db, company_id, warehouse_id, supplier_id, fecha_corte)
     company = await _get_company_info(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Auditoría de Stock"
     pdf_bytes = pdf_reports.generate_inventory_valuation_pdf(company, data, fecha_corte, generated_by)
@@ -337,7 +344,7 @@ async def export_inventory_valuation_xlsx(
     user=Depends(require_auth)
 ):
     company_id = user["company_id"]
-    data = await service.get_inventory_valuation(db, company_id, warehouse_id, supplier_id, fecha_corte)
+    data = await _valorizado(db, company_id, warehouse_id, supplier_id, fecha_corte)
     xlsx_bytes = export_service.export_inventory_valuation_xlsx(data, fecha_corte)
     return _excel_response(xlsx_bytes, f"stock_valorizado_{fecha_corte or 'actual'}.xlsx")
 

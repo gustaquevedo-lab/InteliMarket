@@ -1212,80 +1212,62 @@ async def get_cost_comparison(db: AsyncSession, company_id: Optional[str] = None
 
 
 async def get_inventory_valuation(db: AsyncSession, company_id: Optional[str] = None, warehouse_id: Optional[str] = None, supplier_id: Optional[str] = None, fecha_corte: Optional[date] = None) -> dict:
-    params: dict = {"company_id": company_id}
-    where = "w.company_id = :company_id"
+    """Existencia valorizada de hoy o al cierre de una fecha, por artículo, proveedor y depósito. Solo productos activos con saldo, sin servicios;
+    los saldos en rojo se informan aparte, no restan."""
+    from api.src.inventory import fotos
+    origen = await fotos.origen_a_fecha(db, company_id, fecha_corte)
+    params: dict = {"cid": str(company_id), "fecha": fecha_corte or fotos.hoy()}
+    where = ""
     if warehouse_id:
-        where += " AND s.warehouse_id = :warehouse_id"
+        where += " AND x.warehouse_id = :warehouse_id"
         params["warehouse_id"] = warehouse_id
+    if supplier_id:
+        where += " AND p.supplier_id = :supplier_id"
+        params["supplier_id"] = supplier_id
+    # "actual" descuenta los movimientos posteriores a hoy, que no existen: es la existencia de ahora
+    rows = list(await _exec(db, f"""
+        SELECT x.product_id, p.sku, p.nombre AS producto, COALESCE(p.unidad_medida, 'UN') AS unidad_medida, p.supplier_id,
+               COALESCE(su.nombre_fantasia, su.razon_social, 'Sin proveedor') AS supplier_name,
+               x.warehouse_id, w.nombre AS warehouse_name, x.cantidad, x.costo
+        FROM ({fotos.DE_FOTO if origen == "foto" else fotos.A_FECHA}) x
+        JOIN warehouses w ON w.id = x.warehouse_id
+        JOIN products p ON p.id = x.product_id AND p.activo AND p.tipo <> 'servicio'
+        LEFT JOIN suppliers su ON su.id = p.supplier_id
+        WHERE x.cantidad <> 0 {where}""", params))
 
-    if fecha_corte and fecha_corte < date.today():
-        # Regla 06-17: reconstruir stock a la fecha de corte restando movimientos posteriores en kardex
-        params["fecha_corte"] = fecha_corte
-        query = f"""
-            WITH post_mov AS (
-                SELECT warehouse_id, product_id, COALESCE(SUM(cantidad), 0) AS delta
-                FROM inventory_movements
-                WHERE company_id = :company_id
-                  AND (created_at AT TIME ZONE 'America/Asuncion')::date > :fecha_corte
-                GROUP BY warehouse_id, product_id
-            ),
-            stock_hist AS (
-                SELECT s.warehouse_id, w.nombre AS warehouse_name, s.product_id,
-                       (s.cantidad - COALESCE(pm.delta, 0)) AS cant_corte,
-                       COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) AS costo_unitario
-                FROM stock s
-                JOIN warehouses w ON w.id = s.warehouse_id
-                JOIN products p ON p.id = s.product_id AND p.activo
-                LEFT JOIN post_mov pm ON pm.warehouse_id = s.warehouse_id AND pm.product_id = s.product_id
-                WHERE {where}
-            )
-            SELECT
-                warehouse_id,
-                warehouse_name,
-                COUNT(DISTINCT product_id) AS total_products,
-                SUM(cant_corte) AS total_units,
-                COALESCE(SUM(cant_corte * costo_unitario), 0) AS total_value
-            FROM stock_hist
-            WHERE cant_corte > 0
-            GROUP BY warehouse_id, warehouse_name
-            ORDER BY total_value DESC
-        """
-    else:
-        query = f"""
-            SELECT
-                w.id as warehouse_id,
-                w.nombre as warehouse_name,
-                COUNT(DISTINCT s.product_id) as total_products,
-                SUM(s.cantidad) as total_units,
-                COALESCE(SUM(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as total_value
-            FROM stock s
-            JOIN warehouses w ON w.id = s.warehouse_id
-            JOIN products p ON p.id = s.product_id AND p.activo
-            WHERE s.cantidad > 0 AND {where}
-            GROUP BY w.id, w.nombre
-            ORDER BY total_value DESC
-        """
-    rows = list(await _exec(db, query, params))
+    items = [{
+        "product_id": str(r["product_id"]), "sku": r["sku"] or "", "producto": r["producto"], "unidad_medida": r["unidad_medida"],
+        "supplier_id": str(r["supplier_id"]) if r["supplier_id"] else None, "supplier_name": r["supplier_name"],
+        "warehouse_id": str(r["warehouse_id"]), "warehouse_name": r["warehouse_name"],
+        "costo_unitario": int(gs(r["costo"])), "stock": float(r["cantidad"]), "valor_total": int(gs(r["cantidad"] * r["costo"])),
+    } for r in rows]
+    en_rojo = [i for i in items if i["stock"] < 0]
+    items = sorted((i for i in items if i["stock"] > 0), key=lambda i: (-i["valor_total"], i["sku"]))
+    total = sum(i["valor_total"] for i in items)
 
-    total_value = sum(float(r["total_value"]) for r in rows)
-    total_products = sum(int(r["total_products"]) for r in rows)
-    total_units = sum(int(r["total_units"]) for r in rows)
+    def agrupar(clave: str) -> list:
+        g: dict = {}
+        for i in items:
+            x = g.setdefault(i[f"{clave}_id"], {f"{clave}_id": i[f"{clave}_id"], f"{clave}_name": i[f"{clave}_name"],
+                                                "p": set(), "total_units": 0, "total_value": 0})
+            x["p"].add(i["product_id"])
+            x["total_units"] += i["stock"]
+            x["total_value"] += i["valor_total"]
+        for x in g.values():
+            x["total_products"] = len(x.pop("p"))
+            x["percentage"] = round(x["total_value"] / max(total, 1) * 100, 1)
+        return sorted(g.values(), key=lambda x: -x["total_value"])
 
     return {
-        "total_value": total_value,
-        "total_products": total_products,
-        "total_units": total_units,
-        "by_warehouse": [
-            {
-                "warehouse_id": str(r["warehouse_id"]),
-                "warehouse_name": r["warehouse_name"],
-                "total_products": int(r["total_products"]),
-                "total_units": int(r["total_units"]),
-                "total_value": float(r["total_value"]),
-                "percentage": round((float(r["total_value"]) / max(total_value, 1)) * 100, 1),
-            }
-            for r in rows
-        ],
+        "fecha_corte": fecha_corte.isoformat() if fecha_corte else None,
+        "origen": origen,
+        "total_value": total,
+        "total_products": len({i["product_id"] for i in items}),
+        "total_units": sum(i["stock"] for i in items),
+        "en_rojo": {"articulos": len(en_rojo), "unidades": sum(i["stock"] for i in en_rojo), "valor": sum(i["valor_total"] for i in en_rojo)},
+        "by_warehouse": agrupar("warehouse"),
+        "by_supplier": agrupar("supplier"),
+        "items": items,
     }
 
 

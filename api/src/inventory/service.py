@@ -1300,7 +1300,7 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
                     COALESCE(SUM(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) FILTER (WHERE s.cantidad > 0), 0) as valor_total_costo,
                     COALESCE(SUM(s.cantidad * COALESCE(p.precio_venta, 0)), 0) as valor_total_venta_proyectada,
                     (SELECT COUNT(*) FROM products q
-                     WHERE q.company_id = :comp_id AND q.activo
+                     WHERE q.company_id = :comp_id AND q.activo AND q.tipo <> 'servicio'
                        AND COALESCE((SELECT SUM(x.cantidad) FROM stock x WHERE x.product_id = q.id), 0) <= 0
                        AND EXISTS (SELECT 1 FROM sale_items i JOIN sales v ON v.id = i.sale_id
                                    WHERE i.product_id = q.id AND v.total > 0
@@ -1308,7 +1308,7 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
                     COUNT(p.id) FILTER (WHERE COALESCE(s.cantidad, 0) > 0 AND COALESCE(s.cantidad, 0) <= COALESCE(p.stock_minimo, 5)) as total_bajos
                 FROM products p
                 LEFT JOIN stock s ON s.product_id = p.id
-                WHERE p.company_id = :comp_id AND p.activo = true
+                WHERE p.company_id = :comp_id AND p.activo = true AND p.tipo <> 'servicio'
             ),
             mermas_agg AS (
                 SELECT 

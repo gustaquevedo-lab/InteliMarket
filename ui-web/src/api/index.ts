@@ -2942,6 +2942,8 @@ export const api = {
     inventoryValuation: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string }) =>
       client.get<{
         fecha_corte: string | null;
+        origen: "actual" | "foto" | "kardex";
+        en_rojo: { articulos: number; unidades: number; valor: number };
         total_value: number;
         total_products: number;
         total_units: number;

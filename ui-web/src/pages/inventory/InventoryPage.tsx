@@ -307,7 +307,8 @@ export default function InventoryPage() {
       })
       setValuationData(res)
     } catch (e: any) {
-      toast.error("Error al cargar inventario valorizado", e.message)
+      setValuationData(null)
+      toast.error("No se pudo calcular el stock valorizado", e.message)
     } finally {
       setLoadingValuation(false)
     }
@@ -716,7 +717,7 @@ export default function InventoryPage() {
           </p>
           <p className="text-gray-600 dark:text-slate-300 text-[11px] leading-relaxed">
             {activeTab === "stock" && "Muestra el inventario exacto por cada depósito. Podés filtrar por estado de quiebre, stock bajo o buscar por código de barra o descripción."}
-            {activeTab === "stock_valorizado" && "Valorización oficial del inventario a costo promedio ponderado. Permite filtrar por proveedor asignado y fijar fecha de corte histórica reconstruida retrospectivamente mediante los movimientos del Kardex."}
+            {activeTab === "stock_valorizado" && "Valorización oficial del inventario a costo promedio ponderado. Permite filtrar por proveedor asignado y ver la existencia al cierre de cualquier día: con la foto guardada de esa noche o, si no hay, según los movimientos."}
             {activeTab === "vencimientos" && "Monitoreo integral de lotes recibidos en muelle con fecha de caducidad. Permite priorizar la rotación FEFO (primero en vencer, primero en salir), prevenir mermas y activar rescates dinámicos en góndola."}
             {activeTab === "kardex" && "Historial oficial de cada transacción que alteró el inventario: compras recibidas, ventas de facturación/POS, mermas registradas, ajustes y transferencias entre depósitos con fecha, usuario y motivo."}
             {activeTab === "ajustes" && "Protocolo profesional e infalible de ajuste de stock con catalogación de riesgos, justificación obligatoria, evidencia documental y doble aprobación requerida de Gerencia y Administración."}
@@ -925,7 +926,7 @@ export default function InventoryPage() {
                 {/* Fecha de Corte Histórica */}
                 <div className="space-y-1">
                   <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Fecha de Corte Histórica (Kardex)
+                    Existencia al cierre del día
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -1001,7 +1002,7 @@ export default function InventoryPage() {
                 {formatPYG(valuationData?.total_value || 0)}
               </p>
               <p className="text-xs text-slate-400 mt-1">
-                {valuationFechaCorte ? `Valuado a corte ${valuationFechaCorte}` : "Valuado al costo actual"}
+                {valuationData?.origen === "foto" ? "Cantidad y costo guardados al cierre de ese día" : valuationData?.origen === "kardex" ? "Cantidad según movimientos, al costo de hoy" : "Existencia y costo de ahora"}
               </p>
             </div>
 
@@ -1010,7 +1011,7 @@ export default function InventoryPage() {
               <p className="text-2xl font-black font-mono text-blue-600 dark:text-blue-400 mt-1">
                 {(valuationData?.total_products || 0).toLocaleString("es-PY")} artículos
               </p>
-              <p className="text-xs text-slate-400 mt-1">Con saldo mayor a 0</p>
+              <p className="text-xs text-slate-400 mt-1">Con saldo mayor a 0{valuationData?.en_rojo?.articulos ? `. Aparte, ${valuationData.en_rojo.articulos} con saldo en rojo (${formatPYG(valuationData.en_rojo.valor)})` : ""}</p>
             </div>
 
             <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-sm">
@@ -1072,7 +1073,7 @@ export default function InventoryPage() {
                 </p>
               </div>
               <span className="text-xs font-mono text-slate-500">
-                {valuationData?.items ? valuationData.items.length : 0} artículos listados
+                {valuationData?.items ? valuationData.items.length : 0} artículos{(valuationData?.items?.length || 0) > 300 ? ". Se ven los 300 de más valor; el Excel los trae todos" : ""}
               </span>
             </div>
 
@@ -1094,7 +1095,7 @@ export default function InventoryPage() {
                     <tr>
                       <td colSpan={7} className="py-12 text-center text-slate-400">
                         <Loader2 className="w-6 h-6 animate-spin mx-auto mb-2 text-emerald-500" />
-                        Reconstruyendo valuación retrospectiva por Kardex...
+                        Calculando existencia valorizada...
                       </td>
                     </tr>
                   ) : !valuationData?.items || valuationData.items.length === 0 ? (
@@ -1110,6 +1111,7 @@ export default function InventoryPage() {
                         const q = valuationSearch.toLowerCase()
                         return it.producto.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q)
                       })
+                      .slice(0, 300)
                       .map((it: any, idx: number) => (
                         <tr key={idx} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
                           <td className="py-3 px-4 font-mono font-bold text-slate-700 dark:text-slate-300">

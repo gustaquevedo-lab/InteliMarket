@@ -472,7 +472,8 @@ def export_inventory_valuation_xlsx(data: dict, fecha_corte: Optional[date] = No
     # Hoja 1: Detalle de Productos
     ws1 = wb.active
     ws1.title = "Stock Valorizado"
-    periodo_str = f"A fecha de corte: {fecha_corte.strftime('%d/%m/%Y')}" if fecha_corte else "Stock Físico al Día"
+    de = {"foto": "foto guardada", "kardex": "según movimientos, al costo de hoy"}.get(data.get("origen"), "existencia actual")
+    periodo_str = f"A fecha de corte: {fecha_corte.strftime('%d/%m/%Y')} ({de})" if fecha_corte else "Stock Físico al Día"
     _write_title(ws1, f"Informe de Inventario Valorizado — {periodo_str}", None, None)
 
     h1 = ["SKU", "Producto", "Unidad", "Proveedor", "Depósito", "Stock", "Costo Unit. (Gs.)", "Valor Total (Gs.)"]

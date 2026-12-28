@@ -325,7 +325,8 @@ def generate_inventory_valuation_pdf(company: dict, data: dict, fecha_corte: dat
     doc, styles = _base_doc(buffer, "Informe de Inventario Valorizado", company, generated_by)
 
     if fecha_corte:
-        sub_text = f"Fecha de Corte: {fecha_corte.strftime('%d/%m/%Y')} — Reconstrucción histórica por Kardex"
+        de = {"foto": "foto guardada al cierre de ese día", "kardex": "cantidades según movimientos, al costo de hoy"}.get(data.get("origen"), "existencia actual")
+        sub_text = f"Fecha de Corte: {fecha_corte.strftime('%d/%m/%Y')} — {de}"
     else:
         sub_text = f"Inventario Físico al Día — {date.today().strftime('%d/%m/%Y')}"
 

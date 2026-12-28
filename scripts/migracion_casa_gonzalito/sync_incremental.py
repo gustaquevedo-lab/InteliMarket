@@ -2860,8 +2860,14 @@ def sync_stock_minmax(pg, my, valid_wh):
 
 
 def sync_kardex(pg, my, valid_wh):
-    """Regla 06-04: kardex historico desde histexisinv (por defecto desde 2026-10-01)."""
-    desde = os.getenv("KARDEX_DESDE", "2026-10-01")
+    """Regla 06-04: kardex desde histexisinv. Relee los ultimos 45 dias (o desde KARDEX_DESDE) porque el legacy anula poniendo la
+    cantidad en 0 y a veces borra la linea: lo que ya no esta alla se quita aca, si no la existencia a una fecha no cierra."""
+    desde = os.getenv("KARDEX_DESDE") or (date.today() - timedelta(days=45)).isoformat()
+    with pg.cursor() as cur:
+        cur.execute("SELECT id, cantidad, tipo, warehouse_id, created_at, costo_unitario FROM inventory_movements WHERE company_id = %s "
+                    "AND referencia_type = 'legacy_histexisinv' AND created_at >= %s", (COMPANY_ID, safe_dt(desde)))
+        antes = {str(r[0]): (int(r[1]), r[2], str(r[3]), r[4].replace(tzinfo=None), int(r[5] or 0)) for r in cur.fetchall()}
+    vistos = set()
     with my.cursor() as cur:
         cur.execute("SELECT MIN(ID) FROM histexisinv WHERE FECHA >= %s", (desde,))
         min_id = cur.fetchone()[0]
@@ -2908,8 +2914,12 @@ def sync_kardex(pg, my, valid_wh):
             if qty == 0:
                 continue
             costo = int(gs(pprom if pprom else pcost))
+            mid = uuid.uuid5(NS, f"kardex:{kid}")
+            vistos.add(str(mid))
+            if antes.get(str(mid)) == (qty, tipo, str(wh), f, costo):
+                continue
             rows.append((
-                uuid.uuid5(NS, f"kardex:{kid}"), COMPANY_ID, wh, uuid.uuid5(NS, f"prod:{cod}"),
+                mid, COMPANY_ID, wh, uuid.uuid5(NS, f"prod:{cod}"),
                 tipo, qty, costo, "legacy_histexisinv",
                 f"{orig_raw} {txt_keep(numdoc, 40) or ''}".strip()[:255],
                 f,
@@ -2922,7 +2932,42 @@ def sync_kardex(pg, my, valid_wh):
                 rows,
             )
             total += n
-    log(f"  kardex: {total} movimientos sincronizados desde {desde}")
+    sobran = set(antes) - vistos
+    if sobran and vistos:
+        with pg.cursor() as cur:
+            cur.execute("DELETE FROM inventory_movements WHERE id = ANY(%s::uuid[])", (list(sobran),))
+        (pg.rollback if DRY_RUN else pg.commit)()
+    log(f"  kardex: {total} movimientos nuevos o cambiados y {len(sobran) if vistos else 0} anulados en el legacy, desde {desde}")
+
+
+def sync_stock_fotos(pg, my, valid_wh):
+    """06-16: fotos de existencia del legacy (ciereexis, 2014 a marzo 2026). A mano y leyendo la copia: sync_desde_copia.py --once=stock_fotos."""
+    with pg.cursor() as cur:
+        cur.execute("SELECT id FROM products WHERE company_id = %s", (COMPANY_ID,))
+        productos = {r[0] for r in cur.fetchall()}
+    with my.cursor() as cur:
+        cur.execute("SELECT DISTINCT FECHA FROM ciereexis WHERE FECHA > '2000-01-01' ORDER BY 1")
+        fechas = [r[0] for r in cur.fetchall()]
+    total = sin_producto = 0
+    for f in fechas:
+        with my.cursor() as cur:
+            cur.execute("SELECT ID_DEPOSITO, IDPRODUCTOS, SUM(EXISTENCIA), MAX(PRECPROM) FROM ciereexis WHERE FECHA = %s "
+                        "AND EXISTENCIA <> 0 GROUP BY 1, 2", (f,))
+            lote = cur.fetchall()
+        filas = {}
+        for dep, cod, cant, costo in lote:
+            pid, wh = uuid.uuid5(NS, f"prod:{txt_keep(cod, 50)}"), wh_uuid(dep)
+            if pid not in productos or wh not in valid_wh:
+                sin_producto += 1
+                continue
+            filas[(wh, pid)] = (COMPANY_ID, f, wh, pid, cant, int(gs(costo or 0)), "legacy")
+        with pg.cursor() as cur:
+            cur.execute("DELETE FROM stock_fotos WHERE company_id = %s AND fecha = %s AND origen = 'legacy'", (COMPANY_ID, f))
+            cur.executemany("INSERT INTO stock_fotos (company_id, fecha, warehouse_id, product_id, cantidad, costo, origen) "
+                            "VALUES (%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING", list(filas.values()))
+        (pg.rollback if DRY_RUN else pg.commit)()
+        total += len(filas)
+    log(f"  stock_fotos: {len(fechas)} fechas, {total} lineas; {sin_producto} de productos o depositos que ya no existen")
 
 
 def sync_paresa_maestros(pg, my):
@@ -4123,6 +4168,7 @@ def main():
         "precios_especiales": None,
         "stock_minmax": None,
         "kardex": None,
+        "stock_fotos": None,  # a mano, una vez
         "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
         "relacionglobal": lambda: sync_relacionglobal(pg, my),
         "contab_ventana": lambda: sync_contabilidad_ventana(pg, my),
@@ -4160,7 +4206,7 @@ def main():
 
     log("\n[1] Maestros chicos (resync completo)")
     cat_map = sync_categorias(pg, my) if not ONLY or ONLY in ("categorias", "productos") else {}
-    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock", "stock_minmax", "kardex") else {DEFAULT_WH_ID}
+    valid_wh = sync_depositos(pg, my) if not ONLY or ONLY in ("depositos", "stock", "stock_minmax", "kardex", "stock_fotos") else {DEFAULT_WH_ID}
     sup_map = sync_proveedores(pg, my) if not ONLY or ONLY in ("proveedores", "compras", "productos", "cuentas_docs") else {}
 
     log("\n[2] Entidades mutables (incremental por FECMOD/FECHAMODIFICADO)")
@@ -4180,8 +4226,8 @@ def main():
         sync_timbrados_prov(pg, my)
     if ONLY == "stock_minmax":
         sync_stock_minmax(pg, my, valid_wh)
-    if ONLY == "kardex":
-        sync_kardex(pg, my, valid_wh)
+    if ONLY == "stock_fotos":
+        sync_stock_fotos(pg, my, valid_wh)
     if ONLY == "paresa_maestros":
         sync_paresa_maestros(pg, my)
     if ONLY == "relacionglobal":
@@ -4192,6 +4238,8 @@ def main():
         sync_precios(pg, my)
     if not ONLY or ONLY == "stock":
         sync_stock(pg, my, valid_wh)
+    if not ONLY or ONLY == "kardex":  # pegado a la existencia: juntos dan la existencia a una fecha
+        sync_kardex(pg, my, valid_wh)
     if not ONLY or ONLY in ("stock", "reservas"):
         sync_reservas(pg, my)
 

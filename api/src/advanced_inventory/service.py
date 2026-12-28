@@ -141,7 +141,7 @@ async def pick_item(db: AsyncSession, company_id: str, pl_id: str, item_id: str,
     mov = InventoryMovement(
         company_id=UUID(company_id), warehouse_id=pl.warehouse_id,
         product_id=item.product_id, tipo="salida_picking",
-        cantidad=cantidad, referencia_type="picking", referencia_id=pl.id,
+        cantidad=-cantidad, referencia_type="picking", referencia_id=pl.id,
     )
     db.add(mov)
     pl.picked_items = sum(1 for i in pl.items if i.estado == "completado")
@@ -243,7 +243,7 @@ async def complete_cycle_count(db: AsyncSession, company_id: str, cc_id: str) ->
             mov = InventoryMovement(
                 company_id=UUID(company_id), warehouse_id=cc.warehouse_id,
                 product_id=item.product_id, tipo="ajuste_conteo",
-                cantidad=abs(item.diferencia), motivo=f"Conteo cíclico {cc.numero}: diff {float(item.diferencia)}",
+                cantidad=item.diferencia, motivo=f"Conteo cíclico {cc.numero}: diff {float(item.diferencia)}",
                 referencia_type="cycle_count", referencia_id=cc.id,
             )
             db.add(mov)
