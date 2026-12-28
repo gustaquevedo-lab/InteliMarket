@@ -1,6 +1,6 @@
 // ── GENERADOR BINARIO ESC/P CON COORDENADAS ABSOLUTAS — BANCO CONTINENTAL (PY) ──
 // Diseñado para Epson LX-300+ / LX-300+II (9 pines) en formulario continuo.
-// Medida física del cheque: 2.75" (69.85 mm ≈ 16.5 líneas a 6 LPI).
+// Medida física del cheque: 2.75"+ (~17 líneas a 6 LPI = L00..L16).
 //
 // SISTEMA DE COORDENADAS = EXACTAMENTE LA REGLA IMPRESA (L00..L16 a 12 CPI):
 //   Regla: "L00: ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9.."
@@ -62,7 +62,7 @@ export interface ChequeContinentalLayout {
   offsetY: number // Ajuste global vertical en líneas L (default 0)
   talonMaxX: number // Tope derecho máximo del talón izquierdo (default 1.8)
   chequeMaxX: number // Tope derecho del cuerpo del cheque (default 9.2)
-  alturaChequeLineas: number // Avance exacto al siguiente cheque (default 16.5 = 2.75" = 69.85 mm)
+  alturaChequeLineas: number // Avance exacto al siguiente cheque (default 17 = L00..L16 completos)
   antiWrap80Col: boolean // Evita salto automático al borde físico de 8.0" (480/60") de la LX-300+
   fields: Record<ChequeFieldKey, CampoPosicion>
 }
@@ -72,7 +72,7 @@ export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
   offsetY: 0,
   talonMaxX: 1.8,
   chequeMaxX: 9.2,
-  alturaChequeLineas: 16.5,
+  alturaChequeLineas: 17,
   antiWrap80Col: true,
   fields: {
     // ── CUERPO DEL CHEQUE ──
@@ -576,10 +576,10 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
 }
 
 /**
- * Genera la regla física L00..L15 (96 chars = 8.00" exactos a 12 CPI, sin wrap)
- * y avanza el remanente exacto hasta alturaChequeLineas * 36/216".
+ * Genera la regla física L00..L16 (96 chars = 8.00" exactos a 12 CPI, sin wrap)
+ * y avanza el remanente exacto hasta alturaChequeLineas * 36/216" (L00 del cheque siguiente).
  */
-export function generarEscpReglaCalibracionBytes(alturaChequeLineas = 16.5): Uint8Array {
+export function generarEscpReglaCalibracionBytes(alturaChequeLineas = 17): Uint8Array {
   const out: number[] = []
   out.push(ESC, 0x40) // ESC @
   out.push(ESC, 0x4D) // ESC M (12 CPI Elite -> 96 cols en 8.00")

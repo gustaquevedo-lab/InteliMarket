@@ -388,7 +388,7 @@ export default function ImprimirChequeContinentalModal({
     }
   }
 
-  // Impresión de regla física milimétrica (Grid L00..L15, 96 columnas exactas = 8.00")
+  // Impresión de regla física milimétrica (Grid L00..L16, 96 columnas exactas = 8.00")
   const handleImprimirRegla = async () => {
     if (!selectedPrinter) {
       toast.error("Seleccione una impresora", "Elija la Epson LX-300+ de la lista.")
@@ -400,7 +400,7 @@ export default function ImprimirChequeContinentalModal({
       await printRawBytesViaQz(selectedPrinter, bytes)
       toast.success(
         "Regla de Calibración Enviada a la LX-300+",
-        "Se imprimió la grilla L00..L15 con avance exacto de cheque. Superponé a trasluz con tu formulario."
+        "Se imprimió la grilla L00..L16 con avance exacto de cheque. Superponé a trasluz con tu formulario."
       )
     } catch (e: any) {
       toast.error("Error al imprimir regla", qzErrorLegible(e))
@@ -524,10 +524,10 @@ export default function ImprimirChequeContinentalModal({
                     onClick={handleImprimirRegla}
                     disabled={imprimiendo || !selectedPrinter}
                     className="px-3.5 py-2.5 rounded-xl text-xs font-black bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-950/50 disabled:opacity-50 transition flex items-center justify-center gap-2 border border-purple-400/40"
-                    title="Imprime la regla L00..L15 de 96 columnas exactas (8.00 pulgadas) con avance calibrado"
+                    title="Imprime la regla L00..L16 de 96 columnas exactas (8.00 pulgadas) con avance calibrado"
                   >
                     <Sliders className="w-4 h-4" />
-                    <span>📐 Imprimir Regla L00..L15</span>
+                    <span>📐 Imprimir Regla L00..L16</span>
                   </button>
 
                   <button
@@ -1329,10 +1329,10 @@ export default function ImprimirChequeContinentalModal({
               onClick={handleImprimirRegla}
               disabled={imprimiendo || !selectedPrinter}
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition flex items-center gap-1.5"
-              title="Imprime la regla L00..L15 (96 columnas exactas = 8.00 pulgadas) con avance calibrado"
+              title="Imprime la regla L00..L16 (96 columnas exactas = 8.00 pulgadas) con avance calibrado"
             >
               <Sliders className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>Imprimir Regla L00..L15</span>
+              <span>Imprimir Regla L00..L16</span>
             </button>
             <button
               type="button"
