@@ -51,7 +51,7 @@ const STORAGE_KEYS = {
   PRINTER: "intelimarket_cheque_printer",
   IMPRIMIR_TALON: "intelimarket_cheque_imprimir_talon",
   PLAZA: "intelimarket_cheque_plaza",
-  LAYOUT_V3: "intelimarket_cheque_continental_layout_v3",
+  LAYOUT_V4: "intelimarket_cheque_continental_layout_v4",
 }
 
 const CUERPO_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
@@ -205,7 +205,7 @@ export default function ImprimirChequeContinentalModal({
     const savedPrinter = localStorage.getItem(STORAGE_KEYS.PRINTER) || ""
     const savedTalon = localStorage.getItem(STORAGE_KEYS.IMPRIMIR_TALON)
     const savedPlaza = localStorage.getItem(STORAGE_KEYS.PLAZA) || "Pedro Juan Caballero"
-    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V3)
+    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V4)
 
     if (savedPrinter) setSelectedPrinter(savedPrinter)
     if (savedTalon !== null) setImprimirTalon(savedTalon === "true")
@@ -286,7 +286,7 @@ export default function ImprimirChequeContinentalModal({
 
   const persistLayout = (next: ChequeContinentalLayout) => {
     setLayout(next)
-    localStorage.setItem(STORAGE_KEYS.LAYOUT_V3, JSON.stringify(next))
+    localStorage.setItem(STORAGE_KEYS.LAYOUT_V4, JSON.stringify(next))
   }
 
   const updateLayoutGlobal = <K extends Exclude<keyof ChequeContinentalLayout, "fields">>(
@@ -433,7 +433,7 @@ export default function ImprimirChequeContinentalModal({
     }
   }
 
-  // Impresión de regla física milimétrica (Grid L00..L16, 96 columnas exactas = 8.00")
+  // Impresión de regla física milimétrica (Grid L00..L17, 96 columnas exactas = 8.00")
   const handleImprimirRegla = async () => {
     if (!selectedPrinter) {
       toast.error("Seleccione una impresora", "Elija la Epson LX-300+ de la lista.")
@@ -445,7 +445,7 @@ export default function ImprimirChequeContinentalModal({
       await printRawBytesViaQz(selectedPrinter, bytes)
       toast.success(
         "Regla de Calibración Enviada a la LX-300+",
-        "Se imprimió la grilla L00..L16 con avance exacto de cheque. Superponé a trasluz con tu formulario."
+        "Se imprimió la grilla L00..L17 con avance exacto de cheque. Superponé a trasluz con tu formulario."
       )
     } catch (e: any) {
       toast.error("Error al imprimir regla", qzErrorLegible(e))
@@ -493,7 +493,10 @@ export default function ImprimirChequeContinentalModal({
                   Impresión de Cheque · Banco Continental
                 </h2>
                 <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  Formulario Continuo 2.75&quot; ESC/P
+                  Formulario Continuo 3.0&quot; ESC/P
+                </span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300 dark:border-purple-700">
+                  Calibración v4
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -569,10 +572,10 @@ export default function ImprimirChequeContinentalModal({
                     onClick={handleImprimirRegla}
                     disabled={imprimiendo || !selectedPrinter}
                     className="px-3.5 py-2.5 rounded-xl text-xs font-black bg-purple-600 hover:bg-purple-500 text-white shadow-lg shadow-purple-950/50 disabled:opacity-50 transition flex items-center justify-center gap-2 border border-purple-400/40"
-                    title="Imprime la regla L00..L16 de 96 columnas exactas (8.00 pulgadas) con avance calibrado"
+                    title="Imprime la regla L00..L17 de 96 columnas exactas (8.00 pulgadas) con avance calibrado"
                   >
                     <Sliders className="w-4 h-4" />
-                    <span>📐 Imprimir Regla L00..L16</span>
+                    <span>📐 Imprimir Regla L00..L17</span>
                   </button>
 
                   <button
@@ -760,15 +763,6 @@ export default function ImprimirChequeContinentalModal({
                   </span>
                 </div>
 
-                {CUERPO_FIELD_ROWS.some(row => layout.fields[row.key].y + layout.offsetY < 0) && (
-                  <div className="p-2 bg-sky-950/50 border border-sky-500/40 rounded-lg text-[10px] text-sky-200 flex items-start gap-2">
-                    <Sparkles className="w-3.5 h-3.5 text-sky-400 shrink-0 mt-0.5" />
-                    <span>
-                      Hay campos con <strong>L &lt; 0</strong> (ej. Monto en <code>-0.5</code>). La LX-300+ solo avanza hacia adelante, así que el motor desplaza el origen automáticamente conservando la distancia exacta entre líneas. Si la primera línea cae ~2 mm debajo del recuadro ₲, subí 1 toque el papel con Micro-Feed (<strong>PAUSE 3s ➔ Load/Eject ➔ PAUSE</strong>).
-                    </span>
-                  </div>
-                )}
-
                 {layout.antiWrap80Col &&
                   CUERPO_FIELD_ROWS.some(
                     row => layout.fields[row.key].x + layout.offsetX >= 9.1
@@ -814,8 +808,8 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={-2}
-                                max={17}
+                                min={0}
+                                max={18}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
                               />
@@ -901,8 +895,8 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={-2}
-                                max={17}
+                                min={0}
+                                max={18}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
                               />
@@ -1402,10 +1396,10 @@ export default function ImprimirChequeContinentalModal({
               onClick={handleImprimirRegla}
               disabled={imprimiendo || !selectedPrinter}
               className="px-3.5 py-2 rounded-xl text-xs font-bold bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-300 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition flex items-center gap-1.5"
-              title="Imprime la regla L00..L16 (96 columnas exactas = 8.00 pulgadas) con avance calibrado"
+              title="Imprime la regla L00..L17 (96 columnas exactas = 8.00 pulgadas) con avance calibrado"
             >
               <Sliders className="w-3.5 h-3.5 text-purple-600 dark:text-purple-400" />
-              <span>Imprimir Regla L00..L16</span>
+              <span>Imprimir Regla L00..L17</span>
             </button>
             <button
               type="button"

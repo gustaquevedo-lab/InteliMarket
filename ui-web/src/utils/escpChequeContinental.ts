@@ -1,6 +1,6 @@
 // ── GENERADOR BINARIO ESC/P CON COORDENADAS ABSOLUTAS — BANCO CONTINENTAL (PY) ──
 // Diseñado para Epson LX-300+ / LX-300+II (9 pines) en formulario continuo.
-// Medida física del cheque: 2.75"+ (~17 líneas a 6 LPI = L00..L16).
+// Medida física del cheque: 3.000" (76.2 mm = 6 perforaciones de tractor = 18 líneas exactas a 6 LPI: L00..L17).
 //
 // SISTEMA DE COORDENADAS = EXACTAMENTE LA REGLA IMPRESA (L00..L16 a 12 CPI):
 //   Regla: "L00: ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9.."
@@ -61,10 +61,10 @@ export interface CampoPosicion {
 export interface ChequeContinentalLayout {
   offsetX: number // Ajuste global horizontal en unidades de la regla (default 0)
   offsetY: number // Ajuste global vertical en líneas L (default 0)
-  talonMaxX: number // Tope derecho máximo del talón izquierdo (default 1.8)
-  talonConceptoMaxX: number // Tope derecho máximo del campo Concepto en talón (default 1.3)
+  talonMaxX: number // Tope derecho máximo del talón izquierdo (default 1.2, borde perforación)
+  talonConceptoMaxX: number // Tope derecho máximo del campo Concepto en talón (default 1.2)
   chequeMaxX: number // Tope derecho del cuerpo del cheque (default 9.2)
-  alturaChequeLineas: number // Avance exacto al siguiente cheque (default 17 = L00..L16 completos)
+  alturaChequeLineas: number // Avance exacto al siguiente cheque (default 18 = 3.000" = L00..L17 completos)
   antiWrap80Col: boolean // Evita salto automático al borde físico de 8.0" (480/60") de la LX-300+
   fields: Record<ChequeFieldKey, CampoPosicion>
 }
@@ -72,31 +72,31 @@ export interface ChequeContinentalLayout {
 export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
   offsetX: 0,
   offsetY: 0,
-  talonMaxX: 1.8,
-  talonConceptoMaxX: 1.3,
+  talonMaxX: 1.2,
+  talonConceptoMaxX: 1.2,
   chequeMaxX: 9.2,
-  alturaChequeLineas: 17,
+  alturaChequeLineas: 18,
   antiWrap80Col: true,
   fields: {
-    // ── CUERPO DEL CHEQUE ──
-    montoNum: { y: -0.5, x: 7.5, style: "grande_negrita" },
-    emiDia: { y: 2.5, x: 5.6, style: "grande_negrita" },
-    emiMes: { y: 2.5, x: 6.1, style: "grande_negrita" },
-    emiAnio: { y: 2.5, x: 6.8, style: "grande_negrita" },
-    pagoDia: { y: 2.5, x: 8.0, style: "grande_negrita" },
-    pagoMes: { y: 2.5, x: 8.6, style: "grande_negrita" },
-    pagoAnio: { y: 2.5, x: 9.3, style: "grande_negrita" },
-    orden: { y: 5, x: 3.1, style: "normal" },
-    letrasL1: { y: 6, x: 3.1, style: "normal" },
-    letrasL2: { y: 8, x: 1.7, style: "normal" },
+    // ── CUERPO DEL CHEQUE (calibración v4 verificada sobre foto real CT 935455) ──
+    montoNum: { y: 0, x: 7.5, style: "grande_negrita" },
+    emiDia: { y: 2.3, x: 5.6, style: "grande_negrita" },
+    emiMes: { y: 2.3, x: 6.1, style: "grande_negrita" },
+    emiAnio: { y: 2.3, x: 6.8, style: "grande_negrita" },
+    pagoDia: { y: 2.3, x: 8.0, style: "grande_negrita" },
+    pagoMes: { y: 2.3, x: 8.6, style: "grande_negrita" },
+    pagoAnio: { y: 2.3, x: 9.3, style: "grande_negrita" },
+    orden: { y: 4.5, x: 3.1, style: "normal" },
+    letrasL1: { y: 5.5, x: 3.1, style: "normal" },
+    letrasL2: { y: 7.0, x: 1.7, style: "normal" },
     cruzado: { y: 0, x: 2.0, style: "grande_negrita" },
-    // ── TALÓN IZQUIERDO (tope derecho 1.8; concepto tope 1.3 -> L2 en -0.5) ──
-    talonVenc: { y: 1, x: 0, style: "condensed" },
-    talonFecha: { y: 2, x: 0, style: "condensed" },
-    talonOrden: { y: 3.5, x: 0.1, style: "condensed" },
-    talonConcepto: { y: 5, x: 0, style: "condensed" },
-    talonConceptoL2: { y: 6, x: -0.5, style: "condensed" },
-    talonMonto: { y: 13, x: 0, style: "condensed_bold" },
+    // ── TALÓN IZQUIERDO (tope derecho 1.2 antes de perforación; concepto L2 en -0.5) ──
+    talonVenc: { y: 0.6, x: 0.3, style: "condensed" },
+    talonFecha: { y: 1.6, x: 0.1, style: "condensed" },
+    talonOrden: { y: 3.0, x: 0.1, style: "condensed" },
+    talonConcepto: { y: 4.5, x: 0.2, style: "condensed" },
+    talonConceptoL2: { y: 5.5, x: -0.5, style: "condensed" },
+    talonMonto: { y: 12.5, x: 0.3, style: "condensed_bold" },
   },
 }
 
@@ -446,7 +446,7 @@ function rulerXTo60(x: number, offsetX: number): number {
 }
 
 function rulerYTo216(y: number, offsetY: number): number {
-  return Math.round((y + offsetY) * 36)
+  return Math.max(0, Math.round((y + offsetY) * 36))
 }
 
 interface PrintItem {
@@ -590,9 +590,6 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
 
   // ── 3. ORDENAMIENTO Y EMISIÓN BINARIA ESC/P ──
   items.sort((a, b) => (a.yDots !== b.yDots ? a.yDots - b.yDots : a.x60 - b.x60))
-  // Si algún campo tiene y < 0 (ej. montoNum en -0.5), desplazamos el origen para imprimir
-  // siempre hacia adelante con ESC J preservando las distancias relativas exactas.
-  const baseYDots = items.length > 0 ? Math.min(0, items[0].yDots) : 0
 
   const out: number[] = []
   // Inicializar impresora
@@ -601,15 +598,14 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
   let currentYDots = 0
   let idx = 0
   while (idx < items.length) {
-    const rawRowY = items[idx].yDots
-    const targetY = rawRowY - baseYDots
-    if (targetY > currentYDots) {
+    const rowY = items[idx].yDots
+    if (rowY > currentYDots) {
       out.push(CR)
-      pushVerticalFeed(out, targetY - currentYDots)
-      currentYDots = targetY
+      pushVerticalFeed(out, rowY - currentYDots)
+      currentYDots = rowY
     }
 
-    while (idx < items.length && items[idx].yDots === rawRowY) {
+    while (idx < items.length && items[idx].yDots === rowY) {
       const item = items[idx]
       const xL = item.x60 & 0xFF
       const xH = (item.x60 >> 8) & 0xFF
@@ -632,16 +628,16 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
 }
 
 /**
- * Genera la regla física L00..L16 (96 chars = 8.00" exactos a 12 CPI, sin wrap)
+ * Genera la regla física L00..L17 (96 chars = 8.00" exactos a 12 CPI, sin wrap)
  * y avanza el remanente exacto hasta alturaChequeLineas * 36/216" (L00 del cheque siguiente).
  */
-export function generarEscpReglaCalibracionBytes(alturaChequeLineas = 17): Uint8Array {
+export function generarEscpReglaCalibracionBytes(alturaChequeLineas = 18): Uint8Array {
   const out: number[] = []
   out.push(ESC, 0x40) // ESC @
   out.push(ESC, 0x4D) // ESC M (12 CPI Elite -> 96 cols en 8.00")
 
   const totalDots = Math.round(Math.max(1, alturaChequeLineas) * 36)
-  const numLineas = Math.min(17, Math.floor(totalDots / 36))
+  const numLineas = Math.min(20, Math.floor(totalDots / 36))
   // Exactamente 96 caracteres (índice 3=':', 4=' ', 13='1', ..., 93='9', 94='.', 95='.')
   const reglaBody =
     ": ...+....1....+....2....+....3....+....4....+....5....+....6....+....7....+....8....+....9.."
