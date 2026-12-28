@@ -5756,15 +5756,12 @@ async def incorporate_session_to_vault_and_banks(
                     "referencia": ref_code,
                 })
 
-    # 3. FALTANTE o SOBRANTE > 100.000 de CAJA (10-04, 10-05): Generar solicitud para SueldOK
+    # 3. FALTANTE de CAJA (10-04): Generar solicitud para SueldOK
     diferencia_gs = float(count_obj.diferencia or 0)
     solicitud_faltante = None
     cfg = await get_cash_shortage_config(db, company_id)
-    necesita_aprob = (
-        (diferencia_gs < 0 and (cfg["requerir_aprobacion_siempre"] or abs(diferencia_gs) >= cfg["umbral_aprobacion_gs"]))
-        or (diferencia_gs > 100000)
-    )
-    if necesita_aprob:
+    # Solo el faltante se le puede descontar al cajero: el sobrante queda en el arqueo, nunca como pedido de descuento de sueldo.
+    if diferencia_gs < 0 and (cfg["requerir_aprobacion_siempre"] or abs(diferencia_gs) >= cfg["umbral_aprobacion_gs"]):
         monto_faltante = abs(diferencia_gs)
         if True:
             # Verificar si ya existe solicitud para esta sesión
