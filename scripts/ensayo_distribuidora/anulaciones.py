@@ -124,5 +124,7 @@ async def main():
         tr = await libro._codigo(db, C, "mercaderias_en_transito_ventas"); docs = [v.id, w.id, n1.id, n2, n3.id, lid]
         m = (await q("SELECT COALESCE(SUM(CASE WHEN e.tipo='debe' THEN e.monto ELSE -e.monto END),0), COUNT(*) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE a.codigo_legacy=:t AND e.doc_id = ANY(:d)", t=tr, d=docs)).one()
         cierre = (await q("SELECT COUNT(*) FROM general_ledger_entries WHERE doc_id=:l", l=lid)).scalar(); ver("al cerrar la caja no queda nada en transito", m[0] == 0 and cierre > 0, f"{m[1]} lineas, cierre {cierre}, saldo {m[0]}")
+        r = (await q("SELECT count(*), count(*) FILTER (WHERE r.estado='anulado'), count(*) FILTER (WHERE (r.estado='aprobado') <> (s.id IS NOT NULL AND s.estado='completado' AND s.total=-r.total)) FROM returns r LEFT JOIN sales s ON s.id=r.id AND s.tipo_comprobante='notacredito' WHERE r.deshacer IS NOT NULL AND r.estado IN ('aprobado','anulado')")).one()
+        ver("cada nota aprobada resta en ventas y la anulada deja de restar", r[0] > r[1] > 0 and r[2] == 0, f"{r[0]} notas, {r[1]} anuladas, {r[2]} mal")
 asyncio.run(main())
 print("COMPLETO" if not mal else f"{mal} DIFERENCIAS")

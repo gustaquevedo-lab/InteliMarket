@@ -121,6 +121,12 @@ async def generate_venta_txt(
             JOIN trip_stops ts ON ts.route_session_id = ses.id
             JOIN sales_orders so ON so.id = ts.sales_order_id
             JOIN sales s ON s.id = so.sale_id AND s.legacy_caja_id IS NULL
+            UNION
+            -- notas propias: en la caja que las rindió o, si no tiene, en la de su factura
+            SELECT ses.id, r.id FROM ses
+            JOIN returns r ON r.estado = 'aprobado'
+            LEFT JOIN sales v ON v.id = r.sale_id
+            WHERE ses.id = COALESCE(r.route_session_id, v.route_session_id)
         )
         SELECT
             -- numero fiscal (NUMFAC / NUMNOTACRED); en las migradas s.numero es el id interno del legacy

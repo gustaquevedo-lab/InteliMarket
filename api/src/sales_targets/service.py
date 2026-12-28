@@ -197,12 +197,12 @@ async def _real_sales(
     if exclude_discount_nc:
         nc_filter = """
           AND NOT (
-              s.total < 0 AND EXISTS (
+              s.total < 0 AND (COALESCE(s.es_descuento, false) OR EXISTS (
                   SELECT 1 FROM credit_notes cn
                   WHERE cn.company_id = s.company_id
                     AND cn.es_descuento = true
                     AND (cn.sale_id = s.id OR cn.numero = s.numero OR (s.numero LIKE 'NC%' AND cn.numero = substr(s.numero, 3)))
-              )
+              ))
           )
         """
 

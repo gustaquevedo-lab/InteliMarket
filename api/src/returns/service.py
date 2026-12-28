@@ -197,6 +197,8 @@ async def create_return(db: AsyncSession, data: ReturnCreate) -> Return:
         # con la fila tomada: dos notas a la vez no se reparten el mismo saldo
         sale_res = await db.execute(select(Sale).where(Sale.id == data.sale_id).with_for_update())
         sale_obj = sale_res.scalar_one_or_none()
+        if sale_obj and sale_obj.tipo_comprobante == "notacredito":
+            raise ValueError("Eso es una nota de crédito: elegí la factura")
         if sale_obj and sale_obj.fecha:
             max_hours = await _get_returns_max_hours(db, data.company_id)
             if max_hours > 0:
@@ -481,53 +483,45 @@ async def get_returns_kpi(db: AsyncSession, company_id: str) -> dict:
     return {k: int(v or 0) for k, v in r.items()}
 
 
-async def generate_credit_note_number(db: AsyncSession, company_id: str) -> str:
-    date_part = datetime.now().strftime("%Y%m%d")
-    result = await db.execute(
-        select(Sale).where(Sale.company_id == company_id, Sale.numero.like("NC-%"))
-        .order_by(Sale.created_at.desc()).limit(1)
-    )
-    last = result.scalar_one_or_none()
-    seq = int(last.numero.split("-")[-1]) + 1 if last else 1
-    return f"NC-{date_part}-{seq:06d}"
+def _bases(return_obj: Return, items: list[ReturnItem]) -> tuple[Decimal, Decimal, Decimal]:
+    """Gravada al 10, gravada al 5 y exenta de la nota."""
+    base = {10: Decimal("0"), 5: Decimal("0"), 0: Decimal("0")}
+    for it in items:
+        tasa = int(it.iva_tasa or 0)
+        base[tasa if tasa in base else 0] += Decimal(str(it.total or 0)) - (Decimal(str(it.iva_monto or 0)) if tasa else 0)
+    if not items:
+        tasa = 10 if (return_obj.iva_10 or 0) > 0 else 5 if (return_obj.iva_5 or 0) > 0 else 0
+        base[tasa] = Decimal(str(return_obj.subtotal or return_obj.total or 0))
+    return base[10], base[5], base[0]
 
 
-async def _create_credit_note(db: AsyncSession, return_obj: Return, items: list[ReturnItem]) -> uuid.UUID:
-    """Nota de credito real vinculada a la devolucion — sin esto, aprobar
-    una devolucion reingresaba stock pero nunca afectaba ventas/AR/reportes,
-    quedaba invisible para todo lo demas del sistema (igual que las 282K NC
-    historicas migradas: sales con tipo_comprobante='notacredito' y total
-    negativo)."""
-    numero = await generate_credit_note_number(db, str(return_obj.company_id))
-    total = -abs(return_obj.total or Decimal("0"))
-    nc = Sale(
-        company_id=return_obj.company_id, branch_id=return_obj.branch_id,
-        customer_id=return_obj.customer_id, numero=numero,
-        tipo_comprobante="notacredito", condicion="contado", moneda=return_obj.moneda,
-        estado="completado", subtotal=-abs(return_obj.subtotal or Decimal("0")),
-        iva_10=-abs(return_obj.iva_10 or Decimal("0")), iva_5=-abs(return_obj.iva_5 or Decimal("0")),
-        total=total, total_pagado=0, saldo=total,
-        observaciones=f"Devolucion {return_obj.numero} — {return_obj.motivo}",
-    )
-    db.add(nc)
+async def _reflejar_en_ventas(db: AsyncSession, nota: Return, items: list[ReturnItem], venta: Sale | None, doc: NotaCreditoDebito | None,
+                              es_descuento: bool) -> None:
+    """La nota aprobada también queda en `sales`, en negativo y con la misma forma que las migradas: de ahí leen comisiones, metas,
+    informes de venta, libro de IVA y PARESA. Lleva el id de la devolución. Sin route_session_id: las rendiciones ya leen `returns`."""
+    if not await regla_empresa(db, nota.company_id, CONTROL_ESTRICTO):
+        return
+    menos = lambda v: -abs(Decimal(str(v or 0)))
+    b10, b5, exenta = _bases(nota, items)
+    db.add(Sale(
+        id=nota.id, company_id=nota.company_id, branch_id=nota.branch_id, warehouse_id=nota.warehouse_id, customer_id=nota.customer_id,
+        numero=f"NC{doc.numero if doc else nota.numero}", factura_numero=doc.numero if doc else None, tipo_comprobante="notacredito",
+        condicion="contado", moneda=nota.moneda, tipo_cambio=nota.tipo_cambio, estado="completado", fecha=nota.fecha_aprobacion,
+        subtotal=menos(nota.total), base_gravada_10=menos(b10), base_gravada_5=menos(b5), base_exenta=menos(exenta),
+        iva_10=menos(nota.iva_10), iva_5=menos(nota.iva_5), total=menos(nota.total), total_pagado=0, saldo=0,
+        vendedor_codigo=nota.vendedor_codigo or (venta.vendedor_codigo if venta else None), user_id=nota.aprobado_por,
+        observaciones=f"{nota.numero} — {nota.motivo or ''}" + (f" · Factura {venta.factura_numero or venta.numero}" if venta else "")))
     await db.flush()
-
-    sale_item_ids = {i.sale_item_id for i in items if i.sale_item_id}
-    costo_by_sale_item = {}
-    if sale_item_ids:
-        costo_result = await db.execute(select(SaleItem).where(SaleItem.id.in_(sale_item_ids)))
-        costo_by_sale_item = {si.id: si.costo_unitario for si in costo_result.scalars().all()}
-
-    for item in items:
-        item_total = -abs(item.total or Decimal("0"))
-        db.add(SaleItem(
-            sale_id=nc.id, product_id=item.product_id, variant_id=item.variant_id,
-            descripcion=item.descripcion, cantidad=item.cantidad, precio_unitario=item.precio_unitario,
-            iva_tasa=item.iva_tasa, iva_monto=-abs(item.iva_monto or Decimal("0")), total=item_total,
-            costo_unitario=costo_by_sale_item.get(item.sale_item_id),
-        ))
+    await db.execute(text("UPDATE sales SET es_descuento = :d, timbrado = :t, vendedor_nombre = :v WHERE id = :i"),
+                     {"d": es_descuento, "t": doc.timbrado_numero if doc else None, "v": nota.vendedor_nombre, "i": nota.id})
+    ids = [i.sale_item_id for i in items if i.sale_item_id]
+    costos = dict((await db.execute(select(SaleItem.id, SaleItem.costo_unitario).where(SaleItem.id.in_(ids)))).all()) if ids else {}
+    for it in items:
+        if it.product_id:
+            db.add(SaleItem(sale_id=nota.id, product_id=it.product_id, variant_id=it.variant_id, descripcion=it.descripcion, cantidad=it.cantidad,
+                            precio_unitario=it.precio_unitario, iva_tasa=it.iva_tasa, iva_monto=menos(it.iva_monto), total=menos(it.total),
+                            costo_unitario=0 if es_descuento else costos.get(it.sale_item_id)))
     await db.flush()
-    return nc.id
 
 
 async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) -> Return | None:
@@ -627,28 +621,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
             )
             timbrado_numero = timbrado_result.scalar_one_or_none()
 
-            base_10 = Decimal("0")
-            base_5 = Decimal("0")
-            base_exenta = Decimal("0")
-            if return_items:
-                for it in return_items:
-                    tasa = Decimal(str(it.iva_tasa or 0))
-                    tot = Decimal(str(it.total or 0))
-                    iva_m = Decimal(str(it.iva_monto or 0))
-                    if tasa == Decimal("10"):
-                        base_10 += (tot - iva_m)
-                    elif tasa == Decimal("5"):
-                        base_5 += (tot - iva_m)
-                    else:
-                        base_exenta += tot
-            else:
-                if Decimal(str(return_obj.iva_10 or 0)) > 0:
-                    base_10 = Decimal(str(return_obj.subtotal or 0))
-                elif Decimal(str(return_obj.iva_5 or 0)) > 0:
-                    base_5 = Decimal(str(return_obj.subtotal or 0))
-                else:
-                    base_exenta = Decimal(str(return_obj.subtotal or return_obj.total or 0))
-
+            base_10, base_5, base_exenta = _bases(return_obj, return_items)
             nota = NotaCreditoDebito(
                 company_id=return_obj.company_id,
                 sale_id=return_obj.sale_id,
@@ -674,6 +647,8 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
             await db.refresh(nota)
             return_obj.nota_credito_id = nota.id
             nota_credito_numero = nota.numero
+
+    await _reflejar_en_ventas(db, return_obj, return_items, sale, nota if nota_credito_numero else None, es_descuento)
 
     # ── Impacto en Cuentas por Cobrar y Línea de Crédito ──
     # Si la venta original tenía cuentas por cobrar o se pagó con Extra Club / Crédito,
@@ -847,6 +822,7 @@ async def anular_nota(db: AsyncSession, company_id, return_id, motivo: str, user
     nombre = (await db.execute(text("SELECT nombre FROM users WHERE id = :u"), {"u": user_id})).scalar() or str(user_id)
     cuando = datetime.now(ZoneInfo("America/Asuncion")).strftime("%d/%m/%Y %H:%M")
     nota.estado = "anulado"
+    await db.execute(text("UPDATE sales SET estado = 'anulado', updated_at = now() WHERE id = :i AND tipo_comprobante = 'notacredito'"), {"i": nota.id})
     nota.observaciones = f"{nota.observaciones or ''}\n[ANULADA {cuando} por {nombre}] {motivo.strip()}".strip()
     nota.updated_at = datetime.now(timezone.utc)
     await db.flush()

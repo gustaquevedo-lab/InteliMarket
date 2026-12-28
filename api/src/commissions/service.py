@@ -210,15 +210,15 @@ async def get_monthly_commission_base(
                 trim(s.vendedor_codigo) AS vendedor_codigo,
                 COALESCE(MAX(sr.nombre), MAX(s.vendedor_nombre), trim(s.vendedor_codigo)) AS vendedor_nombre,
                 COUNT(*) FILTER (WHERE s.total > 0) AS facturas_cnt,
-                COUNT(*) FILTER (WHERE s.total < 0 AND NOT COALESCE(cn.es_descuento, false)) AS devoluciones_cnt,
-                COUNT(*) FILTER (WHERE s.total < 0 AND COALESCE(cn.es_descuento, false)) AS nc_descuento_excl_cnt,
+                COUNT(*) FILTER (WHERE s.total < 0 AND NOT COALESCE(cn.es_descuento, s.es_descuento, false)) AS devoluciones_cnt,
+                COUNT(*) FILTER (WHERE s.total < 0 AND COALESCE(cn.es_descuento, s.es_descuento, false)) AS nc_descuento_excl_cnt,
                 COALESCE(SUM(CASE WHEN s.total > 0 THEN (s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0)) ELSE 0 END), 0) AS venta_bruta_sin_iva,
-                COALESCE(SUM(CASE WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, false)
+                COALESCE(SUM(CASE WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, s.es_descuento, false)
                                   THEN ABS(s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0)) ELSE 0 END), 0) AS devoluciones_sin_iva,
-                COALESCE(SUM(CASE WHEN s.total < 0 AND COALESCE(cn.es_descuento, false)
+                COALESCE(SUM(CASE WHEN s.total < 0 AND COALESCE(cn.es_descuento, s.es_descuento, false)
                                   THEN ABS(s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0)) ELSE 0 END), 0) AS nc_descuento_sin_iva,
                 COALESCE(SUM(CASE WHEN s.total > 0 THEN s.total ELSE 0 END), 0) AS venta_bruta_con_iva,
-                COALESCE(SUM(CASE WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, false)
+                COALESCE(SUM(CASE WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, s.es_descuento, false)
                                   THEN ABS(s.total) ELSE 0 END), 0) AS devoluciones_con_iva
             FROM sales s
             LEFT JOIN sales_reps sr ON sr.company_id = s.company_id AND sr.funcionario_codigo = trim(s.vendedor_codigo)
@@ -354,7 +354,7 @@ async def get_monthly_commission_base(
                     COALESCE(sup.razon_social, 'SIN_PROVEEDOR') AS proveedor,
                     COALESCE(pl.nombre, 'SIN_LINEA') AS linea,
                     COALESCE(SUM(CASE WHEN s.total > 0 THEN (si.total - COALESCE(si.iva_monto, 0))
-                                      WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, false)
+                                      WHEN s.total < 0 AND NOT COALESCE(cn.es_descuento, s.es_descuento, false)
                                            THEN -ABS(si.total - COALESCE(si.iva_monto, 0))
                                       ELSE 0 END), 0) AS neto_sin_iva
                 FROM sales s

@@ -1727,6 +1727,8 @@ async def cancel_sale(
     from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
     estricto = await regla_empresa(db, sale.company_id, CONTROL_ESTRICTO)
     if estricto:
+        if sale.tipo_comprobante == "notacredito":
+            raise ValueError("Es una nota de crédito: se anula desde Devoluciones")
         if sale.cdc and sale.sifen_estado in ("aprobado", "sin_respuesta"):
             raise ValueError(
                 "La factura tiene CDC aprobado: cancelala primero en SIFEN o emití una nota de crédito (devolución)"

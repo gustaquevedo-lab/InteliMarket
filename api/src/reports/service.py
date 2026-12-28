@@ -1322,11 +1322,13 @@ async def get_fiscal_rg90_ventas(
             COALESCE(v.iva_10, 0) AS iva_10, COALESCE(v.iva_5, 0) AS iva_5,
             COALESCE(v.total, 0) AS total,
             n.monto AS nc_monto, n.iva_10 AS nc_iva_10, n.iva_5 AS nc_iva_5, n.exentas AS nc_exenta,
-            n.factura_referencia
+            COALESCE(n.factura_referencia, fo.factura_numero, fo.numero) AS factura_referencia
         FROM sales v
         LEFT JOIN customers c ON c.id = v.customer_id
         LEFT JOIN credit_notes n ON v.tipo_comprobante = 'notacredito'
             AND n.company_id = v.company_id AND n.numero = replace(v.numero, 'NC', '')
+        LEFT JOIN returns dv ON dv.id = v.id  -- las notas propias llevan el id de su devolución
+        LEFT JOIN sales fo ON fo.id = dv.sale_id
         WHERE {' AND '.join(where)}
         ORDER BY v.fecha, v.numero
         """,

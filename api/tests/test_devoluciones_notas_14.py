@@ -32,6 +32,33 @@ def _res_list(items):
     return r
 
 
+@pytest.fixture(autouse=True)
+def _sin_reflejo(request, monkeypatch):
+    """El reflejo de la nota en `sales` consulta la base: se prueba en notas_credito.sh y anulaciones.sh; acá, solo su forma."""
+    if "reflejo" not in request.node.name:
+        monkeypatch.setattr("api.src.returns.service._reflejar_en_ventas", AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto", [True, False])
+async def test_reflejo_de_la_nota_en_ventas(estricto):
+    from api.src.returns.service import _reflejar_en_ventas
+    nota = Return(id=uuid.uuid4(), company_id=uuid.uuid4(), numero="DEV-1", motivo="x", total=Decimal(21500), iva_10=Decimal(1000), iva_5=Decimal(500), vendedor_codigo="7")
+    items = [ReturnItem(product_id=uuid.uuid4(), cantidad=Decimal(1), precio_unitario=Decimal(t), total=Decimal(t), iva_monto=Decimal(i), iva_tasa=Decimal(k))
+             for t, i, k in ((11000, 1000, 10), (10500, 500, 5))]
+    added, db = [], AsyncMock()
+    db.add = MagicMock(side_effect=added.append)
+    with patch("api.src.returns.service.regla_empresa", AsyncMock(return_value=estricto)):
+        await _reflejar_en_ventas(db, nota, items, None, NotaCreditoDebito(numero="001-001-0053561"), False)
+    if not estricto:   # Supermercado sigue igual
+        assert added == []
+        return
+    v = next(x for x in added if isinstance(x, Sale))
+    assert (v.id, v.numero, v.tipo_comprobante, v.vendedor_codigo) == (nota.id, "NC001-001-0053561", "notacredito", "7")
+    assert (v.total, v.base_gravada_10, v.base_gravada_5, v.base_exenta, v.iva_10, v.iva_5) == (-21500, -10000, -10000, 0, -1000, -500)
+    assert [i.total for i in added if isinstance(i, SaleItem)] == [-11000, -10500]
+
+
 # ── 03-17: tope 48h en Supermercado vs sin tope en Distribuidora ─────────────
 
 @pytest.mark.asyncio
@@ -285,7 +312,7 @@ async def test_armar_y_emitir_nota_credito_intelifact():
         MagicMock(mappings=lambda: MagicMock(first=lambda: {**nota, "company_id": uuid.uuid4(), "sale_id": uuid.uuid4(), "numero": "001-001-0053502", "sifen_estado": None, "cdc": None})),
         MagicMock(mappings=lambda: MagicMock(first=lambda: {**fac, "id": uuid.uuid4(), "branch_id": None, "customer_id": None})),
         MagicMock(mappings=lambda: MagicMock(all=lambda: [])),
-        MagicMock(),
+        MagicMock(), MagicMock(),  # la nota y su reflejo en ventas
     ]
     cfg = {"service_base_url": "https://intelifact.test", "api_key": "k", "codigo_establecimiento": "001",
            "codigo_punto_expedicion": "001", "puntos_por_sucursal": None, "timbrado": "17090459"}

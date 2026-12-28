@@ -394,6 +394,12 @@ async def _guardar_nota(db: AsyncSession, nota_id, r: dict) -> None:
         "estado": r["sifen_estado"], "cdc": r["cdc"], "num": r["factura_numero"],
         "qr": r["link_qr"], "err": r["error"], "id": str(nota_id),
     })
+    # el reflejo de la nota en ventas (libro de IVA, informes) lleva el mismo número y CDC; el estado de envío queda solo en la nota
+    await db.execute(text(
+        "UPDATE sales s SET cdc = COALESCE(n.cdc, s.cdc), factura_numero = COALESCE(n.numero, s.factura_numero), "
+        "link_qr = COALESCE(n.link_qr, s.link_qr), numero = 'NC' || n.numero "
+        "FROM returns r JOIN notas_credito_debito n ON n.id = r.nota_credito_id "
+        "WHERE n.id = :id AND s.id = r.id AND s.tipo_comprobante = 'notacredito'"), {"id": str(nota_id)})
     await db.commit()
 
 

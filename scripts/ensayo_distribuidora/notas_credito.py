@@ -10,11 +10,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 sys.path.insert(0, "scripts/migracion_casa_gonzalito")
 from sync_incremental import NS  # el mismo id que usa el conector
+import api.src.main  # registra todas las tablas
 from api.src.returns.schemas import ReturnApprove, ReturnCreate
 from api.src.returns.service import approve_return, create_return, get_returned_quantities
 CID, DESDE = "00000000-0000-0000-0000-000000000010", "2026-12-01"
 my = pymysql.connect(read_default_file=os.path.expanduser("~/casa-gonzalito/auditoria_dic/lector.cnf"), database="columbia", charset="utf8", ssl_disabled=True, cursorclass=pymysql.cursors.DictCursor); c = my.cursor()
-mal = 0; u = lambda k, i: str(uuid.uuid5(NS, f"{k}:{i}")); ent = lambda x: int(round(float(x or 0)))
+mal = 0; TOL = 200; lejos = collections.defaultdict(list); u = lambda k, i: str(uuid.uuid5(NS, f"{k}:{i}")); ent = lambda x: int(round(float(x or 0)))
 
 
 def leg(sql, *a): c.execute(sql, a); return c.fetchall()
@@ -27,6 +28,7 @@ async def main():
     async with async_sessionmaker(create_async_engine(os.environ["DATABASE_URL"]), expire_on_commit=False)() as db:
         q = lambda sql, **p: db.execute(text(sql), dict(c=CID) | p)
         t = time.time(); p = subprocess.run([sys.executable, "../sync_desde_copia.py", "--base=" + os.environ["DATABASE_URL"].rsplit("/", 1)[1], "--once=notas"], capture_output=True, text=True)
+        subprocess.run([sys.executable, "../sync_desde_copia.py", "--base=" + os.environ["DATABASE_URL"].rsplit("/", 1)[1], "--once=motivos_nc"], capture_output=True)  # toda la historia: la base modelo ya trae la marca de avance
         print("      ", [l for l in (p.stdout + p.stderr).splitlines() if "devoluciones" in l or "rror" in l][-4:], f"{time.time() - t:.0f} s")
         notas = leg("SELECT * FROM notacredito WHERE FECHA >= %s ORDER BY IDNOTACREDITO", DESDE)
         its = collections.defaultdict(list)
@@ -69,7 +71,7 @@ async def main():
             return l and l[0]
         for n in leg(f"SELECT n.IDFACVENTA f, i.* FROM notacredito n JOIN itemnotacredito i USING(IDNOTACREDITO) WHERE n.IDFACVENTA IN ({lista}) AND n.DESCUENTO=0 AND n.FECHA < %s", DESDE): elegir(n["f"], n)
         await db.commit()
-        usr = (await q("SELECT id FROM users LIMIT 1")).scalar(); res, err, pasadas, dif, t = collections.Counter(), [], [], [], time.time()
+        usr = (await q("SELECT id FROM users LIMIT 1")).scalar(); espejo = {}; res, err, pasadas, dif, t = collections.Counter(), [], [], [], time.time()
         stock = lambda: q("SELECT COALESCE(sum(cantidad),0) FROM stock")
         antes = (await stock()).scalar(); entra = 0
         for n in notas:
@@ -84,16 +86,54 @@ async def main():
                 await db.rollback()
                 de_mas = any(vend.get((n["IDFACVENTA"], y["IDPRODUCTOS"].strip()), 0) < float(acred.get((n["IDFACVENTA"], y["IDPRODUCTOS"].strip()), 0)) for y in x) or sum(ent(m["MONTO"]) for m in leg("SELECT MONTO FROM notacredito WHERE IDFACVENTA=%s", n["IDFACVENTA"])) > ent(leg("SELECT MONTO FROM fac_ventas WHERE IDFACVENTAS=%s", n["IDFACVENTA"])[0]["MONTO"])
                 (pasadas if de_mas else err).append((i, tipo, str(e)[:160])); continue
+            espejo[str(r.id)] = i
             res[(tipo, "con numero" if r.nota_credito_numero else r.nota_credito_error)] += 1; entra += 0 if n["DESCUENTO"] else sum(math.ceil(y["CANTIDAD"]) for y in x)  # la existencia es entera
             iva = lambda k: sum(ent(y["IMPUESTO"]) for y in x if float(y["TSIVA"]) == k)
             a = (int(r.total), str(r.vendedor_codigo or "").lstrip("0"), str(r.customer_id), str(r.warehouse_id)); b = (ent(n["MONTO"]), str(n["IDVENDEDOR"] or "").strip().lstrip("0"), u("cli", n["IDCLIENTE"].strip()), u("wh", n["IDDEPOSITO"]))
             if any(y["CANTIDAD"] % 1 for y in x) and abs(a[0] - b[0]) <= len(x): b = (a[0], *b[1:])  # kilos: 1 Gs hacia arriba
-            if a != b or abs(int(r.iva_10) - iva(10)) > len(x) or abs(int(r.iva_5) - iva(5)) > len(x): dif.append((i, tipo, [(p, w) for p, w in zip(a, b) if p != w], int(r.iva_10) - iva(10), int(r.iva_5) - iva(5)))
+            if a != b or abs(int(r.iva_10) - iva(10)) > len(x) or abs(int(r.iva_5) - iva(5)) > len(x): dif.append((i, tipo, [tuple(map(str, z)) for z in await q("SELECT i.descripcion, i.cantidad, i.precio_unitario, i.total, s.cantidad, s.precio_unitario, s.descuento_monto, s.total FROM return_items i JOIN sale_items s ON s.id=i.sale_item_id WHERE i.return_id=:r", r=r.id)], [(p, w) for p, w in zip(a, b) if p != w], int(r.iva_10) - iva(10), int(r.iva_5) - iva(5)))
             res["iva identico" if (int(r.iva_10), int(r.iva_5)) == (iva(10), iva(5)) else "iva a menos de 1 Gs por renglon"] += 1
         print("      ", dict(res), f"{time.time() - t:.0f} s")
         print(f"       frenadas porque el legacy acredito mas de lo vendido: {len(pasadas)}", pasadas)
         igual(f"{len(notas)} notas rehechas: rechazadas sin razon", len(err), 0, err); igual("con monto, IVA, vendedor, cliente o deposito distinto", len(dif), 0, dif)
         igual("unidades que volvieron a la existencia", float((await stock()).scalar() - antes), float(entra))
+
+        # 03-24: las mismas notas vistas por comisiones, metas, informes y libro de IVA: migradas contra hechas aca
+        import datetime
+        from api.src.commissions.service import get_monthly_commission_base
+        from api.src.reports import service as rep
+        from api.src.sales_targets.service import _real_sales as ventas_meta
+        D, H = datetime.date(2026, 12, 1), datetime.date(2026, 12, 31)
+        await q("UPDATE sales s SET fecha=v.fecha FROM unnest(CAST(:a AS uuid[]), CAST(:b AS text[])) m(a,b) JOIN sales v ON v.numero=m.b WHERE s.id=m.a", a=list(espejo), b=[f"NC{i}" for i in espejo.values()])
+        igual("notas reflejadas en ventas", (await q("SELECT count(*) FROM sales WHERE id=ANY(CAST(:a AS uuid[])) AND tipo_comprobante='notacredito' AND timbrado='17090459'", a=list(espejo))).scalar(), len(espejo))
+
+        async def vista():
+            out = {}
+            b = await get_monthly_commission_base(db, CID, "2026-12")
+            for x in b["items"]: out[f"comision {x['vendedor_codigo']}"] = {k: v for k, v in x.items() if isinstance(v, int)}
+            r = await rep.get_fiscal_rg90_ventas(db, CID, D, H); out["RG90"] = r["totales"]
+            g = await rep.get_executive_sales_profitability(db, CID, D, H); out["gerencial"] = {k: v for k, v in g.items() if isinstance(v, (int, float))}
+            out["por proveedor"] = {str(x.get("supplier_id") or x.get("proveedor")): x.get("total_ventas", x.get("total")) for x in await rep.get_sales_by_supplier(db, CID, D, H)}
+            for v in list(b["items"]):
+                m = await ventas_meta(db, CID, v["vendedor_codigo"], D, H, None); out[f"meta {v['vendedor_codigo']}"] = {"gs": float(m[0]), "unidades": float(m[1])}
+            return out
+        pone = lambda ids, e, col: q(f"UPDATE sales SET estado=:e WHERE {col}=ANY(CAST(:i AS {'uuid' if col == 'id' else 'text'}[]))", i=list(ids), e=e)
+        migr = [f"NC{i}" for i in espejo.values()]
+        await pone(espejo, "anulado", "id"); vm = await vista(); await pone(espejo, "completado", "id"); await pone(migr, "anulado", "numero"); vp = await vista()
+        for k in vm: 
+            for c2, val in vm[k].items():
+                if isinstance(val, (int, float)): lejos[k.split()[0]].append((abs(float(vp.get(k, {}).get(c2) or 0) - float(val)), k, c2, val, vp.get(k, {}).get(c2)))
+        for grupo, l in lejos.items():
+            l.sort(key=lambda x: -x[0]); print(f"       {grupo}: {len(l)} cifras, {sum(x[0] == 0 for x in l)} identicas, la mas lejana {l[0]}")
+            igual(f"{grupo}: cifras a mas de {TOL} Gs", sum(x[0] > TOL for x in l), 0, l)
+        await pone(migr, "completado", "numero"); await db.rollback()
+
+        # PARESA: la nota propia sale en el archivo de la caja que la rindio
+        from api.src.paresa.service import PROVEEDOR_PARESA, generate_venta_txt
+        nid, lineas = (await q(f"SELECT s.id, count(*) FROM sales s JOIN sale_items i ON i.sale_id=s.id JOIN products p ON p.id=i.product_id JOIN suppliers sup ON sup.id=p.supplier_id WHERE s.id=ANY(CAST(:a AS uuid[])) AND NOT COALESCE(s.es_descuento,false) AND p.unidades_por_caja>0 AND p.tipo<>'servicio' AND {PROVEEDOR_PARESA} GROUP BY 1 ORDER BY 2 DESC LIMIT 1", a=list(espejo))).one()
+        ses, dia = (await q("SELECT id, COALESCE((closed_at AT TIME ZONE 'America/Asuncion')::date, fecha) FROM route_sessions WHERE company_id=:c AND estado='cerrada' AND legacy_caja_id IS NOT NULL ORDER BY fecha DESC LIMIT 1")).one()
+        await q("UPDATE returns SET route_session_id=NULL WHERE id=ANY(CAST(:a AS uuid[]))", a=list(espejo)); a0 = await generate_venta_txt(db, CID, dia); await q("UPDATE returns SET route_session_id=:s WHERE id=:n", s=ses, n=nid); a1 = await generate_venta_txt(db, CID, dia)
+        igual("PARESA: renglones de la nota en su caja", a1["filas"] - a0["filas"], lineas); await db.rollback()
 
         dias = {r["i"]: r["d"] for r in leg("SELECT n.IDNOTACREDITO i, DATEDIFF(n.FECHA, f.FECHA) d FROM notacredito n JOIN fac_ventas f ON f.IDFACVENTAS=n.IDFACVENTA WHERE n.FECHA >= %s", DESDE)}
         print(f"       pasadas las 48 horas: {sum(v > 2 for v in dias.values())}; de mas de 30 dias: {sum(v > 30 for v in dias.values())}; la mas vieja: {max(dias.values())} dias")
