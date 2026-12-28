@@ -4,6 +4,7 @@ from typing import Optional
 
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
+from api.src.distribuidora.planilla_precios import exigir_planilla
 from api.src.features.deps import require_feature
 from api.src.smart_pricing import service
 from api.src.smart_pricing.schemas import (
@@ -63,6 +64,7 @@ async def create_tiered_price(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    await exigir_planilla(db, user)
     return await service.create_tiered_price(db, user["company_id"], data)
 
 
@@ -99,6 +101,7 @@ async def update_tiered_price(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    await exigir_planilla(db, user)
     result = await service.update_tiered_price(db, tier_id, data)
     if not result:
         raise HTTPException(status_code=404, detail="Tiered price not found")
@@ -111,6 +114,7 @@ async def delete_tiered_price(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    await exigir_planilla(db, user)
     ok = await service.delete_tiered_price(db, tier_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Tiered price not found")

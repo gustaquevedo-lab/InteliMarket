@@ -3750,6 +3750,7 @@ async def create_direct_purchase_invoice(
     max(asiento_lineas, key=lambda x: abs(x["monto"]))["monto"] += resto
 
     # 5. Stock & costo promedio ponderado global (07-07, 07-08, 07-12)
+    inv_id = uuid.uuid4()
     for ni in norm_items:
         if ni["is_service"] or not ni["product_id"] or not warehouse_id:
             continue
@@ -3786,13 +3787,13 @@ async def create_direct_purchase_invoice(
                     INSERT INTO product_cost_history
                         (company_id, product_id, existencia_anterior, costo_promedio_anterior,
                          cantidad_entrada, costo_neto_entrada, costo_promedio_nuevo, ultimo_costo_nuevo,
-                         referencia_type, user_id)
-                    VALUES (:cid, :pid, :ex, :pp, :q, :cn, :pn, :un, 'direct_invoice', :uid)
+                         referencia_type, referencia_id, user_id)
+                    VALUES (:cid, :pid, :ex, :pp, :q, :cn, :pn, :un, 'direct_invoice', :rid, :uid)
                 """),
                 {
                     "cid": company_id, "pid": prod.id, "ex": float(exist_total),
                     "pp": float(pp_ant), "q": float(qty_int), "cn": float(costo_neto_sin_iva),
-                    "pn": float(pp_nuevo), "un": float(costo_bruto_neto_iva), "uid": user_id,
+                    "pn": float(pp_nuevo), "un": float(costo_bruto_neto_iva), "rid": inv_id, "uid": user_id,
                 },
             )
         if not st:
@@ -3842,6 +3843,7 @@ async def create_direct_purchase_invoice(
 
     # 7. La deuda (saldo negativo permitido en NC 07-12; plazo 0 si no tiene 07-09)
     inv = SupplierInvoice(
+        id=inv_id,
         company_id=uuid.UUID(str(company_id)),
         supplier_id=uuid.UUID(str(supplier_id)),
         purchase_order_id=po.id,

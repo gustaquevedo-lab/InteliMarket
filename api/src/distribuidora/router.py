@@ -300,9 +300,9 @@ async def update_customer_agreement(
 @router.get("/planilla-precios")
 async def ver_planilla_precios(
     q: str = "", supplier_id: UUID | None = None, linea_id: UUID | None = None, solo: Literal["bajo_costo", "sin_costo", "sin_precio", "costo_subio"] | None = None,
-    limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:view")),
+    compra: UUID | None = None, limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:view")),
 ):
-    return await planilla_precios.planilla(db, str(user["company_id"]), q, supplier_id and str(supplier_id), linea_id and str(linea_id), solo, limit, offset)
+    return await planilla_precios.planilla(db, str(user["company_id"]), q, supplier_id and str(supplier_id), linea_id and str(linea_id), solo, limit, offset, compra=compra and str(compra))
 
 @router.post("/planilla-precios/porcentaje")
 async def previsualizar_porcentaje(body: sc.PorcentajePreciosRequest, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:manage"))):

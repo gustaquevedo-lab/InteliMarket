@@ -44,6 +44,7 @@ import { formatPYG, formatDate, formatCurrency } from "../../utils/format"
 import { DevolucionProveedorPrintModal } from "./DevolucionProveedorPrintModal"
 import CurrencyInput from "../../components/CurrencyInput"
 import { gs } from "../../utils/money"
+import { PreciosDeCompra } from "../price-lists/PlanillaPrecios"
 
 type MainTab = "asistente_ia" | "demandas_clientes" | "ordenes" | "recepciones" | "facturas_p2p" | "devoluciones" | "matching" | "proveedores" | "requisiciones" | "cotizaciones" | "presupuestos" | "reportes"
 
@@ -94,6 +95,7 @@ export default function PurchasesPage() {
   // Navegación principal
   const [tab, setTab] = useState<MainTab>("asistente_ia")
   const [facturaDirecta, setFacturaDirecta] = useState(false)
+  const [preciosDe, setPreciosDe] = useState<string | null>(null) // compra recién cerrada: se revisan sus precios
   const { verticalSlug } = useFeatures()
   const [loading, setLoading] = useState(false)
   const [initialLoaded, setInitialLoaded] = useState(false)
@@ -1283,6 +1285,7 @@ export default function PurchasesPage() {
       toast.success("¡Mercadería Recibida en Muelle!", "Se actualizó el stock físico y se registraron los lotes.")
       setShowReceiptModal(false)
       if (created?.id) setLastReceiptForLabels({ id: created.id, numero: created.numero || "" })
+      if (created?.id && verticalSlug === "distribuidora") setPreciosDe(created.id)
       fetchAll()
     } catch (e: any) {
       toast.error("Error al registrar recepción", e.message)
@@ -2649,7 +2652,8 @@ export default function PurchasesPage() {
 
   return (
     <div className="space-y-6 animate-fade-in-up pb-16 max-w-full overflow-hidden">
-      {facturaDirecta && <FacturaDirectaModal onClose={() => setFacturaDirecta(false)} />}
+      {facturaDirecta && <FacturaDirectaModal onClose={() => setFacturaDirecta(false)} onRegistrada={setPreciosDe} />}
+      {preciosDe && <PreciosDeCompra compra={preciosDe} onClose={() => setPreciosDe(null)} />}
 
       {/* 🌟 LUXURY COMMAND DECK HEADER */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950/90 text-white p-7 border border-indigo-500/20 shadow-2xl shadow-indigo-950/30">

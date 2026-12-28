@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
+from api.src.distribuidora.planilla_precios import exigir_planilla
 from api.src.price_lists import service
 from api.src.price_lists.schemas import (
     PriceListCreate, PriceListUpdate, PriceListResponse,
@@ -80,6 +81,7 @@ async def delete_pl(pl_id: str, db: AsyncSession = Depends(get_db), user=Depends
 
 @router.post("/{pl_id}/items", response_model=PriceListItemResponse)
 async def add_item(pl_id: str, data: PriceListItemCreate, db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("price_lists:manage"))):
+    await exigir_planilla(db, user)
     data.price_list_id = pl_id
     return await service.add_item(db, data)
 
@@ -91,6 +93,7 @@ async def list_items(pl_id: str, db: AsyncSession = Depends(get_db), user=Depend
 
 @router.patch("/items/{item_id}", response_model=PriceListItemResponse)
 async def update_item(item_id: str, data: PriceListItemUpdate, db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("price_lists:manage"))):
+    await exigir_planilla(db, user)
     item = await service.update_item(db, item_id, data)
     if not item:
         raise HTTPException(status_code=404)
@@ -99,6 +102,7 @@ async def update_item(item_id: str, data: PriceListItemUpdate, db: AsyncSession 
 
 @router.delete("/items/{item_id}")
 async def delete_item(item_id: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("price_lists:manage"))):
+    await exigir_planilla(db, user)
     ok = await service.delete_item(db, item_id)
     if not ok:
         raise HTTPException(status_code=404)

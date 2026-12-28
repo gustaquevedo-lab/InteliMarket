@@ -1224,6 +1224,10 @@ export interface RouteCobranzaClient { customer_id: string; customer_name: strin
 
 export interface LiquidationItem { id: string; concepto?: string; account_code?: string; tipo: string; numero: string; banco?: string; monto: number; customer_id?: string; vencimiento?: string }
 export interface RouteLiquidation { id: string; route_session_id: string; efectivo_declarado: number; cheques_declarado: number; pagares_declarado: number; nc_aplicadas: number; descuentos_autorizados: number; efectivo_esperado: number; total_cobrado_ar: number; diferencia: number; estado: 'pendiente' | 'autorizada' | 'observada' | 'rechazada'; supervisor_id?: string; observaciones?: string; fecha_autorizacion?: string; created_at: string; items?: LiquidationItem[] }
+export type FiltroPrecios = { compra?: string; q?: string; supplier_id?: string; linea_id?: string; solo?: "bajo_costo" | "sin_costo" | "sin_precio" | "costo_subio" }
+export type ProductoPrecios = { id: string; sku: string; nombre: string; iva: number; costo: number; costo_promedio: number; caja: number; precios: Record<string, number>; minimos: Record<string, number> }
+export type CambioPorcentaje = { product_id: string; sku: string; nombre: string; antes: Record<string, number | null>; precios: Record<string, number>; bajo_costo: string[] }
+
 export interface PrecioEspecial { id: string; customer_id: string; cliente: string; cliente_codigo?: string; porcentaje: number; alcance: "producto" | "linea" | "proveedor"; nombre: string; sku?: string }
 export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null; check_id?: string | null; supplier_invoice_id?: string | null; employee_codigo?: string | null; funcionario?: string | null; cuotas?: number | null }
 export interface Funcionario { codigo: string; nombre: string; cedula?: string | null; reciente: boolean }
@@ -3997,6 +4001,13 @@ export const api = {
       list: () => client.get<PrecioEspecial[]>("/v1/distribuidora/precios-especiales"),
       create: (data: { customer_id: string; alcance: PrecioEspecial["alcance"]; referencia_id: string; porcentaje: number }) => client.post<{ id: string }>("/v1/distribuidora/precios-especiales", data),
       remove: (id: string) => client.delete<void>(`/v1/distribuidora/precios-especiales/${id}`),
+    },
+    planillaPrecios: {
+      ver: (f: FiltroPrecios & { limit?: number; offset?: number }) => client.get<{ total: number; productos: ProductoPrecios[] }>("/v1/distribuidora/planilla-precios", f as any),
+      porcentaje: (d: FiltroPrecios & { niveles: string[]; porcentaje: number; sobre: "precio" | "costo" }) => client.post<CambioPorcentaje[]>("/v1/distribuidora/planilla-precios/porcentaje", d),
+      guardar: (d: { cambios: { product_id: string; precios: Record<string, number>; minimos?: Record<string, number> }[]; motivo?: string; acepta_bajo_costo?: boolean; masivo?: boolean }) =>
+        client.post<{ cambiados: number; bajo_costo: number }>("/v1/distribuidora/planilla-precios", d),
+      historial: (id: string) => client.get<{ fecha: string; lista: string; antes: number; despues: number; motivo: string | null; usuario: string | null }[]>(`/v1/distribuidora/planilla-precios/${id}/historial`),
     },
     customerAgreements: {
       list: (companyId: string, params?: { customer_id?: string; estado?: string }) => client.get<CustomerAgreement[]>(`/v1/distribuidora/customer-agreements/${companyId}`, params as any),

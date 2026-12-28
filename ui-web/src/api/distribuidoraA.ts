@@ -30,7 +30,7 @@ export const compraDirectaApi = {
   timbrados: (supplierId: string) => client.get<any[]>(`/v1/purchases/suppliers/${supplierId}/timbrados`),
   crearTimbrado: (supplierId: string, data: { timbrado: string; fecha_inicio?: string; fecha_fin: string }) =>
     client.post<any>(`/v1/purchases/suppliers/${supplierId}/timbrados`, data),
-  registrar: (data: Record<string, unknown>) => client.post<{ numero_factura: string; total: number }>("/v1/purchases/direct-invoice", data),
+  registrar: (data: Record<string, unknown>) => client.post<{ id: string; numero_factura: string; total: number }>("/v1/purchases/direct-invoice", data),
 }
 
 export interface FichaCredito {

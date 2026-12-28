@@ -10,6 +10,7 @@ import { api, COMPANY_ID, type PriceList, type PriceListItem, type Product, type
 import { useToast } from "../../context/ToastContext"
 import { usePermissions } from "../../context/PermissionsContext"
 import PreciosEspeciales from "./PreciosEspeciales"
+import PlanillaPrecios from "./PlanillaPrecios"
 import CurrencyInput from "../../components/CurrencyInput"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { formatDate, formatPYG } from "../../utils/format"
@@ -184,7 +185,7 @@ export default function PriceListsPage() {
 
       {/* 🧭 NAVEGACIÓN GLASSMORPHISM POR PESTAÑAS */}
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
-        {[...TABS, ...(conEspeciales ? [{ key: "especiales" as TabKey, label: "Precios especiales por cliente", icon: Users }] : [])].map((t) => {
+        {[...TABS.filter((t) => !conEspeciales || (t.key !== "items" && t.key !== "tiers")).map((t) => conEspeciales && t.key === "margen" ? { ...t, label: "Planilla de precios" } : t), ...(conEspeciales ? [{ key: "especiales" as TabKey, label: "Precios especiales por cliente", icon: Users }] : [])].map((t) => {
           const Icon = t.icon
           const active = tab === t.key
           return (
@@ -220,7 +221,7 @@ export default function PriceListsPage() {
       {tab === "items"        && <ItemsTab lists={lists} />}
       {tab === "assignments"  && <AssignmentsTab lists={lists} />}
       {tab === "tiers"        && <TieredPricesTab lists={lists} />}
-      {tab === "margen"       && <MargenEditorTab />}
+      {tab === "margen"       && (conEspeciales ? <PlanillaPrecios /> : <MargenEditorTab />)}
       {tab === "especiales"   && <PreciosEspeciales />}
     </div>
   )

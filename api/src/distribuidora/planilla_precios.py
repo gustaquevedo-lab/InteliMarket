@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from api.src.common.money import gs, iva_incluido
 from api.src.distribuidora.pricing_policy import NAME_TO_SLUG
+from api.src.sales_orders import permisos
 
 NIVELES = {**NAME_TO_SLUG, "Precio Sugerido": "plsug"}
 TRAMOS = {"pl2": ("pl1", "c2"), "pl3": ("pl1", "c3"), "pl5": ("pl4", "c5")}   # nivel: (lista base, tramo)
@@ -29,6 +30,12 @@ SOLO = {   # el sugerido no cuenta: es el precio al público del comercio
     "costo_subio": """EXISTS (SELECT 1 FROM product_cost_history h WHERE h.product_id = p.id AND h.fecha > now() - interval '15 days'
                       AND h.costo_promedio_nuevo > h.costo_promedio_anterior AND h.costo_promedio_anterior > 0)""",
 }
+
+
+async def exigir_planilla(db, user: dict) -> None:
+    """Con control estricto los precios se cambian solo desde la planilla: controla el costo, mueve los tramos y deja historial."""
+    if await permisos.regla_empresa(db, user["company_id"], permisos.CONTROL_ESTRICTO):
+        raise HTTPException(409, "Los precios se cambian en Listas de Precios, Planilla de precios")
 
 
 def neto(precio, tasa) -> Decimal:
@@ -78,10 +85,12 @@ def _id_tramo(sku, nivel) -> uuid.UUID:
     return uuid.uuid5(NS_LEGACY, f"tier:{sku}:{base}:{t}")
 
 
-async def planilla(db, c: str, q="", supplier_id=None, linea_id=None, solo=None, limit=100, offset=0, ids=None) -> dict:
+async def planilla(db, c: str, q="", supplier_id=None, linea_id=None, solo=None, limit=100, offset=0, ids=None, compra=None) -> dict:
     listas = await _listas(db, c)
     donde = FILTRO + (f" AND {SOLO[solo]}" if solo else "") + (" AND p.id = ANY(CAST(:ids AS uuid[]))" if ids is not None else "")
-    par = {"c": c, "q": (q or "").strip(), "sup": supplier_id, "lin": linea_id, "lim": limit, "off": offset} | ({"ids": ids} if ids is not None else {})
+    if compra:   # recepción o factura directa: lo que entró con ella
+        donde += " AND p.id IN (SELECT h.product_id FROM product_cost_history h WHERE h.company_id = :c AND h.referencia_id = CAST(:compra AS uuid))"
+    par = {"c": c, "q": (q or "").strip(), "sup": supplier_id, "lin": linea_id, "lim": limit, "off": offset} | ({"ids": ids} if ids is not None else {}) | ({"compra": compra} if compra else {})
     filas = (await db.execute(text(f"""SELECT p.id, p.sku, p.nombre, {TASA} AS tasa, {COSTO} AS costo, p.costo_promedio, p.unidades_por_caja, count(*) OVER () AS total
         FROM products p WHERE {donde} ORDER BY p.nombre, p.id LIMIT :lim OFFSET :off"""), par)).fetchall()
     return {"total": filas[0].total if filas else 0, "productos": await _completar(db, c, filas, listas)}

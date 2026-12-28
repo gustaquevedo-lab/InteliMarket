@@ -24,6 +24,7 @@ fs.mkdirSync(out, { recursive: true })
     await f.getByLabel(/Total gravado 10/).fill("2103500"); await foto("cargada")
     if (await f.getByLabel("Confirmar timbrado vencido").count()) await f.getByLabel("Confirmar timbrado vencido").check()
     await f.getByRole("button", { name: "Registrar", exact: true }).click(); await p.waitForTimeout(2500); await foto("registrada")
+    const pr = p.getByRole("dialog", { name: "Precios de lo que entró" }); await pr.locator(`tr[data-sku="${cod}"]`).waitFor(); console.log("precios de lo que entro:", (await pr.locator(`tr[data-sku="${cod}"]`).innerText()).replace(/\s+/g, " "), "| costo y margen P1", await pr.locator("[data-margen=pl1]").first().innerText()); await foto("precios")
   } catch (e) { console.log("FALLO despues de", paso, String(e).slice(0, 400)); await p.screenshot({ path: `${out}/fallo.png` }) }
   await b.close()
 })()

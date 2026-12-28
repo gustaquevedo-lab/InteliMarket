@@ -11,7 +11,7 @@ const unidades = (l: Linea) => Number(l.cantidad || 0) * Number(l.upc || 1)
 // Si la línea trae descuento o redondeo, manda el importe impreso en la factura
 const subtotal = (l: Linea) => l.total !== "" ? Number(l.total) : gs(Number(l.cantidad || 0) * Number(l.precio || 0))
 
-export default function FacturaDirectaModal({ onClose }: { onClose: () => void }) {
+export default function FacturaDirectaModal({ onClose, onRegistrada }: { onClose: () => void; onRegistrada: (id: string) => void }) {
   const toast = useToast()
   const [suppliers, setSuppliers] = useState<any[]>([])
   const [warehouses, setWarehouses] = useState<any[]>([])
@@ -90,6 +90,7 @@ export default function FacturaDirectaModal({ onClose }: { onClose: () => void }
         items: lineas.map(l => ({ product_id: l.product_id, cantidad: Number(l.cantidad), unidades_empaque: Number(l.upc || 1), precio_unitario: Number(l.precio), total: l.total !== "" ? Number(l.total) : undefined, iva_tasa: Number(l.iva) })),
       })
       toast.success("Factura registrada", `${r.numero_factura} por ${formatPYG(r.total)}`)
+      if (r.total > 0) onRegistrada(r.id)
       onClose()
     } catch (e: any) {
       if (/más que la existencia/.test(e?.message || "")) return setSinExistencia(e.message)

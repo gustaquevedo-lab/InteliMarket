@@ -2,6 +2,7 @@
 
 import logging
 from datetime import datetime
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status, UploadFile, File, Form
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from api.src.products.schemas import (
     ProductCreate, ProductUpdate, ProductResponse,
     CategoryCreate, CategoryResponse,
 )
+from api.src.distribuidora.planilla_precios import exigir_planilla
 from api.src.products import service
 from api.src.products.service import annotate_products_with_promos
 
@@ -197,8 +199,12 @@ async def update_product(
     product_id: str,
     body: ProductUpdate,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_permission("products:write")),
+    user=Depends(require_permission("products:write")),
 ):
+    if body.precio_venta is not None:
+        actual = await service.get_product(db, product_id)
+        if actual and Decimal(str(body.precio_venta)) != (actual.precio_venta or 0):
+            await exigir_planilla(db, user)
     product = await service.update_product(db, product_id, body)
     if not product:
         raise HTTPException(status_code=404, detail="Producto no encontrado")
