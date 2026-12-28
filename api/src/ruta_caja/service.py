@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Optional
@@ -12,7 +13,7 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.common.money import gs, retencion_iva
-from api.src.ruta_caja.rendicion import calcular_rendicion
+from api.src.ruta_caja.rendicion import COMPONENTES, calcular_rendicion
 from api.src.employee_accounts import service as employee_accounts
 from api.src.employee_accounts.schemas import MovementCreate
 from api.src.integrated_finance import libro
@@ -1117,7 +1118,7 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
             SELECT id, bank_name, account_number, referencia, monto_efectivo, monto_menudo, monto_cheques,
                    global_closing_id, journal_entry_id, created_at
             FROM bank_deposits
-            WHERE company_id = :company_id AND fecha = :fecha
+            WHERE company_id = :company_id AND fecha = :fecha AND anulado_at IS NULL
             ORDER BY created_at DESC
         """),
         {"company_id": company_id, "fecha": fecha},
@@ -1421,7 +1422,7 @@ async def create_global_closing(
     sueltos = await db.execute(
         text("""
             SELECT id FROM bank_deposits
-            WHERE company_id = :cid AND fecha = :fecha AND global_closing_id IS NULL
+            WHERE company_id = :cid AND fecha = :fecha AND global_closing_id IS NULL AND anulado_at IS NULL
               AND route_liquidation_ids = '[]'::jsonb AND cash_session_ids = '[]'::jsonb
         """),
         {"cid": company_id, "fecha": fecha},
@@ -1510,6 +1511,91 @@ async def list_global_closings(db: AsyncSession, company_id: str, limit: int = 5
     ]
 
 
+async def _anular_deposito(db: AsyncSession, company_id: str, dep_id: str, motivo: str, user_id: str) -> None:
+    """El depósito deja de existir para todos: cheques a cartera, contrapartida en el banco y asiento inverso.
+    Sin esto, volver a depositar las mismas cajas contaba la plata dos veces."""
+    d = (await db.execute(
+        text("""SELECT id, referencia, bank_account_id, check_ids, monto_efectivo + monto_menudo + monto_cheques AS total,
+                       EXISTS (SELECT 1 FROM bank_transactions t WHERE t.bank_account_id = d.bank_account_id AND t.categoria = 'deposito_tesoreria'
+                               AND t.referencia = d.referencia AND t.fecha = d.fecha AND t.conciliado) AS conciliado
+                FROM bank_deposits d WHERE id = :id AND company_id = :cid AND anulado_at IS NULL FOR UPDATE OF d"""),
+        {"id": str(dep_id), "cid": str(company_id)})).first()
+    if not d:
+        return
+    if d.conciliado:
+        raise HTTPException(status_code=409, detail=f"La boleta {d.referencia} ya está conciliada con el banco: primero hay que deshacer esa conciliación")
+    chks = [str(x) for x in (d.check_ids or [])]
+    if chks:
+        otro = (await db.execute(
+            text("SELECT string_agg(numero, ', ') FROM checks WHERE id = ANY(:ids) AND (estado <> 'depositado' OR bank_deposit_id IS DISTINCT FROM :d)"),
+            {"ids": chks, "d": d.id})).scalar()
+        if otro:
+            raise HTTPException(status_code=409, detail=f"No se puede revertir: estos cheques de la boleta {d.referencia} ya cambiaron después del depósito: {otro}")
+        await db.execute(
+            text("UPDATE checks SET estado = 'cartera', bank_deposit_id = NULL, updated_at = NOW() WHERE id = ANY(:ids)"), {"ids": chks})
+        for chid in chks:
+            await db.execute(
+                text("""INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
+                        VALUES (gen_random_uuid(), :chid, 'depositado', 'cartera', :motivo, :uid, NOW())"""),
+                {"chid": chid, "motivo": motivo, "uid": user_id})
+    if d.bank_account_id:
+        await db.execute(
+            text("""INSERT INTO bank_transactions
+                        (id, company_id, bank_account_id, fecha, tipo, monto, moneda, descripcion, referencia, contraparte, conciliado, categoria, created_at)
+                    VALUES (gen_random_uuid(), :cid, :baid, :fecha, 'debito', :monto, 'PYG', :desc, :ref, 'Tesorería', false, 'deposito_tesoreria', NOW())"""),
+            {"cid": str(company_id), "baid": str(d.bank_account_id), "fecha": libro.hoy(), "monto": int(d.total),
+             "desc": f"Anulación depósito boleta #{d.referencia}", "ref": d.referencia})
+        await db.execute(
+            text("UPDATE bank_accounts SET saldo_actual = saldo_actual - :m, updated_at = NOW() WHERE id = :b"),
+            {"m": int(d.total), "b": str(d.bank_account_id)})
+    if await libro.libro_activo(db, company_id):
+        await libro.revertir(db, company_id, "deposito", d.id)
+    # shortcut: sin libro único el asiento viejo de accounting_entries no se revierte; hoy solo Distribuidora usa cierres globales
+    await db.execute(
+        text("UPDATE bank_deposits SET anulado_at = NOW(), anulado_motivo = :m, global_closing_id = NULL WHERE id = :id"),
+        {"m": motivo, "id": d.id})
+
+
+async def planilla_cierre(db: AsyncSession, company_id: str, liquidation_ids: list) -> dict:
+    """Regla 04-17: la hoja del cierre global, con la suma por concepto y el faltante o sobrante de cada caja."""
+    filas = (await db.execute(
+        select(RouteLiquidation, RouteSession).join(RouteSession, RouteSession.id == RouteLiquidation.route_session_id)
+        .where(RouteSession.company_id == company_id, RouteLiquidation.id.in_(liquidation_ids)).order_by(RouteSession.opened_at))).all()
+    nombres = {}
+    if filas:
+        nombres = {str(r[0]): r[1] for r in (await db.execute(text("""
+            SELECT x.id, COALESCE(u.nombre, (SELECT e.nombre FROM employees e WHERE e.company_id = :c AND e.user_id = x.id LIMIT 1))
+            FROM unnest(CAST(:ids AS uuid[])) AS x(id) LEFT JOIN users u ON u.id = x.id"""),
+            {"c": str(company_id), "ids": list({str(s.cobrador_id) for _, s in filas if s.cobrador_id})})).fetchall()}
+    conceptos, cajas = Counter(), []
+    for liq, ses in filas:
+        r = calcular_rendicion(await movimientos_sesion(db, ses))
+        for k in COMPONENTES:
+            conceptos[k] += r[k]
+        cajas.append({"session_id": str(ses.id), "numero": ses.legacy_caja_id, "fecha": str(ses.fecha), "cobrador": nombres.get(str(ses.cobrador_id)),
+                      "debe": int(liq.efectivo_esperado or 0), "efectivo": int(liq.efectivo_declarado or 0),
+                      "cheques": int(liq.cheques_declarado or 0), "diferencia": int(diferencia_liquidacion(liq))})
+    return {"conceptos": {k: v for k, v in conceptos.items() if v}, "cajas": cajas,
+            "efectivo": sum(c["efectivo"] for c in cajas), "cheques": sum(c["cheques"] for c in cajas),
+            "faltante": -sum(c["diferencia"] for c in cajas if c["diferencia"] < 0),
+            "sobrante": sum(c["diferencia"] for c in cajas if c["diferencia"] > 0)}
+
+
+async def planilla_cierre_global(db: AsyncSession, company_id: str, closing_id: str) -> dict:
+    g = await db.get(TreasuryGlobalClosing, closing_id)
+    if not g or str(g.company_id) != str(company_id):
+        raise HTTPException(status_code=404, detail="Cierre global no encontrado")
+    personas = {str(r[0]): r[1] for r in (await db.execute(
+        text("SELECT id, nombre FROM users WHERE id = ANY(CAST(:ids AS uuid[]))"),
+        {"ids": [str(x) for x in (g.cerrado_por, g.revertido_por) if x]})).fetchall()}
+    depositos = [dict(r._mapping) for r in (await db.execute(text("""
+        SELECT referencia, bank_name AS banco, account_number AS cuenta, (monto_efectivo + monto_menudo)::bigint AS efectivo, monto_cheques::bigint AS cheques
+        FROM bank_deposits WHERE id = ANY(CAST(:ids AS uuid[])) ORDER BY created_at"""), {"ids": [str(x) for x in g.bank_deposit_ids or []]})).fetchall()]
+    return {"grupo_numero": g.grupo_numero, "sucursal": g.sucursal, "fecha": str(g.fecha), "estado": g.estado, "cerrado_por": personas.get(str(g.cerrado_por)),
+            "created_at": g.created_at, "revertido_por": personas.get(str(g.revertido_por)), "revertido_motivo": g.revertido_motivo, "revertido_at": g.revertido_at,
+            "depositos": depositos, **await planilla_cierre(db, company_id, list(g.route_liquidation_ids or []))}
+
+
 async def revert_global_closing(
     db: AsyncSession, company_id: str, closing_id: str, motivo: str, user_id: str
 ) -> dict:
@@ -1533,37 +1619,12 @@ async def revert_global_closing(
         raise HTTPException(status_code=400, detail="Solo se puede revertir el último cierre global activo de la sucursal")
 
     liq_ids = list(closing.route_liquidation_ids or [])
-    dep_ids = list(closing.bank_deposit_ids or [])
-
+    for dep_id in closing.bank_deposit_ids or []:
+        await _anular_deposito(db, company_id, dep_id, f"Reverso cierre global #{closing.grupo_numero}: {motivo}", user_id)
     if liq_ids:
         await db.execute(
             text("UPDATE route_liquidations SET global_closing_id = NULL, bank_deposit_id = NULL WHERE id = ANY(:ids)"),
             {"ids": liq_ids},
-        )
-    if dep_ids:
-        chk_ids_res = await db.execute(
-            text("SELECT check_ids FROM bank_deposits WHERE id = ANY(:ids)"),
-            {"ids": dep_ids},
-        )
-        all_chks: list[str] = []
-        for (c_list,) in chk_ids_res.fetchall():
-            all_chks.extend([str(x) for x in (c_list or [])])
-        if all_chks:
-            await db.execute(
-                text("UPDATE checks SET estado = 'cartera', bank_deposit_id = NULL, updated_at = NOW() WHERE id = ANY(:ids)"),
-                {"ids": all_chks},
-            )
-            for chid in all_chks:
-                await db.execute(
-                    text("""
-                        INSERT INTO check_events (id, check_id, estado_anterior, estado_nuevo, motivo, user_id, created_at)
-                        VALUES (gen_random_uuid(), :chid, 'depositado', 'cartera', :motivo, :uid, NOW())
-                    """),
-                    {"chid": chid, "motivo": f"Reverso cierre global #{closing.grupo_numero}: {motivo}", "uid": user_id},
-                )
-        await db.execute(
-            text("UPDATE bank_deposits SET global_closing_id = NULL WHERE id = ANY(:ids)"),
-            {"ids": dep_ids},
         )
 
     closing.estado = "revertido"

@@ -1271,6 +1271,13 @@ export interface TreasuryDailySummary {
   bank_accounts?: Array<{ id: string; banco: string; tipo: string; numero_cuenta: string; moneda: string; saldo_actual: number; account_code?: string }>
   deposits?: Array<{ id: string; bank_name: string; account_number: string; referencia?: string; monto_efectivo: number; monto_menudo: number; monto_cheques: number; global_closing_id?: string | null; journal_entry_id?: string | null; created_at?: string }>
 }
+export interface PlanillaCierreGlobal {
+  grupo_numero: number; sucursal: string; fecha: string; estado: string; cerrado_por?: string | null; created_at?: string | null
+  revertido_por?: string | null; revertido_motivo?: string | null; revertido_at?: string | null
+  conceptos: Record<string, number>; efectivo: number; cheques: number; faltante: number; sobrante: number
+  cajas: { session_id: string; numero?: number | null; fecha: string; cobrador?: string | null; debe: number; efectivo: number; cheques: number; diferencia: number }[]
+  depositos: { referencia?: string | null; banco: string; cuenta: string; efectivo: number; cheques: number }[]
+}
 export interface TreasuryGlobalClosing { id: string; grupo_numero: number; sucursal: string; fecha: string; total_efectivo: number; total_cheques: number; total_depositado: number; liquidaciones_count: number; depositos_count: number; estado: string; revertido_motivo?: string; created_at?: string }
 export interface MaturingCheck { id: string; customer_id: string; customer_name?: string; numero: string; banco?: string; titular?: string; monto: number; fecha_emision?: string; fecha_vencimiento: string; plaza?: string; estado: string }
 export interface TripVehicle { id: string; company_id: string; patente: string; descripcion?: string; max_weight_kg: number; activo: boolean }
@@ -4166,6 +4173,8 @@ export const api = {
         client.post<TreasuryGlobalClosing>('/v1/distribuidora/treasury/global-close', data),
       listGlobalClosings: (companyId?: string) =>
         client.get<TreasuryGlobalClosing[]>('/v1/distribuidora/treasury/global-closings', companyId ? ({ company_id: companyId } as any) : undefined),
+      planillaCierreGlobal: (closingId: string) =>
+        client.get<PlanillaCierreGlobal>(`/v1/distribuidora/treasury/global-closings/${closingId}/planilla`),
       revertGlobalClosing: (closingId: string, motivo: string) =>
         client.post<any>(`/v1/distribuidora/treasury/global-closings/${closingId}/revert`, { motivo }),
       createServiceInvoice: (sessionId: string, data: { customer_id: string; condicion?: string; punto_emision?: string; items: Array<{ descripcion: string; cantidad: number; precio_unitario: number; iva_tasa: number }>; observaciones?: string }) =>

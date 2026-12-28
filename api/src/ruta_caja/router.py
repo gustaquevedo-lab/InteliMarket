@@ -335,6 +335,15 @@ async def list_global_closings(
     return await service.list_global_closings(db, company_id or current_user["company_id"], limit=limit)
 
 
+@router.get("/treasury/global-closings/{closing_id}/planilla")
+async def planilla_global_close(
+    closing_id: str,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(require_permission("ruta_caja:deposit")),
+):
+    return await service.planilla_cierre_global(db, current_user["company_id"], closing_id)
+
+
 @router.post("/treasury/global-closings/{closing_id}/revert")
 async def revert_global_close(
     closing_id: str,

@@ -396,7 +396,8 @@ async def test_bank_deposit_requires_referencia_and_rejects_duplicate_liquidatio
 
 
 @pytest.mark.asyncio
-async def test_global_close_blocks_open_sessions_and_revert_restores():
+@pytest.mark.parametrize("conciliado, cambiados", [(False, None), (True, None), (False, "123")])
+async def test_global_close_blocks_open_sessions_and_revert_restores(conciliado, cambiados):
     db = AsyncMock()
     db.execute.return_value = _scalar_result(1)
     with pytest.raises(HTTPException) as exc:
@@ -423,13 +424,24 @@ async def test_global_close_blocks_open_sessions_and_revert_restores():
         executed.append(sql)
         if "ORDER BY grupo_numero DESC" in sql:
             return _scalar_result(gc.id)
-        if "SELECT check_ids FROM bank_deposits" in sql:
-            return _rows_result([([chk_id],)])
+        if "FROM bank_deposits d WHERE id" in sql:
+            return _first_result(SimpleNamespace(id=uuid.uuid4(), referencia="B-1", bank_account_id=uuid.uuid4(), check_ids=[chk_id], total=1500, conciliado=conciliado))
+        if "string_agg(numero" in sql:
+            return _scalar_result(cambiados)
         return MagicMock()
 
     db.execute.side_effect = _exec
-    rev = await rc_service.revert_global_closing(db, gc.company_id, str(gc.id), "error", str(uuid.uuid4()))
+    with patch("api.src.integrated_finance.libro.libro_activo", new=AsyncMock(return_value=True)), \
+            patch("api.src.integrated_finance.libro.revertir", new=AsyncMock()) as inverso:
+        if conciliado or cambiados:  # la boleta ya conciliada, o un cheque que el banco devolvió después: no se toca nada
+            with pytest.raises(HTTPException) as e:
+                await rc_service.revert_global_closing(db, gc.company_id, str(gc.id), "error", str(uuid.uuid4()))
+            assert e.value.status_code == 409 and gc.estado == "cerrado" and not any("UPDATE" in s.split("FOR UPDATE")[0] for s in executed)
+            return
+        rev = await rc_service.revert_global_closing(db, gc.company_id, str(gc.id), "error", str(uuid.uuid4()))
     assert rev["estado"] == "revertido"
+    assert inverso.await_args.args[2] == "deposito"
+    assert any("saldo_actual - :m" in s for s in executed) and any("anulado_at = NOW()" in s for s in executed)
     assert any("UPDATE checks SET estado = 'cartera'" in s for s in executed)
     assert any("UPDATE route_liquidations SET global_closing_id = NULL" in s for s in executed)
 

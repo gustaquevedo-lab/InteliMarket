@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react"
+import { escribirCierre } from "./rendicion/imprimirCierre"
 import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck, COMPANY_ID } from "../../api"
 import { formatDate } from "../../utils/format"
 import { hoyPy } from "../../api/distribuidoraB"
@@ -132,8 +133,15 @@ export default function TesoreriaPage() {
     }
   }
 
+  const imprimirCierre = async (id: string) => {
+    const w = window.open("", "_blank")  // antes de pedir los datos: si no, el navegador la bloquea
+    if (!w) { toast.error("El navegador bloqueó la ventana de la planilla"); return }
+    try { escribirCierre(w, await api.distribuidora.rutaCaja.planillaCierreGlobal(id)) }
+    catch (e: any) { w.close(); toast.error(e?.message || "No se pudo leer el cierre") }
+  }
+
   const handleRevertClosing = async (id: string) => {
-    const motivo = window.prompt("Motivo de reversión del cierre global:")
+    const motivo = window.prompt("Se anulan los depósitos de este cierre (con su asiento) y las cajas y los cheques vuelven a quedar pendientes. ¿Por qué se revierte?")
     if (!motivo || !motivo.trim()) return
     try {
       await api.distribuidora.rutaCaja.revertGlobalClosing(id, motivo.trim())
@@ -399,7 +407,8 @@ export default function TesoreriaPage() {
                             {c.estado}
                           </span>
                         </td>
-                        <td className="px-3 py-2 text-right">
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <button onClick={() => imprimirCierre(c.id)} className="mr-3 text-xs text-blue-600 hover:underline">Imprimir</button>
                           {c.id === latestActiveClosingId && (
                             <button onClick={() => handleRevertClosing(c.id)} className="text-xs text-red-600 hover:underline inline-flex items-center gap-1">
                               <RotateCcw size={12} /> Revertir
