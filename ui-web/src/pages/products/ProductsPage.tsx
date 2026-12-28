@@ -242,6 +242,45 @@ export default function ProductsPage() {
   const [uploadingImage, setUploadingImage] = useState(false)
   const imageFileInputRef = useRef<HTMLInputElement>(null)
 
+  const compressImageForUpload = async (file: File): Promise<File> => {
+    if (file.size <= 850 * 1024) return file
+    return new Promise((resolve) => {
+      const img = new Image()
+      const objectUrl = URL.createObjectURL(file)
+      img.onload = () => {
+        URL.revokeObjectURL(objectUrl)
+        const maxDim = 1200
+        let { width, height } = img
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height)
+          width = Math.round(width * ratio)
+          height = Math.round(height * ratio)
+        }
+        const canvas = document.createElement("canvas")
+        canvas.width = width
+        canvas.height = height
+        const ctx = canvas.getContext("2d")
+        if (!ctx) return resolve(file)
+        ctx.drawImage(img, 0, 0, width, height)
+        canvas.toBlob(
+          (blob) => {
+            if (!blob || blob.size >= file.size) return resolve(file)
+            const ext = blob.type === "image/webp" ? "webp" : "jpg"
+            const base = file.name.replace(/\.[^.]+$/, "")
+            resolve(new File([blob], `${base}.${ext}`, { type: blob.type }))
+          },
+          "image/webp",
+          0.84
+        )
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl)
+        resolve(file)
+      }
+      img.src = objectUrl
+    })
+  }
+
   const handleUploadImageFile = async (file: File) => {
     if (!file) return
     if (!file.type.startsWith("image/")) {
@@ -255,7 +294,8 @@ export default function ProductsPage() {
 
     try {
       setUploadingImage(true)
-      const res = await api.products.uploadImage(file, editingProduct?.id, form.sku)
+      const readyFile = await compressImageForUpload(file)
+      const res = await api.products.uploadImage(readyFile, editingProduct?.id, form.sku)
       setForm((prev) => ({ ...prev, imagen_url: res.url }))
       toast.success("Foto Cargada", "La imagen ha sido optimizada y asignada al producto.")
     } catch (err: any) {
