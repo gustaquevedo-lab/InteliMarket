@@ -382,6 +382,7 @@ async def evaluate_credit_control(
     customer_id: str,
     condicion: str,
     monto: Decimal,
+    excluir_pedido=None,
 ) -> dict:
     """Motor único de control de crédito y contado (reglas 02-01, 02-04, 05-15).
 
@@ -395,6 +396,7 @@ async def evaluate_credit_control(
       - N -> rechaza ("No esta Habilitado")
       - S -> fórmula: deuda + pedidos_pendientes + pedido <= limite, mora <= dias_plazo (0->5), facturas_abiertas < facturas_permitidas
       - cualquier otro (incluye D) -> rechaza ("No esta Establecido")
+    `excluir_pedido`: el pedido que se está controlando, ya grabado, para no sumarlo dos veces.
     """
     account = await get_credit_account_by_customer(db, str(company_id), str(customer_id))
     cond = (condicion or "contado").strip().lower()
@@ -473,8 +475,8 @@ async def evaluate_credit_control(
     facturas_abiertas = int(ar_row.facturas_abiertas or 0) if ar_row else 0
 
     ped_res = await db.execute(
-        text(f"SELECT {pedidos_abiertos_sql('ca')} FROM credit_accounts ca WHERE ca.company_id = :cid AND ca.customer_id = :custid"),
-        {"cid": str(company_id), "custid": str(customer_id)},
+        text(f"SELECT {pedidos_abiertos_sql('ca', bool(excluir_pedido))} FROM credit_accounts ca WHERE ca.company_id = :cid AND ca.customer_id = :custid"),
+        {"cid": str(company_id), "custid": str(customer_id)} | ({"excluir": str(excluir_pedido)} if excluir_pedido else {}),
     )
     pedidos_pendientes = Decimal(str(ped_res.scalar() or 0))
 
@@ -634,6 +636,9 @@ async def create_approval_request(
         if credit_account_id and not existing.credit_account_id:
             existing.credit_account_id = credit_account_id
         existing.nivel_requerido = max(int(getattr(existing, "nivel_requerido", None) or 1), int(nivel_requerido or 1))
+        if order_id is not None:
+            # El pedido se corrigió y volvió a quedar retenido: se decide de nuevo, por el monto actual.
+            existing.monto, existing.estado, existing.rechazado_por, existing.rechazado_at, existing.rechazado_motivo = monto, "pendiente", None, None, None
         await db.flush()
         await db.refresh(existing)
         return existing
@@ -663,6 +668,11 @@ async def list_approval_requests(db: AsyncSession, company_id: str, estado: str 
     ).where(CreditApprovalRequest.company_id == company_id)
     if estado:
         query = query.where(CreditApprovalRequest.estado == estado)
+    if estado == "pendiente":
+        # Un pedido que se canceló o volvió a borrador ya no espera aprobación.
+        from api.src.sales_orders.models import SalesOrder
+        query = query.where(or_(CreditApprovalRequest.order_id.is_(None), CreditApprovalRequest.order_id.in_(
+            select(SalesOrder.id).where(SalesOrder.estado == "pendiente_aprobacion"))))
     query = query.order_by(CreditApprovalRequest.created_at.desc())
     result = await db.execute(query)
     requests = []
@@ -814,6 +824,8 @@ async def resolver_aprobacion_actividades(
         return {"error": "Solicitud no encontrada"}
     if request.estado != "pendiente":
         return {"error": f"La solicitud ya está en estado '{request.estado}'"}
+    if getattr(request, "order_id", None) and not request.sale_id:
+        return {"error": "El pedido se aprueba o se rechaza entero; para cambiarle la actividad hay que editarlo"}
 
     from api.src.sales.service import get_sale, cancel_sale, calculate_taxes, get_sale_items, _deduct_stock_for_sale
     from api.src.sales.schemas import SaleCreate

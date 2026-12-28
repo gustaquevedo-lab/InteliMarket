@@ -224,6 +224,15 @@ async def _retener(db: AsyncSession, order: SalesOrder, codigo: str, det: dict, 
     )
 
 
+async def _actividades_a_la_bandeja(db: AsyncSession, order: SalesOrder) -> None:
+    """El pedido retenido por actividades va a la misma bandeja que los de crédito, con todos sus motivos (02-06)."""
+    if order.estado != "pendiente_aprobacion" or "actividades" not in (order.retencion_motivo or "") or not order.customer_id:
+        return
+    from api.src.credit_accounts.service import create_approval_request
+    await create_approval_request(db, order.company_id, order_id=order.id, customer_id=order.customer_id, monto=order.total,
+                                  motivo="actividades", detalle={"mensaje": mensaje_retencion(order)})
+
+
 async def validar_plazo(db: AsyncSession, company_id, customer_id, condicion: str | None, plazo_dias: int,
                         libre: bool = False) -> None:
     """Regla 01-16: crédito a 8/15/30 días o al plazo propio del cliente; la oficina (`libre`) escribe cualquier plazo
@@ -479,7 +488,7 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
     if order.customer_id and (data.evaluar_credito or retencion_plazo or retencion_habilitacion):
         from api.src.credit_accounts.service import evaluate_credit_control
         check = await evaluate_credit_control(
-            db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total
+            db, str(data.company_id), str(order.customer_id), order.condicion or "contado", order.total, excluir_pedido=order.id
         )
         if data.evaluar_credito and not check.get("ok"):
             codigo = check.get("codigo") or "credito"
@@ -494,6 +503,9 @@ async def create_order(db: AsyncSession, data: SalesOrderCreate, plazo_libre: bo
         for extra in filter(None, (retencion_habilitacion, retencion_plazo)):
             mensajes.append(extra["mensaje"])
             await _retener(db, order, extra["codigo"], {**extra, "mensaje": ". ".join(mensajes)}, check)
+
+    if estricto:
+        await _actividades_a_la_bandeja(db, order)
 
     # Como en el legacy, el pedido que pasa los controles queda listo para cargar (01-18, 03-01).
     # Con precio o descuento puesto a mano lo tiene que aprobar alguien.
@@ -637,11 +649,27 @@ async def update_order(db: AsyncSession, order_id: str, data: SalesOrderUpdate, 
         order.iva_5 = iva_5
         order.total = subtotal - descuento_total
 
-    if retencion_plazo:
+    estricto = await permisos.regla_empresa(db, order.company_id, permisos.CONTROL_ESTRICTO)
+    recontrolar = estricto and order.customer_id and (data.items is not None or data.customer_id is not None)
+    if retencion_plazo or recontrolar:
         from api.src.credit_accounts.service import evaluate_credit_control
+        # El propio pedido ya cuenta entre los abiertos: se descuenta para no sumarlo dos veces.
         check = await evaluate_credit_control(
-            db, str(order.company_id), str(order.customer_id), order.condicion, order.total)
-        await _retener(db, order, "plazo", retencion_plazo, check)
+            db, str(order.company_id), str(order.customer_id), order.condicion or "contado", order.total, excluir_pedido=order.id)
+        mensajes = []
+        if recontrolar and not check.get("ok"):
+            codigo = check.get("codigo") or "credito"
+            mensajes.append(check.get("mensaje") or "Retenido por control de crédito")
+            await _retener(db, order, codigo, {"codigo": codigo, "mensaje": mensajes[0], "tipo_credito": check.get("tipo_credito"),
+                                               "condicion": order.condicion}, check)
+        if retencion_plazo:
+            mensajes.append(retencion_plazo["mensaje"])
+            await _retener(db, order, "plazo", {**retencion_plazo, "mensaje": ". ".join(mensajes)}, check)
+    if estricto:
+        await _actividades_a_la_bandeja(db, order)
+        solicitud = await permisos.solicitud_de_credito(db, order.id)
+        if solicitud is not None:
+            solicitud.monto, solicitud.customer_id = order.total, order.customer_id
 
     order.updated_at = datetime.now(timezone.utc)
     await db.commit()
@@ -676,6 +704,10 @@ async def change_order_status(
     prev_estado = order.estado
     if estado in ("cancelado", "rechazado", "facturado") and prev_estado in RESERVED_STATES:
         await release_stock_for_order(db, order)
+    if prev_estado == "rechazado" and estado in RESERVED_STATES and order.warehouse_id:
+        # Al rechazarlo se soltó la mercadería: para volver a trabajarlo hay que apartarla otra vez.
+        lineas = (await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))).scalars().all()
+        await reserve_stock_for_order(db, order.warehouse_id, _cantidades(lineas))
 
     order.estado = estado
     if estado == "aprobado":
@@ -683,6 +715,11 @@ async def change_order_status(
         order.fecha_aprobacion = datetime.now(timezone.utc)
     if estado == "rechazado" and motivo:
         order.rechazado_motivo = motivo
+    if estado == "pendiente_aprobacion":
+        # Rechazado, corregido y enviado otra vez: vuelve a la bandeja.
+        solicitud = await permisos.solicitud_de_credito(db, order.id)
+        if solicitud is not None and solicitud.estado == "rechazado":
+            solicitud.estado, solicitud.rechazado_por, solicitud.rechazado_at, solicitud.rechazado_motivo = "pendiente", None, None, None
     if estado == "facturado":
         for item in order.items:
             item.cantidad_facturada = item.cantidad

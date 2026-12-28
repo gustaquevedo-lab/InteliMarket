@@ -231,14 +231,13 @@ export default function CreditAccountsPage() {
     }
   }
 
-  const handleApprove = async (id: string) => {
+  const handleApprove = async (id: string, esPedido: boolean) => {
+    const motivo = window.prompt("Por qué se autoriza (queda en el registro):")
+    if (motivo === null) return
     setApprovingId(id)
     try {
-      const result = await api.creditApprovalRequests.approve(id)
-      toast.success(
-        result.completo ? "Venta aprobada" : "Aprobación registrada",
-        result.completo ? "Ambas aprobaciones completas — la venta ya se confirmó" : "Falta la segunda aprobación (Supervisor o Gerente)"
-      )
+      await api.creditApprovalRequests.approve(id, motivo.trim())
+      toast.success(esPedido ? "Pedido aprobado" : "Venta aprobada", esPedido ? "Quedó listo para cargar" : "La venta ya se confirmó")
       fetchData()
     } catch (e: any) {
       toast.error("Error", e?.message || "No se pudo aprobar")
@@ -247,12 +246,13 @@ export default function CreditAccountsPage() {
     }
   }
 
-  const handleReject = async (id: string) => {
-    const motivo = window.prompt("Motivo del rechazo:") || ""
+  const handleReject = async (id: string, esPedido: boolean) => {
+    const motivo = window.prompt("Motivo del rechazo:")
+    if (motivo === null) return
     setApprovingId(id)
     try {
-      await api.creditApprovalRequests.reject(id, motivo)
-      toast.success("Venta rechazada", "La venta quedó cancelada")
+      await api.creditApprovalRequests.reject(id, motivo.trim())
+      toast.success(esPedido ? "Pedido rechazado" : "Venta rechazada", esPedido ? "Se liberó la mercadería reservada" : "La venta quedó cancelada")
       fetchData()
     } catch (e: any) {
       toast.error("Error", e?.message || "No se pudo rechazar")
@@ -882,7 +882,7 @@ export default function CreditAccountsPage() {
                 </div>
 
                 {approvalRequests.length === 0 ? (
-                  <div className="text-center py-8 text-gray-400 text-xs">No hay ventas a crédito pendientes de autorización</div>
+                  <div className="text-center py-8 text-gray-400 text-xs">No hay pedidos ni ventas esperando autorización</div>
                 ) : (
                   <div className="space-y-3">
                     {approvalRequests.map(req => (
@@ -890,17 +890,17 @@ export default function CreditAccountsPage() {
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                         <div>
                           <div className="font-bold text-sm text-gray-900 dark:text-white">{req.customer_nombre || "Cliente"}</div>
-                          <div className="text-xs text-gray-500 mt-0.5">Monto de la Venta: <span className="font-mono font-bold text-amber-600">{formatPYG(req.monto)}</span></div>
+                          <div className="text-xs text-gray-500 mt-0.5">{req.order_id ? "Pedido" : "Venta"}: <span className="font-mono font-bold text-amber-600">{formatPYG(req.monto)}</span></div>
                           {req.motivo && <div className="text-xs text-amber-700 dark:text-amber-300 mt-1">{req.motivo}</div>}
                         </div>
                         <div className="flex gap-2">
                           <button onClick={() => setFichaDe(f => f === req.id ? "" : req.id)} className="btn-ghost text-xs">
                             {fichaDe === req.id ? "Ocultar ficha" : "Ver ficha"}
                           </button>
-                          <button onClick={() => handleApprove(req.id)} disabled={approvingId === req.id} className="btn-primary text-xs">
+                          <button onClick={() => handleApprove(req.id, !!req.order_id)} disabled={approvingId === req.id} className="btn-primary text-xs">
                             Aprobar
                           </button>
-                          <button onClick={() => handleReject(req.id)} disabled={approvingId === req.id} className="btn-ghost text-xs text-red-600">
+                          <button onClick={() => handleReject(req.id, !!req.order_id)} disabled={approvingId === req.id} className="btn-ghost text-xs text-red-600">
                             Rechazar
                           </button>
                         </div>

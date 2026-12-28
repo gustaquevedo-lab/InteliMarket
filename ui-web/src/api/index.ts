@@ -2304,7 +2304,7 @@ export const api = {
   },
   creditApprovalRequests: {
     list: (params?: { estado?: string }) => client.get<any[]>("/v1/credit-approval-requests", params),
-    approve: (id: string) => client.post<{ success: boolean; completo: boolean }>(`/v1/credit-approval-requests/${id}/approve`),
+    approve: (id: string, motivo = "") => client.post<{ success: boolean; completo: boolean }>(`/v1/credit-approval-requests/${id}/approve`, { motivo }),
     reject: (id: string, motivo: string) => client.post<{ success: boolean }>(`/v1/credit-approval-requests/${id}/reject`, { motivo }),
     resolverActividades: (id: string, accion: "aprobar" | "corregir" | "rechazar") =>
       client.post<{ success: boolean; message: string; estado: string }>(`/v1/credit-accounts/approvals/${id}/actividades`, { accion }),
