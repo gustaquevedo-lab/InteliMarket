@@ -10,12 +10,13 @@ param que cualquiera podria falsificar.
 import io
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from datetime import date
+from datetime import date, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
+from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
 from api.src.reports import service, export_service, pdf_reports
 
 from api.src.common.company import datos_empresa
@@ -25,6 +26,18 @@ router = APIRouter(prefix="/api/reports", tags=["reports"])
 
 async def _get_company_info(db: AsyncSession, company_id: str) -> dict:
     return await datos_empresa(db, company_id)
+
+
+async def _rango_fiscal(db: AsyncSession, company_id, desde: date | None, hasta: date | None) -> tuple[date | None, date | None]:
+    """Los libros van factura por factura: sin fechas eran 20 años de ventas, más filas que las que admite Excel, y la API quedaba
+    trabada minutos. Sin fechas, el mes en curso; como máximo un año."""
+    if not await regla_empresa(db, company_id, CONTROL_ESTRICTO):
+        return desde, hasta
+    hasta = hasta or max(date.today(), desde or date.min)
+    desde = desde or hasta.replace(day=1)
+    if hasta - desde > timedelta(days=366):
+        raise HTTPException(status_code=400, detail="Elegí un período de hasta un año.")
+    return desde, hasta
 
 
 def _pdf_response(pdf_bytes: bytes, filename: str) -> StreamingResponse:
@@ -148,11 +161,13 @@ async def inventory_rotation(supplier_id: str | None = Query(None), db: AsyncSes
 
 @router.get("/fiscal/book")
 async def fiscal_book(tipo_libro: str = Query("ventas", pattern="^(ventas|compras)$"), fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("reports:fiscal"))):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     return await service.get_fiscal_book(db, user["company_id"], tipo_libro, fecha_desde, fecha_hasta)
 
 
 @router.get("/fiscal/summary")
 async def fiscal_summary(tipo_libro: str = Query("ventas", pattern="^(ventas|compras)$"), fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth), _=Depends(require_permission("reports:fiscal"))):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     return await service.get_fiscal_summary(db, user["company_id"], tipo_libro, fecha_desde, fecha_hasta)
 
 
@@ -164,6 +179,7 @@ async def fiscal_rg90_ventas(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     return await service.get_fiscal_rg90_ventas(db, user["company_id"], fecha_desde, fecha_hasta, punto_emision)
 
 
@@ -352,6 +368,7 @@ async def export_inventory_valuation_xlsx(
 
 @router.get("/export/fiscal-book")
 async def export_fiscal_book(tipo_libro: str = Query("ventas", pattern="^(ventas|compras)$"), fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None), db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     data = await service.get_fiscal_book(db, user["company_id"], tipo_libro, fecha_desde, fecha_hasta)
     xlsx = export_service.export_fiscal_book(data, tipo_libro, fecha_desde, fecha_hasta)
     return _excel_response(xlsx, f"libro_{tipo_libro}.xlsx")
@@ -365,6 +382,7 @@ async def export_rg90_ventas_xlsx(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     data = await service.get_fiscal_rg90_ventas(db, user["company_id"], fecha_desde, fecha_hasta, punto_emision)
     data["company"] = await _get_company_info(db, user["company_id"])
     xlsx = export_service.export_fiscal_rg90_ventas_xlsx(data)
@@ -382,6 +400,7 @@ async def export_rg90_ventas_zip(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    fecha_desde, fecha_hasta = await _rango_fiscal(db, user["company_id"], fecha_desde, fecha_hasta)
     data = await service.get_fiscal_rg90_ventas(db, user["company_id"], fecha_desde, fecha_hasta, punto_emision)
     data["company"] = await _get_company_info(db, user["company_id"])
     zip_bytes, zip_filename = export_service.export_fiscal_rg90_ventas_zip(data)

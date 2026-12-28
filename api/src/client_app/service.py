@@ -18,7 +18,7 @@ from api.src.client_app.auth import hash_password, verify_password, create_clien
 from api.src.products.models import Product, ProductCategory
 from api.src.customers.models import Customer
 from api.src.price_lists.models import PriceList, PriceListItem
-from api.src.inventory.models import Stock
+from api.src.inventory.models import Stock, Warehouse
 from api.src.intelientregas.models import Delivery
 
 
@@ -97,7 +97,7 @@ async def list_products(
     # Get stock
     stock_r = await db.execute(
         select(Stock.product_id, func.coalesce(func.sum(Stock.cantidad), 0))
-        .where(Stock.company_id == UUID(company_id))
+        .where(Stock.warehouse_id.in_(select(Warehouse.id).where(Warehouse.company_id == UUID(company_id))))
         .group_by(Stock.product_id)
     )
     stock_map = {str(row[0]): float(row[1]) for row in stock_r.all()}

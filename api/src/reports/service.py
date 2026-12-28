@@ -112,7 +112,7 @@ async def _resumen_por_mes(db: AsyncSession, company_id, desde, hasta_excl, bran
                 fs.mes, fs.branch_id,
                 fs.total as total_cab,
                 SUM(ABS(vi.total)) as importe_lineas,
-                SUM(vi.cantidad) as cantidad,
+                SUM((CASE WHEN vi.total < 0 OR fs.tipo_comprobante = 'notacredito' THEN -vi.cantidad ELSE vi.cantidad END)) as cantidad,
                 SUM(vi.total) as venta,
                 SUM(COALESCE(vi.iva_monto, 0)) as iva,
                 SUM(
@@ -407,7 +407,7 @@ async def get_sales_by_category(db: AsyncSession, company_id: Optional[str] = No
     query = f"""
         SELECT
             c.nombre as categoria,
-            SUM(vi.cantidad) as cantidad,
+            SUM((CASE WHEN vi.total < 0 OR v.tipo_comprobante = 'notacredito' THEN -vi.cantidad ELSE vi.cantidad END)) as cantidad,
             SUM(vi.total) as monto
         FROM sales v
         JOIN sale_items vi ON vi.sale_id = v.id
@@ -773,7 +773,7 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
         SELECT
             p.nombre as producto,
             p.sku,
-            COALESCE(SUM(vi.cantidad) FILTER (WHERE v.fecha >= CURRENT_DATE - INTERVAL '30 days'), 0) as ventas_30d,
+            COALESCE(SUM((CASE WHEN vi.total < 0 OR v.tipo_comprobante = 'notacredito' THEN -vi.cantidad ELSE vi.cantidad END)) FILTER (WHERE v.fecha >= CURRENT_DATE - INTERVAL '30 days'), 0) as ventas_30d,
             COALESCE((SELECT SUM(s.cantidad) FROM stock s WHERE s.product_id = p.id), 0) as stock_actual
         FROM products p
         LEFT JOIN sale_items vi ON vi.product_id = p.id

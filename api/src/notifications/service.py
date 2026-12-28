@@ -116,7 +116,8 @@ async def create_notification(db: AsyncSession, tenant_id: uuid.UUID, user_id: u
 
 async def create_notification_for_role(db: AsyncSession, tenant_id: uuid.UUID, role_name: str, title: str, body: str, tipo: str, link: Optional[str] = None) -> list[Notification]:
     result = await db.execute(
-        select(User.id).join(UserRole).join(Role).where(and_(User.tenant_id == tenant_id, Role.name == role_name))
+        select(User.id).join(UserRole, UserRole.user_id == User.id).join(Role, Role.id == UserRole.role_id)
+        .where(and_(UserRole.tenant_id == tenant_id, Role.name == role_name, User.activo.is_not(False)))
     )
     user_ids = [row[0] for row in result.all()]
     notifications = []

@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from uuid import UUID
 from io import BytesIO
 
-from sqlalchemy import select, func as sa_func
+from sqlalchemy import or_, case, select, func as sa_func
 from sqlalchemy.ext.asyncio import AsyncSession
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
@@ -90,7 +90,7 @@ async def get_dashboard(
     total_clientes = row[2] or 0
     ticket_promedio = round(total_ventas / max(total_transacciones, 1), 0)
 
-    items_q = select(sa_func.coalesce(sa_func.sum(SaleItem.cantidad), 0))\
+    items_q = select(sa_func.coalesce(sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), 0))\
         .join(Sale, SaleItem.sale_id == Sale.id)\
         .where(Sale.company_id == company_id, Sale.estado.in_(VENTA_CONTADA_ESTADOS))
     items_q = _apply_date_range(items_q, Sale.fecha, desde or month_start, hasta or now)
@@ -120,7 +120,7 @@ async def get_dashboard(
 
     top_q = select(
         SaleItem.product_id,
-        sa_func.sum(SaleItem.cantidad).label("cantidad"),
+        sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)).label("cantidad"),
         sa_func.sum(SaleItem.total).label("total"),
         sa_func.avg(SaleItem.costo_unitario).label("costo_prom"),
     ).join(Sale, SaleItem.sale_id == Sale.id)\
@@ -138,19 +138,15 @@ async def get_dashboard(
     if top_product_ids:
         prod_r = await db.execute(select(Product).where(Product.id.in_(top_product_ids)))
         products_by_id = {p.id: p for p in prod_r.scalars().all()}
-        cat_ids = {p.category_id for p in products_by_id.values() if p.category_id}
+        cat_ids = {p.categoria_id for p in products_by_id.values() if p.categoria_id}
         if cat_ids:
             cat_r = await db.execute(select(ProductCategory).where(ProductCategory.id.in_(cat_ids)))
             categories_by_id = {c.id: c.nombre for c in cat_r.scalars().all()}
 
     top_productos = []
     for tr in top_rows:
-        prod_r = await db.execute(select(Product).where(Product.id == tr.product_id))
-        prod = prod_r.scalar_one_or_none()
-        cat_nombre = None
-        if prod and prod.categoria_id:
-            cat_r = await db.execute(select(ProductCategory.nombre).where(ProductCategory.id == prod.categoria_id))
-            cat_nombre = cat_r.scalar_one_or_none()
+        prod = products_by_id.get(tr.product_id)
+        cat_nombre = categories_by_id.get(prod.categoria_id) if prod else None
         cant = float(tr.cantidad or 0)
         tot = float(tr.total or 0)
         costo = float(tr.costo_prom or 0) * cant
@@ -407,14 +403,14 @@ async def get_alertas_negocio(
 
     q = select(
         SaleItem.product_id,
-        sa_func.sum(SaleItem.cantidad).label("cantidad"),
+        sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)).label("cantidad"),
         sa_func.sum(SaleItem.total).label("total"),
         sa_func.avg(SaleItem.costo_unitario).label("costo_prom"),
     ).join(Sale, SaleItem.sale_id == Sale.id).where(
         Sale.company_id == company_id,
         Sale.estado.in_(VENTA_CONTADA_ESTADOS),
         Sale.fecha >= since_30,
-    ).group_by(SaleItem.product_id).having(sa_func.sum(SaleItem.cantidad) >= 3)
+    ).group_by(SaleItem.product_id).having(sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)) >= 3)
     r = await db.execute(q)
     rows = r.all()
 
@@ -497,7 +493,7 @@ async def get_pnl_data(
     total_ventas = float(r.scalar() or 0)
 
     r = await db.execute(
-        select(sa_func.coalesce(sa_func.sum(SaleItem.costo_unitario * SaleItem.cantidad), 0))
+        select(sa_func.coalesce(sa_func.sum(SaleItem.costo_unitario * case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), 0))
         .join(Sale, SaleItem.sale_id == Sale.id)
         .where(Sale.company_id == company_id, Sale.estado.in_(VENTA_CONTADA_ESTADOS),
                Sale.fecha >= desde, Sale.fecha <= hasta + timedelta(days=1))

@@ -4,7 +4,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select, func, and_, or_, cast, update, text, Date
+from sqlalchemy import case, select, func, and_, or_, cast, update, text, Date
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException
 
@@ -846,7 +846,7 @@ async def get_product_margins(db: AsyncSession, company_id: str, category_id: st
     # Sales this month per product
     start = date.today().replace(day=1)
     r = await db.execute(
-        select(SaleItem.product_id, func.sum(SaleItem.cantidad), func.sum(SaleItem.total))
+        select(SaleItem.product_id, func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), func.sum(SaleItem.total))
         .join(Sale, SaleItem.sale_id == Sale.id)
         .where(Sale.company_id == cid, Sale.fecha >= start, Sale.estado.notin_(["anulado", "cancelado"]))
         .group_by(SaleItem.product_id)

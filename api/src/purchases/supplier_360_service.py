@@ -644,9 +644,9 @@ async def get_supplier_360(db: AsyncSession, company_id: uuid.UUID, supplier_id:
     if product_ids:
         q_sales = select(
             SaleItem.product_id,
-            func.sum(SaleItem.cantidad).label("qty_sold"),
+            func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)).label("qty_sold"),
             func.sum(SaleItem.total).label("revenue"),
-            func.sum(SaleItem.cantidad * func.coalesce(SaleItem.costo_unitario, 0)).label("cogs")
+            func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad) * func.coalesce(SaleItem.costo_unitario, 0)).label("cogs")
         ).join(
             Sale, Sale.id == SaleItem.sale_id
         ).where(

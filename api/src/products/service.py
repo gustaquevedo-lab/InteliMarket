@@ -1,7 +1,7 @@
 """Product and category service with rich 360 view, stats and full data integration"""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
 
+from api.src.common.money import gs
 from api.src.products.models import Product, ProductCategory
 from api.src.products.schemas import ProductCreate, ProductUpdate, CategoryCreate
 from api.src.inventory.models import Stock, Warehouse, InventoryMovement
@@ -263,6 +264,12 @@ async def get_product_by_barcode(db: AsyncSession, company_id: str, barcode: str
     return None
 
 
+async def _desde_promedio(db: AsyncSession, company_id) -> date | None:
+    """El precio promedio real mira 90 días: la historia migrada llega a 2006 y hasta 2021 vino con importes en 0."""
+    from api.src.sales_orders.permisos import CONTROL_ESTRICTO, regla_empresa
+    return date.today() - timedelta(days=90) if await regla_empresa(db, company_id, CONTROL_ESTRICTO) else None
+
+
 async def list_products(
     db: AsyncSession,
     company_id: str,
@@ -469,12 +476,13 @@ async def list_products(
             text("""
                 SELECT product_id,
                        COALESCE(SUM(total), 0) as total_monto,
-                       COALESCE(SUM(cantidad), 0) as total_qty
+                       COALESCE(SUM(CASE WHEN total < 0 OR (total = 0 AND EXISTS (SELECT 1 FROM sales v WHERE v.id = sale_id AND v.tipo_comprobante = 'notacredito')) THEN -cantidad ELSE cantidad END), 0) as total_qty
                 FROM sale_items
                 WHERE product_id = ANY(:p_ids)
+                  AND (CAST(:desde AS date) IS NULL OR sale_id IN (SELECT id FROM sales WHERE company_id = :cid AND fecha >= CAST(:desde AS date) AND estado NOT IN ('anulado', 'cancelado')))
                 GROUP BY product_id
             """),
-            {"p_ids": p_ids}
+            {"p_ids": p_ids, "cid": company_id, "desde": await _desde_promedio(db, company_id)}
         )
         sales_agg_map = {
             r.product_id: (float(r.total_monto) / float(r.total_qty)) if float(r.total_qty) > 0 else None
@@ -483,7 +491,7 @@ async def list_products(
         for p in products:
             pvp_real = sales_agg_map.get(p.id)
             if pvp_real is not None:
-                p.__dict__["precio_promedio_real"] = Decimal(str(round(pvp_real, 0)))
+                p.__dict__["precio_promedio_real"] = gs(pvp_real)
             else:
                 p.__dict__["precio_promedio_real"] = None
 
@@ -831,7 +839,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
             SELECT
                 TO_CHAR(sa.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM') as mes,
                 TO_CHAR(sa.fecha AT TIME ZONE 'America/Asuncion', 'Mon YY') as mes_label,
-                COALESCE(SUM(si.cantidad), 0) as unidades,
+                COALESCE(SUM((CASE WHEN si.total < 0 OR sa.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) as unidades,
                 COALESCE(SUM(si.total), 0) as monto,
                 COUNT(DISTINCT sa.id) as num_ventas
             FROM sale_items si
@@ -868,7 +876,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
     # 6. Rotación (30 días)
     v30_res = await db.execute(
         text("""
-            SELECT COALESCE(SUM(si.cantidad), 0) as total_qty,
+            SELECT COALESCE(SUM((CASE WHEN si.total < 0 OR sa.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) as total_qty,
                    COALESCE(SUM(si.total), 0) as total_monto
             FROM sale_items si
             JOIN sales sa ON sa.id = si.sale_id
@@ -1124,17 +1132,19 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
     precio_regular = float(getattr(product, "precio_regular", None) or precio)
 
     # 12b. Consulta de Ventas Históricas Totales para calcular Precio de Venta Promedio Ponderado Real
+    desde_promedio = await _desde_promedio(db, product.company_id)
     sales_agg_rows = await db.execute(
         text("""
             SELECT 
-                COALESCE(SUM(si.cantidad), 0) as total_qty,
+                COALESCE(SUM((CASE WHEN si.total < 0 OR sa.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) as total_qty,
                 COALESCE(SUM(si.total), 0) as total_monto,
                 COUNT(DISTINCT sa.id) as tickets_count
             FROM sale_items si
             JOIN sales sa ON sa.id = si.sale_id
             WHERE si.product_id = :p_id
+              AND (CAST(:desde AS date) IS NULL OR (sa.fecha >= CAST(:desde AS date) AND sa.estado NOT IN ('anulado', 'cancelado')))
         """),
-        {"p_id": p_uuid}
+        {"p_id": p_uuid, "desde": desde_promedio}
     )
     s_agg = sales_agg_rows.first()
     ventas_totales_qty = float(s_agg.total_qty) if s_agg else 0.0
@@ -1143,12 +1153,12 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
 
     # Precio Venta Promedio Ponderado Real (PVP Efectivo en Caja)
     if ventas_totales_qty > 0:
-        pvp_promedio_real = round(ventas_totales_monto / ventas_totales_qty, 2)
+        pvp_promedio_real = int(gs(ventas_totales_monto / ventas_totales_qty))
     else:
         pvp_promedio_real = precio
 
     if ventas_30d_qty > 0:
-        pvp_promedio_30d = round(ventas_30d_monto / ventas_30d_qty, 2)
+        pvp_promedio_30d = int(gs(ventas_30d_monto / ventas_30d_qty))
     else:
         pvp_promedio_30d = pvp_promedio_real
 
@@ -1198,6 +1208,7 @@ async def get_product_360(db: AsyncSession, product_id: str) -> dict | None:
     margen_ponderado_analisis = {
         "precio_lista": precio,
         "precio_promedio_real": pvp_promedio_real,
+        "promedio_desde": desde_promedio.isoformat() if desde_promedio else None,
         "precio_promedio_30d": pvp_promedio_30d,
         "costo_promedio_ppp": costo_ppp,
         "ultimo_costo": costo_ult,

@@ -247,9 +247,9 @@ async def delete_label_template(
 # WEIGHT LOGS
 # ═══════════════════════════════════════════════════════════════
 
+@router.get("/{scale_id}/weight-logs")
 @router.get("/-/weight-logs")
 @router.get("/weight-logs")
-@router.get("/{scale_id}/weight-logs")
 async def list_weight_logs(
     scale_id: str | None = None,
     limit: int = Query(50, le=200),

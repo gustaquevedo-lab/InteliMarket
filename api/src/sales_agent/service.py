@@ -40,7 +40,7 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
     totales_query = await db.execute(text("""
         SELECT 
             COALESCE(SUM(si.total), 0) AS total_facturado,
-            COALESCE(SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, si.precio_unitario * 0.75) * si.cantidad), 0) AS total_cmv,
+            COALESCE(SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, si.precio_unitario * 0.75) * (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) AS total_cmv,
             COUNT(DISTINCT s.id) AS total_tickets,
             COUNT(DISTINCT p.id) AS total_skus,
             EXTRACT(DAY FROM CURRENT_DATE) AS dia_actual,
@@ -79,9 +79,9 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
         SELECT 
             COALESCE(c.nombre, 'Almacén General') AS categoria,
             COUNT(si.id) AS transacciones,
-            SUM(si.cantidad) AS unidades,
+            SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) AS unidades,
             SUM(si.total) AS facturacion,
-            SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, si.precio_unitario * 0.75) * si.cantidad) AS cmv
+            SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, si.precio_unitario * 0.75) * (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) AS cmv
         FROM sale_items si
         JOIN products p ON p.id = si.product_id
         LEFT JOIN product_categories c ON c.id = p.categoria_id
@@ -147,7 +147,7 @@ async def get_executive_analysis(db: AsyncSession, company_id: str) -> SalesRent
             COALESCE(c.nombre, 'General') AS categoria,
             ROUND(AVG(si.precio_unitario)) AS precio_venta_real,
             ROUND(AVG(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, p.precio_venta * 0.75))) AS costo_real,
-            SUM(si.cantidad) AS cant_vendida,
+            SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) AS cant_vendida,
             SUM(si.total) AS facturacion
         FROM sale_items si
         JOIN products p ON p.id = si.product_id

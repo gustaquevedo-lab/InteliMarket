@@ -872,7 +872,7 @@ async def get_customer_profile_360(db: AsyncSession, company_id: str, customer_i
             COALESCE(p.nombre, 'Producto ' || SUBSTRING(si.product_id::text, 1, 8)) as producto_nombre,
             COALESCE(cat.nombre, 'General') as categoria,
             COUNT(DISTINCT s.id) as veces_comprado,
-            SUM(si.cantidad) as cantidad_total,
+            SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) as cantidad_total,
             SUM(si.total) as monto_total
         FROM sale_items si
         JOIN sales s ON si.sale_id = s.id

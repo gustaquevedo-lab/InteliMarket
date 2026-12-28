@@ -7,7 +7,7 @@ from typing import Optional, List, Dict, Any
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_, or_, desc, asc, text
+from sqlalchemy import case, select, func, and_, or_, desc, asc, text
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
 
@@ -136,7 +136,7 @@ async def _build_kpi_snapshot(
         descuento_total = Decimal(str(row.descuentos or 0))
 
         # Count products
-        qi = select(func.coalesce(func.sum(SaleItem.cantidad), 0)).join(Sale).where(
+        qi = select(func.coalesce(func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), 0)).join(Sale).where(
             and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end)
         )
         if branch_id:
@@ -220,7 +220,7 @@ async def _build_kpi_snapshot(
         from api.src.sales.models import Sale, SaleItem
         qm = select(
             func.coalesce(func.sum(SaleItem.total), 0),
-            func.coalesce(func.sum(SaleItem.costo_unitario * SaleItem.cantidad), 0),
+            func.coalesce(func.sum(SaleItem.costo_unitario * case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)), 0),
         ).select_from(SaleItem).join(Sale, Sale.id == SaleItem.sale_id).where(
             and_(Sale.company_id == company_id, Sale.fecha >= start, Sale.fecha < end, Sale.estado == "confirmado")
         )
@@ -332,7 +332,7 @@ async def build_dashboard(
         q = (
             select(
                 Product.id, Product.nombre, Product.sku, Product.codigo_barra,
-                func.sum(SaleItem.cantidad).label("qty"),
+                func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)).label("qty"),
                 func.sum(SaleItem.total).label("total"),
             )
             .join(SaleItem, SaleItem.product_id == Product.id)
@@ -605,9 +605,9 @@ async def coupons_dashboard(db: AsyncSession, company_id: UUID) -> Dict[str, Any
     """Aggregate coupon stats for dashboard."""
     q = select(
         func.count(models.Coupon.id).label("total"),
-        func.sum(func.case((models.Coupon.estado == "activo", 1), else_=0)).label("activos"),
-        func.sum(func.case((models.Coupon.estado == "expirado", 1), else_=0)).label("expirados"),
-        func.sum(func.case((models.Coupon.estado == "agotado", 1), else_=0)).label("agotados"),
+        func.sum(case((models.Coupon.estado == "activo", 1), else_=0)).label("activos"),
+        func.sum(case((models.Coupon.estado == "expirado", 1), else_=0)).label("expirados"),
+        func.sum(case((models.Coupon.estado == "agotado", 1), else_=0)).label("agotados"),
     ).where(models.Coupon.company_id == company_id)
     r = await db.execute(q)
     row = r.one()

@@ -88,6 +88,16 @@ async def predict_churn(
     return await service.predict_churn(db, user["company_id"], customer_id)
 
 
+@router.get("/churn/high-risk")
+async def list_high_risk(
+    min_score: float = Query(50),
+    limit: int = Query(50),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    return await service.list_high_risk_churn(db, user["company_id"], min_score, limit)
+
+
 @router.get("/churn/{customer_id}")
 async def get_churn(
     customer_id: str,
@@ -98,16 +108,6 @@ async def get_churn(
     if not result:
         raise HTTPException(status_code=404, detail="Churn prediction not found — run predict first")
     return result
-
-
-@router.get("/churn/high-risk")
-async def list_high_risk(
-    min_score: float = Query(50),
-    limit: int = Query(50),
-    db: AsyncSession = Depends(get_db),
-    user=Depends(require_auth),
-):
-    return await service.list_high_risk_churn(db, user["company_id"], min_score, limit)
 
 
 @router.post("/lifecycle/compute/{customer_id}")
@@ -322,4 +322,3 @@ async def list_customer_offers(
         return await service.get_customer_offers(db, str(user["company_id"]), customer_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error al obtener ofertas: {str(e)}")
-

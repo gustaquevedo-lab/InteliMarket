@@ -1580,7 +1580,7 @@ async def run_forecast(db: AsyncSession, rule_id: str) -> dict:
     for pid in product_ids:
         sales_result = await db.execute(
             text("""
-                SELECT DATE(s.fecha) as dia, SUM(si.cantidad) as total_qty
+                SELECT DATE(s.fecha) as dia, SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) as total_qty
                 FROM sales s
                 JOIN sale_items si ON si.sale_id = s.id
                 WHERE s.company_id = :cid
@@ -1724,7 +1724,7 @@ async def generate_purchase_suggestions(db: AsyncSession, company_id: str) -> di
 
             sales_result = await db.execute(
                 text("""
-                    SELECT DATE(s.fecha) as dia, SUM(si.cantidad) as total_qty
+                    SELECT DATE(s.fecha) as dia, SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) as total_qty
                     FROM sales s
                     JOIN sale_items si ON si.sale_id = s.id
                     WHERE s.company_id = :cid
@@ -3143,7 +3143,7 @@ async def calculate_smart_replenishment_preview(
             GROUP BY product_id
         ) stk ON stk.product_id = p.id
         LEFT JOIN (
-            SELECT si.product_id, SUM(si.cantidad) as total_vendido
+            SELECT si.product_id, SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) as total_vendido
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             WHERE s.company_id = :cid
@@ -3154,12 +3154,12 @@ async def calculate_smart_replenishment_preview(
         LEFT JOIN (
             SELECT 
                 si.product_id,
-                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW()) THEN si.cantidad ELSE 0 END) as v_mes_actual,
-                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '1 month') AND s.fecha < DATE_TRUNC('month', NOW()) THEN si.cantidad ELSE 0 END) as v_m1,
-                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '2 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '1 month') THEN si.cantidad ELSE 0 END) as v_m2,
-                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '3 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '2 month') THEN si.cantidad ELSE 0 END) as v_m3,
-                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '4 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '3 month') THEN si.cantidad ELSE 0 END) as v_m4,
-                SUM(CASE WHEN (COALESCE(si.descuento_monto, 0) > 0 OR COALESCE(si.descuento_pct, 0) > 0) AND s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '4 month') THEN si.cantidad ELSE 0 END) as v_promo_qty
+                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW()) THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_mes_actual,
+                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '1 month') AND s.fecha < DATE_TRUNC('month', NOW()) THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_m1,
+                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '2 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '1 month') THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_m2,
+                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '3 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '2 month') THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_m3,
+                SUM(CASE WHEN s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '4 month') AND s.fecha < DATE_TRUNC('month', NOW() - INTERVAL '3 month') THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_m4,
+                SUM(CASE WHEN (COALESCE(si.descuento_monto, 0) > 0 OR COALESCE(si.descuento_pct, 0) > 0) AND s.fecha >= DATE_TRUNC('month', NOW() - INTERVAL '4 month') THEN (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) ELSE 0 END) as v_promo_qty
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             WHERE s.company_id = :cid

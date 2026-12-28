@@ -51,7 +51,7 @@ async def compute_daily_pnl(
 
     cost_row = (await db.execute(
         text("""
-            SELECT COALESCE(SUM(si.costo_unitario * si.cantidad), 0) AS cost_of_sales
+            SELECT COALESCE(SUM(si.costo_unitario * (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)), 0) AS cost_of_sales
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             WHERE s.company_id = :cid AND s.estado = 'confirmado' AND s.fecha::date = :fecha
@@ -84,7 +84,7 @@ async def compute_daily_pnl(
         text("""
             SELECT p.nombre AS name,
                    COALESCE(SUM(si.total), 0) AS sales,
-                   COALESCE(SUM(si.total - (COALESCE(si.costo_unitario, 0) * si.cantidad)), 0) AS margin
+                   COALESCE(SUM(si.total - (COALESCE(si.costo_unitario, 0) * (CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END))), 0) AS margin
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             JOIN products p ON p.id = si.product_id

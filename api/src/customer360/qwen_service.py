@@ -90,7 +90,7 @@ async def get_customer_consumption_vector(db: AsyncSession, customer: Customer) 
             COALESCE(p.ultimo_costo, p.costo_promedio, 0) as costo,
             COALESCE(p.precio_venta, 0) as precio_normal,
             COUNT(DISTINCT si.sale_id) as veces,
-            SUM(si.cantidad) as cantidad,
+            SUM((CASE WHEN si.total < 0 THEN -si.cantidad ELSE si.cantidad END)) as cantidad,
             SUM(si.total) as monto_total
         FROM customer_sales cs
         JOIN sale_items si ON si.sale_id = cs.id

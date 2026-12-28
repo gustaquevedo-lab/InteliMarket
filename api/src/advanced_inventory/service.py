@@ -466,7 +466,7 @@ async def get_replenish_suggestions(db: AsyncSession, company_id: str) -> list[d
             LEFT JOIN suppliers sup ON sup.id = r.supplier_id
             LEFT JOIN stock st ON st.warehouse_id = r.warehouse_id AND st.product_id = r.product_id
             LEFT JOIN (
-                SELECT si.product_id, SUM(si.cantidad) / 30.0 AS velocidad
+                SELECT si.product_id, SUM((CASE WHEN si.total < 0 OR sa.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) / 30.0 AS velocidad
                 FROM sale_items si
                 JOIN sales sa ON sa.id = si.sale_id
                 WHERE sa.company_id = :company_id

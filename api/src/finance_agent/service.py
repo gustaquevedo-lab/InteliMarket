@@ -133,7 +133,7 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
     q_sales_m = text("""
         SELECT 
             COALESCE(SUM(si.total), 0) as total_v,
-            COALESCE(SUM(si.cantidad * si.costo_unitario), 0) as total_c
+            COALESCE(SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END) * si.costo_unitario), 0) as total_c
         FROM sale_items si
         JOIN sales s ON si.sale_id = s.id
         WHERE s.company_id = :cid

@@ -619,6 +619,11 @@ async def generate_cash_flow(
     return await service.generate_projection(db, company_id, dias)
 
 
+@router.post("/cash-flow/alert-check", response_model=dict)
+async def trigger_cash_flow_alert_check(company_id: str = Query(), db: AsyncSession = Depends(get_db)):
+    return await service.check_negative_cash_flow_alert(db, company_id)
+
+
 @router.post("/cash-flow/{projection_id}", response_model=CashFlowProjectionResponse)
 async def update_projection(projection_id: str, body: CashFlowProjectionUpdate, db: AsyncSession = Depends(get_db)):
     result = await service.update_projection(db, projection_id, body)
@@ -640,11 +645,6 @@ async def get_cash_flow_alert_config(company_id: str = Query(), db: AsyncSession
 @router.put("/cash-flow/alert-config", response_model=CashFlowAlertConfig)
 async def update_cash_flow_alert_config(body: CashFlowAlertConfig, company_id: str = Query(), db: AsyncSession = Depends(get_db)):
     return await service.update_cash_flow_alert_config(db, company_id, body)
-
-
-@router.post("/cash-flow/alert-check", response_model=dict)
-async def trigger_cash_flow_alert_check(company_id: str = Query(), db: AsyncSession = Depends(get_db)):
-    return await service.check_negative_cash_flow_alert(db, company_id)
 
 
 # ── Budgets ────────────────────────────────────────────────────────────────────
@@ -1037,4 +1037,3 @@ async def get_payment_order_pdf(
         media_type="application/pdf",
         headers={"Content-Disposition": f"inline; filename={filename}", "Content-Length": str(len(pdf_bytes))}
     )
-

@@ -155,7 +155,7 @@ async def fleet_dashboard(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await fleet_service.get_fleet_dashboard(db, UUID(user["tenant_id"]))
+    return await fleet_service.get_fleet_dashboard(db, UUID(user["tenant_id"]), UUID(user["company_id"]))
 
 
 # ── Maintenance ──────────────────────────────────────────────────

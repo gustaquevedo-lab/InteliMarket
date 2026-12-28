@@ -115,14 +115,14 @@ async def submit_checklist(db: AsyncSession, tenant_id: UUID, data: dict):
 
 # ── Dashboard ────────────────────────────────────────────────────
 
-async def get_fleet_dashboard(db: AsyncSession, tenant_id: UUID) -> dict:
+async def get_fleet_dashboard(db: AsyncSession, tenant_id: UUID, company_id: UUID) -> dict:
     # Total vehicles
-    r = await db.execute(select(func.count(Vehicle.id)).where(Vehicle.tenant_id == tenant_id))
+    r = await db.execute(select(func.count(Vehicle.id)).where(Vehicle.company_id == company_id))
     total_vehicles = r.scalar() or 0
 
     # Active vehicles (with active driver assigned)
     r = await db.execute(
-        select(func.count(Vehicle.id)).where(Vehicle.tenant_id == tenant_id, Vehicle.driver_id.isnot(None), Vehicle.activo == True)
+        select(func.count(Vehicle.id)).where(Vehicle.company_id == company_id, Vehicle.driver_id.isnot(None), Vehicle.activo == True)
     )
     active_vehicles = r.scalar() or 0
 

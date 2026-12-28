@@ -148,6 +148,7 @@ export default function Product360Modal({ data, onClose, onPriceUpdated }: Props
   const margenPond = data.margen_ponderado_analisis || {
     precio_lista: m.precio_venta,
     precio_promedio_real: m.precio_venta_promedio_real || m.precio_venta,
+    promedio_desde: null as string | null,
     precio_promedio_30d: m.precio_venta_promedio_30d || m.precio_venta,
     costo_promedio_ppp: m.costo_promedio || m.costo_unitario || 0,
     ultimo_costo: m.ultimo_costo || p.ultimo_costo || m.costo_unitario || 0,
@@ -458,7 +459,7 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
               {/* Strip de métricas ejecutivas con MARGEN REAL PONDERADO */}
               <div className="flex flex-wrap items-center gap-3 mt-2.5 text-xs">
                 <div className="flex items-center gap-1">
-                  <span className="text-[10px] text-slate-400 font-bold uppercase">PVP Promedio:</span>
+                  <span className="text-[10px] text-slate-400 font-bold uppercase">PVP Promedio{margenPond.promedio_desde ? " (90 días)" : ""}:</span>
                   <span className="font-black font-mono text-emerald-600 dark:text-emerald-400">{formatPYG(margenPond.precio_promedio_real)}</span>
                   {margenPond.precio_promedio_real !== m.precio_venta && (
                     <span className="text-[10px] text-slate-400 font-mono">(Lista: {formatPYG(m.precio_venta)})</span>
@@ -694,7 +695,7 @@ Español paraguayo comercial, máx 200 palabras con viñetas •.`,
                 </div>
 
                 <div className="p-4 rounded-2xl bg-emerald-50/50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800">
-                  <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">PVP Promedio Real (en Caja)</span>
+                  <span className="text-[10px] font-bold uppercase text-slate-400 block mb-1">PVP Promedio Real{margenPond.promedio_desde ? " (90 días)" : " (en Caja)"}</span>
                   <p className="text-2xl font-black font-mono text-emerald-600 dark:text-emerald-400">{formatPYG(margenPond.precio_promedio_real)}</p>
                   <p className="text-[11px] text-slate-500 mt-1">Margen Real: <strong className="text-emerald-600">{margenPond.margen_bruto_real_pct}%</strong> (PVP vs PPP)</p>
                 </div>

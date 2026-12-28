@@ -1,4 +1,4 @@
-from sqlalchemy import select, delete, func as sa_func, and_, desc, extract
+from sqlalchemy import or_, case, select, delete, func as sa_func, and_, desc, extract
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone, date, timedelta
 from typing import Optional
@@ -951,7 +951,7 @@ async def _get_sales_history(
         SaleItem.product_id,
         Sale.customer_id,
         sa_func.date(Sale.fecha),
-        sa_func.sum(SaleItem.cantidad).label("total_qty"),
+        sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)).label("total_qty"),
     ).join(Sale, Sale.id == SaleItem.sale_id).where(
         Sale.company_id == company_id,
         Sale.fecha >= one_year_ago,
@@ -986,21 +986,14 @@ async def _get_current_stock(
     db: AsyncSession, company_id: uuid.UUID, product_ids: list[str]
 ) -> dict[str, float]:
     """Get current stock from inventory for given products."""
-    stock_map = {}
-    try:
-        from api.src.inventory.models import Stock
-        for pid_str in product_ids:
-            result = await db.execute(
-                select(sa_func.sum(Stock.cantidad)).where(
-                    Stock.product_id == uuid.UUID(pid_str),
-                    Stock.company_id == company_id,
-                )
-            )
-            stock = result.scalar() or 0
-            stock_map[pid_str] = float(stock)
-    except Exception:
-        pass
-    return stock_map
+    from api.src.inventory.models import Stock, Warehouse
+    filas = await db.execute(
+        select(Stock.product_id, sa_func.sum(Stock.cantidad)).where(
+            Stock.product_id.in_([uuid.UUID(p) for p in product_ids]),
+            Stock.warehouse_id.in_(select(Warehouse.id).where(Warehouse.company_id == company_id)),
+        ).group_by(Stock.product_id)
+    )
+    return {p: 0.0 for p in product_ids} | {str(p): float(n or 0) for p, n in filas.all()}
 
 
 async def _get_pending_po_qty(
@@ -1153,7 +1146,7 @@ async def _get_sales_by_date_product(
             select(
                 SaleItem.product_id,
                 sa_func.date(Sale.fecha),
-                sa_func.sum(SaleItem.cantidad),
+                sa_func.sum(case((or_(SaleItem.total < 0, Sale.tipo_comprobante == "notacredito"), -SaleItem.cantidad), else_=SaleItem.cantidad)),
             ).join(Sale, Sale.id == SaleItem.sale_id).where(
                 Sale.company_id == company_id,
                 Sale.estado.in_(["completado", "entregado", "facturado"]),

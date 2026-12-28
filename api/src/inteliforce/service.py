@@ -387,7 +387,7 @@ async def get_targets_breakdown(db: AsyncSession, rep, periodo_inicio: date, per
 async def get_top_products(db: AsyncSession, company_id: str, customer_id: str, limit: int = 8) -> list[dict]:
     # Optimizado: acotar a los últimos 180 días con fallback a histórico si no hay compras recientes
     query = text("""
-        SELECT si.product_id, p.nombre, p.sku, SUM(si.cantidad) AS cantidad_total, MAX(s.fecha)::date AS ultima_compra
+        SELECT si.product_id, p.nombre, p.sku, SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) AS cantidad_total, MAX(s.fecha)::date AS ultima_compra
         FROM sale_items si
         JOIN sales s ON s.id = si.sale_id
         JOIN products p ON p.id = si.product_id
@@ -401,7 +401,7 @@ async def get_top_products(db: AsyncSession, company_id: str, customer_id: str, 
     rows = result.fetchall()
     if not rows:
         query_all = text("""
-            SELECT si.product_id, p.nombre, p.sku, SUM(si.cantidad) AS cantidad_total, MAX(s.fecha)::date AS ultima_compra
+            SELECT si.product_id, p.nombre, p.sku, SUM((CASE WHEN si.total < 0 OR s.tipo_comprobante = 'notacredito' THEN -si.cantidad ELSE si.cantidad END)) AS cantidad_total, MAX(s.fecha)::date AS ultima_compra
             FROM sale_items si
             JOIN sales s ON s.id = si.sale_id
             JOIN products p ON p.id = si.product_id
@@ -430,7 +430,7 @@ async def suele_llevar(
             SELECT s.customer_id, si.product_id, (s.fecha AT TIME ZONE 'America/Asuncion')::date AS d, SUM(si.cantidad) AS q
             FROM sales s JOIN sale_items si ON si.sale_id = s.id
             WHERE s.company_id = :cid AND s.customer_id = ANY(:clientes) AND s.estado NOT IN ('anulado', 'cancelado')
-              AND s.fecha >= CAST(:hoy AS date) - 180 AND si.precio_unitario > 0 AND si.product_id = ANY(:productos)
+              AND s.fecha >= CAST(:hoy AS date) - 180 AND si.precio_unitario > 0 AND si.total >= 0 AND s.tipo_comprobante IS DISTINCT FROM 'notacredito' AND si.product_id = ANY(:productos)
             GROUP BY 1, 2, 3),
         compras AS (SELECT customer_id, COUNT(DISTINCT d) AS compras FROM dia WHERE d < CAST(:hoy AS date) GROUP BY 1),
         habito AS (

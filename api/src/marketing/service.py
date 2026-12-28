@@ -283,12 +283,12 @@ async def check_stock_alerts(db: AsyncSession, company_id: str) -> list[dict]:
     )
     alerts = list(alerts_r.scalars().all())
 
-    from api.src.inventory.models import Stock
+    from api.src.inventory.models import Stock, Warehouse
     notifications = []
     for alert in alerts:
         sr = await db.execute(
             select(func.coalesce(func.sum(Stock.cantidad), 0))
-            .where(Stock.product_id == alert.product_id, Stock.company_id == UUID(company_id))
+            .where(Stock.product_id == alert.product_id, Stock.warehouse_id.in_(select(Warehouse.id).where(Warehouse.company_id == UUID(company_id))))
         )
         stock = float(sr.scalar() or 0)
         if stock > 0:
