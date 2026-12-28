@@ -62,6 +62,22 @@ ESCRITURA = [(re.compile(r"^(?:/api)?/v1/(?:companies/[^/]+/)?" + patron), permi
     (r"distribuidora/viajes/facturas/impresion", ("viajes:operate", "ruta_caja:operate", "sales:write")),
     (r"(distribuidora/routes|distribuidora/viajes/vehicles|logistics/routes|intelientregas/(vehicles|zones|fleet)|intelientregas/routes(?!/[^/]+/(start|complete)))(/|$)",
      ("viajes:operate",)),
+    # 11-12: lo que en el legacy pedia una clave propia y aca alcanzaba con haber entrado
+    (r"(security/|migration/|verticals/company|email/|inteliaudit/|sifen/timbrados|distribuidora/cargos-columbia/reglas"
+     r"|whatsapp/(config|connect|disconnect|toggle-auto-reply|chatbot-config|flow))", ("companies:write",)),
+    (r"(payment-methods|payments|financings|fixed-assets|intelicont|pyg-diario|integrated-finance/(withholding|account-plan|collection|reconciliation))(/|$)", FINANZAS),
+    (r"(vault|caja/(treasury-remittances|shortages))(/|$)", ("ruta_caja:authorize", *FINANZAS)),
+    (r"cheques(/|$)", ("ruta_caja:operate", "credit:approve", *FINANZAS)),
+    (r"(cash-(sessions|registers|handoffs|drop-requests)|delivery-notes|distribuidora/delivery-notes)(/|$)", ("sales:write", "viajes:operate", "ruta_caja:operate", *FINANZAS)),
+    (r"((discounts|kits|variants)(/|$)|sales-agent/(apply-price|recommendations))", ("price_lists:write", "products:write")),
+    (r"commission-rules(/|$)", ("accounting:write",)),
+    (r"(commercial-agreements|rebates|supplier-(contracts|negotiations|nc-requests)|purchase-\w+|distribuidora/(supplier-agreements|containers|po-approval-config))(/|$)", COMPRAS),
+    (r"supplier-kpis/", ("purchases:approve", "price_lists:write")),   # metas del proveedor: compras y gerencia comercial
+    (r"distribuidora/(customer-agreements|sellers)(/|$)", ("customers:write",)),
+    (r"credit-accounts/(mora|dunning)/", ("credit:approve", "accounting:write")),
+    (r"sales(/|$)", ("sales:write", "orders:manage")),
+    (r"quotes(/|$)", ("sales:write", "orders:manage", "orders:create")),
+    (r"returns(/|$)", ("sales:write", "sales:cancel", "orders:manage", "ruta_caja:operate", "viajes:operate")),
 ]]
 
 

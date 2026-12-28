@@ -128,6 +128,7 @@ async def reject_return(
     if lvl < 1:
         raise HTTPException(status_code=403, detail="No autorizado: se requiere rol Encargado, Gerente o Director")
     motivo_txt = (motivo or (body.motivo if body else "") or "").strip() or "Rechazado"
+    motivo_txt += f" ({user.get('user_nombre') or user.get('user_email') or user['id']})"
     result = await service.reject_return(db, return_id, motivo_txt)
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo rechazar la devolución")

@@ -301,3 +301,51 @@ async def test_no_se_cancela_un_pedido_que_esta_en_un_camion(monkeypatch):
         await so_router.change_order_status(str(pedido.id), "cancelado", None, AsyncMock(), USER)
     assert "ACH 026" in e.value.detail
     cambio.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("metodo,ruta,permiso", [
+    ("POST", "/api/v1/vault/deposit", "ruta_caja:deposit"), ("PATCH", "/api/v1/cheques/x/estado", "credit:approve"),
+    ("PUT", "/api/v1/sales/x", "orders:manage"), ("POST", "/api/v1/returns", "viajes:operate"),
+    ("POST", "/api/v1/sales-agent/apply-price", "price_lists:write"), ("POST", "/api/v1/security/api-keys", "companies:write"),
+    ("POST", "/api/v1/purchase-rfqs/x/award", "purchases:create"), ("POST", "/api/v1/companies/x/payment-methods", "accounting:write"),
+])
+async def test_accion_delicada_pide_su_permiso(monkeypatch, metodo, ruta, permiso):
+    for estricto, propios, pasa in ((True, ("customers:view", "orders:create"), False), (True, (permiso,), True), (False, (), True)):
+        _estricto(monkeypatch, estricto, propios)
+        if pasa:
+            await permisos.exigir_modulo(AsyncMock(), USER, metodo, ruta)
+        else:
+            with pytest.raises(HTTPException) as e:
+                await permisos.exigir_modulo(AsyncMock(), USER, metodo, ruta)
+            assert e.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_pedido_nuevo_y_lecturas_siguen_abiertos(monkeypatch):
+    _estricto(monkeypatch, True, ("orders:create",))
+    for metodo, ruta in (("POST", "/api/v1/sales-orders"), ("GET", "/api/v1/sales/x"), ("POST", "/api/v1/inteliforce/orders")):
+        await permisos.exigir_modulo(AsyncMock(), USER, metodo, ruta)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("estricto,nivel,propia,codigo", [(True, 0, False, 403), (True, 1, True, 403), (True, 1, False, None), (False, 0, False, None)])
+async def test_solicitud_de_supervisor_la_resuelve_quien_tiene_nivel(monkeypatch, estricto, nivel, propia, codigo):
+    from api.src.supervisor_requests import router as sup
+    from api.src.supervisor_requests.schemas import SupervisorAuthRequestResolve
+
+    pedido = SimpleNamespace(company_id=USER["company_id"], cajero_id=USER["id"] if propia else uuid.uuid4())
+    resolver = AsyncMock(return_value=pedido)
+    monkeypatch.setattr(sup, "regla_empresa", AsyncMock(return_value=estricto))
+    monkeypatch.setattr(sup, "resolve_user_approval_level", AsyncMock(return_value=nivel))
+    monkeypatch.setattr(sup.service, "get_request", AsyncMock(return_value=pedido))
+    monkeypatch.setattr(sup.service, "resolve_request", resolver)
+    otro = uuid.uuid4()
+    llamada = sup.resolve_request("x", SupervisorAuthRequestResolve(aprobado=True, resuelto_por=otro, resuelto_por_nombre="Otra"), AsyncMock(), USER)
+    if codigo:
+        with pytest.raises(HTTPException) as e:
+            await llamada
+        assert e.value.status_code == codigo and not resolver.called
+    else:
+        await llamada
+        assert str(resolver.call_args.args[2].resuelto_por) == (USER["id"] if estricto else str(otro))
