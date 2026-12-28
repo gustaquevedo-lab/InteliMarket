@@ -11,6 +11,7 @@ from uuid import UUID
 from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.config import settings
+from api.src.sales_orders import permisos
 from api.src.sueldok import pagos, service
 
 router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"], dependencies=[Depends(require_auth)])
@@ -18,9 +19,21 @@ router = APIRouter(prefix="/api/v1/sueldok", tags=["sueldok"], dependencies=[Dep
 DEFAULT_COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
 
-def _exigir_rol_sueldos(user: dict = Depends(require_auth)) -> None:
+def _opera_sueldos(user: Any) -> bool:
     rol = (user.get("rol") or "").lower() if isinstance(user, dict) else ""
-    if not ((isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")):
+    return bool(isinstance(user, dict) and user.get("is_superadmin")) or rol in ("admin", "superadmin", "super_admin", "owner", "gerente", "tesoreria", "rrhh")
+
+
+async def _exigir_ver_sueldos(user: dict = Depends(require_auth), db: AsyncSession = Depends(get_db)) -> None:
+    """Mirar no es operar: con control estricto alcanza el permiso sueldok:view (así los ve la gerencia comercial)."""
+    if _opera_sueldos(user) or (await permisos.regla_empresa(db, user["company_id"], permisos.CONTROL_ESTRICTO)
+                                and await permisos.tiene_permiso(db, user, "sueldok:view")):
+        return
+    raise HTTPException(status_code=403, detail="No autorizado para ver sueldos.")
+
+
+def _exigir_rol_sueldos(user: dict = Depends(require_auth)) -> None:
+    if not _opera_sueldos(user):
         raise HTTPException(status_code=403, detail="No autorizado para operar períodos de sueldos.")
 
 
@@ -184,14 +197,13 @@ async def send_novedades(
         raise HTTPException(status_code=400, detail=str(e))
 
 
-@router.get("/periods/{periodo_ym}/planilla")
+@router.get("/periods/{periodo_ym}/planilla", dependencies=[Depends(_exigir_ver_sueldos)])
 async def planilla_sueldok(
     periodo_ym: str,
     company_id: Optional[str] = Query(None),
     db: AsyncSession = Depends(get_db),
     user: dict = Depends(require_auth),
 ):
-    _exigir_rol_sueldos(user)
     try:
         return await service.traer_planilla(db, _cid(user, company_id), periodo_ym)
     except ValueError as e:
@@ -284,10 +296,9 @@ async def available_events():
     return service.get_available_events()
 
 
-@router.get("/live-overview")
+@router.get("/live-overview", dependencies=[Depends(_exigir_ver_sueldos)])
 async def live_overview(user: dict = Depends(require_auth)):
     """Proxy server-side hacia SueldOK para no exponer apiKey en el navegador. Trae los salarios de todos."""
-    _exigir_rol_sueldos(user)
     import httpx
     api_key = (settings.sueldok_api_key or "").strip()
     if not api_key:
@@ -301,7 +312,7 @@ async def live_overview(user: dict = Depends(require_auth)):
         )
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"SueldOK respondió HTTP {resp.status_code}")
-    return resp.json()
+    return {**resp.json(), "puede_operar": _opera_sueldos(user)}
 
 
 @router.post("/live-sso")

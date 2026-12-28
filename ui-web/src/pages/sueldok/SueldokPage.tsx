@@ -54,7 +54,7 @@ export default function SueldokPage() {
     company?: any
     metrics?: any
     employees?: any[]
-    todayAttendance?: any[]
+    puede_operar?: boolean; todayAttendance?: any[]
   } | null>(null)
   const [selectedPunchPhoto, setSelectedPunchPhoto] = useState<{
     photoUrl: string
@@ -203,7 +203,7 @@ export default function SueldokPage() {
           </button>
 
           {/* Botón Abrir SueldOK con SSO */}
-          <button
+          {data?.puede_operar !== false && <button
             onClick={handleLaunchSso}
             disabled={ssoLoading}
             style={{
@@ -215,7 +215,7 @@ export default function SueldokPage() {
           >
             <ExternalLink style={{ width: 16, height: 16 }} />
             {ssoLoading ? "Iniciando SSO..." : "Abrir SueldOK"}
-          </button>
+          </button>}
         </div>
       </div>
 

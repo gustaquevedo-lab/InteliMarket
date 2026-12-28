@@ -148,15 +148,17 @@ def test_la_planilla_muestra_las_diferencias():
         _planilla([], [], periodo="2026-11")
 
 
-def test_un_vendedor_no_ve_sueldos_ni_entra_a_sueldok():
+def test_un_vendedor_no_ve_sueldos_ni_entra_a_sueldok(monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from api.src.auth.middleware import require_auth
     from api.src.db import get_db
-    from api.src.sueldok.router import router
+    from api.src.sueldok.router import permisos, router
+    monkeypatch.setattr(permisos, "regla_empresa", AsyncMock(return_value=True))
+    monkeypatch.setattr(permisos, "tiene_permiso", AsyncMock(return_value=False))
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[require_auth] = lambda: {"sub": "u", "rol": "vendedor"}
+    app.dependency_overrides[require_auth] = lambda: {"sub": "u", "rol": "vendedor", "company_id": "c"}
     app.dependency_overrides[get_db] = lambda: None
     c = TestClient(app)
     b = "/api/v1/sueldok"
