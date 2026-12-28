@@ -144,9 +144,9 @@ def ruc_dv(ruc, dv):
 
 
 def iva_tasa(grav10, grav5, exentas):
-    if grav10 and float(grav10) > 0:
+    if grav10 and float(grav10):
         return Decimal("10")
-    if grav5 and float(grav5) > 0:
+    if grav5 and float(grav5):
         return Decimal("5")
     return Decimal("0")
 
@@ -626,14 +626,16 @@ def load_items_compras(pg, my, compras, codigos):
         with mysql_stream() as sc:
             cur = sc.cursor()
             cur.execute("SELECT IDITEMCOMPRAS, IDFACCOMPRAS, IDPRODUCTO, CANTIDAD, PPRECIOCOSTO, "
-                        "SUBTOTAL, GRAV10, GRAV5, EXENTAS FROM item_compras")
-            for (iid, idfc, idprod, cant, pcosto, subt, g10, g5, ex) in cur:
+                        "SUBTOTAL, GRAV10, GRAV5, EXENTAS, IMPUESTO FROM item_compras")
+            for (iid, idfc, idprod, cant, pcosto, subt, g10, g5, ex, imp) in cur:
                 if idfc not in compras:
                     saltados[0] += 1
                     continue
                 cod = txt_keep(idprod, 50)
                 pid = uuid.uuid5(NS, f"prod:{cod}") if (cod and cod in codigos) else PLACEHOLDER_PROD_ID
                 tasa = iva_tasa(g10, g5, ex)
+                if not tasa and g10 is None and imp in (5, 10):
+                    tasa = Decimal(imp)
                 # uuid5 determinista (antes uuid4 aleatorio) — mismo esquema que
                 # sync_incremental.py::sync_items_compras.
                 yield (uuid.uuid5(NS, f"item_comp:{iid}"), uuid.uuid5(NS, f"comp:{idfc}"), pid, num3(cant),

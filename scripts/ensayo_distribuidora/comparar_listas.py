@@ -43,12 +43,16 @@ def precio(pol, sku, cant, r, costo):
     return int(_precio_lista(pol, cant, P, T, costo, None) or 0), {v: k for k, v in P.items() if v}
 
 
-n, dif = collections.Counter(), []
+n, dif, tramo, vistos = collections.Counter(), [], collections.Counter(), collections.defaultdict(set)
 for i in I:
     f, sku = F[i["v"]], z(i["p"]); cli = z(f["IDCLIENTE"]); pol = lista.get(cli); r0 = actual.get(sku)
     if not r0 or pol is None: n[pol, "sin precio o cliente"] += 1; continue
     t = f["HORA"] if isinstance(f["HORA"], dt.datetime) and f["HORA"].date() == f["FECHA"] else dt.datetime.combine(f["FECHA"], dt.time(12)); pv = round(i["pv"] or 0)
     x, nombres = precio(pol, sku, i["cant"], version(sku, t), i["costo"])
+    base = precio(pol, sku, 0, version(sku, t), i["costo"])[0]
+    if pol in (0, 1, 2) and x and base:   # 01-04 y 07-18: productos con tramo mas barato, pasado el minimo o por debajo
+        lado = "con tramo" if x != base else "debajo del minimo" if precio(pol, sku, 10**9, version(sku, t), i["costo"])[0] != base else None
+        if lado: tramo[lado, abs(x - pv) <= 2] += 1; tramo[lado, "productos"] = len(vistos[lado].add(sku) or vistos[lado])
     if abs(x - pv) <= 2: n[pol, "igual"] += 1; continue
     # version vigente en algun momento de los 3 dias previos: pedido tomado antes, o precio cambiado un rato para facturar y repuesto
     antes = [r for r in hist.get(sku, []) if t - dt.timedelta(days=3) <= r["FECMOD"] <= t]
@@ -62,3 +66,4 @@ for pol in sorted({k[0] for k in n}, key=lambda x: -1 if x is None else x):
     s = {k[1]: v for k, v in n.items() if k[0] == pol}; tot = sum(s.values()); mal = sum(v for k, v in s.items() if k.startswith("cobro") or k == "sin explicar"); print(f"LISTA {pol}: {tot - mal} de {tot} |", dict(sorted(s.items(), key=lambda x: -x[1])))
 print("DIFERENCIAS de listas 2, 3, 5, 8 y 10 (lista, fecha, factura, cliente, producto, cantidad, InteliMarket, legacy, coincide con, %)")
 for d in [d for d in dif if d[0] not in (0, 1)][:70]: print(*d)
+print("TRAMOS POR CANTIDAD (01-04, 07-18):", {k: v for k, v in tramo.items()})

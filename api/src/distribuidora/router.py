@@ -1,6 +1,7 @@
 """Distribuidora — API router for import, agreements (supplier/customer), routes, credit, approvals, margins."""
 
 from decimal import Decimal
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,7 +11,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.distribuidora import schemas as sc
-from api.src.distribuidora import precios_especiales, service
+from api.src.distribuidora import planilla_precios, precios_especiales, service
 from api.src.sales_orders import permisos
 
 router = APIRouter(prefix="/api/v1/distribuidora", tags=["distribuidora"])
@@ -295,6 +296,26 @@ async def update_customer_agreement(
 # ═══════════════════════════════════════════════════════════════
 # PRECIOS ESPECIALES POR CLIENTE (01-05)
 # ═══════════════════════════════════════════════════════════════
+
+@router.get("/planilla-precios")
+async def ver_planilla_precios(
+    q: str = "", supplier_id: UUID | None = None, linea_id: UUID | None = None, solo: Literal["bajo_costo", "sin_costo", "sin_precio", "costo_subio"] | None = None,
+    limit: int = Query(100, ge=1, le=500), offset: int = Query(0, ge=0), db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:view")),
+):
+    return await planilla_precios.planilla(db, str(user["company_id"]), q, supplier_id and str(supplier_id), linea_id and str(linea_id), solo, limit, offset)
+
+@router.post("/planilla-precios/porcentaje")
+async def previsualizar_porcentaje(body: sc.PorcentajePreciosRequest, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:manage"))):
+    return await planilla_precios.por_porcentaje(db, str(user["company_id"]), body.niveles, body.porcentaje, body.sobre, body.q,
+                                                 body.supplier_id and str(body.supplier_id), body.linea_id and str(body.linea_id), body.solo)
+
+@router.post("/planilla-precios")
+async def guardar_planilla_precios(body: sc.CambioPreciosRequest, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:manage"))):
+    return await planilla_precios.guardar(db, str(user["company_id"]), str(user["id"]), body.cambios, body.motivo, body.acepta_bajo_costo, "bulk" if body.masivo else "manual")
+
+@router.get("/planilla-precios/{product_id}/historial")
+async def historial_de_precios(product_id: UUID, db: AsyncSession = Depends(get_db), user: dict = Depends(require_permission("price_lists:view"))):
+    return await planilla_precios.historial(db, str(user["company_id"]), str(product_id))
 
 @router.get("/precios-especiales")
 async def listar_precios_especiales(

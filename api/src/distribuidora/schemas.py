@@ -343,3 +343,36 @@ class PrecioEspecialCreate(BaseModel):
         if v == 0:
             raise ValueError("El porcentaje no puede ser 0")
         return v
+
+
+NivelPrecio = Literal["pl1", "pl2", "pl3", "pl4", "pl5", "pl6", "pl7", "plsug"]
+
+
+class CambioPrecio(BaseModel):
+    product_id: UUID
+    precios: dict[NivelPrecio, int] = {}   # final con IVA; 0 lo saca de esa lista
+    minimos: dict[Literal["pl2", "pl3", "pl5"], int] = {}
+
+    @field_validator("precios", "minimos")
+    @classmethod
+    def sin_negativos(cls, v: dict) -> dict:
+        if any(x < 0 or x > 1_000_000_000 for x in v.values()):
+            raise ValueError("Precio o cantidad fuera de rango")
+        return v
+
+
+class CambioPreciosRequest(BaseModel):
+    cambios: list[CambioPrecio] = Field(min_length=1, max_length=5000)
+    motivo: Optional[str] = Field(None, max_length=300)
+    acepta_bajo_costo: bool = False
+    masivo: bool = False
+
+
+class PorcentajePreciosRequest(BaseModel):
+    niveles: list[NivelPrecio] = Field(min_length=1)
+    porcentaje: Decimal = Field(gt=-90, le=300, decimal_places=2)
+    sobre: Literal["precio", "costo"] = "precio"
+    q: str = ""
+    supplier_id: Optional[UUID] = None
+    linea_id: Optional[UUID] = None
+    solo: Optional[Literal["bajo_costo", "sin_costo", "sin_precio", "costo_subio"]] = None

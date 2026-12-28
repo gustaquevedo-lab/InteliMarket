@@ -809,6 +809,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
 
     def _process_precios(batch, productos_validos, max_ts):
         rows = []
+        en_cero = []
         tier_rows = []
         tier_cods = []
         for row in batch:
@@ -827,6 +828,8 @@ def sync_precios(pg, my, full=FULL_RELOAD):
                 if precio and precio > 0:
                     rows.append((uuid.uuid5(NS, f"pp:{cod}:{slug}"), plist_id(slug), pid, precio,
                                  "PYG", True))
+                else:
+                    en_cero.append(uuid.uuid5(NS, f"pp:{cod}:{slug}"))
             # Regla 01-04: escalas por cantidad (CANTIDAD2/3 sobre pl1, CANTIDAD5 sobre pl4)
             p1, p2, p3, p4, p5 = precios_iva[0], precios_iva[1], precios_iva[2], precios_iva[3], precios_iva[4]
             if c2 and int(c2) > 1 and p2 > 0 and p2 < p1:
@@ -841,8 +844,16 @@ def sync_precios(pg, my, full=FULL_RELOAD):
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
+        if full:   # la corrida completa es el control diario: cuenta lo que la incremental no vio
+            with pg.cursor() as cur:
+                cur.execute("SELECT id, precio FROM price_list_items WHERE activo AND id = ANY(%s)", ([x[0] for x in rows],))
+                hay = dict(cur.fetchall())
+            distintos.extend(x[0] for x in rows if hay.get(x[0]) != x[3])
         n = upsert(pg, "price_list_items", ["id", "price_list_id", "product_id", "precio",
                                              "moneda", "activo"], rows)
+        if en_cero and not DRY_RUN:   # el legacy lo puso en cero: ya no se vende por esa lista
+            with pg.cursor() as cur:
+                cur.execute("UPDATE price_list_items SET activo = false WHERE activo AND id = ANY(%s)", (en_cero,))
         # un tramo que el legacy ya no tiene se apaga: si no, se seguiria cobrando
         vigentes = {t[0] for t in tier_rows}
         viejos = [i for cod in tier_cods for i in (uuid.uuid5(NS, f"tier:{cod}:{t}") for t in ("pl1:c2", "pl1:c3", "pl4:c5")) if i not in vigentes]
@@ -857,11 +868,11 @@ def sync_precios(pg, my, full=FULL_RELOAD):
         p1_upd = [(precio, pid) for (_id, plid, pid, precio, _m, _a) in rows if plid == plist_id("pl1")]
         if p1_upd and not DRY_RUN:
             with pg.cursor() as cur:
-                cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s", p1_upd)
+                cur.executemany("UPDATE products SET precio_venta = %s, updated_at = now() WHERE id = %s AND precio_venta IS DISTINCT FROM %s", [(p, i, p) for p, i in p1_upd])
             pg.commit()
         return n, max_ts
 
-    max_ts, total = (None if full else since), 0
+    max_ts, total, distintos = (None if full else since), 0, []
     if full:
         productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
         sql = (
@@ -873,7 +884,7 @@ def sync_precios(pg, my, full=FULL_RELOAD):
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
             n, max_ts = _process_precios(batch, productos_validos, max_ts)
             total += n
-        log(f"  precios (FULL): {total} filas actualizadas (max FECMOD={max_ts})")
+        log(f"  precios (FULL): {total} revisados, {len(distintos)} distintos corregidos (max FECMOD={max_ts})")
         if max_ts:
             set_watermark(pg, "precios", last_synced_at=max_ts)
         return
@@ -1579,7 +1590,7 @@ def sync_items_compras(pg, my):
         cur.execute(
             # PPRECIOCOSTO es por bulto (hay PCANTIDAD bultos) y CANTIDAD son unidades: se guarda el precio por unidad
             "SELECT IDITEMCOMPRAS, IDFACCOMPRAS, IDPRODUCTO, CANTIDAD, PPRECIOCOSTO * COALESCE(PCANTIDAD / NULLIF(CANTIDAD, 0), 1), SUBTOTAL, "
-            "GRAV10, GRAV5, EXENTAS FROM item_compras WHERE IDITEMCOMPRAS > %s "
+            "GRAV10, GRAV5, EXENTAS, IMPUESTO FROM item_compras WHERE IDITEMCOMPRAS > %s "
             "ORDER BY IDITEMCOMPRAS", (last_id,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
@@ -1587,7 +1598,7 @@ def sync_items_compras(pg, my):
         return last_id
     compras_validas = legacy_id_set(my, "fac_compras", "IDFACCOMPRAS")
     max_id, rows, saltados = last_id, [], 0
-    for (iid, idfc, idprod, cant, pcosto, subt, g10, g5, ex) in legacy_rows:
+    for (iid, idfc, idprod, cant, pcosto, subt, g10, g5, ex, imp) in legacy_rows:
         max_id = max(max_id, iid)
         if idfc not in compras_validas:
             saltados += 1
@@ -1595,6 +1606,8 @@ def sync_items_compras(pg, my):
         cod = txt_keep(idprod, 50)
         pid = uuid.uuid5(NS, f"prod:{cod}") if cod else PLACEHOLDER_PROD_ID
         tasa = iva_tasa(g10, g5, ex)
+        if not tasa and g10 is None and imp in (5, 10):   # hasta may-2021 (y algunas despues) el legacy no guardaba el desglose, solo la tasa
+            tasa = Decimal(imp)
         rows.append((uuid.uuid5(NS, f"item_comp:{iid}"), uuid.uuid5(NS, f"comp:{idfc}"), pid,
                      num3(cant), money(pcosto), tasa, money(subt)))
     n = upsert(pg, "purchase_order_items", ["id", "purchase_order_id", "product_id", "cantidad",
@@ -4228,14 +4241,16 @@ def main():
         sync_stock_minmax(pg, my, valid_wh)
     if ONLY == "stock_fotos":
         sync_stock_fotos(pg, my, valid_wh)
-    if ONLY == "paresa_maestros":
+    # cambian poco y se recargan enteros: una vez por dia, de madrugada
+    diaria = not ONLY and datetime.now(ZoneInfo("America/Asuncion")).hour == 5
+    if diaria or ONLY == "paresa_maestros":
         sync_paresa_maestros(pg, my)
-    if ONLY == "relacionglobal":
+    if diaria or ONLY == "relacionglobal":
         sync_relacionglobal(pg, my)
     if not ONLY or ONLY == "puntos_emision":
         sync_puntos_emision(pg, my)
     if not ONLY or ONLY == "precios":
-        sync_precios(pg, my)
+        sync_precios(pg, my, full=FULL_RELOAD or diaria)
     if not ONLY or ONLY == "stock":
         sync_stock(pg, my, valid_wh)
     if not ONLY or ONLY == "kardex":  # pegado a la existencia: juntos dan la existencia a una fecha
@@ -4321,7 +4336,7 @@ def main():
     if not ONLY or ONLY == "contabilidad":
         sync_asientos(pg, my)
     # ~70.000 lineas del MySQL productivo: una vez por dia, de madrugada, no en cada corrida horaria
-    if ONLY in ("contabilidad", "contab_ventana") or (not ONLY and datetime.now(ZoneInfo("America/Asuncion")).hour == 5):
+    if ONLY in ("contabilidad", "contab_ventana") or diaria:
         sync_contabilidad_ventana(pg, my)
 
     log("\n[4g] Efectivo por caja + pedidos de vendedores de ruta")
