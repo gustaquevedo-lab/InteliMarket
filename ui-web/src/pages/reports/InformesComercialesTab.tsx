@@ -5,12 +5,13 @@ import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG } from "../../utils/format"
 
-type Cual = "descuentos" | "sin_compra" | "dias_stock" | "sin_movimiento" | "stock_kardex"
+type Cual = "descuentos" | "sin_compra" | "dias_stock" | "sin_movimiento" | "stock_kardex" | "detalle"
 const INFORMES: { id: Cual; nombre: string; ayuda: string }[] = [
   { id: "descuentos", nombre: "Descuentos dados", ayuda: "Lo que se dejó de cobrar en el período elegido arriba: descuentos de actividades, mercadería gratis y notas de crédito por descuento." },
   { id: "sin_compra", nombre: "Clientes sin compra", ayuda: "Clientes activos que hace más de esos días no compran. Con proveedor elegido, mira solo sus productos." },
   { id: "dias_stock", nombre: "Días de stock", ayuda: "Para cuántos días alcanza lo que hay, a la venta de los últimos 30 días. Sin días: no se vendió." },
   { id: "sin_movimiento", nombre: "Productos muertos", ayuda: "Productos activos sin existencia en ningún depósito y sin compras hace más de esos días. Los que nunca se compraron no aparecen." },
+  { id: "detalle", nombre: "Detalle de ventas", ayuda: "Cada renglón facturado con vendedor, cliente, ciudad, línea, cajas, descuento y costo, para armar tablas propias en Excel. Hasta un mes; las notas de crédito restan." },
   { id: "stock_kardex", nombre: "Existencia que no cierra", ayuda: "Compara lo que hay con lo que debería haber según la última foto de fin de mes y los movimientos posteriores. No incluye los depósitos que no salieron en esa foto. Si la lista está vacía, todo cierra." },
 ]
 const FILAS = 300 // dibujar miles de filas traba la pantalla; el Excel las lleva todas
@@ -49,6 +50,7 @@ export default function InformesComercialesTab({ desde, hasta }: { desde: string
   const params = useMemo(() => cual === "descuentos" ? { por, fecha_desde: desde, fecha_hasta: hasta }
     : cual === "sin_compra" ? { dias, supplier_id: proveedor || undefined }
     : cual === "sin_movimiento" ? { dias: diasMuerto, supplier_id: proveedor || undefined }
+    : cual === "detalle" ? { fecha_desde: desde, fecha_hasta: hasta, supplier_id: proveedor || undefined }
     : cual === "stock_kardex" ? { warehouse_id: deposito || undefined }
     : { supplier_id: proveedor || undefined, warehouse_id: deposito || undefined }, [cual, por, desde, hasta, dias, diasMuerto, proveedor, deposito])
 
@@ -163,7 +165,7 @@ export default function InformesComercialesTab({ desde, hasta }: { desde: string
                 <tr data-total className="border-t border-slate-200 bg-slate-50 font-bold dark:border-slate-700 dark:bg-slate-800/40">
                   {datos.columnas.map((c, i) => (
                     <td key={c.clave} className={`whitespace-nowrap px-4 py-2 ${numerica(c.tipo) ? "text-right" : ""}`}>
-                      {i === 0 ? `Total (${datos.filas.length.toLocaleString("es-PY")})` : c.clave in datos.totales ? mostrar(datos.totales[c.clave], c.tipo) : ""}
+                      {i === 0 ? `Total (${(datos.cantidad ?? datos.filas.length).toLocaleString("es-PY")})` : c.clave in datos.totales ? mostrar(datos.totales[c.clave], c.tipo) : ""}
                     </td>
                   ))}
                 </tr>
@@ -177,6 +179,7 @@ export default function InformesComercialesTab({ desde, hasta }: { desde: string
               ))}
             </tbody>
           </table>
+          {datos.cantidad != null && datos.cantidad > datos.filas.length && <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800">Se muestran las primeras {datos.filas.length} de {datos.cantidad.toLocaleString("es-PY")}; los totales son de todas y el Excel las lleva todas.</p>}
           {filas.length > FILAS && <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800">Se muestran {FILAS} de {filas.length.toLocaleString("es-PY")}. El Excel las lleva todas.</p>}
         </div>
       )}

@@ -27,6 +27,8 @@ let mal = 0; const ver = (q, ok, d = "") => { console.log(ok ? "BIEN " : "MAL  "
     await p.screenshot({ path: `${out}/muertos.png` }); const n = d.filas.filter(f => Object.values(f).some(v => String(v ?? "").toLowerCase().includes(d.filas[0].producto.toLowerCase()))).length
     r = inf("sin_movimiento?"); await p.getByRole("button", { name: "Sí, inactivar" }).click(); const d2 = await r; ver("inactiva solo los filtrados", d2.filas.length === d.filas.length - n && !d2.filas.some(f => f.codigo === cod), `${d.filas.length} -> ${d2.filas.length}`)
     await p.getByPlaceholder("Buscar en el informe").fill(""); r = inf("stock_kardex"); await p.getByRole("button", { name: "Existencia que no cierra" }).click(); d = await r; await p.waitForTimeout(500); ver("existencia que no cierra", true, `${d.filas.length}: ${d.titulo}`); await p.screenshot({ path: `${out}/kardex.png` })
+    r = inf("detalle"); await p.getByRole("button", { name: "Detalle de ventas" }).click(); d = await r; await filas(d.filas.length); ver("detalle: 300 en pantalla y totales de todo", d.filas.length === 300 && d.cantidad > 300, `${d.cantidad} renglones, ${d.totales.total}`); await p.screenshot({ path: `${out}/detalle.png` })
+    const [y] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", { name: "Excel", exact: true }).click()]); await y.saveAs(`${out}/detalle.xlsx`); ver("baja el Excel del detalle", fs.statSync(`${out}/detalle.xlsx`).size > 50000, fs.statSync(`${out}/detalle.xlsx`).size)
   } catch (e) { ver("FALLO", false, String(e).slice(0, 500)); await p.screenshot({ path: `${out}/fallo.png` }) }
   console.log(mal ? `${mal} MAL` : "TODO BIEN"); await b.close()
 })()

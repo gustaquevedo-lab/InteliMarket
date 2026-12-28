@@ -11,6 +11,7 @@ import io
 import uuid
 from typing import Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from datetime import date, timedelta
 from sqlalchemy import text
@@ -599,7 +600,7 @@ async def export_sales_daily_consolidation_pdf(
 
 @router.get("/comercial/{cual}")
 async def informe_comercial(
-    cual: Literal["descuentos", "sin_compra", "dias_stock", "stock_kardex", "sin_movimiento"],
+    cual: Literal["descuentos", "sin_compra", "dias_stock", "stock_kardex", "sin_movimiento", "detalle"],
     fecha_desde: date | None = Query(None), fecha_hasta: date | None = Query(None),
     por: Literal["vendedor", "cliente", "actividad", "nota"] = "vendedor", dias: int = Query(30, ge=1, le=3650),
     supplier_id: uuid.UUID | None = None, warehouse_id: uuid.UUID | None = None, fmt: Literal["json", "xlsx"] = "json",
@@ -608,8 +609,10 @@ async def informe_comercial(
     """Descuentos dados, clientes sin compra y días de stock (08-25, 08-26)."""
     if fecha_desde and fecha_hasta and not timedelta(0) <= fecha_hasta - fecha_desde <= timedelta(days=366):
         raise HTTPException(status_code=400, detail="Elegí un período de hasta un año.")
-    inf = await comercial.informe(db, user["company_id"], cual, fecha_desde, fecha_hasta, por, dias, supplier_id, warehouse_id)
-    return inf if fmt == "json" else _excel_response(comercial.a_excel(inf), f"{cual}.xlsx")
+    if cual == "detalle" and fecha_desde and (fecha_hasta or comercial.hoy_py()) - fecha_desde > timedelta(days=31):
+        raise HTTPException(status_code=400, detail="El detalle se pide de a un mes: son decenas de miles de renglones.")
+    inf = await comercial.informe(db, user["company_id"], cual, fecha_desde, fecha_hasta, por, dias, supplier_id, warehouse_id, 300 if fmt == "json" else None)
+    return inf if fmt == "json" else _excel_response(await run_in_threadpool(comercial.a_excel, inf), f"{cual}.xlsx")
 
 
 @router.post("/comercial/sin_movimiento/inactivar")

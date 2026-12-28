@@ -61,3 +61,9 @@ async def test_sin_foto_de_fin_de_mes_no_inventa_diferencias():
         def scalar(self): return None
     r = await K.stock_kardex(Db([{"valor": 1}]), "c")
     assert r["filas"] == [] and "Falta una foto" in r["titulo"]
+
+
+def test_excel_grande_lleva_todas_las_filas():
+    inf = {"titulo": "x", "columnas": [{"clave": "a", "titulo": "A", "tipo": "texto"}, {"clave": "n", "titulo": "N", "tipo": "gs"}], "filas": [{"a": str(i), "n": i} for i in range(5001)]}
+    ws = load_workbook(io.BytesIO(K.a_excel(inf))).active
+    assert ws.max_row == 5002 and ws.cell(5002, 2).value == 5000

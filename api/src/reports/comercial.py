@@ -169,6 +169,42 @@ async def stock_kardex(db: AsyncSession, company_id, warehouse_id: str | None = 
         ("diferencia", "Diferencia", "numero"), ("valor", "Valor al costo", "gs")], [dict(f) for f in filas])
 
 
+async def detalle_ventas(db: AsyncSession, company_id, desde: date, hasta: date, supplier_id: str | None = None, limite: int | None = None) -> dict:
+    """08-28: el detalle plano de Consparesa, renglón por renglón, para armar tablas propias en Excel. Las notas de crédito van en negativo.
+    La pantalla pide las primeras filas y los totales de todo; el Excel, todas."""
+    p = {"c": str(company_id), "d": desde, "h": hasta, "s": supplier_id or None, "n": limite}
+    base = f"""
+        SELECT to_char(s.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM') AS mes, (s.fecha AT TIME ZONE 'America/Asuncion')::date::text AS fecha,
+               CASE WHEN s.tipo_comprobante IN {NOTAS} THEN CASE WHEN s.es_descuento THEN 'Nota por descuento' ELSE 'Devolución' END ELSE 'Venta' END AS tipo,
+               COALESCE(s.factura_numero, s.numero) AS factura, w.nombre AS deposito, u.razon_social AS proveedor, s.vendedor_codigo AS cod_vendedor, {NOMBRE_EMPLEADO} AS vendedor,
+               c.codigo_legacy AS cod_cliente, c.razon_social AS cliente, c.ciudad, c.barrio, c.subramo_nombre AS subramo, c.canal_venta AS canal,
+               pc.nombre AS categoria, l.nombre AS linea, p.sku AS codigo, COALESCE(p.nombre, i.descripcion) AS producto, p.codisap,
+               (x.signo * i.cantidad)::float AS cantidad, round(x.signo * i.cantidad / NULLIF(p.unidades_por_caja, 0), 4)::float AS cajas,
+               round(x.signo * i.cantidad * COALESCE(p.peso_bruto_kg, p.peso_kg), 3)::float AS kilos,
+               i.precio_unitario::bigint AS precio, COALESCE(i.descuento_pct, 0)::float AS dto,
+               i.total::bigint AS total, COALESCE(i.iva_monto, 0)::bigint AS iva, (i.total - COALESCE(i.iva_monto, 0))::bigint AS neto,
+               ceil(x.signo * i.cantidad * COALESCE(i.costo_unitario, 0))::bigint AS costo
+        FROM sales s JOIN sale_items i ON i.sale_id = s.id
+        CROSS JOIN LATERAL (SELECT CASE WHEN i.total < 0 OR s.tipo_comprobante IN {NOTAS} THEN -1 ELSE 1 END AS signo) x
+        LEFT JOIN products p ON p.id = i.product_id LEFT JOIN suppliers u ON u.id = p.supplier_id
+        LEFT JOIN product_categories pc ON pc.id = COALESCE(p.category_id, p.categoria_id) LEFT JOIN product_lines l ON l.id = p.linea_id
+        LEFT JOIN warehouses w ON w.id = s.warehouse_id LEFT JOIN customers c ON c.id = s.customer_id
+        LEFT JOIN employees e ON e.company_id = s.company_id AND e.codigo = s.vendedor_codigo
+        WHERE s.company_id = :c AND {RANGO} AND s.estado IN ({HECHAS}) AND (CAST(:s AS uuid) IS NULL OR p.supplier_id = CAST(:s AS uuid))"""
+    filas = [dict(f) for f in (await db.execute(text(base + " ORDER BY s.fecha, factura, producto LIMIT CAST(:n AS bigint)"), p)).mappings()]
+    inf = _informe("Detalle de ventas", [
+        ("mes", "Mes", "texto"), ("fecha", "Fecha", "fecha"), ("tipo", "Tipo", "texto"), ("factura", "Factura", "texto"), ("deposito", "Depósito", "texto"),
+        ("proveedor", "Proveedor", "texto"), ("cod_vendedor", "Cód. vendedor", "texto"), ("vendedor", "Vendedor", "texto"), ("cod_cliente", "Cód. cliente", "texto"),
+        ("cliente", "Cliente", "texto"), ("ciudad", "Ciudad", "texto"), ("barrio", "Barrio", "texto"), ("subramo", "Subramo", "texto"), ("canal", "Canal", "texto"),
+        ("categoria", "Categoría", "texto"), ("linea", "Línea", "texto"), ("codigo", "Código", "texto"), ("producto", "Producto", "texto"), ("codisap", "Código SAP", "texto"),
+        ("cantidad", "Cantidad", "numero+"), ("cajas", "Cajas", "numero+"), ("kilos", "Kilos", "numero+"), ("precio", "Precio", "numero"), ("dto", "Dto. %", "numero"),
+        ("total", "Total", "gs"), ("iva", "IVA", "gs"), ("neto", "Sin IVA", "gs"), ("costo", "Costo", "gs")], filas)
+    if limite:
+        t = (await db.execute(text(f"SELECT count(*) AS n, {', '.join(f'COALESCE(sum({k}), 0) AS {k}' for k in inf['totales'])} FROM ({base}) z"), p)).mappings().one()
+        inf["totales"], inf["cantidad"] = {k: float(t[k]) for k in inf["totales"]}, t["n"]
+    return inf
+
+
 SIN_MOVIMIENTO = """
     SELECT p.id::text AS id, u.razon_social AS proveedor, p.sku AS codigo, p.nombre AS producto, c.ultima::text AS ultima, CAST(:hoy AS date) - c.ultima AS dias
     FROM products p JOIN LATERAL (
@@ -197,7 +233,7 @@ async def inactivar(db: AsyncSession, company_id, ids: list[uuid.UUID], dias: in
 
 
 async def informe(db: AsyncSession, company_id, cual: str, desde: date | None, hasta: date | None, por: str, dias: int,
-                  supplier_id: uuid.UUID | None, warehouse_id: uuid.UUID | None) -> dict:
+                  supplier_id: uuid.UUID | None, warehouse_id: uuid.UUID | None, limite: int | None = None) -> dict:
     s, w = (str(x) if x else None for x in (supplier_id, warehouse_id))
     if cual == "sin_compra":
         return await clientes_sin_compra(db, company_id, dias, s)
@@ -208,10 +244,22 @@ async def informe(db: AsyncSession, company_id, cual: str, desde: date | None, h
     if cual == "sin_movimiento":
         return await sin_movimiento(db, company_id, dias, s)
     hasta = hasta or hoy_py()
+    if cual == "detalle":
+        return await detalle_ventas(db, company_id, desde or hasta.replace(day=1), hasta, s, limite)
     return await descuentos(db, company_id, desde or hasta.replace(day=1), hasta, por)
 
 
 def a_excel(inf: dict) -> bytes:
+    if len(inf["filas"]) > 5000:  # decenas de miles de renglones: sin adornos y sin cargarlo entero en memoria
+        wb = Workbook(write_only=True)
+        ws = wb.create_sheet("Informe")
+        ws.append([c["titulo"] for c in inf["columnas"]])
+        claves = [c["clave"] for c in inf["columnas"]]
+        for f in inf["filas"]:
+            ws.append([f[k] for k in claves])
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
     wb = Workbook()
     ws = wb.active
     ws.title = "Informe"
