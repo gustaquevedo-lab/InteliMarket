@@ -3169,6 +3169,34 @@ async def _handle_meta_extrabot_inbound(
                         )
                         await _send_and_record(ask_nm)
                         return
+                elif b_step == "choose_mode":
+                    # Si el cliente respondió texto libre (ej. tras plantilla de reapertura >24h), mostrar de inmediato los botones RUC / Sin Nombre
+                    k_ruc = str(sess.get("awaiting_billing_known_ruc") or "").strip()
+                    k_name = str(sess.get("awaiting_billing_known_name") or "").strip()
+                    if k_ruc and k_name:
+                        r_btn = f"🧾 RUC {k_ruc}" if len(f"🧾 RUC {k_ruc}") <= 20 else ("🧾 Meu RUC salvo" if is_pt else "🧾 Mi RUC registrado")
+                        re_txt = (
+                            f"🧾 *Nota Fiscal do seu pedido {b_ord.numero}:*\n• Titular: *{k_name}*\n• RUC/Doc.: *{k_ruc}*\n\nComo prefere emitir? 👇"
+                            if is_pt
+                            else f"🧾 *Factura Oficial de tu pedido {b_ord.numero}:*\n• Titular: *{k_name}*\n• RUC/Doc.: *{k_ruc}*\n\n¿Cómo querés que salga tu factura? 👇"
+                        )
+                        re_btns = [
+                            {"id": "btn_bill_use_saved", "title": r_btn},
+                            {"id": "btn_bill_other_ruc", "title": "🏢 Informar outro" if is_pt else "🏢 Cargar otro RUC"},
+                            {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome" if is_pt else "👤 Sin Nombre"},
+                        ]
+                    else:
+                        re_txt = (
+                            f"🧾 *Nota Fiscal do seu pedido {b_ord.numero}:* deseja com *RUC* ou *Sem Nome*? 👇"
+                            if is_pt
+                            else f"🧾 *Factura Oficial de tu pedido {b_ord.numero}:* ¿querés con *RUC* o *Sin Nombre*? 👇"
+                        )
+                        re_btns = [
+                            {"id": "btn_bill_other_ruc", "title": "🧾 Informar RUC" if is_pt else "🧾 Cargar mi RUC"},
+                            {"id": "btn_bill_sin_nombre", "title": "👤 Sem Nome" if is_pt else "👤 Sin Nombre"},
+                        ]
+                    await _send_and_record(re_txt, buttons=re_btns)
+                    return
 
             # Paso texto 2: El cliente escribe la Razón Social cuando el RUC no figuraba en el padrón local
             if not btn_id and b_step == "enter_razon_social" and len(msg_txt.strip()) >= 3:

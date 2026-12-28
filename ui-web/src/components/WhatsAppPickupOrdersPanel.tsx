@@ -19,7 +19,7 @@ interface WhatsAppPickupOrdersPanelProps {
   onPositiveAction?: () => void
 }
 
-type QueueFilter = "por_facturar" | "listos_retiro" | "entregados" | "devueltos"
+type QueueFilter = "pagados" | "por_cobrar" | "entregados" | "devueltos"
 
 const MOTIVO_LABELS: Record<string, string> = {
   devolucion_voluntaria: "Cancelación / Devolución voluntaria del cliente",
@@ -124,7 +124,7 @@ export default function WhatsAppPickupOrdersPanel({
   const toast = useToast()
   const [orders, setOrders] = useState<SalesOrder[]>([])
   const [loading, setLoading] = useState(true)
-  const [queueFilter, setQueueFilter] = useState<QueueFilter>("por_facturar")
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>("pagados")
   const [actionOrderId, setActionOrderId] = useState<string | null>(null)
 
   // Validador de Retiro (QR / Pistola USB / Cámara / PIN)
@@ -278,9 +278,7 @@ export default function WhatsAppPickupOrdersPanel({
           !o.entregado_at &&
           o.estado !== "completado" &&
           o.estado !== "devuelto" &&
-          !o.sale_id &&
-          o.estado !== "listo" &&
-          (o.payment_status === "pagado" || o.payment_status === "al_retirar")
+          o.payment_status === "pagado"
       ).length
       onPendingCountChange?.(pendingAction)
     } catch (err: any) {
@@ -303,8 +301,8 @@ export default function WhatsAppPickupOrdersPanel({
   }, [fetchWaOrders])
 
   const buckets = useMemo(() => {
-    const porFacturar: SalesOrder[] = []
-    const listosRetiro: SalesOrder[] = []
+    const pagados: SalesOrder[] = []
+    const porCobrar: SalesOrder[] = []
     const entregados: SalesOrder[] = []
     const devueltos: SalesOrder[] = []
 
@@ -314,20 +312,23 @@ export default function WhatsAppPickupOrdersPanel({
         devueltos.push(o)
       } else if (o.entregado_at || o.estado === "completado") {
         entregados.push(o)
-      } else if (o.sale_id || o.estado === "facturado" || o.estado === "listo") {
-        listosRetiro.push(o)
+      } else if (o.payment_status === "pagado") {
+        pagados.push(o)
       } else {
-        porFacturar.push(o)
+        porCobrar.push(o)
       }
     }
-    return { porFacturar, listosRetiro, entregados, devueltos }
+    // Priorizar dentro de "Pagados" los que aún faltan facturar/entregar más recientes; en "Por Cobrar" primero los confirmados para pagar al retirar
+    pagados.sort((a, b) => Number(Boolean(a.sale_id)) - Number(Boolean(b.sale_id)) || String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    porCobrar.sort((a, b) => Number(b.payment_status === "al_retirar") - Number(a.payment_status === "al_retirar") || String(b.created_at || "").localeCompare(String(a.created_at || "")))
+    return { pagados, porCobrar, entregados, devueltos }
   }, [orders])
 
   const visibleOrders =
-    queueFilter === "por_facturar"
-      ? buckets.porFacturar
-      : queueFilter === "listos_retiro"
-        ? buckets.listosRetiro
+    queueFilter === "pagados"
+      ? buckets.pagados
+      : queueFilter === "por_cobrar"
+        ? buckets.porCobrar
         : queueFilter === "entregados"
           ? buckets.entregados
           : buckets.devueltos
@@ -384,28 +385,17 @@ export default function WhatsAppPickupOrdersPanel({
     setCameraModalOpen(false)
   }
 
-  const handleMarkPreparing = async (o: SalesOrder) => {
-    setActionOrderId(o.id)
-    try {
-      await api.salesOrders.changeStatus(o.id, "en_preparacion")
-      onPositiveAction?.()
-      toast.success("En preparación", `Pedido ${o.numero} marcado en armado de bolsa.`)
-      await fetchWaOrders(true)
-    } catch (err: any) {
-      toast.error("No se pudo actualizar", err?.message || "Intentá de nuevo.")
-    } finally {
-      setActionOrderId(null)
-    }
-  }
-
   const handleAskBillingOnWhatsApp = async (o: SalesOrder) => {
     setActionOrderId(o.id)
     try {
-      await api.salesOrders.askBilling(o.id)
+      const res: any = await api.salesOrders.askBilling(o.id)
       onPositiveAction?.()
+      const viaTemplate = res?.dispatch_mode === "template_reengage"
       toast.success(
-        "Consulta de RUC enviada al WhatsApp",
-        `Apenas ${getCustomerName(o)} elija "Con RUC" o "Sin Nombre", la Factura 001-020 y su QR de retiro se emiten solos.`
+        viaTemplate ? "Plantilla oficial enviada (>24 h)" : "Consulta de RUC enviada al WhatsApp",
+        viaTemplate
+          ? `Como pasaron más de 24 h desde el último mensaje de ${getCustomerName(o)}, se envió plantilla oficial para que responda y elija RUC o Sin Nombre.`
+          : `Apenas ${getCustomerName(o)} elija "Con RUC" o "Sin Nombre", la Factura 001-020 y su QR de retiro se emiten solos.`
       )
       await fetchWaOrders(true)
     } catch (err: any) {
@@ -1045,42 +1035,42 @@ export default function WhatsAppPickupOrdersPanel({
       </div>
 
       {/* ══════════════════════════════════════════════════════════════════
-          2. FILTROS DE COLA OPERATIVA (POR FACTURAR / LISTOS / ENTREGADOS)
+          2. FILTROS DE COLA OPERATIVA (PAGADOS PRIORIDAD / POR COBRAR / ENTREGADOS)
       ══════════════════════════════════════════════════════════════════ */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-100 dark:bg-slate-900/90 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800">
         <button
           type="button"
-          onClick={() => setQueueFilter("por_facturar")}
+          onClick={() => setQueueFilter("pagados")}
           className={`py-2 px-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            queueFilter === "por_facturar"
-              ? "bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm"
+            queueFilter === "pagados"
+              ? "bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm"
               : "text-slate-500 dark:text-slate-400"
           }`}
         >
-          <span>Por Facturar</span>
+          <span>✅ Pagados</span>
           <span
             className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
-              buckets.porFacturar.length > 0
-                ? "bg-rose-500 text-white"
+              buckets.pagados.length > 0
+                ? "bg-emerald-500 text-white"
                 : "bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300"
             }`}
           >
-            {buckets.porFacturar.length}
+            {buckets.pagados.length}
           </span>
         </button>
 
         <button
           type="button"
-          onClick={() => setQueueFilter("listos_retiro")}
+          onClick={() => setQueueFilter("por_cobrar")}
           className={`py-2 px-2 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
-            queueFilter === "listos_retiro"
-              ? "bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm"
+            queueFilter === "por_cobrar"
+              ? "bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm"
               : "text-slate-500 dark:text-slate-400"
           }`}
         >
-          <span>Listos Retiro</span>
-          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-            {buckets.listosRetiro.length}
+          <span>💵 Por Cobrar</span>
+          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500/15 text-amber-700 dark:text-amber-300">
+            {buckets.porCobrar.length}
           </span>
         </button>
 
@@ -1127,10 +1117,10 @@ export default function WhatsAppPickupOrdersPanel({
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center">
           <ShoppingBag className="w-8 h-8 text-slate-300 dark:text-slate-700 mx-auto mb-2" />
           <p className="text-xs font-bold text-slate-600 dark:text-slate-300">
-            {queueFilter === "por_facturar"
-              ? "No hay pedidos WhatsApp pendientes de armar o facturar."
-              : queueFilter === "listos_retiro"
-                ? "No hay bolsas pendientes de retiro en Atención al Cliente."
+            {queueFilter === "pagados"
+              ? "No hay pedidos WhatsApp pagados pendientes de entrega."
+              : queueFilter === "por_cobrar"
+                ? "No hay pedidos pendientes de cobro en caja o QR/PIX."
                 : "Todavía no hay entregas registradas en esta bandeja."}
           </p>
         </div>
@@ -1305,23 +1295,7 @@ export default function WhatsAppPickupOrdersPanel({
 
                 {/* Botonera Operativa */}
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-wrap gap-2">
-                  {/* Paso 1 opcional: Marcar En Preparación */}
-                  {!o.entregado_at &&
-                    !o.sale_id &&
-                    o.estado !== "devuelto" &&
-                    o.estado !== "en_preparacion" &&
-                    o.estado !== "listo" && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => handleMarkPreparing(o)}
-                        className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold hover:bg-slate-100 dark:hover:bg-slate-700 transition cursor-pointer disabled:opacity-50"
-                      >
-                        Armar Bolsa
-                      </button>
-                    )}
-
-                  {/* Paso 2A: Pedido PAGADO -> 1) Avisar Pedido Listo + Consultar RUC / Sin Nombre en WhatsApp (auto-factura al responder), y 2) Opción Manual en Mostrador */}
+                  {/* Paso 1: Pedido PAGADO -> 1) Avisar Pedido Listo + Consultar RUC / Sin Nombre en WhatsApp (auto-factura al responder), y 2) Opción Manual en Mostrador */}
                   {!o.entregado_at && o.estado !== "devuelto" && payBadge.isPaid && !o.sale_id && (
                     <>
                       <button

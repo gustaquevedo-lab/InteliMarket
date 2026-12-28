@@ -1,5 +1,5 @@
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import uuid
 
 from sqlalchemy import select, update
@@ -454,23 +454,59 @@ async def notify_ready_and_ask_billing(
             ]
         )
 
-    send_res = await meta_cloud_client.send_interactive_buttons(
-        phone=cust_phone,
-        body_text=msg_body,
-        buttons=btns,
-        footer_text="Extra Supermercado Mayorista",
-        cfg_override=meta_cfg,
+    conv = await whatsapp_service.get_or_create_conversation(
+        db, tenant.id, cust_phone, name=cust.razon_social if cust else cust_phone
     )
+    # Meta bloquea silenciosamente (status=failed 131047) cualquier mensaje interactivo/libre fuera de la ventana de 24h.
+    last_inbound_at = (
+        await db.execute(
+            select(WhatsAppMessage.created_at)
+            .where(
+                WhatsAppMessage.conversation_id == conv.id,
+                WhatsAppMessage.direction == MessageDirection.inbound,
+            )
+            .order_by(WhatsAppMessage.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    now_utc = datetime.now(timezone.utc)
+    in_24h_window = bool(last_inbound_at and (now_utc - last_inbound_at) < timedelta(hours=23, minutes=50))
+
+    dispatch_mode = "interactive_24h"
+    if in_24h_window:
+        send_res = await meta_cloud_client.send_interactive_buttons(
+            phone=cust_phone,
+            body_text=msg_body,
+            buttons=btns,
+            footer_text="Extra Supermercado Mayorista",
+            cfg_override=meta_cfg,
+        )
+        logged_content = msg_body
+    else:
+        dispatch_mode = "template_reengage"
+        first_name = ((cust.razon_social if cust else "") or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
+        lang_code = "pt_BR" if is_pt else "es"
+        tpl_summary = (
+            f"seu pedido {order.numero} esta pronto! Responda este mensagem com seu RUC ou 'Sem nome' para receber sua Nota Fiscal e QR de retirada"
+            if is_pt
+            else f"tu pedido {order.numero} ya esta listo! Responde este mensaje con tu RUC o 'Sin nombre' para enviarte tu Factura y QR de retiro"
+        )
+        send_res = await meta_cloud_client.send_template_message(
+            phone=cust_phone,
+            template_name="ofertas_extra_mayorista",
+            language_code=lang_code,
+            body_params=[first_name, tpl_summary],
+            cfg_override=meta_cfg,
+        )
+        logged_content = f"[Plantilla ofertas_extra_mayorista ({lang_code}) — reapertura 24h] {first_name}: {tpl_summary}"
+
     if not send_res.get("success"):
         raise ValueError(f"No se pudo enviar la consulta por WhatsApp: {send_res.get('detail') or 'Error de Meta API'}")
 
     order.estado = "en_preparacion"
     order.billing_mode = "esperando_cliente"
-    order.updated_at = datetime.now(timezone.utc)
+    order.updated_at = now_utc
 
-    conv = await whatsapp_service.get_or_create_conversation(
-        db, tenant.id, cust_phone, name=cust.razon_social if cust else cust_phone
-    )
     c_sess = dict(conv.session_data or {})
     c_sess["awaiting_billing_order_id"] = str(order.id)
     c_sess["awaiting_billing_order_numero"] = order.numero
@@ -487,7 +523,7 @@ async def notify_ready_and_ask_billing(
             tenant_id=tenant.id,
             conversation_id=conv.id,
             direction=MessageDirection.outbound,
-            content=msg_body,
+            content=logged_content,
             message_id=send_res.get("message_id"),
             status=MessageStatus.sent,
             sender_type="bot",
@@ -495,7 +531,10 @@ async def notify_ready_and_ask_billing(
         )
     )
     await db.commit()
-    return await get_order_with_items(db, str(order.id))
+    result = await get_order_with_items(db, str(order.id))
+    if isinstance(result, dict):
+        result["dispatch_mode"] = dispatch_mode
+    return result
 
 
 async def invoice_and_notify_whatsapp_order(
