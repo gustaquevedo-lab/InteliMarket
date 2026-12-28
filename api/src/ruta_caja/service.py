@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.src.common.money import gs
+from api.src.common.money import gs, retencion_iva
 from api.src.ruta_caja.rendicion import calcular_rendicion
 from api.src.employee_accounts import service as employee_accounts
 from api.src.employee_accounts.schemas import MovementCreate
@@ -204,11 +204,18 @@ async def facturas_por_pagar(db: AsyncSession, company_id) -> list[dict]:
     rows = (await db.execute(text("""
         SELECT i.id::text AS id, i.supplier_id::text AS supplier_id, s.razon_social AS proveedor, s.ruc, s.cuenta_contable AS cuenta,
                i.numero_factura AS numero, i.fecha_emision::text AS fecha, i.fecha_vencimiento::text AS vencimiento,
-               i.saldo_pendiente::bigint AS saldo, COALESCE(i.bloqueada_para_pago, false) AS bloqueada
+               i.saldo_pendiente::bigint AS saldo, COALESCE(i.bloqueada_para_pago, false) AS bloqueada, (i.iva_10 + i.iva_5)::bigint AS iva
         FROM supplier_invoices i JOIN suppliers s ON s.id = i.supplier_id
         WHERE i.company_id = :c AND i.estado NOT IN ('pagada', 'cancelada') AND i.saldo_pendiente <> 0 AND COALESCE(i.moneda, 'PYG') = 'PYG'
         ORDER BY s.razon_social, i.fecha_vencimiento, i.numero_factura"""), {"c": str(company_id)})).fetchall()
-    return [dict(r._mapping) for r in rows]
+    # Regla 09-11: la retencion entra a la caja como otro ingreso contra su cuenta; se paga el resto
+    cuenta = (await db.execute(text("""SELECT m.account_code, a.nombre FROM accounting_role_mappings m
+        JOIN general_ledger_accounts a ON a.company_id = m.company_id AND a.codigo_legacy = m.account_code
+        WHERE m.company_id = :c AND m.role_key = 'retencion_iva_proveedores'"""), {"c": str(company_id)})).fetchone()
+    tasa = cuenta and (await db.execute(text("""SELECT tasa FROM withholding_configs WHERE company_id = :c AND tipo = 'iva' AND activo
+        AND supplier_id IS NULL AND regimen = 'general' LIMIT 1"""), {"c": str(company_id)})).scalar()
+    return [{**r._mapping, "retencion": {"cuenta": cuenta[0], "nombre": cuenta[1], "monto": int(retencion_iva(r.iva, tasa)) if r.iva is not None else None}
+             if cuenta and tasa and r.saldo > 0 else None} for r in rows]
 
 
 def _error_pago(inv, company_id, monto: Decimal) -> tuple[int, str] | None:
@@ -470,7 +477,7 @@ async def movimientos_sesion(db: AsyncSession, session: RouteSession) -> dict:
         mov["devoluciones"] = max(Decimal(mov.get("devoluciones") or 0), Decimal(dev[0] or 0))
         if not mov.get("cobros"):
             ar = await db.execute(text("""
-                SELECT COALESCE(SUM(monto_total), 0) FROM receivable_payments
+                SELECT COALESCE(SUM(monto_total - COALESCE(monto_retencion, 0)), 0) FROM receivable_payments
                 WHERE COALESCE(anulado, false) = false
                   AND forma_pago IN ('efectivo', 'cheque')
                   AND (

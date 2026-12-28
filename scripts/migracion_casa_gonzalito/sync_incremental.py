@@ -1753,6 +1753,7 @@ def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
     fc_info = idunique_to_fc.get(int(idunique)) if (idunique and int(idunique) > 0) else None
     po_id = None
     timb_txt = None
+    iva = None
     fecha_emision_dt = safe_dt(fecha) or datetime.now()
     if fc_info:
         cand_po = uuid.uuid5(NS, f"comp:{fc_info[0]}")
@@ -1763,6 +1764,8 @@ def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
             fecha_emision_dt = fd
         if len(fc_info) > 2:
             timb_txt = txt_keep(fc_info[2], 20)
+        if len(fc_info) > 4 and m > 0:
+            iva = desglose_iva_incluido(0, fc_info[3], fc_info[4])
     fecha_emision = fecha_emision_dt.date()
     fv_dt = valid_venc_date(safe_dt(fechaven))
     fecha_vencimiento = fv_dt.date() if fv_dt else fecha_emision
@@ -1771,6 +1774,7 @@ def _ap_row(iid, idprov, _idfc, numfac, fecha, fechaven, monto, pagos, idunique,
         txt_keep(numfac, 50) or f"SD-{iid}",
         timb_txt, fecha_emision, fecha_vencimiento,
         m, saldo, "PYG", po_id, estado,
+        iva["iva_10"] if iva else None, iva["iva_5"] if iva else None,
     )
 
 
@@ -1778,23 +1782,23 @@ def _load_fac_compras_by_idunique(my, full=False):
     idunique_to_fc = {}
     if full:
         sql = (
-            "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO FROM fac_compras "
+            "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO, GRAB5IC, GRAB10IC FROM fac_compras "
             "WHERE IDFACCOMPRAS > %s ORDER BY IDFACCOMPRAS LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=2000, sleep_s=0.05):
-            for (idfc, idu, fechadoc, timbrado) in batch:
+            for (idfc, idu, fechadoc, timbrado, g5, g10) in batch:
                 if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
-                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado)
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado, g5, g10)
     else:
         with my.cursor() as cur:
             cur.execute(
-                "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO FROM fac_compras "
+                "SELECT IDFACCOMPRAS, IDUNIQUE, FECHADOC, TIMBRADO, GRAB5IC, GRAB10IC FROM fac_compras "
                 "WHERE FECHA >= CURDATE() - INTERVAL 180 DAY AND IDUNIQUE > 0 "
                 "ORDER BY IDFACCOMPRAS"
             )
-            for (idfc, idu, fechadoc, timbrado) in cur.fetchall():
+            for (idfc, idu, fechadoc, timbrado, g5, g10) in cur.fetchall():
                 if idu and int(idu) > 0 and int(idu) not in idunique_to_fc:
-                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado)
+                    idunique_to_fc[int(idu)] = (idfc, fechadoc, timbrado, g5, g10)
     return idunique_to_fc
 
 
@@ -1804,7 +1808,7 @@ def sync_ctas_a_pagar_docs(pg, my, sup_code_map, full=FULL_RELOAD):
     po_pg_ids = pg_id_set(pg, "purchase_orders")
     cols = ["id", "company_id", "supplier_id", "numero_factura", "timbrado",
             "fecha_emision", "fecha_vencimiento", "total",
-            "saldo_pendiente", "moneda", "purchase_order_id", "estado"]
+            "saldo_pendiente", "moneda", "purchase_order_id", "estado", "iva_10", "iva_5"]
 
     if full:
         sql = (
@@ -2998,6 +3002,11 @@ def sync_relacionglobal(pg, my):
                    SET descripcion = EXCLUDED.descripcion, account_code = EXCLUDED.account_code, legacy_id = EXCLUDED.legacy_id""",
                 (COMPANY_ID, rk, txt_keep(ref, 150), str(idcta), int(rid)),
             )
+        # 09-11: el legacy no tiene rol para lo que se retiene a proveedores; siempre se carga a mano en la 2132
+        cur.execute("""INSERT INTO accounting_role_mappings (company_id, role_key, descripcion, account_code)
+                       SELECT company_id, 'retencion_iva_proveedores', 'Retencion de IVA a proveedores', codigo_legacy
+                       FROM general_ledger_accounts WHERE company_id = %s AND codigo_legacy = '2132'
+                       ON CONFLICT (company_id, role_key) DO NOTHING""", (COMPANY_ID,))
         # El IPS figura con 2141, que es la deuda que nace al cerrar sueldos; su factura el legacy la pasa a 21153
         p_upd = [("21153" if str(cta) == "2141" else str(cta), uuid.uuid5(NS, f"prov:{idp}")) for (idp, cta) in provs if idp is not None and cta]
         if p_upd:

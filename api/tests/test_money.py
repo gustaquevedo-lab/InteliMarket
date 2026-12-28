@@ -31,3 +31,10 @@ def test_ningun_modulo_redondea_montos_por_su_cuenta():
             if prohibido.search(line) and re.search(r"iva|grav|total|monto|precio|cost|ROUND_CEILING", line, re.I):
                 fuera.append(f"{f.relative_to(src)}:{n}: {line.strip()[:100]}")
     assert not fuera, "Usar api/src/common/money.py (gs / iva_incluido):\n" + "\n".join(fuera)
+
+
+def test_retencion_de_iva_es_iva_y_va_al_mas_proximo():
+    """Casos reales del legacy (cuenta 2132): 30 % del IVA de la factura."""
+    from api.src.common.money import retencion_iva
+    for total, retenido in ((140987408, 3845111), (3600000, 98182), (4300000, 117273), (4400000, 120000), (55000000, 1500000)):
+        assert retencion_iva(iva_incluido(total, 10), 30) == retenido

@@ -178,6 +178,7 @@ async def make_payment(
     account = await service.get_credit_account(db, account_id)
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
+    await permisos.exigir(db, user, account.company_id, "ruta_caja:operate")
     result = await service.process_payment(db, user["company_id"], str(account.customer_id), data)
     if "error" in result:
         raise HTTPException(status_code=400, detail=result["error"])
@@ -291,6 +292,7 @@ async def create_advance(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    await permisos.exigir(db, user, user["company_id"], "ruta_caja:operate")
     return await service.create_customer_advance(db, user["company_id"], data, user["id"])
 
 
@@ -320,6 +322,7 @@ async def apply_advance(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
+    await permisos.exigir(db, user, user["company_id"], "ruta_caja:operate")
     result = await service.apply_advance(
         db, user["company_id"], advance_id, str(data.accounts_receivable_id), Decimal(str(data.monto)), user["id"]
     )

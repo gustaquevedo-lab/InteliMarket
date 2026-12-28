@@ -547,12 +547,90 @@ async def diferencias(h, D):
     igual("bandeja de pendientes", (len(p["pending_liquidations"]), len(p["preclose_authorizations"])), tuple((await q("SELECT (SELECT COUNT(*) FROM route_liquidations l JOIN route_sessions s ON s.id=l.route_session_id WHERE l.estado='pendiente' AND s.company_id=:c),(SELECT COUNT(*) FROM route_session_authorizations WHERE estado='pendiente')", c=CID))[0]))
 
 
+async def retenciones(h, D):
+    """09-11: las cajas reales sin carga que pagaron a proveedores reteniendo IVA: el monto que propone la pantalla y el asiento, contra el legacy."""
+    B = "/api/v1/distribuidora"; cob = [str(r[0]) for r in await q("SELECT id FROM users WHERE activo ORDER BY id")]; tot = collections.Counter()
+    await q("UPDATE supplier_invoices SET saldo_pendiente=0, estado='pagada' WHERE saldo_pendiente<>0")
+    for n, c in enumerate(D["cajas"]):
+        i = c["caja"]; det = f"caja {i}"; its = []
+        for f in c["pagos"]:
+            await q("UPDATE supplier_invoices SET saldo_pendiente=CAST(:m AS numeric), estado='pendiente', bloqueada_para_pago=false, moneda='PYG', iva_10=CAST(:a AS numeric), iva_5=CAST(:b AS numeric) WHERE id=:i", m=f["monto"], a=f["iva_10"], b=f["iva_5"], i=u5(f"ap:{f['id']}"))
+        como("sup"); por = {f["id"]: f for f in (await h.get(f"{B}/facturas-por-pagar")).json()}; prop = []
+        for f in c["pagos"]:
+            x = por.get(u5(f"ap:{f['id']}"))
+            if not cierto("la factura aparece por pagar", bool(x), f"{det} {f}"): continue
+            its.append(dict(tipo="pago_proveedor", numero=str(x["numero"]), monto=f["monto"], supplier_invoice_id=x["id"]))
+            if x["retencion"] and x["retencion"]["monto"]: prop.append(x["retencion"]["monto"]); igual("cuenta de la retencion", x["retencion"]["cuenta"], "2132", det)
+        for m in c["retenido"]:
+            tot["retenciones"] += 1; tot["monto"] += m
+            if any(abs(m - x) <= 1 for x in prop): tot["igual a una factura"] += 1
+            elif abs(m - sum(prop)) <= len(prop): tot["igual a la suma de las facturas"] += 1
+            else: tot["otro monto"] += 1; OTROS.append((i, m, prop[:6], c["conceptos"][:2]))
+        its += [dict(tipo="otro_ingreso" if x["dh"] else "gasto", numero=str(i), monto=x["monto"], account_code=x["cuenta"]) for x in c["lineas"]] + c["anticipos"]
+        r = await h.post(f"{B}/route-sessions", json=dict(company_id=CID, cobrador_id=cob[n % len(cob)], fecha=c["fecha"], created_by=U["sup"]["id"])); sid = r.json()["id"]; s_ = lambda t: sum(x["monto"] for x in its if x["tipo"] == t)
+        r = await h.post(f"{B}/route-sessions/{sid}/request-auth", json=dict(gastos=s_("gasto"), otros_ingresos=s_("otro_ingreso"), anticipos=s_("anticipo"), pagos_proveedores=abs(s_("pago_proveedor")))); como("ger"); await h.post(f"{B}/route-session-authorizations/{r.json()['id']}/approve")
+        como("adm"); r = await h.post(f"{B}/route-sessions/{sid}/close", json=dict(efectivo_declarado=c["efectivo"], cheques_declarado=c["cheques"], items=its, diferencia_aprobada_motivo="ensayo"))
+        if not cierto("caja cerrada", r.status_code == 200, f"{det}: {r.text[:250]}"): continue
+        como("ger"); r = await h.post(f"{B}/route-liquidations/{r.json()['id']}/authorize")
+        if not cierto("caja autorizada", r.status_code == 200, f"{det}: {r.text[:250]}"): continue
+        im = {k: int(m) for k, m in await q("SELECT a.codigo_legacy,SUM(CASE WHEN e.tipo='debe' THEN e.monto ELSE -e.monto END) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id IN (SELECT id FROM route_liquidations WHERE route_session_id=:s) GROUP BY 1", s=sid) if m}
+        mal = {k: (im.get(k, 0), v) for k in {*im, *c["libro"]} if im.get(k, 0) != (v := c["libro"].get(k, 0))}; cierto("asiento de la caja igual cuenta por cuenta", not mal, f"{det}: (InteliMarket, legacy) {mal}")
+        igual("saldo de las facturas pagadas", (await q("SELECT COALESCE(SUM(saldo_pendiente),0) FROM supplier_invoices WHERE id = ANY(CAST(:i AS uuid[]))", i=[u5(f"ap:{f['id']}") for f in c["pagos"]]))[0][0], 0, det)
+    print("      ", dict(tot)); [print("       otro monto:", *x) for x in OTROS[:25]]
+OTROS = []
+
+
+async def permisos(h, D):
+    """02-12: un vendedor no puede tocar limites, plazos, deudas ni autorizaciones; quien corresponde si. Cada ruta de credito que escribe, con su rol."""
+    N = "00000000-0000-0000-0000-0000000000ff"; P = "/api/v1"
+    a, cli, lim = [str(x) for x in (await q("SELECT id,customer_id,limite_credito::bigint FROM credit_accounts WHERE company_id=:c AND limite_credito>0 ORDER BY id LIMIT 1", c=CID))[0]]
+    prov, po = N, N
+    sol = [str((await q("INSERT INTO credit_approval_requests(company_id,customer_id,credit_account_id,monto,estado,nivel_requerido) VALUES(:c,:k,:a,9000000,'pendiente',2) RETURNING id", c=CID, k=cli, a=a))[0][0])]
+    fijas = {("PATCH", f"{P}/credit-accounts/{a}"): dict(limite_credito=int(lim) * 2), ("POST", f"{P}/credit-accounts"): dict(company_id=CID, customer_id=cli, limite_credito=9), ("POST", f"{P}/credit-accounts/{a}/payment"): dict(monto=1000),
+             ("PUT", f"{P}/distribuidora/credit/{CID}/{cli}"): dict(limite_credito=9), ("POST", f"{P}/distribuidora/credit-authorizations/{CID}"): dict(customer_id=cli, monto_solicitado=9, motivo="x"), ("POST", f"{P}/distribuidora/credit-authorizations/{N}/approve?monto=9"): None,
+             ("POST", f"{P}/distribuidora/credit-authorizations/{N}/reject"): None, ("POST", f"{P}/distribuidora/po-approvals/{N}/approve"): dict(aprobador_id=N), ("POST", f"{P}/distribuidora/po-approvals/{N}/reject"): dict(aprobador_id=N),
+             ("POST", f"{P}/customer-advances"): dict(customer_id=cli, monto=1000), ("POST", f"{P}/customer-advances/{N}/apply"): dict(accounts_receivable_id=N, monto=1), ("POST", f"{P}/credit-accounts/bulk-suspend"): {}, ("PUT", f"{P}/credit-accounts/approval-tiers/config"): {},
+             ("PATCH", f"{P}/credit-accounts/mora/config"): {}, ("POST", f"{P}/credit-accounts/mora/aplicar"): None, ("PATCH", f"{P}/credit-accounts/dunning/config"): {}, ("POST", f"{P}/credit-accounts/dunning/run"): None,
+             ("POST", f"{P}/credit-approval-requests/{{sol}}/approve"): {}, ("POST", f"{P}/credit-approval-requests/{{sol}}/reject"): dict(motivo="x"), ("POST", f"{P}/credit-approval-requests/{{sol}}/actividades"): dict(accion="aprobar"), ("POST", f"{P}/credit-accounts/approvals/{{sol}}/actividades"): dict(accion="aprobar"),
+             ("POST", f"{P}/receivable-writeoff-requests/{{baja}}/approve"): None, ("POST", f"{P}/receivable-writeoff-requests/{{baja}}/reject"): dict(motivo="x")}
+    ar = str((await q("SELECT id FROM accounts_receivable WHERE company_id=:c AND saldo_pendiente>0 AND estado<>'anulado' ORDER BY id LIMIT 1", c=CID))[0][0])
+    como("vend"); r = await h.post(f"{P}/receivable-writeoff-requests", json=dict(accounts_receivable_id=ar, motivo="ensayo")); cierto("el vendedor puede pedir una baja", r.status_code == 200, r.text[:200])
+    baja = str((await q("SELECT id FROM receivable_writeoff_requests ORDER BY created_at DESC LIMIT 1"))[0][0])
+    antes = await q("SELECT count(*),sum(limite_credito),sum(saldo_utilizado) FROM credit_accounts"); cubiertas = set()
+    for (m, u), b in fijas.items():
+        u = u.replace("{sol}", sol[0]).replace("{baja}", baja); cubiertas.add((m, re.sub(r"[0-9a-f-]{36}", "{}", u.split("?")[0])))
+        como("vend"); r = await h.request(m, u, json=b); cierto("vendedor: 403 en cada accion de credito", r.status_code == 403, f"{m} {u}: {r.status_code} {r.text[:140]}")
+    igual("nada cambio en las cuentas", await q("SELECT count(*),sum(limite_credito),sum(saldo_utilizado) FROM credit_accounts"), antes)
+    for ruta, ms in app.openapi()["paths"].items():   # ninguna ruta de credito que escribe queda sin probar
+        for m in {x.upper() for x in ms} - {"GET", "HEAD", "OPTIONS"}:
+            k = re.sub(r"\{\w+\}", "{}", ruta)
+            if re.search(r"/credit-|/distribuidora/credit|/customer-advances|writeoff|/po-approvals", k): cierto("ruta de credito cubierta", (m, k) in cubiertas or k == f"{P}/receivable-writeoff-requests", f"{m} {k}")
+    como("adm"); r = await h.patch(f"{P}/credit-accounts/{a}", json=dict(limite_credito=int(lim) * 2)); cierto("administrador cambia el limite", r.status_code == 200 and int(float(r.json()["limite_credito"])) == int(lim) * 2, r.text[:200])
+    como("sup"); r = await h.patch(f"{P}/credit-accounts/{a}", json=dict(limite_credito=1)); print("       supervisor cambia limite:", r.status_code); como("ger"); r = await h.patch(f"{P}/credit-accounts/{a}", json=dict(limite_credito=int(lim))); print("       gerente comercial cambia limite:", r.status_code)
+    como("ger"); r = await h.post(f"{P}/credit-approval-requests/{sol[0]}/approve", json={}); cierto("gerente comercial firma lo que pide gerente", r.status_code == 200, r.text[:200])
+    como("ger"); r = await h.post(f"{P}/receivable-writeoff-requests/{baja}/reject", json=dict(motivo="ensayo")); print("       gerente comercial resuelve la baja:", r.status_code, r.text[:80])
+
+
+async def actividades(h, D):
+    """09-01: el cierre de la rendicion de actividades con los importes que escribio contabilidad, contra el comprobante real de cada fin de mes."""
+    for (ciclo, cta, contra, monto) in D["retornos"]:
+        det = f"{ciclo} cuenta {cta}"; sid = (await q("""SELECT a.supplier_id FROM actividades a JOIN actividad_aplicaciones p ON p.actividad_id=a.id WHERE a.ciclo=:k AND a.cuenta_contable=:t GROUP BY 1 ORDER BY sum(p.descuento_monto) DESC LIMIT 1""", k=ciclo, t=cta))[0][0]
+        como("ger"); v = await h.get("/api/v1/actividades/rendiciones/previa", params=dict(supplier_id=str(sid), ciclo=ciclo)); otras = [x["cuenta"] for x in v.json().get("cuentas", [])]
+        r = await h.post("/api/v1/actividades/rendiciones/cerrar", json=dict(supplier_id=str(sid), ciclo=ciclo, montos={**{c: 0 for c in otras}, cta: monto}))
+        if not cierto("rendicion cerrada", r.status_code == 200, f"{det}: {r.status_code} {r.text[:250]}"): continue
+        im = [(c, t, int(m), str(f)) for c, t, m, f in await q("SELECT a.codigo_legacy,e.tipo,e.monto,e.fecha::date FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id=e.account_id WHERE e.doc_id=:i ORDER BY e.tipo", i=r.json()["rendicion_id"])]
+        igual("asiento igual al del legacy: cuentas, lado e importe", [x[:3] for x in im], [(cta, "debe", monto), (contra, "haber", monto)], det); FECHAS[ciclo, im[0][3] if im else None] += 1
+        r = await h.post("/api/v1/actividades/rendiciones/cerrar", json=dict(supplier_id=str(sid), ciclo=ciclo)); cierto("no se cierra dos veces", r.status_code == 409, f"{det}: {r.status_code}")
+    print("       fecha de cada asiento:", dict(FECHAS))
+FECHAS = collections.Counter()
+
+
 async def main():
     await base(); D = json.load(open(ENTRADA)); P = app.openapi()["paths"]; v = [p for p in P if "/trips" in p or "/viajes" in p]
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "permisos": permisos, "actividades": actividades}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

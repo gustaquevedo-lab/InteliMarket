@@ -108,13 +108,9 @@ async def change_order_status(
 @router.post("/sales-orders/{order_id}/approve", response_model=SalesOrderResponse)
 async def approve_order(
     order_id: str,
-    aprobado_por: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    actor_id = user.get("sub") or aprobado_por
-    if not actor_id:
-        raise HTTPException(status_code=401, detail="Usuario de sesión requerido")
     order = await service.get_order(db, order_id)
     if (
         order
@@ -124,7 +120,7 @@ async def approve_order(
     ):
         await db.refresh(order)
         return order
-    result = await service.approve_order(db, order_id, str(actor_id))
+    result = await service.approve_order(db, order_id, str(user["id"]))
     if not result:
         raise HTTPException(status_code=400, detail="No se pudo aprobar el pedido")
     return result

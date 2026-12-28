@@ -405,3 +405,14 @@ def test_cheque_a_plazo_pasa_al_dia_y_el_devuelto_sale_del_banco_elegido():
         assert await libro.asentar_cheque_rechazado(db, vuelve, banco) is True
         assert await saldos(db, "cheque_rechazado") == {"1125": 13088457, "11117": -13088457}
     correr(p)
+
+
+def test_cobro_con_retencion_lleva_lo_retenido_a_iva():
+    """El legacy asienta en 1213 lo que el cliente le retiene a la empresa (837 lineas en 2026)."""
+    async def p(db):
+        pago = nuevo()
+        await _insert(db, "receivable_payments", id=pago, company_id=EMPRESA, numero_recibo="R2", fecha="2026-12-21",
+                      forma_pago="efectivo", monto_total=2109255, monto_retencion=57524)
+        assert await libro.asentar_cobro(db, pago) is True
+        assert await saldos(db) == {"1115": 2051731, "1213": 57524, "1124": -2109255}
+    correr(p)

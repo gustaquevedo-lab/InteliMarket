@@ -125,7 +125,7 @@ def test_rol_contable_repetido_se_queda_con_el_que_tiene_cuenta():
     my, _ = _db([[(1, "Anticipos/Personales", 1131), (33, "Anticipos/Personales", 0)], []])
     pg, sqls = _db([])
     sync.sync_relacionglobal(pg, my)
-    assert [s[1][1:4:2] for s in sqls if "accounting_role_mappings" in s[0]][-1] == ("anticipos_personales", "1131")
+    assert [s[1][1:4:2] for s in sqls if "accounting_role_mappings" in s[0] and len(s[1]) > 1][-1] == ("anticipos_personales", "1131")
 
 
 def test_puntos_de_emision_solo_en_uso_y_solo_avanzan():

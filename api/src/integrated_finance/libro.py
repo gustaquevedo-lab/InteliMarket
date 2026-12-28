@@ -331,8 +331,7 @@ async def asentar_cobro(db, payment_id):
 
     async def construir():
         total = gs(p.monto_total)
-        if gs(p.monto_retencion):
-            raise CuentaFaltante("Cobro con retención de IVA: falta asignar la cuenta de retenciones recibidas")
+        retenido = gs(p.monto_retencion)  # lo que el cliente retuvo es IVA a favor: el legacy lo lleva a la misma cuenta
         forma = (p.forma_pago or "efectivo").lower()
         if forma == "efectivo":
             cuenta = "efectivo"
@@ -346,7 +345,8 @@ async def asentar_cobro(db, payment_id):
         else:
             raise CuentaFaltante(f"Falta la cuenta del medio de cobro '{forma}'")
         return await asentar(db, p.company_id, "cobro", payment_id, p.fecha, f"Cobro recibo {p.numero_recibo}",
-                             [(cuenta, "debe", total), ("cobros_facturas", "haber", total)], numero=p.numero_recibo)
+                             [(cuenta, "debe", total - retenido), ("iva", "debe", retenido, f"Retención recibo {p.numero_recibo}"),
+                              ("cobros_facturas", "haber", total)], numero=p.numero_recibo)
 
     return await contabilizar(db, p.company_id, "cobro", payment_id, construir)
 

@@ -390,6 +390,7 @@ export function PagoProveedorModal({ cargadas, onClose, onAdd }: { cargadas: Lin
   const [prov, setProv] = useState("")
   const [filtro, setFiltro] = useState("")
   const [paga, setPaga] = useState<Record<string, number>>({})
+  const [ret, setRet] = useState<Record<string, { monto: number; numero: string }>>({})
   useEffect(() => {
     const ya = new Set(cargadas.map((l) => l.supplier_invoice_id).filter(Boolean))
     api.distribuidora.rutaCaja.facturasPorPagar().then((r) => setTodas(r.filter((f) => !ya.has(f.id)))).catch((e) => setError(e?.message || "No se pudieron leer las cuentas a pagar"))
@@ -404,11 +405,15 @@ export function PagoProveedorModal({ cargadas, onClose, onAdd }: { cargadas: Lin
   const pasado = elegidas.some((f) => paga[f.id] > Math.abs(f.saldo))
   const vacio = elegidas.some((f) => paga[f.id] <= 0)
   const p = proveedores.find((x) => x.supplier_id === prov)
+  const retenidas = elegidas.filter((f) => f.id in ret)
+  const retenido = retenidas.reduce((a, f) => a + ret[f.id].monto, 0)
+  const malRetenida = retenidas.some((f) => ret[f.id].monto <= 0 || ret[f.id].monto >= paga[f.id] || !ret[f.id].numero.trim())
   return (
     <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title="Pago a proveedor" subtitle={p ? p.proveedor : "Elegí a quién se le paga"}
-      footer={<div className="flex items-center justify-between gap-3"><span data-dato="total-pago" className="text-sm font-bold">Total {formatPYG(total)}</span>
-        <Pie texto="Agregar" disabled={!elegidas.length || pasado || vacio || !p?.cuenta} onClick={() => {
-          onAdd(elegidas.map((f) => ({ tipo: "pago_proveedor", monto: signo(f) * paga[f.id], numero: f.numero.slice(0, 50), concepto: f.proveedor.slice(0, 255), account_code: f.cuenta, supplier_invoice_id: f.id })))
+      footer={<div className="flex items-center justify-between gap-3"><span data-dato="total-pago" className="text-sm font-bold">Total {formatPYG(total)}{retenido > 0 && <span className="font-normal"> · retenido {formatPYG(retenido)} · se entrega {formatPYG(total - retenido)}</span>}</span>
+        <Pie texto="Agregar" disabled={!elegidas.length || malRetenida || pasado || vacio || !p?.cuenta} onClick={() => {
+          onAdd([...elegidas.map((f) => ({ tipo: "pago_proveedor", monto: signo(f) * paga[f.id], numero: f.numero.slice(0, 50), concepto: f.proveedor.slice(0, 255), account_code: f.cuenta, supplier_invoice_id: f.id })),
+            ...retenidas.map((f) => ({ tipo: "otro_ingreso", monto: ret[f.id].monto, numero: ret[f.id].numero.trim(), concepto: `Retención a ${f.proveedor} Fact. ${f.numero}`.slice(0, 255), account_code: f.retencion!.cuenta, account_name: f.retencion!.nombre }))])
           onClose()
         }} /></div>}>
       <div className="min-h-[22rem] space-y-3">
@@ -418,13 +423,13 @@ export function PagoProveedorModal({ cargadas, onClose, onAdd }: { cargadas: Lin
           <input name="proveedor" autoFocus placeholder="Nombre, RUC o número de factura" className={CAMPO} value={filtro} onChange={(e) => setFiltro(e.target.value)} />
           <div className="max-h-72 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-700">
             {hallados.map((x) => { const l = todas.filter((f) => f.supplier_id === x.supplier_id); return (
-              <button key={x.supplier_id} type="button" data-proveedor={x.supplier_id} className="flex w-full justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800" onClick={() => { setProv(x.supplier_id); setPaga({}) }}>
+              <button key={x.supplier_id} type="button" data-proveedor={x.supplier_id} className="flex w-full justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-slate-50 dark:hover:bg-slate-800" onClick={() => { setProv(x.supplier_id); setPaga({}); setRet({}) }}>
                 <span>{x.proveedor}<span className="block text-xs text-slate-500">{l.length} {l.length === 1 ? "documento" : "documentos"}</span></span><span className="whitespace-nowrap font-mono">{formatPYG(l.reduce((a, f) => a + f.saldo, 0))}</span>
               </button>) })}
             {!hallados.length && <p className="p-3 text-sm text-slate-500">No hay facturas por pagar con ese dato. Si la factura todavía no está, cargala primero en Compras.</p>}
           </div></>}
         {p && <>
-          <button type="button" className="text-sm font-semibold text-blue-600 hover:underline" onClick={() => { setProv(""); setPaga({}) }}>Elegir otro proveedor</button>
+          <button type="button" className="text-sm font-semibold text-blue-600 hover:underline" onClick={() => { setProv(""); setPaga({}); setRet({}) }}>Elegir otro proveedor</button>
           {!p.cuenta && <p className="text-sm text-red-600">Este proveedor no tiene cuenta contable. Asignala en Proveedores para poder pagarle.</p>}
           <div className="max-h-72 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700">
             <table className="w-full text-sm">
@@ -432,7 +437,13 @@ export function PagoProveedorModal({ cargadas, onClose, onAdd }: { cargadas: Lin
               <tbody>{docs.map((f) => (
                 <tr key={f.id} data-pagar={f.numero} className="border-t border-slate-100 dark:border-slate-800">
                   <td className="p-2"><input type="checkbox" aria-label={`Pagar ${f.numero}`} disabled={f.bloqueada} checked={f.id in paga} onChange={() => setPaga(({ [f.id]: tenia, ...resto }) => (tenia === undefined ? { ...resto, [f.id]: Math.abs(f.saldo) } : resto))} /></td>
-                  <td className="p-2">{f.numero}{f.saldo < 0 && <span className="block text-xs text-violet-700">Nota de crédito: resta</span>}{f.bloqueada && <span className="block text-xs text-red-600">Bloqueada para pago</span>}</td>
+                  <td className="p-2">{f.numero}{f.saldo < 0 && <span className="block text-xs text-violet-700">Nota de crédito: resta</span>}{f.bloqueada && <span className="block text-xs text-red-600">Bloqueada para pago</span>}
+                    {f.id in paga && f.retencion && <label className="mt-1 flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300"><input type="checkbox" aria-label={`Retener IVA ${f.numero}`} checked={f.id in ret} onChange={() => setRet(({ [f.id]: tenia, ...resto }) => (tenia ? resto : { ...resto, [f.id]: { monto: f.retencion!.monto || 0, numero: "" } }))} /> Retener IVA</label>}
+                    {f.id in paga && f.id in ret && <div className="mt-1 grid gap-1">
+                      <Monto name={`retiene-${f.numero}`} value={ret[f.id].monto} onChange={(monto) => setRet({ ...ret, [f.id]: { ...ret[f.id], monto } })} />
+                      <input name={`comprobante-${f.numero}`} maxLength={50} placeholder="N° de comprobante de retención" className={CAMPO} value={ret[f.id].numero} onChange={(e) => setRet({ ...ret, [f.id]: { ...ret[f.id], numero: e.target.value } })} />
+                      {f.iva === null && <span className="text-xs text-amber-700">Esta factura no tiene el IVA cargado: escribí el monto.</span>}
+                    </div>}</td>
                   <td className="whitespace-nowrap p-2 text-xs">{formatDate(f.vencimiento)}</td>
                   <td className="whitespace-nowrap p-2 text-right font-mono">{formatPYG(f.saldo)}</td>
                   <td className="p-2">{f.id in paga && <Monto name={`paga-${f.numero}`} value={paga[f.id]} onChange={(n) => setPaga({ ...paga, [f.id]: n })} />}</td>

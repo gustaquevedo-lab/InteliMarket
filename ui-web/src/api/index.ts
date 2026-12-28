@@ -1225,7 +1225,7 @@ export interface RouteLiquidation { id: string; route_session_id: string; efecti
 export interface PrecioEspecial { id: string; customer_id: string; cliente: string; cliente_codigo?: string; porcentaje: number; alcance: "producto" | "linea" | "proveedor"; nombre: string; sku?: string }
 export interface LineaCaja { tipo: string; numero?: string; concepto?: string | null; banco?: string | null; monto: number; customer_id?: string | null; cliente?: string | null; vencimiento?: string | null; account_code?: string | null; account_name?: string | null; check_id?: string | null; supplier_invoice_id?: string | null; employee_codigo?: string | null; funcionario?: string | null; cuotas?: number | null }
 export interface Funcionario { codigo: string; nombre: string; cedula?: string | null; reciente: boolean }
-export interface FacturaPorPagar { id: string; supplier_id: string; proveedor: string; ruc?: string | null; cuenta?: string | null; numero: string; fecha: string; vencimiento: string; saldo: number; bloqueada: boolean }
+export interface FacturaPorPagar { id: string; supplier_id: string; proveedor: string; ruc?: string | null; cuenta?: string | null; numero: string; fecha: string; vencimiento: string; saldo: number; bloqueada: boolean; iva: number | null; retencion: { cuenta: string; nombre: string; monto: number | null } | null }
 export interface DocumentoPorCobrar { id: string; numero: string; banco?: string | null; customer_id: string; cliente: string; vencimiento: string; saldo: number }
 export interface PlanillaCaja {
   facturas: { sale_id: string; numero: string; customer_id?: string; codigo?: string; cliente?: string; condicion: string; total: number; puede_firmar: boolean; firmado: number | null; devuelto: number }[]
@@ -2294,8 +2294,8 @@ export const api = {
     list: (params?: { estado?: string }) => client.get<any[]>("/v1/credit-approval-requests", params),
     approve: (id: string) => client.post<{ success: boolean; completo: boolean }>(`/v1/credit-approval-requests/${id}/approve`),
     reject: (id: string, motivo: string) => client.post<{ success: boolean }>(`/v1/credit-approval-requests/${id}/reject`, { motivo }),
-    resolverActividades: (id: string, decision: "aprobar" | "corregir" | "rechazar", motivo?: string) =>
-      client.post<{ success: boolean; message: string; estado: string }>(`/v1/credit-accounts/approvals/${id}/actividades`, { decision, motivo }),
+    resolverActividades: (id: string, accion: "aprobar" | "corregir" | "rechazar") =>
+      client.post<{ success: boolean; message: string; estado: string }>(`/v1/credit-accounts/approvals/${id}/actividades`, { accion }),
   },
   actividades: {
     list: (params?: { supplier_id?: string; ciclo?: string; tipo?: string; activa?: boolean }) =>

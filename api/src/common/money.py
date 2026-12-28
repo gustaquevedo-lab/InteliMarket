@@ -26,6 +26,11 @@ def iva_sobre_neto(base, tasa) -> Decimal:
     return (Decimal(str(base)) * Decimal(str(tasa or 0)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
+def retencion_iva(iva, porcentaje) -> Decimal:
+    """Parte del IVA de una factura que se retiene: es IVA, va al más próximo (30 % de 12.817.037 = 3.845.111)."""
+    return (Decimal(str(iva or 0)) * Decimal(str(porcentaje or 0)) / Decimal("100")).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+
+
 def desglose_iva_incluido(exenta, gravada_5, gravada_10):
     """Bases netas e IVA de un comprobante a partir de sus gravadas IVA incluido (como las guarda
     la factura del proveedor). Sin gravadas conocidas (None) no hay desglose: devuelve None."""

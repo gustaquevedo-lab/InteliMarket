@@ -40,7 +40,7 @@ def test_ap_row_populates_timbrado_from_fac_compras():
     sync = _load_sync_incremental()
     sup_uuid = uuid.uuid4()
     po_uuid = uuid.uuid5(sync.NS, "comp:109228")
-    idunique_map = {290592: (109228, date(2026, 10, 29), "17090459")}
+    idunique_map = {290592: (109228, date(2026, 10, 29), "17090459", 21000, 79000)}
 
     row = sync._ap_row(
         98804, "22", 1, "10010005710", date(2026, 11, 2), date(2026, 11, 2),
@@ -50,6 +50,7 @@ def test_ap_row_populates_timbrado_from_fac_compras():
     assert row[4] == "17090459"
     assert row[5] == date(2026, 10, 29)
     assert row[10] == po_uuid
+    assert row[12:] == (7182, 1000)  # iva_10 e iva_5, para proponer la retencion (09-11)
 
 
 def test_sync_notas_sets_vendedor_factura_numero_and_returns_ids(monkeypatch):

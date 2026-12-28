@@ -42,3 +42,5 @@ y comparan con el legacy. Los movimientos del personal se copiaron desde octubre
 `notas_credito.sh` rehace por el servicio todas las notas de crédito de diciembre y las compara con el legacy; `credito_estados.sh` hace lo mismo con el estado de crédito de los clientes
 
 `cheques.sh` repite con datos del legacy los cheques a plazo del 14 al 23 de diciembre, los 52 devueltos de 2026, las 3.672 autorizaciones de caja y las seis cajas con diferencia mayor a 100.000 (30 s). Las pantallas: `pantallas/flujo_cheques.cjs`.
+
+`retenciones.sh` (30 s) repite las 178 cajas de octubre a diciembre que retuvieron IVA a proveedores y compara monto propuesto y asiento; `permisos_actividades.sh` (25 s) intenta con un vendedor cada acción de crédito y compara el cierre de actividades con los comprobantes de fin de mes.

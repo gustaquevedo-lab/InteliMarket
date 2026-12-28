@@ -11,6 +11,7 @@ from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.distribuidora import schemas as sc
 from api.src.distribuidora import precios_especiales, service
+from api.src.sales_orders import permisos
 
 router = APIRouter(prefix="/api/v1/distribuidora", tags=["distribuidora"])
 
@@ -133,8 +134,9 @@ async def approve_po(
     purchase_order_id: str,
     body: sc.POApproveReject,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    user=Depends(require_auth),
 ):
+    await permisos.exigir(db, user, user["company_id"], "purchases:approve")
     return await service.approve_purchase_order(db, purchase_order_id, {
         "aprobador_id": str(body.aprobador_id),
         "action": "approve",
@@ -147,8 +149,9 @@ async def reject_po(
     purchase_order_id: str,
     body: sc.POApproveReject,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    user=Depends(require_auth),
 ):
+    await permisos.exigir(db, user, user["company_id"], "purchases:approve")
     return await service.approve_purchase_order(db, purchase_order_id, {
         "aprobador_id": str(body.aprobador_id),
         "action": "reject",
@@ -461,8 +464,9 @@ async def create_authorization(
     company_id: str,
     body: sc.CreditAuthorizationCreate,
     db: AsyncSession = Depends(get_db),
-    _=Depends(require_auth),
+    user=Depends(require_auth),
 ):
+    await permisos.exigir(db, user, user["company_id"], "customers:credit_limit")
     return await service.create_credit_authorization(db, company_id, body.model_dump())
 
 
