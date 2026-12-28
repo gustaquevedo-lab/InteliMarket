@@ -619,6 +619,10 @@ async def update_check_due_date(
         return {"error": "Cheque no encontrado", "status": 404}
     if check.tipo != "cheque" or check.estado != "cartera" or not check.es_diferido:
         return {"error": "Solo se puede cambiar la fecha de un cheque a plazo en cartera", "status": 400}
+    if not motivo.strip():
+        return {"error": "Hay que escribir por qué se cambia la fecha", "status": 400}
+    if fecha_vencimiento == check.fecha_vencimiento:
+        return {"error": "El cheque ya tiene esa fecha", "status": 400}
     anterior = check.fecha_vencimiento
     check.fecha_vencimiento = fecha_vencimiento
     check.updated_at = datetime.now(timezone.utc)
@@ -626,7 +630,7 @@ async def update_check_due_date(
         check_id=check.id,
         estado_anterior=check.estado,
         estado_nuevo=check.estado,
-        motivo=f"Cambio de fecha {anterior} -> {fecha_vencimiento}: {motivo}",
+        motivo=f"Fecha de cobro {f'{anterior:%d/%m/%Y}' if anterior else 'sin fecha'} → {fecha_vencimiento:%d/%m/%Y}: {motivo.strip()}",
         user_id=uuid.UUID(str(user_id)) if user_id else None,
     ))
     await db.commit()

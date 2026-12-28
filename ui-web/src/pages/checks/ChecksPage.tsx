@@ -7,6 +7,7 @@ import {
   FileCheck, AlertOctagon, Scale, Eye
 } from "lucide-react"
 import { api, COMPANY_ID, type Check as CheckType, type CheckEvent, type Customer } from "../../api"
+import { usePermissions } from "../../context/PermissionsContext"
 import { useToast } from "../../context/ToastContext"
 import { formatPYG, formatDate, getTodayAsuncion, getAsuncionDateStr } from "../../utils/format"
 
@@ -78,6 +79,7 @@ export default function ChecksPage() {
 
   const [submitting, setSubmitting] = useState(false)
   const toast = useToast()
+  const { hasPermission } = usePermissions()
   // Con control estricto (Distribuidora) se reciben y cobran en la caja y se depositan en Tesorería: acá solo se consultan y se devuelven
   const [estricto, setEstricto] = useState(false)
   const [bancos, setBancos] = useState<any[]>([])
@@ -178,8 +180,19 @@ export default function ChecksPage() {
     return true // todos
   })
 
+  const [nuevaFecha, setNuevaFecha] = useState({ fecha: "", motivo: "" })
+  const cambiarFecha = async () => {
+    try {
+      await api.checks.cambiarFecha(selected.id, { fecha_vencimiento: nuevaFecha.fecha, motivo: nuevaFecha.motivo })
+      toast.success("Fecha de cobro cambiada")
+      await openDetail({ ...selected, fecha_vencimiento: nuevaFecha.fecha })
+      fetchData()
+    } catch (e: any) { toast.error("No se pudo cambiar la fecha", e?.message) }
+  }
+
   const openDetail = async (check: any) => {
     setSelected(check)
+    setNuevaFecha({ fecha: "", motivo: "" })
     try {
       setEvents(await api.checks.events(check.id))
     } catch {
@@ -704,7 +717,7 @@ export default function ChecksPage() {
                     {selected.tipo.toUpperCase()} #{selected.numero}
                   </h3>
                   <p className="text-xs text-gray-300 mt-0.5">
-                    Monto: <strong>₲ {formatPYG(selected.monto)}</strong> · Cliente: <strong>{selected.customer_name}</strong>
+                    Monto: <strong>{formatPYG(selected.monto)}</strong> · Cliente: <strong>{selected.customer_name}</strong>
                   </p>
                 </div>
                 <button onClick={() => setShowDetail(false)} className="text-gray-400 hover:text-white"><X className="w-5 h-5" /></button>
@@ -730,6 +743,18 @@ export default function ChecksPage() {
                   <span className="font-mono font-bold text-primary">{formatDate(selected.fecha_vencimiento)}</span>
                 </div>
               </div>
+
+              {selected.tipo === "cheque" && selected.es_diferido && selected.estado === "cartera" && hasPermission("ruta_caja:operate") && (
+                <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => { e.preventDefault(); cambiarFecha() }}>
+                  <label className="text-gray-500">Nueva fecha de cobro
+                    <input name="nueva_fecha" type="date" required value={nuevaFecha.fecha} onChange={(e) => setNuevaFecha({ ...nuevaFecha, fecha: e.target.value })} className="input-field mt-1 block" />
+                  </label>
+                  <label className="min-w-[12rem] flex-1 text-gray-500">Motivo
+                    <input name="motivo_fecha" required maxLength={200} value={nuevaFecha.motivo} onChange={(e) => setNuevaFecha({ ...nuevaFecha, motivo: e.target.value })} className="input-field mt-1 block w-full" />
+                  </label>
+                  <button type="submit" className="btn-primary text-xs">Cambiar fecha</button>
+                </form>
+              )}
 
               {motivoDe(selected) && (
                 <div className="p-3 bg-amber-50 dark:bg-amber-950/20 rounded-lg border border-amber-200 dark:border-amber-900/40">
@@ -842,7 +867,7 @@ export default function ChecksPage() {
                 <ArrowRightLeft className="w-5 h-5" />
                 Canjear por Nuevo Cheque
               </h3>
-              <p className="text-xs text-indigo-200 mt-1">Reemplazo de Cheque #{selected.numero} (₲ {formatPYG(selected.monto)})</p>
+              <p className="text-xs text-indigo-200 mt-1">Reemplazo de Cheque #{selected.numero} ({formatPYG(selected.monto)})</p>
             </div>
 
             <div className="p-6 space-y-4 text-xs">
@@ -916,7 +941,7 @@ export default function ChecksPage() {
                 <DollarSign className="w-5 h-5" />
                 Recupero en Efectivo Directo
               </h3>
-              <p className="text-xs text-emerald-200 mt-1">Cheque #{selected.numero} · ₲ {formatPYG(saldoCheque(selected))}</p>
+              <p className="text-xs text-emerald-200 mt-1">Cheque #{selected.numero} · {formatPYG(saldoCheque(selected))}</p>
             </div>
 
             <div className="p-6 space-y-4 text-xs">

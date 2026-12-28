@@ -5230,6 +5230,7 @@ export const api = {
     create: (data: any) => client.post<any>("/v1/checks", data),
     changeStatus: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/status`, data),
     replace: (id: string, data: any) => client.post<any>(`/v1/checks/${id}/replace`, data),
+    cambiarFecha: (id: string, data: { fecha_vencimiento: string; motivo: string }) => client.patch<any>(`/v1/checks/${id}/due-date`, data),
     bounce: (id: string, data: { motivo: string; bank_account_id?: string }) => client.post<any>(`/v1/checks/${id}/bounce`, data),
     events: (id: string) => client.get<any[]>(`/v1/checks/${id}/events`),
   },
