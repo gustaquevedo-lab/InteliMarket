@@ -83,6 +83,7 @@ const SupplierContractsPage = lazy(() => import("./pages/supplier-contracts/Supp
 const ActividadesPage = lazy(() => import("./pages/actividades/ActividadesPage"))
 const ChecksPage = lazy(() => import("./pages/checks/ChecksPage"))
 const ChequesPage = lazy(() => import("./pages/cheques/ChequesPage"))
+const AvanceParesaPage = lazy(() => import("./pages/paresa/AvanceParesaPage"))
 const ParesaPage = lazy(() => import("./pages/paresa/ParesaPage"))
 const PaymentsPage = lazy(() => import("./pages/payments/PaymentsPage"))
 const SupplierLogin = lazy(() => import("./pages/supplier-portal/SupplierLogin"))
@@ -414,6 +415,7 @@ function AppRoutes() {
         <Route path="supermer" element={<Suspense fallback={<PageLoader />}><FeatureRoute feature="supermercado"><SupermerPage /></FeatureRoute></Suspense>} />
         <Route path="operaciones-salon" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><SalonOperacionesPwaPage /></PermissionRoute></Suspense>} />
         <Route path="conteo-vencimientos" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><ConteoVencimientosPage /></PermissionRoute></Suspense>} />
+        <Route path="paresa/avance" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="reports:view"><AvanceParesaPage /></PermissionRoute></Suspense>} />
         <Route path="paresa" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="reports:export"><ParesaPage /></PermissionRoute></Suspense>} />
         <Route path="deposito" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="purchases:receive"><DepositoRecepcionPage /></PermissionRoute></Suspense>} />
         <Route path="desposte" element={<Suspense fallback={<PageLoader />}><PermissionRoute permission="salon:manage"><CarniceriaDespostePage /></PermissionRoute></Suspense>} />

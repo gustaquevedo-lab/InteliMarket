@@ -48,6 +48,7 @@ const navGroups: NavGroup[] = [
       { icon: Receipt, label: "Facturación SIFEN", path: "/sales" },
       { icon: ClipboardList, label: "Pedidos & Preventa", path: "/sales-orders" },
       { icon: Target, label: "Metas de Venta", path: "/sales-targets" },
+      { icon: Award, label: "Avance PARESA", path: "/paresa/avance", permission: "reports:view" },
       { icon: FileSpreadsheet, label: "Cotizaciones", path: "/quotes" },
       { icon: RotateCcw, label: "Devoluciones & NC", path: "/returns" },
       { icon: Users, label: "Clientes Mayoristas", path: "/customers" },

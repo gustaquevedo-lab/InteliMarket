@@ -17,12 +17,25 @@ export const libroComprasApi = {
 
 export interface ParesaResumen { filename: string; filas: number; ventas_filas?: number; nc_filas?: number; cajas_total?: number; monto_total?: number }
 
+export interface ParesaAvanceLinea {
+  linea: string; meta: number; ventas: number; devoluciones: number; neto: number
+  logro_pct: number | null; falta: number; compras?: number; stock?: number
+}
+export interface ParesaAvance {
+  mes: string
+  vendedor: string | null
+  dias: { fecha: string; dia: string; ventas: number; devoluciones: number; neto: number; compras?: number }[]
+  lineas: ParesaAvanceLinea[]
+  total: ParesaAvanceLinea
+}
+
 export const paresaApi = {
   resumen: (tipo: string, p: { fecha?: string; modo?: string }) =>
     client.get<ParesaResumen>(`/v1/paresa/export/${tipo}`, { ...p, fmt: "json" }),
   descargar: (tipo: string, p: { fecha?: string; modo?: string }, filename: string) =>
     downloadAuthenticated(`/v1/paresa/export/${tipo}`, { ...p, fmt: "txt" }, filename),
   lotes: () => client.get<any[]>("/v1/paresa/batches"),
+  avance: (mes: string, vendedor?: string) => client.get<ParesaAvance>("/v1/paresa/avance", vendedor ? { mes, vendedor } : { mes }),
 }
 
 export const actividadesAbmApi = {

@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.auth.middleware import require_auth
 from api.src.db import get_db
-from api.src.paresa import service
+from api.src.paresa import avance, service
 from api.src.rbac.deps import require_permission
 
 router = APIRouter(prefix="/api/v1/paresa", tags=["paresa"])
@@ -53,6 +53,16 @@ async def export_paresa(
         content=res["content"],
         headers={"Content-Disposition": f'attachment; filename="{res["filename"]}"'},
     )
+
+
+@router.get("/avance")
+async def avance_paresa(
+    mes: str = Query(..., pattern=r"^20\d{2}-(0[1-9]|1[0-2])$"),
+    vendedor: Optional[str] = Query(None, max_length=20),
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(require_permission("reports:view")),
+):
+    return await avance.avance_del_mes(db, user["company_id"], date.fromisoformat(f"{mes}-01"), vendedor)
 
 
 @router.get("/batches")
