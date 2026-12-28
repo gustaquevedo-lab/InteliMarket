@@ -48,7 +48,7 @@ const avisoInactivos = (l: string[]) => lista("Inactivos y sin existencia", l)
 
 interface Formulario {
   nombre: string; supplier_id: string; ciclo: string; vigente_desde: string; vigente_hasta: string; tipo: "escala" | "bonificacion"; alcance: string
-  presupuesto: string; participacion: string; referencia_proveedor: string; cuenta_contable: string; activa: boolean
+  presupuesto: string; valoriza_bonificacion: string; participacion: string; referencia_proveedor: string; cuenta_contable: string; activa: boolean
 }
 
 const TRAMO = { desde_cantidad: "1", porcentaje: "", cada: "", bonifica: "", producto_bonificado_id: "", tope: "" }
@@ -68,6 +68,7 @@ export function ActividadForm({ actividad, suppliers, onClose, onDone }: { activ
     tipo: actividad?.tipo || "escala",
     alcance: actividad?.alcance || "productos",
     presupuesto: String(actividad?.presupuesto ?? ""),
+    valoriza_bonificacion: actividad?.valoriza_bonificacion || "descuento_repartido",
     participacion: String(actividad?.participacion ?? 100),
     referencia_proveedor: actividad?.referencia_proveedor || "",
     cuenta_contable: actividad?.cuenta_contable || "",
@@ -101,6 +102,7 @@ export function ActividadForm({ actividad, suppliers, onClose, onDone }: { activ
       nombre: f.nombre.trim(), tipo: f.tipo, vigente_desde: f.vigente_desde, vigente_hasta: f.vigente_hasta,
       presupuesto: gs(Number(f.presupuesto)), participacion: Number(f.participacion), referencia_proveedor: f.referencia_proveedor.trim() || null,
       cuenta_contable: f.cuenta_contable || null, activa: f.activa, alcance: f.alcance,
+      ...(f.tipo === "bonificacion" && { valoriza_bonificacion: f.valoriza_bonificacion }),
       // las de división guardan ids de división, que acá no se editan
       ...(f.alcance !== "division" && { alcance_ids: f.alcance === "productos" ? productos.map(p => p.id) : [] }),
       tramos: tramos.map((t: typeof TRAMO) => ({
@@ -136,6 +138,15 @@ export function ActividadForm({ actividad, suppliers, onClose, onDone }: { activ
             <option value="bonificacion">Bonificación</option>
           </select>
         </label>
+        {f.tipo === "bonificacion" && (
+          <label>Cómo se da
+            <select name="valoriza" className="input-field" value={f.valoriza_bonificacion} onChange={e => set("valoriza_bonificacion", e.target.value)}>
+              <option value="descuento_repartido">Descuento en las unidades pagadas</option>
+              <option value="lista">Unidades regaladas aparte</option>
+              <option value="costo">Unidades regaladas aparte, valorizadas al costo</option>
+            </select>
+          </label>
+        )}
         <label>Presupuesto (Gs)<input name="presupuesto" type="number" min="0" className="input-field font-mono" value={f.presupuesto} onChange={e => set("presupuesto", e.target.value)} /></label>
         <label>Referencia del proveedor<input name="referencia" maxLength={80} className="input-field font-mono" value={f.referencia_proveedor} onChange={e => set("referencia_proveedor", e.target.value)} /></label>
         <label>Participación del proveedor (%)<input required type="number" min="0" max="100" step="any" className="input-field font-mono" value={f.participacion} onChange={e => set("participacion", e.target.value)} /></label>

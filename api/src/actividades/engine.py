@@ -25,7 +25,7 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
             - producto_ids: list[str]
             - vigente_hasta: str (YYYY-MM-DD)
             - saldo: Decimal
-            - valoriza: "lista" | "costo"
+            - valoriza: "lista" | "costo" (línea regalada) | "descuento_repartido" (baja el precio de las pagadas)
             - tramos: list[dict con desde, porcentaje, cada, bonifica, producto_bonificado_id, tope]
 
     Returns:
@@ -103,8 +103,9 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
 
             if unidades > Decimal(0):
                 prod_boni = tramo.get("producto_bonificado_id")
-                if not prod_boni:
-                    # Producto por defecto: primer producto de la orden que esté en el alcance
+                # Regala uno de los que llevó: si el tramo nombra un sabor del alcance que no está en el pedido (en el
+                # legacy, 395 de 544 ventas de 2026), vale el primero del pedido.
+                if not prod_boni or (prod_boni in prod_set and prod_boni not in {lineas[i]["product_id"] for i in alcanzadas}):
                     prod_boni = lineas[alcanzadas[0]]["product_id"]
 
                 if prod_boni:
@@ -138,7 +139,7 @@ def evaluar(lineas: list[dict], actividades: list[dict]) -> list[dict]:
                                 l = lineas[idx]
                                 cant_l = Decimal(str(l["cantidad"]))
                                 imp_l = Decimal(str(l["precio"])) * cant_l
-                                share = gs(valor_total * (imp_l / total_base_imp))
+                                share = gs(valor_total * imp_l / total_base_imp)
                                 desc_u = gs(share / cant_l) if cant_l > 0 else Decimal(0)
                                 ofertas_por_linea[idx].append({
                                     "actividad_id": act["id"],

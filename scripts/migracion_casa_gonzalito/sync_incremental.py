@@ -620,6 +620,14 @@ def sync_actividades(pg, my):
         cur.execute("SELECT CODIGO, IDPROVEEDOR FROM proveedor ORDER BY IDPROVEEDOR DESC")
         prov_por_codigo = {txt_keep(c, 50): i for c, i in cur.fetchall()}
 
+    # Columbia reparte la bonificación como descuento; la línea regalada se carga a mano. Las que siempre se vendieron así
+    # (San Miguel, Sidiet) nacen como línea regalada. Solo al crearla: después manda lo que elija la oficina.
+    with pg.cursor() as cur:
+        cur.execute("""SELECT a.nombre FROM actividades a JOIN sale_items si ON si.actividad_id = a.id
+                       WHERE a.company_id = %s AND a.tipo = 'bonificacion'
+                       GROUP BY 1 HAVING bool_and(si.descuento_monto >= si.cantidad * si.precio_unitario)""", (COMPANY_ID,))
+        solo_regaladas = {n for (n,) in cur.fetchall()}
+
     act_rows_to_upsert = []
     tramo_rows_to_upsert = []
 
@@ -665,7 +673,7 @@ def sync_actividades(pg, my):
             "productos",
             alcance_ids,
             presup,
-            "lista",
+            "lista" if nom in solo_regaladas else "descuento_repartido",
             txt_keep(codicuent, 50),
             activa,
             txt(refprov) or None,
@@ -720,7 +728,7 @@ def sync_actividades(pg, my):
         update_cols=[
             "company_id", "legacy_id", "nombre", "supplier_id", "ciclo",
             "vigente_desde", "vigente_hasta", "tipo", "alcance", "alcance_ids",
-            "presupuesto", "valoriza_bonificacion", "cuenta_contable", "activa",
+            "presupuesto", "cuenta_contable", "activa",
             "referencia_proveedor", "participacion", "attrib"
         ],
     )

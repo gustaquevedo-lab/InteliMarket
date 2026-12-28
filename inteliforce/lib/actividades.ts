@@ -30,7 +30,7 @@ export interface ActividadInput {
   producto_ids: string[];
   vigente_hasta?: string;
   saldo?: number;
-  valoriza?: 'lista' | 'costo';
+  valoriza?: 'lista' | 'costo' | 'descuento_repartido';
   tramos: TramoInput[];
 }
 
@@ -130,9 +130,9 @@ export function evaluar(
 
       if (unidades > 0) {
         let prodBoni = tramo.producto_bonificado_id;
-        if (!prodBoni) {
-          const matching = lineas.filter(alcanza);
-          prodBoni = matching.length > 0 ? matching[0].product_id : null;
+        const alcanzadas = lineas.filter(alcanza);
+        if (!prodBoni || (prodSet.has(prodBoni) && !alcanzadas.some((l) => l.product_id === prodBoni))) {
+          prodBoni = alcanzadas[0].product_id;
         }
 
         if (prodBoni) {
@@ -153,6 +153,22 @@ export function evaluar(
           }
 
           const valorTotal = gs(unidades * valUnit);
+          if (valorizaModo === 'descuento_repartido' && valorTotal > 0) {
+            const importe = alcanzadas.reduce((s, l) => s + Number(l.precio) * Number(l.cantidad), 0);
+            lineas.forEach((l, idx) => {
+              if (importe <= 0 || !alcanza(l)) return;
+              const cant = Number(l.cantidad);
+              const descUnit = gs(gs((valorTotal * Number(l.precio) * cant) / importe) / cant);
+              ofertasPorLinea[idx].push({
+                actividad_id: act.id,
+                descuento_unitario: descUnit,
+                vigente_hasta: act.vigente_hasta || '9999-12-31',
+                valor: gs(descUnit * cant),
+                nombre: act.nombre,
+              });
+            });
+            continue;
+          }
           bonificacionesAplicadas.push({
             product_id: prodBoni,
             actividad_id: act.id,
