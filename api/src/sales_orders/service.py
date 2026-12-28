@@ -927,7 +927,8 @@ async def reincorporar_pendientes(db: AsyncSession, company_id, ids: list[uuid.U
 
 
 async def get_orders_kpi(db: AsyncSession, company_id: str) -> dict:
-    """Totales del mes en curso; lo pendiente y lo que esta en curso se cuenta sin limite de fecha."""
+    """Totales del mes en curso; lo pendiente y lo que esta en curso se cuenta sin limite de fecha.
+    Las facturas del legacy que se copian como pedido para armar los viajes (legacy_viaje) no son otro pedido."""
     ahora = datetime.now(ZoneInfo("America/Asuncion"))
     del_mes = SalesOrder.fecha >= ahora.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     abiertos = ("borrador", "pendiente_aprobacion", "aprobado", "en_preparacion", "listo")
@@ -939,7 +940,7 @@ async def get_orders_kpi(db: AsyncSession, company_id: str) -> dict:
             func.count(SalesOrder.id).filter(del_mes, SalesOrder.estado.in_(("completado", "facturado"))),
             func.count(SalesOrder.id).filter(del_mes, SalesOrder.estado.in_(("cancelado", "rechazado"))),
             func.coalesce(func.sum(SalesOrder.total).filter(del_mes, SalesOrder.estado.notin_(("cancelado", "rechazado"))), 0),
-        ).where(SalesOrder.company_id == company_id, or_(del_mes, SalesOrder.estado.in_(abiertos)))
+        ).where(SalesOrder.company_id == company_id, SalesOrder.origen.is_distinct_from("legacy_viaje"), or_(del_mes, SalesOrder.estado.in_(abiertos)))
     )
     total, pendientes, en_curso, completados, cancelados, total_monto = result.one()
     return {

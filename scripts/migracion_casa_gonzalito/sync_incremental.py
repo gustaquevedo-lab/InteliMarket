@@ -2516,84 +2516,117 @@ def sync_efectivo(pg, my):
 # mismo pedido (mismo cliente+vendedor+dia, otra hora del dia) no dejen
 # el total desactualizado.
 # ----------------------------------------------------------------------------
-def sync_pedidos(pg, my):
-    last_id, _ = get_watermark(pg, "pedidos")
-    with my.cursor() as cur:
-        cur.execute(
-            "SELECT ID, CODICLIE, CODIFUNC, FECHA, CODIPROD, CAN, PRECIO, SUBTOTAL, "
-            "DES, RUTA FROM vpedidos WHERE ID > %s AND CODIPROD != '-1' AND CAN > 0 "
-            "ORDER BY ID", (last_id,))
-        legacy_rows = cur.fetchall()
-    if not legacy_rows:
-        log("  vpedidos: sin filas nuevas")
-        return last_id
+def _hora_pedido(fecfin, fecha):
+    """FECFIN es la hora en que se cerró el pedido en el teléfono (AAAAMMDDHHMMSS). Vale solo si es del mismo día."""
+    try:
+        h = datetime.strptime(str(fecfin or "").strip()[:14], "%Y%m%d%H%M%S")
+    except ValueError:
+        return fecha
+    return h if h.date() == fecha.date() else fecha
 
+
+def _punto(lat, lon):
+    """Coordenadas del teléfono, solo si caen en la región (0 es sin señal)."""
+    try:
+        la, lo = float(lat or 0), float(lon or 0)
+    except ValueError:
+        return None, None
+    return (la, lo) if -28 < la < -19 and -63 < lo < -53 else (None, None)
+
+
+def sync_pedidos(pg, my, desde_id=None, ventana=30000, lote=5000):
+    """vpedidos: un pedido por REF (01-28). El importe de la línea es CAN x (PRECIO - DESCCU); DES no es un porcentaje.
+    CODIPROD -1 es visita: STATUS 0 a 8 es el motivo de no venta y 99 el cliente que quedó sin visitar (no se copia).
+    Los lotes de los teléfonos entran a la vez y algunos aparecen después de haber pasado de largo: por eso se
+    repasan siempre los últimos `ventana` ID y se agrega lo que falte. Repaso completo: --once=pedidos_ruta --desde-id=0"""
+    ultimo, _ = get_watermark(pg, "pedidos")
+    desde = desde_id if desde_id is not None else max(0, ultimo - ventana)
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
     productos_validos = {txt_keep(c, 50) for c in legacy_id_set(my, "productos", "CODIGO")}
-
-    max_id = last_id
-    orders: dict[tuple, dict] = {}
-    item_rows, saltados_cli, saltados_prod = [], 0, 0
-
-    for (iid, codiclie, codifunc, fecha, codiprod, can, precio, subtotal, des, ruta) in legacy_rows:
-        max_id = max(max_id, iid)
-        cli = txt_keep(codiclie, 15)
-        if not cli or cli not in clientes_validos:
-            saltados_cli += 1
+    with my.cursor() as cur:
+        cur.execute("SELECT IDUNICO, ID FROM actividad")
+        por_idunico = {str(u).strip(): uuid.uuid5(NS, f"actividad:{i}") for u, i in cur.fetchall()}
+    with pg.cursor() as cur:
+        cur.execute("SELECT id FROM actividades WHERE company_id = %s", (COMPANY_ID,))
+        actividades = {uuid.UUID(str(r[0])) for r in cur.fetchall()}
+        cur.execute("SELECT funcionario_codigo, id FROM sales_reps WHERE company_id = %s AND funcionario_codigo IS NOT NULL", (COMPANY_ID,))
+        reps = dict(cur.fetchall())
+        cur.execute("SELECT config->'motivos_no_venta' FROM companies WHERE id = %s", (COMPANY_ID,))
+        motivos = {int(m["codigo"]): m["concepto"] for m in ((cur.fetchone() or [None])[0] or [])}
+    sql = ("SELECT ID, REF, CODICLIE, CODIFUNC, FECHA, CODIPROD, CAN, PRECIO, SUBTOTAL, DESCCU, ACT, RUTA, FECFIN, LAT, LON, STATUS "
+           "FROM vpedidos WHERE ID > %s AND ((CODIPROD <> '-1' AND CAN > 0) OR (CODIPROD = '-1' AND STATUS < 99)) ORDER BY ID LIMIT %s")
+    max_id, n_ped, n_lin, n_vis, saltadas = ultimo, 0, 0, 0, 0
+    for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0, batch_size=lote, sleep_s=0.05, start_pk=desde):
+        max_id = max(max_id, batch[-1][0])
+        if desde_id is None:   # en la corrida normal, de lo ya pasado solo interesa lo que falta
+            ids = [uuid.uuid5(NS, f"pedido_item:{r[0]}") for r in batch] + [uuid.uuid5(NS, f"visita:{r[0]}") for r in batch]
+            with pg.cursor() as cur:
+                cur.execute("SELECT id FROM sales_order_items WHERE id = ANY(%s) UNION ALL SELECT id FROM inteliforce_visits WHERE id = ANY(%s)", (ids, ids))
+                ya = {uuid.UUID(str(r[0])) for r in cur.fetchall()}
+            batch = [r for r in batch if uuid.uuid5(NS, f"pedido_item:{r[0]}") not in ya and uuid.uuid5(NS, f"visita:{r[0]}") not in ya]
+        pedidos, lineas, visitas = {}, [], []
+        for iid, ref, codiclie, codifunc, fecha, codiprod, can, precio, subtotal, desccu, act, ruta, fecfin, lat, lon, status in batch:
+            cli, func, fc = txt_keep(codiclie, 15), txt_keep(codifunc, 10) or "SD", safe_dt(fecha)
+            if not cli or cli not in clientes_validos or not fc:
+                saltadas += 1
+                continue
+            hora, (la, lo) = _hora_pedido(fecfin, fc), _punto(lat, lon)
+            if str(codiprod).strip() == "-1":
+                if func in reps:
+                    visitas.append((uuid.uuid5(NS, f"visita:{iid}"), COMPANY_ID, reps[func], uuid.uuid5(NS, f"cli:{cli}"), "vendedor", "sin_pedido",
+                                    la, lo, hora, hora, int(status or 0), motivos.get(int(status or 0))))
+                continue
+            prod = txt_keep(codiprod, 50)
+            if not prod or prod not in productos_validos:
+                saltadas += 1
+                continue
+            base = f"pedido:{cli}:{func}:{fc.date().isoformat()}"
+            k = (base, str(ref or "").strip())
+            pedidos.setdefault(k, {"cli": cli, "func": func, "hora": hora, "lat": la, "lon": lo, "ruta": txt_keep(ruta, 20)})
+            a = actividad_de_activ(act, por_idunico)
+            lineas.append((iid, k, uuid.uuid5(NS, f"prod:{prod}"), num3(can), money(precio), money(desccu), a if a in actividades else None, money(subtotal)))
+        if visitas:
+            upsert(pg, "inteliforce_visits", ["id", "company_id", "sales_rep_id", "customer_id", "rol", "estado", "checkin_lat", "checkin_lng",
+                                              "checkin_at", "checkout_at", "motivo_no_venta_codigo", "motivo_no_venta"], visitas)
+            n_vis += len(visitas)
+        if not pedidos:
             continue
-        prod = txt_keep(codiprod, 50)
-        if not prod or prod not in productos_validos:
-            saltados_prod += 1
-            continue
-        fc = safe_dt(fecha)
-        if not fc:
-            continue
-        fecha_key = fc.date().isoformat()
-        func = txt_keep(codifunc, 10) or "SD"
-        key = (cli, func, fecha_key)
-        order_id = uuid.uuid5(NS, f"pedido:{cli}:{func}:{fecha_key}")
-        if key not in orders:
-            orders[key] = {
-                "order_id": order_id, "customer_id": uuid.uuid5(NS, f"cli:{cli}"),
-                "fecha": fc, "vendedor_codigo": func, "ruta": ruta,
-            }
-        pid = uuid.uuid5(NS, f"prod:{prod}")
-        total_linea = money(subtotal)
-        item_rows.append((
-            uuid.uuid5(NS, f"pedido_item:{iid}"), order_id, pid, num3(can),
-            money(precio), Decimal(str(des)) if des else Decimal("0"), total_linea,
-        ))
-
-    order_rows = []
-    for (cli, func, fecha_key), o in orders.items():
-        order_rows.append((
-            o["order_id"], COMPANY_ID, o["customer_id"],
-            f"P{str(o['order_id']).replace('-', '')[:15]}", o["fecha"], "completado",
-            "contado", f"Vendedor legacy: {o['vendedor_codigo']}" +
-            (f" | Ruta: {o['ruta']}" if o["ruta"] else ""),
-        ))
-    upsert(pg, "sales_orders", ["id", "company_id", "customer_id", "numero", "fecha",
-                                 "estado", "condicion", "observaciones"], order_rows,
-           update_cols=["customer_id", "fecha", "observaciones"])
-    upsert(pg, "sales_order_items", ["id", "order_id", "product_id", "cantidad",
-                                      "precio_unitario", "descuento_pct", "total"], item_rows)
-
-    if not DRY_RUN and order_rows:
+        # El primer pedido del día de un cliente conserva el id que ya tenía; los siguientes llevan el suyo.
+        primero = {k: uuid.uuid5(NS, k[0]) for k in pedidos}
+        propio = {k: uuid.uuid5(NS, f"{k[0]}:{k[1]}") for k in pedidos}
         with pg.cursor() as cur:
-            order_ids = [o[0] for o in order_rows]
-            cur.execute(
-                "UPDATE sales_orders so SET "
-                "subtotal = agg.total, total = agg.total "
-                "FROM (SELECT order_id, COALESCE(SUM(total), 0) as total "
-                "      FROM sales_order_items WHERE order_id = ANY(%s) GROUP BY order_id) agg "
-                "WHERE so.id = agg.order_id",
-                (order_ids,),
-            )
-        pg.commit()
-
-    log(f"  vpedidos: {len(order_rows)} pedidos ({len(item_rows)} lineas) "
-        f"(ID {last_id} -> {max_id}, {saltados_cli} sin cliente valido, {saltados_prod} sin producto valido)")
-    set_watermark(pg, "pedidos", last_id=max_id)
+            cur.execute("SELECT id, numero FROM sales_orders WHERE id = ANY(%s) OR numero = ANY(%s)",
+                        (list(primero.values()) + list(propio.values()), [f"P{k[1]}" for k in pedidos]))
+            numero_de = {uuid.UUID(str(i)): n for i, n in cur.fetchall()}
+        dueno = {n: i for i, n in numero_de.items()}
+        id_de, filas = {}, []
+        for k, o in pedidos.items():
+            num, p1, p2 = f"P{k[1]}"[:20], primero[k], propio[k]
+            sin_ref = f"P{p1.hex[:15]}"
+            oid = p2 if p2 in numero_de or numero_de.get(p1, sin_ref) not in (num, sin_ref, f"P{p1.hex[:14]}R") else p1
+            if dueno.get(num, oid) != oid:   # la misma REF en otro cliente o día: queda con un número propio
+                num = f"P{oid.hex[:14]}R"
+            numero_de[oid], dueno[num], id_de[k] = num, oid, oid
+            filas.append((oid, COMPANY_ID, uuid.uuid5(NS, f"cli:{o['cli']}"), num, o["hora"], "completado", "contado",
+                          f"Vendedor legacy: {o['func']}" + (f" | Ruta: {o['ruta']}" if o["ruta"] else ""), o["func"], o["ruta"], o["lat"], o["lon"]))
+        items = [(uuid.uuid5(NS, f"pedido_item:{i}"), id_de[k], pid, can, pre, dcu, Decimal("0"), a, tot) for i, k, pid, can, pre, dcu, a, tot in lineas]
+        with pg.cursor() as cur:
+            cur.execute("SELECT DISTINCT order_id FROM sales_order_items WHERE id = ANY(%s)", ([i[0] for i in items],))
+            tocados = {uuid.UUID(str(r[0])) for r in cur.fetchall()} | set(id_de.values())
+        upsert(pg, "sales_orders", ["id", "company_id", "customer_id", "numero", "fecha", "estado", "condicion", "observaciones", "vendedor_codigo",
+                                    "ruta_codigo", "latitud", "longitud"], filas,
+               update_cols=["customer_id", "numero", "fecha", "observaciones", "vendedor_codigo", "ruta_codigo", "latitud", "longitud"])
+        upsert(pg, "sales_order_items", ["id", "order_id", "product_id", "cantidad", "precio_unitario", "descuento_unitario", "descuento_pct",
+                                         "actividad_id", "total"], items)
+        if not DRY_RUN:
+            with pg.cursor() as cur:
+                cur.execute("UPDATE sales_orders so SET subtotal = agg.total, total = agg.total FROM (SELECT order_id, COALESCE(SUM(total), 0) AS total "
+                            "FROM sales_order_items WHERE order_id = ANY(%s) GROUP BY 1) agg WHERE so.id = agg.order_id", (list(tocados),))
+            pg.commit()
+        n_ped += len(filas); n_lin += len(items)
+    log(f"  vpedidos: {n_ped} pedidos ({n_lin} lineas), {n_vis} visitas sin venta (ID {ultimo} -> {max_id}, {saltadas} lineas sin cliente, producto o fecha)")
+    if desde_id is None or max_id > ultimo:
+        set_watermark(pg, "pedidos", last_id=max_id)
     return max_id
 
 
@@ -4561,8 +4594,8 @@ def main():
     log("\n[4g] Efectivo por caja + pedidos de vendedores de ruta")
     if not ONLY or ONLY == "efectivo":
         sync_efectivo(pg, my)
-    if not ONLY or ONLY == "pedidos_ruta":
-        sync_pedidos(pg, my)
+    if not ONLY or ONLY == "pedidos_ruta":  # a mano desde un ID: --once=pedidos_ruta --desde-id=N
+        sync_pedidos(pg, my, next((int(a.split("=", 1)[1]) for a in sys.argv if a.startswith("--desde-id=")), None))
 
     log("\n[4h] Limite de credito por cliente")
     if not ONLY or ONLY == "limite_credito":

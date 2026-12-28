@@ -1065,7 +1065,7 @@ _RUTA_DEL_DIA = """
             UNION ALL
             SELECT r.id, o.customer_id, true FROM sales_orders o
             JOIN sales_reps r ON r.company_id = o.company_id AND r.funcionario_codigo = o.vendedor_codigo
-            WHERE o.company_id = :cid AND o.origen = 'inteliforce' AND o.estado <> 'cancelado' AND o.customer_id IS NOT NULL
+            WHERE o.company_id = :cid AND o.origen IN ('inteliforce', 'app_movil') AND o.estado <> 'cancelado' AND o.customer_id IS NOT NULL
               AND (o.fecha AT TIME ZONE 'America/Asuncion')::date = :f
         ) t GROUP BY 1, 2
     )"""
@@ -1090,7 +1090,7 @@ async def reporte_diario_clientes(db: AsyncSession, company_id: str, sales_rep_i
         WITH {_RUTA_DEL_DIA}, p AS (
             SELECT o.customer_id, SUM(o.total) AS total, MIN(o.fecha) AS hora, MAX(o.distancia_m) AS distancia_m, bool_or(o.latitud IS NOT NULL) AS con_gps
             FROM sales_orders o JOIN sales_reps r ON r.company_id = o.company_id AND r.funcionario_codigo = o.vendedor_codigo
-            WHERE o.company_id = :cid AND r.id = :rid AND o.origen = 'inteliforce' AND o.estado <> 'cancelado'
+            WHERE o.company_id = :cid AND r.id = :rid AND o.origen IN ('inteliforce', 'app_movil') AND o.estado <> 'cancelado'
               AND (o.fecha AT TIME ZONE 'America/Asuncion')::date = :f GROUP BY 1
         ), v AS (
             SELECT customer_id, MIN(checkin_at) AS entrada, MAX(checkout_at) AS salida, MAX(motivo_no_venta) AS motivo
@@ -1133,7 +1133,7 @@ async def reporte_diario(db: AsyncSession, company_id: str, fecha: date) -> list
                 SELECT vendedor_codigo AS cod, COUNT(*) AS pedidos, MIN(fecha) AS primera, MAX(fecha) AS ultima,
                        COUNT(DISTINCT customer_id) AS clientes_con_pedido, SUM(total) AS total_gs
                 FROM sales_orders
-                WHERE company_id = :cid AND origen = 'inteliforce' AND estado <> 'cancelado'
+                WHERE company_id = :cid AND origen IN ('inteliforce', 'app_movil') AND estado <> 'cancelado'
                   AND (fecha AT TIME ZONE 'America/Asuncion')::date = :f
                 GROUP BY 1
             )
