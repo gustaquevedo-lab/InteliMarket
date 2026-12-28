@@ -6,6 +6,7 @@ import {
   Clock, ArrowUpRight, ChevronRight, Eye, Building2
 } from "lucide-react"
 import { api, type CreditAccount, type CreditAccountChange, type CreditMovement, type MoraConfig, type MoraPreviewResponse, type WriteoffRequest, type DunningConfig, type DunningPreviewResponse, type CustomerAdvance } from "../../api"
+import { useFeatures } from "../../context/FeatureContext"
 import { useToast } from "../../context/ToastContext"
 import CustomerSearchInput from "../../components/CustomerSearchInput"
 import { formatPYG } from "../../utils/format"
@@ -22,11 +23,12 @@ const ESTADOS: Record<string, [string, string, string]> = {
   D: ["No establecido", "Un pedido a crédito va a aprobación; al contado compra sin control.", "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"],
   C: ["Cancelado", "Todo pedido va a aprobación, también al contado.", "bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300"],
 }
-const CAMPOS: Record<string, string> = { tipo_credito: "Estado", dias_plazo: "Plazo", limite_credito: "Límite", facturas_permitidas: "Facturas permitidas", activo: "Cuenta activa" }
+const CAMPOS: Record<string, string> = { tipo_credito: "Estado", dias_plazo: "Plazo", limite_credito: "Límite", facturas_permitidas: "Facturas permitidas", dias_tolerancia: "Atraso tolerado", activo: "Cuenta activa" }
 const valorCambio = (campo: string, v?: string | null) =>
-  v == null ? "—" : campo === "tipo_credito" ? `${v} ${ESTADOS[v]?.[0] || ""}`.trim() : campo === "limite_credito" ? formatPYG(Number(v)) : campo === "dias_plazo" ? `${v} días` : campo === "activo" ? (v === "True" ? "Sí" : "No") : v
+  v == null ? "—" : campo === "tipo_credito" ? `${v} ${ESTADOS[v]?.[0] || ""}`.trim() : campo === "limite_credito" ? formatPYG(Number(v)) : campo === "dias_plazo" || campo === "dias_tolerancia" ? `${v} días` : campo === "activo" ? (v === "True" ? "Sí" : "No") : v
 
 export default function CreditAccountsPage() {
+  const { verticalSlug } = useFeatures()
   const [activeTab, setActiveTab] = useState<TabType>("cuentas")
   const [accounts, setAccounts] = useState<CreditAccount[]>([])
   const [resumen, setResumen] = useState<Awaited<ReturnType<typeof api.creditAccounts.resumen>> | null>(null)
@@ -47,7 +49,7 @@ export default function CreditAccountsPage() {
   const [form, setForm] = useState({ customer_id: "", limite_credito: "", dias_plazo: "15" })
   const [editingAccount, setEditingAccount] = useState<CreditAccount | null>(null)
   const [showEditModal, setShowEditModal] = useState(false)
-  const [editForm, setEditForm] = useState({ limite_credito: "", dias_plazo: "", tipo_credito: "N", motivo: "", activo: true })
+  const [editForm, setEditForm] = useState({ limite_credito: "", dias_plazo: "", dias_tolerancia: "", facturas_permitidas: "", tipo_credito: "N", motivo: "", activo: true })
   const [cambios, setCambios] = useState<CreditAccountChange[] | null>(null)
   const [paymentForm, setPaymentForm] = useState({ monto: "", observaciones: "" })
   const [submitting, setSubmitting] = useState(false)
@@ -156,8 +158,10 @@ export default function CreditAccountsPage() {
     }
   }
 
+  const lista = useRef(0)   // manda el último pedido de la lista: la carga inicial llegaba tarde y pisaba la búsqueda
   const fetchData = async () => {
     setLoading(true)
+    const n = ++lista.current
     try {
       const [accountsData, resumenData, requestsData, writeoffData] = await Promise.allSettled([
         api.creditAccounts.list({ search: search.trim() || undefined, limit: 100 }),
@@ -165,7 +169,7 @@ export default function CreditAccountsPage() {
         api.creditApprovalRequests.list({ estado: "pendiente" }),
         api.writeoffRequests.list({ estado: "pendiente" }),
       ])
-      if (accountsData.status === "fulfilled") setAccounts(accountsData.value)
+      if (accountsData.status === "fulfilled" && n === lista.current) setAccounts(accountsData.value)
       if (resumenData.status === "fulfilled") setResumen(resumenData.value)
       if (requestsData.status === "fulfilled") {
         setApprovalRequests(requestsData.value)
@@ -188,11 +192,11 @@ export default function CreditAccountsPage() {
   const primera = useRef(true)
   useEffect(() => {
     if (primera.current) { primera.current = false; return }
-    let vigente = true
+    const n = ++lista.current
     const t = setTimeout(() => {
-      api.creditAccounts.list({ search: search.trim() || undefined, limit: 100 }).then(l => { if (vigente) setAccounts(l) }).catch(() => {})
+      api.creditAccounts.list({ search: search.trim() || undefined, limit: 100 }).then(l => { if (n === lista.current) setAccounts(l) }).catch(() => {})
     }, 300)
-    return () => { vigente = false; clearTimeout(t) }
+    return () => clearTimeout(t)
   }, [search])
 
   const handleSaveMoraConfig = async () => {
@@ -364,6 +368,8 @@ export default function CreditAccountsPage() {
     setEditForm({
       limite_credito: String(Number(account.limite_credito || 0)),
       dias_plazo: String(account.dias_plazo || 15),
+      dias_tolerancia: account.dias_tolerancia == null ? "" : String(account.dias_tolerancia),
+      facturas_permitidas: String(account.facturas_permitidas ?? 0),
       tipo_credito: account.tipo_credito || "N",
       motivo: "",
       activo: account.activo !== false,
@@ -383,6 +389,10 @@ export default function CreditAccountsPage() {
       await api.creditAccounts.update(editingAccount.id, {
         limite_credito: parseFloat(editForm.limite_credito),
         dias_plazo: Number(editForm.dias_plazo),
+        ...(editForm.tipo_credito === "S" && {
+          dias_tolerancia: editForm.dias_tolerancia === "" ? undefined : Number(editForm.dias_tolerancia),
+          facturas_permitidas: editForm.facturas_permitidas === "" ? undefined : Number(editForm.facturas_permitidas),
+        }),
         tipo_credito: editForm.tipo_credito,
         motivo: editForm.motivo.trim() || undefined,
         activo: editForm.activo,
@@ -987,6 +997,20 @@ export default function CreditAccountsPage() {
                 <input className="input-field font-mono" name="plazo" type="number" min={1} max={90} value={editForm.dias_plazo} onChange={e => setEditForm({ ...editForm, dias_plazo: e.target.value })} />
                 <p className="text-[11px] text-gray-400 mt-1">Un pedido con más días que estos va a aprobación.</p>
               </div>
+              {editForm.tipo_credito === "S" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="label-field">Atraso tolerado (días)</label>
+                    <input className="input-field font-mono" name="tolerancia" type="number" min={0} max={365} value={editForm.dias_tolerancia} onChange={e => setEditForm({ ...editForm, dias_tolerancia: e.target.value })} />
+                    <p className="text-[11px] text-gray-400 mt-1">Con más atraso, el pedido va a aprobación. En 0 se toleran 5.</p>
+                  </div>
+                  <div>
+                    <label className="label-field">Facturas pendientes permitidas</label>
+                    <input className="input-field font-mono" name="permitidas" type="number" min={0} max={999} value={editForm.facturas_permitidas} onChange={e => setEditForm({ ...editForm, facturas_permitidas: e.target.value })} />
+                    <p className="text-[11px] text-gray-400 mt-1">{verticalSlug === "distribuidora" ? "Las que vencen el mismo día cuentan una sola vez. En 0, cualquier factura pendiente lo retiene." : "En 0 no hay tope."}</p>
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between p-3 rounded-xl border border-gray-200 dark:border-gray-700">
                 <div>
                   <div className="font-semibold text-gray-900 dark:text-white">Cuenta activa</div>

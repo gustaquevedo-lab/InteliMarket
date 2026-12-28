@@ -57,6 +57,7 @@ class CreditAccount(Base):
     saldo_disponible = Column(Numeric(15, 2), nullable=False, default=0)
     saldo_utilizado = Column(Numeric(15, 2), nullable=False, default=0)
     dias_plazo = Column(Integer, nullable=False, default=30)
+    dias_tolerancia = Column(Integer)  # atraso tolerado (02-03); vacío = dias_plazo, 0 = 5 días
     tipo_credito = Column(String(2), nullable=False, default="N", server_default="N")
     facturas_permitidas = Column(Integer, nullable=False, default=0, server_default="0")
     activo = Column(Boolean, default=True)

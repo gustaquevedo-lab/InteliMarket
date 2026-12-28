@@ -2599,6 +2599,9 @@ def sync_limite_credito(pg, my, full=FULL_RELOAD):
         return 0
 
     clientes_validos = {txt_keep(c, 15) for c in legacy_id_set(my, "clientes", "IDCLIENTES")}
+    with my.cursor() as cur:   # el atraso que se tolera va en la ficha del cliente, no en la del límite
+        cur.execute("SELECT IDCLIENTES, DIASCRED FROM clientes WHERE DIASCRED > 0")
+        tolerancia = {txt_keep(c, 15): int(d) for c, d in cur.fetchall()}
     max_id, por_cliente, saltados = 0, {}, 0
     for (iid, idcli, limite, plazo, tipo, permitido) in legacy_rows:
         max_id = max(max_id, iid)
@@ -2608,22 +2611,22 @@ def sync_limite_credito(pg, my, full=FULL_RELOAD):
             continue
         tipo_norm = (txt_keep(tipo, 2) or "N").upper()
         permitidas = int(permitido) if permitido and int(permitido) > 0 else 0
-        por_cliente[idc] = (money(limite), int(plazo) if plazo else 0, tipo_norm, permitidas)
+        por_cliente[idc] = (money(limite), int(plazo) if plazo else 0, tipo_norm, permitidas, tolerancia.get(idc, 0))
 
     ca_rows = [
         (uuid.uuid5(NS, f"credit:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
-         lim, lim, 0, plazo, tipo_norm, permitidas, True)
-        for idc, (lim, plazo, tipo_norm, permitidas) in por_cliente.items()
+         lim, lim, 0, plazo, tipo_norm, permitidas, tolera, True)
+        for idc, (lim, plazo, tipo_norm, permitidas, tolera) in por_cliente.items()
     ]
     upsert(pg, "credit_accounts",
            ["id", "company_id", "customer_id", "limite_credito", "saldo_disponible",
-            "saldo_utilizado", "dias_plazo", "tipo_credito", "facturas_permitidas", "activo"], ca_rows,
-           update_cols=["limite_credito", "dias_plazo", "tipo_credito", "facturas_permitidas"])
+            "saldo_utilizado", "dias_plazo", "tipo_credito", "facturas_permitidas", "dias_tolerancia", "activo"], ca_rows,
+           update_cols=["limite_credito", "dias_plazo", "tipo_credito", "facturas_permitidas", "dias_tolerancia"])
 
     ccl_rows = [
         (uuid.uuid5(NS, f"ccl:{idc}"), COMPANY_ID, uuid.uuid5(NS, f"cli:{idc}"),
          lim, lim, 0, plazo)
-        for idc, (lim, plazo, _tipo, _perm) in por_cliente.items()
+        for idc, (lim, plazo, _tipo, _perm, _tol) in por_cliente.items()
     ]
     upsert(pg, "customer_credit_limits",
            ["id", "company_id", "customer_id", "limite_credito", "limite_disponible",

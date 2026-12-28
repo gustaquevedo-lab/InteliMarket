@@ -339,7 +339,7 @@ export interface FaltanteDePedido {
   warehouse_id: string; deposito: string; product_id: string; sku: string; nombre: string; pedido: number; pedidos: number
   existencia: number; reservado: number; faltante: number; detalle: { numero: string; estado: string; cliente: string | null; cantidad: number }[]
 }
-export interface CreditAccount { dias_plazo?: number; tipo_credito?: string; id: string; customer_id?: string; customer?: Customer; customer_nombre?: string; customer_ruc?: string; empresa_vinculada_nombre?: string; saldo?: number; limite_credito?: number; saldo_utilizado?: number; saldo_disponible?: number; pedidos_abiertos?: number; porcentaje_uso?: number; estado?: string; activo?: boolean; dias_mora_max?: number; en_mora?: boolean; created_at?: string; updated_at?: string }
+export interface CreditAccount { dias_plazo?: number; dias_tolerancia?: number | null; facturas_permitidas?: number; tipo_credito?: string; id: string; customer_id?: string; customer?: Customer; customer_nombre?: string; customer_ruc?: string; empresa_vinculada_nombre?: string; saldo?: number; limite_credito?: number; saldo_utilizado?: number; saldo_disponible?: number; pedidos_abiertos?: number; porcentaje_uso?: number; estado?: string; activo?: boolean; dias_mora_max?: number; en_mora?: boolean; created_at?: string; updated_at?: string }
 export interface CreditMovement { id: string; credit_account_id?: string; tipo?: string; fuente?: string; monto?: number; saldo_anterior?: number; saldo_nuevo?: number; referencia?: string; observaciones?: string; sale_id?: string; fecha?: string; created_at?: string; estado?: string | null; saldo_pendiente?: number | null; dias_mora?: number | null }
 export interface MoraConfig { activo: boolean; porcentaje_mensual: number; dias_gracia: number }
 export interface MoraPreviewItem { credit_account_id: string; customer_id: string; customer_nombre?: string; empresa_vinculada_nombre?: string; documentos_afectados: number; recargo_total: number }
@@ -2298,7 +2298,7 @@ export const api = {
     resumen: () => client.get<{ cuentas: number; limite: number; utilizado: number; disponible: number; excedidas: number }>("/v1/credit-accounts/resumen"),
     get: (id: string) => client.get<CreditAccount>(`/v1/credit-accounts/${id}`),
     create: (data: Partial<CreditAccount>) => client.post<CreditAccount>("/v1/credit-accounts", data),
-    update: (id: string, data: { limite_credito?: number; dias_plazo?: number; tipo_credito?: string; motivo?: string; activo?: boolean }) => client.patch<CreditAccount>(`/v1/credit-accounts/${id}`, data),
+    update: (id: string, data: { limite_credito?: number; dias_plazo?: number; dias_tolerancia?: number; facturas_permitidas?: number; tipo_credito?: string; motivo?: string; activo?: boolean }) => client.patch<CreditAccount>(`/v1/credit-accounts/${id}`, data),
     getByCustomer: (customerId: string) => client.get<CreditAccount>(`/v1/credit-accounts/customer/${customerId}`),
     movements: (id: string) => client.get<CreditMovement[]>(`/v1/credit-accounts/${id}/movements`),
     history: (id: string) => client.get<CreditAccountChange[]>(`/v1/credit-accounts/${id}/history`),

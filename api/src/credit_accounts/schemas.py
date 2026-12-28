@@ -20,8 +20,9 @@ class CreditAccountCreate(BaseModel):
 class CreditAccountUpdate(BaseModel):
     limite_credito: Optional[float] = None
     dias_plazo: Optional[int] = Field(default=None, ge=1, le=365)
+    dias_tolerancia: Optional[int] = Field(default=None, ge=0, le=365)
     tipo_credito: Optional[str] = None
-    facturas_permitidas: Optional[int] = None
+    facturas_permitidas: Optional[int] = Field(default=None, ge=0, le=999)
     activo: Optional[bool] = None
     motivo: Optional[str] = None
 
@@ -65,6 +66,7 @@ class CreditAccountResponse(BaseModel):
     pedidos_abiertos: float = 0
     saldo_utilizado: float
     dias_plazo: int
+    dias_tolerancia: Optional[int] = None
     tipo_credito: str = "N"
     facturas_permitidas: int = 0
     activo: bool

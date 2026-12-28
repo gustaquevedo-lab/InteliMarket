@@ -128,7 +128,7 @@ async def list_credit_accounts(
             text("""
                 SELECT customer_id, COALESCE(MAX(GREATEST(0, CURRENT_DATE - fecha_vencimiento)), 0) as max_mora
                 FROM accounts_receivable
-                WHERE company_id = :cid AND estado IN ('pendiente', 'parcial')
+                WHERE company_id = :cid AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
                 GROUP BY customer_id
             """),
             {"cid": company_id},
@@ -211,6 +211,9 @@ async def update_credit_account(
         if update_data["dias_plazo"] != prev_plazo:
             changes.append(("dias_plazo", str(prev_plazo), str(update_data["dias_plazo"])))
             account.dias_plazo = update_data["dias_plazo"]
+    if update_data.get("dias_tolerancia") is not None and update_data["dias_tolerancia"] != account.dias_tolerancia:
+        changes.append(("dias_tolerancia", None if account.dias_tolerancia is None else str(account.dias_tolerancia), str(update_data["dias_tolerancia"])))
+        account.dias_tolerancia = update_data["dias_tolerancia"]
     if "tipo_credito" in update_data and update_data["tipo_credito"] is not None:
         prev_tc = (account.tipo_credito or "N").strip().upper()
         if update_data["tipo_credito"] != prev_tc:
@@ -394,7 +397,9 @@ async def evaluate_credit_control(
       - L -> aprueba sin control
       - C -> rechaza ("Tiene Cancelado sus Compras")
       - N -> rechaza ("No esta Habilitado")
-      - S -> fórmula: deuda + pedidos_pendientes + pedido <= limite, mora <= dias_plazo (0->5), facturas_abiertas < facturas_permitidas
+      - S -> en este orden: atraso de facturas y pagarés <= dias_tolerancia (0->5; vacío: dias_plazo),
+             fechas de vencimiento pendientes <= facturas_permitidas, deuda + pedidos_pendientes + pedido <= limite.
+             Sin control estricto, 0 facturas permitidas es sin tope y el tope cuenta la que se está vendiendo.
       - cualquier otro (incluye D) -> rechaza ("No esta Establecido")
     `excluir_pedido`: el pedido que se está controlando, ya grabado, para no sumarlo dos veces.
     """
@@ -463,16 +468,20 @@ async def evaluate_credit_control(
     # tipo == "S": fórmula completa
     ar_res = await db.execute(
         text("""
-            SELECT COALESCE(MAX(GREATEST(0, CURRENT_DATE - fecha_vencimiento)), 0) AS max_mora,
-                   COUNT(*) AS facturas_abiertas
+            SELECT GREATEST(0, MAX(CURRENT_DATE - fecha_vencimiento), (
+                       SELECT MAX(CURRENT_DATE - k.fecha_vencimiento) FROM checks k
+                       WHERE k.company_id = :cid AND k.customer_id = :custid AND k.tipo = 'pagare'
+                         AND k.estado IN ('cartera', 'depositado', 'pendiente') AND COALESCE(k.monto_cobrado, 0) < k.monto)) AS max_mora,
+                   COUNT(*) AS facturas_abiertas, COUNT(DISTINCT fecha_vencimiento) AS vencimientos
             FROM accounts_receivable
-            WHERE company_id = :cid AND customer_id = :custid AND estado IN ('pendiente', 'parcial')
+            WHERE company_id = :cid AND customer_id = :custid AND estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0
         """),
         {"cid": str(company_id), "custid": str(customer_id)},
     )
     ar_row = ar_res.fetchone()
     max_dias_mora = int(ar_row.max_mora or 0) if ar_row else 0
     facturas_abiertas = int(ar_row.facturas_abiertas or 0) if ar_row else 0
+    vencimientos = int(ar_row.vencimientos or 0) if ar_row else 0
 
     ped_res = await db.execute(
         text(f"SELECT {pedidos_abiertos_sql('ca', bool(excluir_pedido))} FROM credit_accounts ca WHERE ca.company_id = :cid AND ca.customer_id = :custid"),
@@ -480,10 +489,15 @@ async def evaluate_credit_control(
     )
     pedidos_pendientes = Decimal(str(ped_res.scalar() or 0))
 
-    tolerancia_dias = int(account.dias_plazo) if (account.dias_plazo and int(account.dias_plazo) > 0) else 5
+    tolerancia_dias = int((account.dias_plazo if account.dias_tolerancia is None else account.dias_tolerancia) or 0) or 5
     deuda_total = Decimal(str(account.saldo_utilizado or 0)) + pedidos_pendientes
     limite = Decimal(str(account.limite_credito or 0))
     permitidas = int(account.facturas_permitidas or 0)
+    from api.src.sales_orders import permisos  # aca para no importar en circulo
+    if await permisos.regla_empresa(db, str(company_id), permisos.CONTROL_ESTRICTO):
+        facturas_abiertas, excede = vencimientos, vencimientos > permitidas   # las que vencen el mismo día cuentan una vez
+    else:
+        excede = 0 < permitidas <= facturas_abiertas
 
     info = {
         **base,
@@ -495,8 +509,6 @@ async def evaluate_credit_control(
         "deuda_total": deuda_total,
     }
 
-    if limite <= 0 or deuda_total + Decimal(str(monto or 0)) > limite:
-        return {**info, "ok": False, "codigo": "limite_excedido", "mensaje": "Supera límite de crédito"}
     if max_dias_mora > tolerancia_dias:
         return {
             **info,
@@ -505,13 +517,15 @@ async def evaluate_credit_control(
             "codigo": "mora",
             "mensaje": f"Facturas vencidas ({max_dias_mora} días > {tolerancia_dias})",
         }
-    if permitidas > 0 and facturas_abiertas >= permitidas:
+    if excede:
         return {
             **info,
             "ok": False,
             "codigo": "facturas_permitidas",
             "mensaje": f"Excede facturas permitidas ({facturas_abiertas}/{permitidas})",
         }
+    if limite <= 0 or deuda_total + Decimal(str(monto or 0)) > limite:
+        return {**info, "ok": False, "codigo": "limite_excedido", "mensaje": "Supera límite de crédito"}
     return {**info, "ok": True, "codigo": "ok", "mensaje": "OK"}
 
 
@@ -1051,7 +1065,7 @@ async def get_movements(db: AsyncSession, account_id: str, limit: int = 50, offs
         text("""
             SELECT id, numero_documento, fecha_emision AS fecha, monto_original AS monto,
                    estado, saldo_pendiente, tipo AS tipo_documento,
-                   CASE WHEN estado IN ('pendiente', 'parcial') THEN GREATEST(0, CURRENT_DATE - fecha_vencimiento) ELSE 0 END AS dias_mora
+                   CASE WHEN estado IN ('pendiente', 'parcial') AND saldo_pendiente > 0 THEN GREATEST(0, CURRENT_DATE - fecha_vencimiento) ELSE 0 END AS dias_mora
             FROM accounts_receivable
             WHERE company_id = :cid AND customer_id = :custid
         """),
@@ -1167,7 +1181,7 @@ async def _get_mora_candidates(db: AsyncSession, company_id: str, config: MoraCo
             FROM accounts_receivable ar
             JOIN credit_accounts ca ON ca.customer_id = ar.customer_id AND ca.company_id = ar.company_id
             LEFT JOIN customers c ON c.id = ar.customer_id
-            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.fecha_vencimiento < CURRENT_DATE
+            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.saldo_pendiente > 0 AND ar.fecha_vencimiento < CURRENT_DATE
               AND ar.tipo <> 'recargo_mora'
               AND NOT EXISTS (
                   SELECT 1 FROM accounts_receivable rm
@@ -1481,7 +1495,7 @@ async def _get_dunning_candidates(db: AsyncSession, company_id: str, config: Dun
                    COUNT(*) AS documentos_count
             FROM accounts_receivable ar
             LEFT JOIN customers c ON c.id = ar.customer_id
-            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.fecha_vencimiento < CURRENT_DATE
+            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.saldo_pendiente > 0 AND ar.fecha_vencimiento < CURRENT_DATE
             GROUP BY ar.customer_id, c.razon_social, c.empresa_vinculada_nombre, c.telefono
         """),
         {"cid": company_id},

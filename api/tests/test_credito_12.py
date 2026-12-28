@@ -59,16 +59,20 @@ async def test_evaluate_credit_estados_lcd_n(tipo, ok, codigo, msg):
 
 
 @pytest.mark.asyncio
-async def test_evaluate_credit_estado_s_formula():
+@pytest.mark.parametrize("estricto,vencimientos,permitidas", [(False, 0, 4), (True, 5, 4), (True, 1, 0)])
+async def test_evaluate_credit_estado_s_formula(monkeypatch, estricto, vencimientos, permitidas):
     from api.src.credit_accounts.service import evaluate_credit_control
+    from api.src.sales_orders import permisos
+    monkeypatch.setattr(permisos, "regla_empresa", AsyncMock(return_value=estricto))
 
     # Pasa cuando deuda + pedidos + monto <= limite, mora <= dias_plazo, facturas < permitidas
-    acc = _make_account(tipo="S", limite=10_000_000, usado=4_000_000, dias_plazo=15, permitidas=4)
+    acc = _make_account(tipo="S", limite=10_000_000, usado=4_000_000, dias_plazo=15, permitidas=permitidas)
     db = AsyncMock()
 
     ar_row = MagicMock()
     ar_row.max_mora = 10
     ar_row.facturas_abiertas = 2
+    ar_row.vencimientos = 0
     ar_res = MagicMock()
     ar_res.fetchone.return_value = ar_row
 
@@ -90,6 +94,7 @@ async def test_evaluate_credit_estado_s_formula():
     # Facturas abiertas >= permitidas -> bloquea
     ar_row.max_mora = 0
     ar_row.facturas_abiertas = 4
+    ar_row.vencimientos = vencimientos
     db.execute.side_effect = [ar_res, ped_res]
     with patch("api.src.credit_accounts.service.get_credit_account_by_customer", return_value=acc):
         perm_res = await evaluate_credit_control(db, str(acc.company_id), str(acc.customer_id), "credito", Decimal("100000"))
@@ -98,11 +103,30 @@ async def test_evaluate_credit_estado_s_formula():
 
     # Deuda + pedidos pendientes + monto > limite -> bloquea
     ar_row.facturas_abiertas = 1
+    ar_row.vencimientos = 0
     db.execute.side_effect = [ar_res, ped_res]
     with patch("api.src.credit_accounts.service.get_credit_account_by_customer", return_value=acc):
         lim_res = await evaluate_credit_control(db, str(acc.company_id), str(acc.customer_id), "credito", Decimal("6000000"))
     assert lim_res["ok"] is False
     assert lim_res["codigo"] == "limite_excedido"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tolerancia,mora,ok", [(None, 15, True), (None, 16, False), (0, 5, True), (0, 6, False), (20, 20, True), (20, 21, False)])
+async def test_atraso_tolerado_por_cliente(monkeypatch, tolerancia, mora, ok):
+    """02-03: manda la tolerancia del cliente; 0 son 5 días y vacía es el plazo. Las facturas que vencen el mismo día cuentan una vez."""
+    from api.src.credit_accounts import service
+    from api.src.sales_orders import permisos
+    acc = _make_account(tipo="S", limite=1_000_000, dias_plazo=15, permitidas=1)
+    acc.dias_tolerancia = tolerancia
+    fila = MagicMock()
+    fila.fetchone.return_value = MagicMock(max_mora=mora, facturas_abiertas=3, vencimientos=1)
+    db = AsyncMock()
+    db.execute.side_effect = [fila, _scalar_result(Decimal(0))]
+    monkeypatch.setattr(permisos, "regla_empresa", AsyncMock(return_value=True))
+    monkeypatch.setattr(service, "get_credit_account_by_customer", AsyncMock(return_value=acc))
+    r = await service.evaluate_credit_control(db, str(acc.company_id), str(acc.customer_id), "credito", Decimal(1000))
+    assert (r["ok"], r["codigo"]) == ((True, "ok") if ok else (False, "mora"))
 
 
 # ── 02-04: Control de contado ─────────────────────────────────────────────────

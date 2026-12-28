@@ -6,6 +6,7 @@ import types
 import uuid
 from datetime import date
 from decimal import Decimal
+from unittest.mock import MagicMock
 
 
 def _load_sync_incremental():
@@ -150,7 +151,9 @@ def test_sync_limite_credito_preserves_activo_and_loads_tipo_permitidas(monkeypa
     monkeypatch.setattr(sync, "set_watermark", lambda *a, **kw: None)
     monkeypatch.setattr(sync, "upsert", fake_upsert)
 
-    sync.sync_limite_credito(None, None)
+    my = MagicMock()
+    my.cursor.return_value.__enter__.return_value.fetchall.return_value = [("C1", 15)]
+    sync.sync_limite_credito(None, my)
 
     ca_call = next(c for c in calls if c[0] == "credit_accounts")
     _tbl, cols, rows, update_cols = ca_call
@@ -161,5 +164,6 @@ def test_sync_limite_credito_preserves_activo_and_loads_tipo_permitidas(monkeypa
     assert rows[0][idx["tipo_credito"]] == "L"
     assert rows[0][idx["facturas_permitidas"]] == 4
     assert rows[0][idx["dias_plazo"]] == 15
+    assert [r[idx["dias_tolerancia"]] for r in rows] == [15, 0]  # 0 en la ficha: vale lo general (02-03)
     assert rows[1][idx["tipo_credito"]] == "D"
     assert rows[1][idx["facturas_permitidas"]] == 0
