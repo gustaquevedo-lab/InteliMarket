@@ -6,6 +6,7 @@ from typing import Optional, Dict, Any, List
 from uuid import UUID
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
+import logging
 import re
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update, func, or_
@@ -18,6 +19,8 @@ from api.src.sales.models import Sale
 from api.src.customers.models import Customer
 from api.src.loyalty.models import LoyaltyPoints
 from api.src.inventory.models import StockLot
+
+logger = logging.getLogger(__name__)
 from api.src.companies.models import Company
 from api.src.promotions.models import Promotion
 from api.src.cupones.models import CuponTicket
@@ -555,48 +558,6 @@ class ChatbotEngine:
             f"[ChatbotEngine] Chatbot clásico DESACTIVADO. Ignorando mensaje para conv {conversation.id} ('{conversation.contact_phone}'). El Agente IA maneja las conversaciones."
         )
         return {"text": None}
-
-        # Comandos globales de salida o reseteo
-        if user_input in ["0", "menu", "inicio", "volver", "cancelar"]:
-            return await self._show_main_menu(conversation)
-
-        # Opt-in a promociones y ofertas (respuesta a cupón de sorteo o invitación)
-        if user_input in ["si", "sí", "si quiero", "si por favor", "quiero", "quiero ofertas", "acepto", "si confirmo", "dale"]:
-            return await self._handle_optin_confirm(conversation)
-
-        # Opt-out / baja de promociones
-        if user_input in ["baja", "desuscribir", "cancelar ofertas", "no quiero", "no quiero ofertas", "salir de promociones"]:
-            return await self._handle_optout(conversation)
-
-        # Catálogo de Premios ExtraClub
-        if user_input in ["premios", "catalogo", "catalogo de premios", "premios temporada", "premio", "canjes"]:
-            return await self._show_seasonal_prizes(conversation)
-
-        # Promociones y ofertas vigentes de la empresa
-        if user_input in ["ofertas", "oferta", "promos", "promo", "promociones", "promocion", "descuentos", "rebajas", "que ofertas hay", "que esta en promo"]:
-            return await self._show_current_promotions(conversation)
-
-        # Regla de palabras clave / respuestas rápidas FAQ
-        kw_match = await self._match_keyword_rule(user_input)
-        if kw_match:
-            return kw_match
-
-        if current_state == "idle":
-            return await self._handle_idle(conversation, user_input)
-        elif current_state == "menu_main":
-            return await self._handle_main_menu(conversation, user_input)
-        elif current_state == "menu_products":
-            return await self._handle_products_menu(conversation, user_input)
-        elif current_state == "menu_orders":
-            return await self._handle_orders_menu(conversation, user_input)
-        elif current_state == "menu_support":
-            return await self._handle_support_menu(conversation, user_input)
-        elif current_state == "product_search":
-            return await self._search_products(conversation, user_input)
-        elif current_state == "order_status":
-            return await self._handle_order_status(conversation, user_input)
-        else:
-            return await self._handle_idle(conversation, user_input)
 
     async def _handle_idle(self, conversation: WhatsAppConversation, user_input: str) -> Dict[str, Any]:
         """Mensaje inicial o saludo"""

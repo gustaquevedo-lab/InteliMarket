@@ -1160,17 +1160,13 @@ async def list_expenses(
     if sin_rendicion is True:
         query = query.where(Expense.rendicion_id.is_(None))
     if branch_id:
-        where_clauses.append("e.branch_id = :branch_id")
-        params["branch_id"] = uuid.UUID(branch_id)
+        query = query.where(Expense.branch_id == uuid.UUID(branch_id))
     if category_id:
-        where_clauses.append("e.category_id = :category_id")
-        params["category_id"] = uuid.UUID(category_id)
+        query = query.where(Expense.category_id == uuid.UUID(category_id))
     if estado:
-        where_clauses.append("e.estado = :estado")
-        params["estado"] = estado
+        query = query.where(Expense.estado == estado)
     if desde:
-        where_clauses.append("e.fecha_gasto >= :desde")
-        params["desde"] = desde
+        query = query.where(Expense.fecha_gasto >= desde)
     if hasta:
         query = query.where(Expense.fecha_gasto <= hasta)
     if monto is not None:

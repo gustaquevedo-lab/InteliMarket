@@ -760,7 +760,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
         po_res = await db.execute(select(PurchaseOrder).where(PurchaseOrder.id == data.purchase_order_id))
         po = po_res.scalar_one_or_none()
 
-    company_id = data.company_id or (po.company_id if po else None) or UUID("00000000-0000-0000-0000-000000000010")
+    company_id = data.company_id or (po.company_id if po else None) or uuid.UUID("00000000-0000-0000-0000-000000000010")
     supplier_id = data.supplier_id or (po.supplier_id if po else None)
     if not supplier_id:
         raise ValueError("Proveedor requerido para registrar la recepción")

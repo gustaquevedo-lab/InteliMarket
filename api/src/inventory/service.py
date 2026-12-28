@@ -1,7 +1,7 @@
 """Inventory service — workflow doble aprobación (Gerencia + Administración),
 audit trail inmutable, toma física con doble conteo ciego."""
 
-from sqlalchemy import column, func, literal_column, select, table, update
+from sqlalchemy import column, func, literal_column, select, table, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -539,7 +539,7 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
 async def get_suggested_transfers(
     db: AsyncSession, company_id: str, warehouse_origen_id: str, warehouse_destino_id: str
 ) -> list[dict]:
-    """Regla 06-12: sugiere traslado hasta stock_maximo del destino según disponible del origen."""
+    """Regla 06-12: lo que está bajo su mínimo se lleva hasta el máximo, con tope en lo disponible del origen (TRANSAL sub_42ba50)."""
     res = await db.execute(
         text("""
             SELECT p.id AS product_id, p.sku, p.nombre,
@@ -554,12 +554,12 @@ async def get_suggested_transfers(
             JOIN products p ON p.id = d.product_id
             WHERE p.company_id = :cid
               AND d.warehouse_id = :dest
-              AND d.stock_minimo > 0
+              AND p.activo
               AND d.stock_maximo > d.cantidad
+              AND d.stock_maximo <> 0
               AND d.cantidad < d.stock_minimo
               AND (o.cantidad - COALESCE(o.cantidad_reservada, 0)) > 0
             ORDER BY p.nombre
-            LIMIT 200
         """),
         {"cid": company_id, "orig": warehouse_origen_id, "dest": warehouse_destino_id},
     )

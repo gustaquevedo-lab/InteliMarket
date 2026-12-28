@@ -7,6 +7,7 @@ import json
 import logging
 from typing import Optional
 from datetime import datetime
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, text as sa_text
 from api.src.db import get_db
 
@@ -248,8 +249,6 @@ async def send_webhook_async(
 ) -> list[dict]:
     """Async webhook event sender. Non-blocking — catches all exceptions."""
     try:
-        from sqlalchemy.ext.asyncio import AsyncSession
-
         conditions = ["activo = true"]
         params: dict = {}
         if tenant_id:

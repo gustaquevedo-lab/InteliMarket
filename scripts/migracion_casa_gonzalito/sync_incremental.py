@@ -3006,7 +3006,11 @@ def sync_stock_minmax(pg, my, valid_wh):
         "SELECT ID_EXISTENCIA, ID_DEPOSITO, IDPRODUCTOS, STOCKMIN, STOCKMAX "
         "FROM existencia WHERE ID_EXISTENCIA > %s ORDER BY ID_EXISTENCIA LIMIT %s"
     )
-    upd = []
+    with pg.cursor() as cur:
+        cur.execute("SELECT s.warehouse_id, s.product_id, COALESCE(s.stock_minimo, 0)::int, COALESCE(s.stock_maximo, 0)::int FROM stock s "
+                    "JOIN products p ON p.id = s.product_id WHERE p.company_id = %s", (COMPANY_ID,))
+        aca = {(str(w), str(p)): (a, b) for w, p, a, b in cur.fetchall()}
+    alla = {}
     for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
         for (_pk, id_dep, idprod, smin, smax) in batch:
             cod = txt_keep(idprod, 50)
@@ -3014,14 +3018,12 @@ def sync_stock_minmax(pg, my, valid_wh):
                 continue
             smin_i = int(round(float(smin or 0)))
             smax_i = int(round(float(smax or 0)))
-            if smin_i == 0 and smax_i == 0:
-                continue
-            wh = wh_uuid(id_dep)
-            if wh not in valid_wh:
-                wh = DEFAULT_WH_ID
-            upd.append((smin_i, smax_i, wh, uuid.uuid5(NS, f"prod:{cod}")))
+            k = (str(wh_uuid(id_dep)), str(uuid.uuid5(NS, f"prod:{cod}")))
+            alla[k] = max(alla.get(k, (0, 0)), (smin_i, smax_i))  # hay productos repetidos en el mismo deposito, uno con 0
+    # tambien el que alla volvio a 0; un deposito desconocido no pisa los minimos de otro
+    upd = [(*v, *k) for k, v in alla.items() if aca.get(k, v) != v]
     if DRY_RUN or not upd:
-        log(f"  stock_minmax: {len(upd)} filas con min/max > 0")
+        log(f"  stock_minmax: {len(upd)} filas con min/max distinto")
         return
     with pg.cursor() as cur:
         cur.executemany(
@@ -3241,7 +3243,7 @@ def sync_paresa_maestros(pg, my):
         cur.execute("UPDATE customer_cold_equipment SET activo = false WHERE activo AND legacy_id IS NOT NULL AND NOT legacy_id = ANY(%s)",
                     ([int(m[0]) for m in mats],))
     pg.commit()
-    log(f"  paresa_maestros: {len(p_upd)} prod CODISAP, {len(c_upd)} clientes, {n_mat} equipos de frio, {len(r_upd)} rutas")
+    log(f"  paresa_maestros: {len(p_upd)} prod CODISAP, {len(c_upd)} clientes, {n_mat} equipos de frio")
 
 
 def sync_relacionglobal(pg, my):
@@ -4493,8 +4495,6 @@ def main():
         sync_precios_especiales(pg, my)
     if not ONLY or ONLY == "timbrados_prov":
         sync_timbrados_prov(pg, my)
-    if ONLY == "stock_minmax":
-        sync_stock_minmax(pg, my, valid_wh)
     if ONLY == "stock_fotos":
         sync_stock_fotos(pg, my, valid_wh)
     # cambian poco y se recargan enteros: una vez por dia, de madrugada
@@ -4509,6 +4509,8 @@ def main():
         sync_precios(pg, my, full=FULL_RELOAD or diaria)
     if not ONLY or ONLY == "stock":
         sync_stock(pg, my, valid_wh)
+    if diaria or ONLY == "stock_minmax":
+        sync_stock_minmax(pg, my, valid_wh)
     if not ONLY or ONLY == "kardex":  # pegado a la existencia: juntos dan la existencia a una fecha
         sync_kardex(pg, my, valid_wh)
     if not ONLY or ONLY in ("stock", "reservas"):

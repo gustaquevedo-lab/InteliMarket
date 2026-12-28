@@ -80,6 +80,8 @@ async def _send_sale_wa(db: AsyncSession, sale, customer_phone: str | None, tipo
             puntos_val = res_pts.scalar() or 0
         except Exception:
             puntos_val = 0
+    puntos_int = int(puntos_val or 0)
+    puntos_str = f"{puntos_int:,}".replace(",", ".")
     g_x_p = 100
     try:
         from api.src.loyalty.models import LoyaltyConfig

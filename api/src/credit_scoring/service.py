@@ -266,9 +266,11 @@ async def evaluate_customer(db: AsyncSession, company_id: str, customer_id: str)
     alerts_data = _generate_alerts(existing, score_data, data)
 
     limit_changed = False
+    old_score = 500
 
     if existing:
         old_limit = float(existing.current_credit_limit)
+        old_score = existing.score
         existing.score = score_data["score"]
         existing.risk_level = score_data["risk_level"]
         existing.payment_history_score = score_data["payment_history_score"]
@@ -390,7 +392,7 @@ async def evaluate_customer(db: AsyncSession, company_id: str, customer_id: str)
                 customer_id=customer_id,
                 alert_type="payment_default",
                 severity="critical",
-                previous_score=old_score if existing else 500,
+                previous_score=old_score,
                 new_score=score_data["score"],
                 message=f"Bloqueo automático: puntaje crítico ({score_data['score']}) o mora superior a 60 días",
             )
@@ -398,7 +400,7 @@ async def evaluate_customer(db: AsyncSession, company_id: str, customer_id: str)
             saved_alerts.append({
                 "alert_type": "payment_default",
                 "severity": "critical",
-                "previous_score": old_score if existing else 500,
+                "previous_score": old_score,
                 "new_score": score_data["score"],
                 "message": f"Bloqueo automático: puntaje crítico ({score_data['score']}) o mora superior a 60 días",
             })

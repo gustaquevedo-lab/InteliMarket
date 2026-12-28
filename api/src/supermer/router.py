@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from datetime import datetime, date
+from decimal import Decimal
 from uuid import UUID
 
 from api.src.db import get_db
