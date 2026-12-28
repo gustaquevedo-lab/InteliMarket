@@ -591,8 +591,42 @@ async def get_ledger(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await service.get_ledger_by_account(
-        db, company_id or user["company_id"], account_code, fecha_desde, fecha_hasta, use_fecha_doc=use_fecha_doc
+    try:
+        return await service.get_ledger_by_account(
+            db, company_id or user["company_id"], account_code, fecha_desde, fecha_hasta, use_fecha_doc=use_fecha_doc
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/accounting/ledger/export")
+async def export_ledger(
+    account_code: str = Query(...),
+    fecha_desde: date = Query(...),
+    fecha_hasta: date = Query(...),
+    company_id: str | None = Query(None),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_auth),
+):
+    """Regla 09-18: el mayor de una cuenta a Excel."""
+    from io import BytesIO
+    from openpyxl import Workbook
+    m = await get_ledger(account_code, fecha_desde, fecha_hasta, True, company_id, db, user)
+    wb = Workbook()
+    h = wb.active
+    h.title = f"Mayor {account_code}"[:31]
+    h.append([f"{account_code} {m.get('nombre') or ''}".strip(), f"{fecha_desde:%d/%m/%Y} a {fecha_hasta:%d/%m/%Y}"])
+    h.append(["Fecha", "Asiento", "Documento", "Concepto", "Debe", "Haber", "Saldo"])
+    h.append([None, None, None, "Saldo anterior", None, None, m["saldo_anterior"]])
+    for x in m["movimientos"]:
+        h.append([date.fromisoformat(x["fecha"]), x["grupo_comprobante"], x["numero_documento"], x["concepto"], x["debe"], x["haber"], x["saldo"]])
+    for c, ancho in zip("ABCDEFG", (12, 12, 18, 50, 16, 16, 18)):
+        h.column_dimensions[c].width = ancho
+    b = BytesIO()
+    wb.save(b)
+    return StreamingResponse(
+        iter([b.getvalue()]), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="Mayor_{fecha_desde}_{fecha_hasta}.xlsx"'},
     )
 
 
@@ -613,7 +647,8 @@ async def get_control_reconciliation(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth),
 ):
-    return await service.get_control_reconciliation(db, company_id or user["company_id"], fecha_corte)
+    from api.src.integrated_finance import conciliacion
+    return await conciliacion.conciliar(db, company_id or user["company_id"], fecha_corte)
 
 
 @router.get("/accounting/diary/export")

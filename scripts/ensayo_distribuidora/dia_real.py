@@ -209,6 +209,7 @@ async def cargas(h, D):
     for k, n in dem.items(): igual("facturar baja el stock y libera la reserva", (foto[k][0] - fin[k][0], fin[k][1] - foto[k][1]), (n, 0), f"producto {k[1][:8]}")
 
 
+CLIENTE_CAJA = "cli:3393"   # movimiento no guarda el cliente; el pagaré del 23/12 es de este
 CONCEPTO = {"cobros facturas": "cobro", "cobros cheques a plazo": "cobro_cheque_plazo", "cobros cheques devueltos": "cobro_cheque_devuelto", "cobros pagares": "cobro_pagare", "otros ingresos": "otro_ingreso",
             "factura firmada": "credito", "devoluciones": "devolucion", "otros egresos": "gasto", "pagares": "pagare_entregado", "cheques devueltos": "cheque_devuelto", "pagosproveedores": "pago_proveedor", "anticipos/personales": "anticipo"}
 def anticipos_de(D, i):
@@ -376,12 +377,14 @@ async def cajas(h, D):
         its, tot, snap = [], collections.Counter(), collections.Counter()
         for m in movs.get(i, []):
             k = m["CONCEPTO"].strip().lower(); tot[(m["CONTROL"], k)] += ent(m["MONTO"]) if m["MONTO"] > 0 else int(round(m["MONTO"])); cuentas["legacy"][(m["CONTROL"], m["CONCEPTO"].strip())] += int(round(m["MONTO"]))
-            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso", "pago_proveedor", "anticipo"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"])))
+            if k in CONCEPTO and CONCEPTO[k] not in ("cobro", "gasto", "otro_ingreso", "pago_proveedor", "anticipo"): its.append(dict(tipo=CONCEPTO[k], numero=str(i), monto=ent(m["MONTO"]), **({"customer_id": u5(CLIENTE_CAJA)} if CONCEPTO[k] in ("pagare_entregado", "cheque_devuelto") else {})))
         its += [dict(tipo="pago_proveedor", numero=str(x["COMPROBANTE"] or i)[:50], concepto=x["CONCEPTO"], monto=int(round(x["MONTO"])), supplier_invoice_id=u5(f"ap:{x['IDCTAPAGAR']}")) for x in pagos.get(i, [])]
         its += anticipos_de(D, i)
         its += [dict(tipo="otro_ingreso" if x["DH"] else "gasto", numero=str(x["NUMERDOC"] or i), concepto=x["CONCEPTO"], monto=ent(x["MONTO"]), account_code=str(x["IDCODICUENT"])) for x in D["asientos"] if x["ID_CAJAS"] == i]
-        its += [dict(tipo="cheque", numero=str(x["NOCHEQUE"]), monto=ent(x["VALOR"]), vencimiento=str(x["FECVEN"])[:10]) for x in D["cheques"] if x["ID_CAJA"] == i]
+        its += [dict(tipo="cheque", numero=str(x["NOCHEQUE"]), monto=ent(x["VALOR"]), vencimiento=str(x["FECVEN"])[:10], customer_id=u5(f"cli:{x['IDCLIENTES']}")) for x in D["cheques"] if x["ID_CAJA"] == i]
         for x in its: snap[x["tipo"]] += x["monto"]
+        for x in its:   # 05-07: ese día Créditos autorizó los cheques a plazo de quien estaba pasado de su límite
+            if x["tipo"] == "cheque": await q("INSERT INTO cheque_authorizations(id,company_id,customer_id,numero,monto,estado,autorizado_por,created_at) VALUES(gen_random_uuid(),:c,:k,:n,:m,'pendiente',:u,now())", u=U["ger"]["id"], c=CID, k=x["customer_id"], n=x["numero"], m=x["monto"])
         ef, ch = tot[(0, "efectivo")], tot[(0, "cheques al dia")] + tot[(0, "cheques a plazo")]
         if i == primera:   # 04-15 / 05-22: con una caja abierta con movimientos no se cierra
             como("adm"); r = await h.post("/api/v1/distribuidora/treasury/global-close", json=dict(company_id=CID, fecha=c["FECHA"][:10], sucursal="1", route_liquidation_ids=liqs))

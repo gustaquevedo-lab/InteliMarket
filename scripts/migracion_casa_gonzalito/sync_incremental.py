@@ -4017,9 +4017,9 @@ def sync_cajas_ruta(pg, my, cajas, resolve, recalc: bool = False):
         cu = resolve(c["cobr"]) or SIN_COBRADOR
         sess.append((sid_de[i], COMPANY_ID, cu, None, c["fecha"], "cerrada" if c["ciere"] else "abierta", 0,
                      datetime.combine(c["fecha"], datetime.min.time()), (c["fcierre"] if c["ciere"] else None),
-                     resolve(c["func"]) or cu, i, c.get("sucursal", "1")))
+                     resolve(c["func"]) or cu, i, c.get("sucursal", "1"), c["arendir"]))
     n_s = upsert(pg, "route_sessions", ["id", "company_id", "cobrador_id", "route_id", "fecha", "estado",
-                                        "fondo_inicial", "opened_at", "closed_at", "created_by", "legacy_caja_id", "sucursal"], sess)
+                                        "fondo_inicial", "opened_at", "closed_at", "created_by", "legacy_caja_id", "sucursal", "monto_a_rendir"], sess)
     nuevas_sid = {r[0] for r in sess}
 
     liq_de, items = {}, []

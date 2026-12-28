@@ -8,11 +8,12 @@ import {
 import { api, downloadAuthenticated } from "../../api"
 import { formatDate, formatPYG } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
+import { Mayor } from "./Mayor"
 import { AsientoManualModal, AsientosPendientes, ControlesLibro, LibroDiario } from "./LibroDiario"
 
 const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
-type MainTab = "dashboard" | "asientos" | "retenciones" | "activosfijos" | "plancuentas"
+type MainTab = "dashboard" | "asientos" | "mayor" | "retenciones" | "activosfijos" | "plancuentas"
 
 export default function IntegratedFinancePage() {
   const [tab, setTab] = useState<MainTab>("dashboard")
@@ -266,6 +267,7 @@ export default function IntegratedFinancePage() {
           {[
             { id: "dashboard", label: "Dashboard & EBITDA", icon: BarChart3 },
             { id: "asientos", label: "Libro Diario & Cierre", icon: CalendarDays },
+            { id: "mayor", label: "Mayor & Conciliación", icon: Scale },
             { id: "retenciones", label: "Retenciones Fiscales", icon: ReceiptText },
             { id: "activosfijos", label: "Activos Fijos & Depreciación", icon: Package },
             { id: "plancuentas", label: "Plan de Cuentas", icon: Layers },
@@ -489,6 +491,8 @@ export default function IntegratedFinancePage() {
           )}
 
           {/* TAB 3: RETENCIONES FISCALES */}
+          {tab === "mayor" && <Mayor cuentas={accountPlan} />}
+
           {tab === "retenciones" && (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

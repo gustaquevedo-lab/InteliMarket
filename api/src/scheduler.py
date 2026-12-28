@@ -152,6 +152,7 @@ async def run_intelifact_retries():
 
 async def run_fotos_stock():
     """Foto de existencia y costo al cierre de ayer, por empresa con control estricto (06-16)."""
+    from api.src.integrated_finance import conciliacion
     from api.src.inventory import fotos
     from api.src.sales_orders import permisos
     async with async_session_factory() as db:
@@ -159,6 +160,8 @@ async def run_fotos_stock():
             try:
                 if await permisos.regla_empresa(db, cid, permisos.CONTROL_ESTRICTO):
                     hechas = await fotos.tomar_pendientes(db, cid)
+                    await db.commit()
+                    await conciliacion.tomar_foto(db, cid)
                     await db.commit()
                     if hechas:
                         logger.info("Foto de stock: %s", hechas)

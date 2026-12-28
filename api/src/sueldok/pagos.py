@@ -218,7 +218,7 @@ async def _ajustar_aguinaldo(db, cid, o, fecha):
     if await libro.existe(db, cid, "ajuste_aguinaldo", str(doc)):
         return
     prov = (await _q(db, """SELECT COALESCE(sum(CASE WHEN e.tipo = 'haber' THEN e.monto ELSE -e.monto END), 0) FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
-                            WHERE e.company_id = :c AND a.codigo_legacy = '2147' AND COALESCE(e.fecha_doc, e.fecha) <= :f""", c=cid, f=fecha)).scalar()
+                            WHERE e.company_id = :c AND a.codigo_legacy = '2147' AND e.origen_legacy IS DISTINCT FROM 'assientohist' AND COALESCE(e.fecha_doc, e.fecha) <= :f""", c=cid, f=fecha)).scalar()
     dif = int(total) - int(prov)
     await libro.asentar(db, cid, "ajuste_aguinaldo", str(doc), fecha, f"Ajuste de provisión, aguinaldo {o['clave']}", [("42221", "debe", dif), ("2147", "haber", dif)])
 

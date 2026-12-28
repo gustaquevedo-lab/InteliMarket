@@ -350,20 +350,21 @@ export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolea
   const [doc, setDoc] = useState<DocumentoPorCobrar | null>(null)
   const m = MOVIMIENTOS.find((x) => x.tipo === tipo)
   const pasado = !!doc && l.monto > doc.saldo
-  const listo = l.monto > 0 && !pasado && (cheque ? cliente && l.numero.trim() && l.banco.trim() && l.vencimiento : l.concepto.trim() && (!m?.cuenta || cuenta) && (!m?.persona || (persona && l.vencimiento && l.cuotas >= 1 && l.cuotas <= 24)))
+  const listo = l.monto > 0 && !pasado && (cheque ? cliente && l.numero.trim() && l.banco.trim() && l.vencimiento : l.concepto.trim() && (!m?.cuenta || cuenta) && (!m?.cliente || cliente) && (tipo !== "cheque_devuelto" || l.numero.trim()) && (!m?.persona || (persona && l.vencimiento && l.cuotas >= 1 && l.cuotas <= 24)))
   return (
     <Modal open onClose={onClose} closeOnOverlay={false} title={cheque ? "Cheque recibido" : "Otro movimiento de la caja"} subtitle={cheque ? "Pago de facturas de contado de esta carga" : undefined}
       footer={<Pie texto="Agregar" disabled={!listo} onClick={() => {
         onAdd({ tipo, monto: l.monto, numero: l.numero.trim() || undefined, concepto: l.concepto.trim() || (cheque ? cliente!.razon_social?.slice(0, 150) : undefined),
           ...(cheque ? { banco: l.banco.trim(), vencimiento: l.vencimiento, customer_id: cliente!.id, cliente: cliente!.razon_social } : {}),
           ...(m?.persona && persona ? { employee_codigo: persona.codigo, funcionario: persona.nombre, cuotas: l.cuotas, vencimiento: l.vencimiento } : {}),
+          ...(m?.cliente && cliente ? { customer_id: cliente.id, cliente: cliente.razon_social } : {}),
           ...(doc ? { check_id: doc.id, customer_id: doc.customer_id, cliente: doc.cliente } : {}),
           ...(m?.cuenta && cuenta ? { account_code: cuenta.codigo, account_name: cuenta.nombre.slice(0, 150) } : {}) })
         onClose()
       }} />}>
       <div className="space-y-4">
         {!cheque && <div><label className={LABEL}>Qué es</label><select name="tipo" className={CAMPO} value={tipo} onChange={(e) => { setTipo(e.target.value); setCuenta(null); setDoc(null) }}>{MOVIMIENTOS.filter((x) => !x.factura).map((x) => <option key={x.tipo} value={x.tipo}>{x.label}</option>)}</select></div>}
-        {cheque && <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus />}
+        {(cheque || m?.cliente) && <CustomerSearchInput label="Cliente" customerId={cliente?.id} onSelectCustomer={setCliente} onClear={() => setCliente(null)} autoFocus={cheque} />}
         {m?.persona && !cheque && <div><label className={LABEL}>Funcionario</label><FuncionarioInput value={persona} onChange={setPersona} /></div>}
         {m?.documento && !cheque && <div><label className={LABEL}>Documento que se cobra</label><DocumentoInput key={tipo} tipo={tipo} value={doc} onChange={(d) => {
           setDoc(d); if (d) setL({ ...l, numero: d.numero.slice(0, 50), monto: d.saldo, concepto: [d.cliente, d.banco].filter(Boolean).join(" · ").slice(0, 255) })
@@ -371,7 +372,7 @@ export function LineaModal({ cheque, session, onClose, onAdd }: { cheque: boolea
         <div><label className={LABEL}>{cheque ? "Librador (si no es el cliente)" : m?.pide}</label><input name="concepto" maxLength={cheque ? 150 : 255} className={CAMPO} value={l.concepto} onChange={(e) => setL({ ...l, concepto: e.target.value })} /></div>
         {m?.cuenta && <div><label className={LABEL}>{m.cuenta === "banco" ? "Cuenta bancaria" : "Cuenta contable"}</label><CuentaInput key={tipo} banco={m.cuenta === "banco"} value={cuenta} onChange={setCuenta} /></div>}
         <div className="grid grid-cols-2 gap-3">
-          <div><label className={LABEL}>{cheque ? "Número de cheque" : "Número de comprobante (opcional)"}</label><input name="numero" maxLength={50} className={CAMPO} value={l.numero} onChange={(e) => setL({ ...l, numero: e.target.value })} /></div>
+          <div><label className={LABEL}>{cheque || tipo === "cheque_devuelto" ? "Número de cheque" : "Número de comprobante (opcional)"}</label><input name="numero" maxLength={50} className={CAMPO} value={l.numero} onChange={(e) => setL({ ...l, numero: e.target.value })} /></div>
           <div><label className={LABEL}>Monto</label><Monto name="monto" value={l.monto} onChange={(monto) => setL({ ...l, monto })} /></div>
           {m?.persona && !cheque && <>
             <div><label className={LABEL}>Se descuenta desde</label><input name="descuenta" type="date" className={CAMPO} value={l.vencimiento} onChange={(e) => setL({ ...l, vencimiento: e.target.value })} /></div>

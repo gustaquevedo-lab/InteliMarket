@@ -726,6 +726,10 @@ async def authorize_liquidation(db: AsyncSession, liquidation_id: str, superviso
     return liq
 
 
+# lo que se recibe en la caja y queda como deuda de un cliente: sin cliente entraría al libro y no a la cartera (09-20)
+DOCUMENTO_RECIBIDO = {"cheque": "cheque", "pagare_entregado": "pagaré", "cheque_devuelto": "cheque devuelto"}
+
+
 async def _validar_cheques(db: AsyncSession, session: RouteSession, items: list) -> None:
     """Regla 05-07: el cheque a plazo de un cliente pasado de su límite no entra a la caja sin autorización de Créditos."""
     if session.legacy_caja_id is not None:
@@ -734,6 +738,10 @@ async def _validar_cheques(db: AsyncSession, session: RouteSession, items: list)
     faltan = []
     for item in items:
         d = item if isinstance(item, dict) else item.model_dump()
+        if d.get("tipo") in DOCUMENTO_RECIBIDO and not d.get("customer_id"):
+            faltan.append(f"Elegí el cliente del {DOCUMENTO_RECIBIDO[d['tipo']]} {d.get('numero') or ''}".strip())
+        if d.get("tipo") == "cheque_devuelto" and not (d.get("numero") or "").strip():
+            faltan.append("Falta el número del cheque devuelto")
         vence = d.get("vencimiento")
         if d.get("tipo") != "cheque" or not d.get("customer_id") or not vence or str(vence)[:10] <= str(session.fecha):
             continue
@@ -768,6 +776,46 @@ async def _cheques_a_cartera(db: AsyncSession, session: RouteSession, liq: Route
             from api.src.accounts_receivable.service import _adjust_credit_balance
             await _adjust_credit_balance(db, str(session.company_id), str(it.customer_id), Decimal(str(it.monto)),
                                          "check_a_plazo", ch.id, f"Cheque a plazo #{ch.numero} recibido en la caja")
+    await _pagares_y_devueltos(db, session, liq, supervisor_id)
+
+
+async def _pagares_y_devueltos(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:
+    """El pagaré que firma el cliente y el cheque que devolvió el banco quedan como deuda suya (05-10, 05-11). El asiento es
+    el del cierre de la caja. El pagaré vence el mismo día, como en Columbia."""
+    from api.src.accounts_receivable.service import _adjust_credit_balance
+    from api.src.checks.models import Check, CheckEvent
+    from api.src.checks.schemas import CheckCreate
+    from api.src.checks.service import record_check
+    items = (await db.execute(select(RouteLiquidationItem).where(
+        RouteLiquidationItem.liquidation_id == liq.id, RouteLiquidationItem.tipo.in_(("pagare_entregado", "cheque_devuelto")),
+        RouteLiquidationItem.customer_id.isnot(None)))).scalars().all()
+    for it in items:
+        devuelto, ch, monto = it.tipo == "cheque_devuelto", None, Decimal(str(it.monto))
+        nota = f"Rendición de caja {session.fecha:%d/%m/%Y}" + (f": {it.concepto}" if it.concepto else "")
+        if devuelto:
+            ch = (await db.execute(select(Check).where(
+                Check.company_id == session.company_id, Check.customer_id == it.customer_id, Check.tipo == "cheque",
+                Check.numero == (it.numero or "").strip()).order_by(Check.created_at.desc()).limit(1).with_for_update())).scalar_one_or_none()
+        if ch is not None:
+            if ch.estado == "rechazado":
+                raise HTTPException(status_code=409, detail=f"El cheque {ch.numero} ya figura devuelto")
+            if ch.estado == "cartera" and ch.es_diferido:
+                raise HTTPException(status_code=409, detail=f"El cheque {ch.numero} es a plazo y sigue en cartera: devolvelo desde Cheques")
+            if monto > Decimal(str(ch.monto)):
+                raise HTTPException(status_code=409, detail=f"El cheque {ch.numero} es por {int(ch.monto)}, no por {int(monto)}")
+            db.add(CheckEvent(check_id=ch.id, estado_anterior=ch.estado, estado_nuevo="rechazado", motivo=nota, user_id=UUID(str(supervisor_id))))
+            ch.estado, ch.monto_cobrado, ch.updated_at = "rechazado", Decimal(str(ch.monto)) - monto, datetime.now(timezone.utc)
+        else:
+            ch = await record_check(db, CheckCreate(
+                company_id=session.company_id, customer_id=it.customer_id, tipo="cheque" if devuelto else "pagare",
+                numero=(it.numero or "").strip() or f"CAJA {session.fecha:%d%m%y}", banco=it.banco, monto=monto,
+                fecha_emision=session.fecha, fecha_vencimiento=session.fecha, observaciones=nota), exception_by=UUID(str(supervisor_id)))
+            ch.es_diferido = False
+            if devuelto:
+                ch.estado = "rechazado"
+        ch.cobrador_id, ch.route_session_id = session.cobrador_id, session.id
+        await _adjust_credit_balance(db, str(session.company_id), str(it.customer_id), monto, it.tipo, ch.id,
+                                     f"{DOCUMENTO_RECIBIDO[it.tipo].capitalize()} #{ch.numero} recibido en la caja")
 
 
 async def _documentos_cobrados(db: AsyncSession, session: RouteSession, liq: RouteLiquidation, supervisor_id: str) -> None:

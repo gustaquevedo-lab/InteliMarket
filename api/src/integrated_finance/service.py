@@ -263,6 +263,26 @@ async def reopen_accounting_period(db: AsyncSession, period_id: str, user_id: st
     return {"success": True, "period": period}
 
 
+_fin_archivo: dict[str, date | None] = {}
+
+
+async def fin_archivo(db: AsyncSession, company_id) -> date | None:
+    """Último día de los ejercicios archivados (assientohist). El libro vivo empieza después con su asiento de
+    apertura, que ya trae esos saldos: sumar los dos los cuenta dos veces. Son dos libros, como en Columbia."""
+    k = str(company_id)
+    if k not in _fin_archivo:
+        _fin_archivo[k] = (await db.execute(text(
+            "SELECT MAX(COALESCE(fecha_doc, fecha)) FROM general_ledger_entries WHERE company_id = :c AND origen_legacy = 'assientohist'"
+        ), {"c": uuid.UUID(k)})).scalar()
+    return _fin_archivo[k]
+
+
+async def _libro(db: AsyncSession, company_id, hasta: date) -> str:
+    """Condición SQL del libro que corresponde a una fecha: el archivado o el vivo."""
+    fin = await fin_archivo(db, company_id)
+    return "e.origen_legacy = 'assientohist'" if fin and hasta <= fin else "e.origen_legacy IS DISTINCT FROM 'assientohist'"
+
+
 async def get_trial_balance(db: AsyncSession, company_id: str, period_id: str) -> dict:
     from sqlalchemy import text
     import uuid
@@ -275,7 +295,7 @@ async def get_trial_balance(db: AsyncSession, company_id: str, period_id: str) -
     if not period:
         return {"periodo": "", "items": [], "total_debe": 0, "total_haber": 0}
 
-    q = text("""
+    q = text(f"""
         SELECT 
             a.id::text as account_id,
             COALESCE(a.codigo_legacy, '0000') as codigo,
@@ -286,7 +306,7 @@ async def get_trial_balance(db: AsyncSession, company_id: str, period_id: str) -
             COALESCE(SUM(CASE WHEN COALESCE(e.fecha_doc, e.fecha) >= :inicio AND (e.tipo ILIKE '%haber%' OR e.tipo ILIKE '%egreso%') THEN e.monto ELSE 0 END), 0) as haber
         FROM general_ledger_entries e
         JOIN general_ledger_accounts a ON a.id = e.account_id
-        WHERE e.company_id = :cid
+        WHERE e.company_id = :cid AND {await _libro(db, cid, period.fecha_fin)}
           AND COALESCE(e.fecha_doc, e.fecha) <= :fin
         GROUP BY a.id, a.codigo_legacy, a.sector, a.subrubro, a.rubro, a.categoria
         ORDER BY a.codigo_legacy
@@ -433,6 +453,10 @@ async def get_ledger_by_account(
     """Regla 09-18: Mayor / extracto por cuenta con saldo anterior y corrido."""
     cid = uuid.UUID(company_id)
     f_expr = "COALESCE(e.fecha_doc, e.fecha)" if use_fecha_doc else "e.fecha"
+    fin = await fin_archivo(db, cid)
+    if fin and fecha_desde <= fin < fecha_hasta:
+        raise ValueError(f"Los ejercicios hasta el {fin:%d/%m/%Y} están en el libro archivado: pedí fechas de un lado o del otro")
+    libro_sql = await _libro(db, cid, fecha_hasta)
     acc = (await db.execute(
         text("SELECT id, codigo_legacy, sector, subrubro, categoria FROM general_ledger_accounts WHERE company_id = :cid AND codigo_legacy = :cod LIMIT 1"),
         {"cid": cid, "cod": account_code},
@@ -443,7 +467,7 @@ async def get_ledger_by_account(
         text(f"""
             SELECT COALESCE(SUM(CASE WHEN e.tipo ILIKE '%debe%' THEN e.monto ELSE -e.monto END), 0)
             FROM general_ledger_entries e
-            WHERE e.company_id = :cid AND e.account_id = :aid AND {f_expr} < :desde
+            WHERE e.company_id = :cid AND e.account_id = :aid AND {libro_sql} AND {f_expr} < :desde
         """),
         {"cid": cid, "aid": acc.id, "desde": fecha_desde},
     )).scalar() or 0)
@@ -452,7 +476,7 @@ async def get_ledger_by_account(
             SELECT e.id, {f_expr} AS fecha, e.fecha_doc, e.grupo_comprobante, e.numero_documento,
                    e.concepto, e.tipo, e.monto, e.legacy_caja_id
             FROM general_ledger_entries e
-            WHERE e.company_id = :cid AND e.account_id = :aid
+            WHERE e.company_id = :cid AND e.account_id = :aid AND {libro_sql}
               AND {f_expr} >= :desde AND {f_expr} <= :hasta
             ORDER BY {f_expr} ASC, e.grupo_comprobante ASC NULLS LAST, e.id ASC
         """),
@@ -488,13 +512,13 @@ async def get_balance_sheet(db: AsyncSession, company_id: str, fecha_corte: date
     """Regla 09-19: Balance general a fecha (Activo 1*, Pasivo/Patrimonio 2*)."""
     cid = uuid.UUID(company_id)
     rows = (await db.execute(
-        text("""
+        text(f"""
             SELECT a.codigo_legacy AS codigo,
                    COALESCE(NULLIF(a.subrubro, ''), a.sector, 'Cuenta') AS nombre,
                    COALESCE(SUM(CASE WHEN e.tipo ILIKE '%debe%' THEN e.monto ELSE -e.monto END), 0) AS saldo_debe
             FROM general_ledger_entries e
             JOIN general_ledger_accounts a ON a.id = e.account_id
-            WHERE e.company_id = :cid AND COALESCE(e.fecha_doc, e.fecha) <= :fec
+            WHERE e.company_id = :cid AND {await _libro(db, cid, fecha_corte)} AND COALESCE(e.fecha_doc, e.fecha) <= :fec
             GROUP BY a.codigo_legacy, a.subrubro, a.sector
             ORDER BY a.codigo_legacy
         """),
@@ -520,43 +544,6 @@ async def get_balance_sheet(db: AsyncSession, company_id: str, fecha_corte: date
         "total_activo": round(tot_act, 2),
         "total_pasivo_patrimonio": round(tot_pas, 2),
     }
-
-
-async def get_control_reconciliation(db: AsyncSession, company_id: str, fecha_corte: date) -> dict:
-    """Reglas 09-20 / 05-23: compara saldo contable (1121, 1122, 1124, 1125) contra auxiliares."""
-    cid = uuid.UUID(company_id)
-    async def _contab(code: str) -> float:
-        return float((await db.execute(
-            text("""
-                SELECT COALESCE(SUM(CASE WHEN e.tipo ILIKE '%debe%' THEN e.monto ELSE -e.monto END), 0)
-                FROM general_ledger_entries e
-                JOIN general_ledger_accounts a ON a.id = e.account_id
-                WHERE e.company_id = :cid AND a.codigo_legacy = :cod AND COALESCE(e.fecha_doc, e.fecha) <= :fec
-            """),
-            {"cid": cid, "cod": code, "fec": fecha_corte},
-        )).scalar() or 0)
-
-    aux_1121 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='cheque' AND estado='cartera' AND COALESCE(es_diferido,true)=true"), {"cid": cid})).scalar() or 0)
-    aux_1122 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='pagare' AND estado='cartera'"), {"cid": cid})).scalar() or 0)
-    aux_1124 = float((await db.execute(text("SELECT COALESCE(SUM(saldo_pendiente), 0) FROM accounts_receivable WHERE company_id=:cid AND estado IN ('pendiente','parcial')"), {"cid": cid})).scalar() or 0)
-    aux_1125 = float((await db.execute(text("SELECT COALESCE(SUM(monto - COALESCE(monto_cobrado,0)), 0) FROM checks WHERE company_id=:cid AND tipo='cheque' AND estado='rechazado'"), {"cid": cid})).scalar() or 0)
-
-    items = []
-    for code, label, aux in [
-        ("1121", "Cheques a Plazo", aux_1121),
-        ("1122", "Pagarés", aux_1122),
-        ("1124", "Facturas Firmadas", aux_1124),
-        ("1125", "Cheques Devueltos", aux_1125),
-    ]:
-        c_val = await _contab(code)
-        items.append({
-            "cuenta": code,
-            "descripcion": label,
-            "saldo_contable": round(c_val, 0),
-            "saldo_auxiliar": round(aux, 0),
-            "diferencia": round(c_val - aux, 0),
-        })
-    return {"fecha_corte": str(fecha_corte), "items": items}
 
 
 # ── Integración de silos (Fase 4) ────────────────────────────────────────────

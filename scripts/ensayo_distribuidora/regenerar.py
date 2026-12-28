@@ -16,7 +16,7 @@ import api.src.main  # noqa: E402,F401
 from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
 
-from api.src.integrated_finance import libro  # noqa: E402
+from api.src.integrated_finance import conciliacion, libro  # noqa: E402
 
 C = "00000000-0000-0000-0000-000000000010"
 
@@ -46,6 +46,11 @@ async def main(base):
             print(*e, sep="\n   ")
         r = await libro.controles(db, C, datetime.date(2026, 12, 1), datetime.date(2026, 12, 31))
         print({k: len(v) if isinstance(v, list) else v for k, v in r.items()}, r["sin_asiento"][:3])
+        # 09-20: lo propio no puede mover la diferencia contra los documentos (base_ensayo es el punto de partida)
+        async with AsyncSession(create_async_engine("postgresql+asyncpg://intelimarket@127.0.0.1:5455/base_ensayo")) as b:
+            for x, y in zip((await conciliacion.conciliar(db, C, conciliacion.hoy()))["items"], (await conciliacion.conciliar(b, C, conciliacion.hoy()))["items"]):
+                print("conciliacion", x["cuenta"], "contable", x["saldo_contable"] - y["saldo_contable"], "documentos", x["saldo_auxiliar"] - y["saldo_auxiliar"],
+                      "IGUAL" if x["diferencia"] == y["diferencia"] else f"DISTINTO {x['diferencia'] - y['diferencia']}")
         await db.rollback()
 
 asyncio.run(main(sys.argv[1]))

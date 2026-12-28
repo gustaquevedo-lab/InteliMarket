@@ -55,6 +55,7 @@ async def test_get_trial_balance_includes_saldo_anterior_and_filters_company():
             r.scalar_one_or_none.return_value = period
             return r
         r = MagicMock()
+        r.scalar.return_value = None
         r.fetchall.return_value = [
             SimpleNamespace(
                 account_id="a1", codigo="1115", nombre="Efectivo", tipo="ACTIVO",
@@ -71,18 +72,29 @@ async def test_get_trial_balance_includes_saldo_anterior_and_filters_company():
 
 
 @pytest.mark.asyncio
-async def test_get_control_reconciliation_compares_1121_1122_1124_1125():
-    db = AsyncMock()
-    r_val = MagicMock()
-    r_val.scalar.side_effect = [
-        1000, 200, 5000, 300,  # aux 1121, 1122, 1124, 1125
-        1000, 200, 4900, 300,  # contab 1121, 1122, 1124, 1125
-    ]
-    db.execute.return_value = r_val
-    out = await if_service.get_control_reconciliation(db, str(uuid.uuid4()), date(2026, 12, 24))
-    by_code = {i["cuenta"]: i for i in out["items"]}
-    assert by_code["1121"]["diferencia"] == 0
-    assert by_code["1124"]["diferencia"] == -100
+async def test_los_ejercicios_archivados_no_se_suman_al_libro_vivo():
+    """El libro vivo abre con los saldos del archivado: sumar los dos daba 59.582 millones donde hay 3.189 (09-18)."""
+    db, cid = AsyncMock(), str(uuid.uuid4())
+    db.execute.return_value = MagicMock(scalar=MagicMock(return_value=date(2023, 12, 31)))
+    assert await if_service._libro(db, cid, date(2026, 11, 30)) == "e.origen_legacy IS DISTINCT FROM 'assientohist'"
+    assert await if_service._libro(db, cid, date(2023, 6, 30)) == "e.origen_legacy = 'assientohist'"
+    db.execute.return_value = MagicMock(first=MagicMock(return_value=SimpleNamespace(id=uuid.uuid4())))
+    with pytest.raises(ValueError, match="31/12/2023"):
+        await if_service.get_ledger_by_account(db, cid, "1124", date(2023, 12, 1), date(2024, 1, 31))
+
+
+@pytest.mark.asyncio
+async def test_conciliacion_de_una_fecha_sin_foto_no_inventa_saldos():
+    from api.src.integrated_finance import conciliacion
+    db, r = AsyncMock(), MagicMock()
+    r.scalars.return_value.all.return_value = [date(2026, 12, 27)]
+    r.all.return_value = []
+    db.execute.return_value = r
+    out = await conciliacion.conciliar(db, str(uuid.uuid4()), date(2026, 12, 1))
+    assert (out["sin_foto"], out["items"], out["fechas"]) == (True, [], ["2026-12-27"])
+    r.all.return_value = [SimpleNamespace(cuenta="1124", contable=1095067153, documentos=1094391577)]
+    out = await conciliacion.conciliar(db, str(uuid.uuid4()), date(2026, 12, 27))
+    assert [(i["cuenta"], i["diferencia"]) for i in out["items"]] == [("1124", 675576)]
 
 
 def _venta(**k):
