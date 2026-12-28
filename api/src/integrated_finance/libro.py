@@ -701,8 +701,35 @@ async def contabilizar_pendientes(db, company_id, desde: date, hasta: date) -> d
 
 
 async def listar_pendientes(db, company_id) -> list[dict]:
-    rows = await _filas(db, "SELECT doc_tipo, doc_id, motivo FROM accounting_pending WHERE company_id = :c ORDER BY doc_tipo", c=company_id)
-    return [{"doc_tipo": r.doc_tipo, "doc_id": str(r.doc_id), "motivo": r.motivo} for r in rows]
+    rows = await _filas(db, """
+        SELECT p.doc_tipo, p.doc_id, p.motivo,
+               COALESCE(s.numero, d.numero, c.numero_factura, r.numero_recibo) AS numero, COALESCE(s.fecha, d.fecha_aprobacion, c.fecha_emision, r.fecha) AS fecha
+        FROM accounting_pending p
+        LEFT JOIN sales s ON s.id = p.doc_id AND p.doc_tipo IN ('venta', 'anulacion_venta')
+        LEFT JOIN returns d ON d.id = p.doc_id AND p.doc_tipo IN ('devolucion', 'anulacion_devolucion')
+        LEFT JOIN supplier_invoices c ON c.id = p.doc_id AND p.doc_tipo IN ('compra', 'anulacion_compra')
+        LEFT JOIN receivable_payments r ON r.id = p.doc_id AND p.doc_tipo IN ('cobro', 'anulacion_cobro')
+        WHERE p.company_id = :c ORDER BY p.doc_tipo, 4""", c=company_id)
+    return [{"doc_tipo": r.doc_tipo, "doc_id": str(r.doc_id), "motivo": r.motivo, "numero": r.numero, "fecha": r.fecha} for r in rows]
+
+
+async def reintentar_pendientes(db, company_id) -> dict:
+    """Vuelve a intentar cada operación que no pudo asentar, sin importar su fecha (03-10)."""
+    asentadores = {
+        "venta": asentar_venta, "devolucion": asentar_devolucion, "compra": asentar_compra, "cobro": asentar_cobro,
+        "pago_proveedor": asentar_pago_proveedor, "deposito": asentar_deposito, "cierre_caja": asentar_cierre_caja,
+        "ajuste_inventario": asentar_ajuste_inventario, "pagare": asentar_pagare, "cobro_pagare": asentar_cobro_pagare,
+        "cheque_al_dia": asentar_cheque_al_dia, "cheque_rechazado": asentar_cheque_rechazado,
+    }
+    antes = await listar_pendientes(db, company_id)
+    for p in antes:
+        tipo = p["doc_tipo"].removeprefix("anulacion_")
+        if tipo != p["doc_tipo"]:
+            await revertir(db, company_id, tipo, uuid.UUID(p["doc_id"]))
+        elif tipo in asentadores:
+            await asentadores[tipo](db, uuid.UUID(p["doc_id"]))
+    quedan = await listar_pendientes(db, company_id)
+    return {"asentados": len(antes) - len(quedan), "pendientes": quedan}
 
 
 # ── Diario a Excel (09-17) ──────────────────────────────────────────────────

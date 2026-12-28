@@ -641,3 +641,11 @@ async def list_asientos_pendientes(
 ):
     """Operaciones que no pudieron asentar (falta una cuenta o el periodo esta cerrado)."""
     return await libro.listar_pendientes(db, company_id or user["company_id"])
+
+
+@router.post("/accounting/pendientes/reintentar")
+async def reintentar_asientos_pendientes(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    await _require_ledger_role(db, user)
+    res = await libro.reintentar_pendientes(db, user["company_id"])
+    await db.commit()
+    return res

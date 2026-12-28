@@ -14,6 +14,49 @@ const POR_PAGINA = 100
 const hoy = () => new Date().toLocaleDateString("en-CA", { timeZone: "America/Asuncion" })
 const entero = (s: string) => Number(s.replace(/\D/g, "")) || 0
 
+const DOCUMENTO: Record<string, string> = {
+  venta: "Venta", devolucion: "Nota de crédito", compra: "Compra", cobro: "Cobro", pago_proveedor: "Pago a proveedor", deposito: "Depósito", cierre_caja: "Cierre de caja",
+  ajuste_inventario: "Ajuste de stock", pagare: "Pagaré", cobro_pagare: "Cobro de pagaré", cheque_al_dia: "Cheque al día", cheque_rechazado: "Cheque devuelto",
+}
+
+/** Operaciones grabadas que no pudieron entrar al libro, con el motivo. No se muestra si no hay ninguna. */
+export function AsientosPendientes({ version, onCambio }: { version: number; onCambio: () => void }) {
+  const toast = useToast()
+  const [filas, setFilas] = useState<{ doc_tipo: string; doc_id: string; motivo: string; numero: string | null; fecha: string | null }[]>([])
+  const [error, setError] = useState("")
+  const [ocupado, setOcupado] = useState(false)
+  useEffect(() => {
+    let vivo = true
+    api.integratedFinance.listPendingEntries().then((f) => { if (vivo) { setFilas(f); setError("") } }).catch((e) => vivo && setError(e?.message || "No se pudo leer"))
+    return () => { vivo = false }
+  }, [version])
+  const reintentar = async () => {
+    setOcupado(true)
+    try {
+      const r = await api.integratedFinance.retryPendingEntries()
+      toast[r.pendientes.length ? "info" : "success"](`${r.asentados} asentados`, r.pendientes.length ? `Quedan ${r.pendientes.length} sin asentar` : "No queda nada pendiente")
+      onCambio()
+    } catch (e: any) { toast.error("No se pudo reintentar", e?.message) } finally { setOcupado(false) }
+  }
+  if (error) return <p className="text-sm text-red-600">No se pudo comprobar si hay operaciones sin asiento: {error}</p>
+  if (!filas.length) return null
+  return (
+    <div data-panel="asientos-pendientes" className="rounded-2xl border border-amber-300 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/30 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h3 className="text-sm font-bold text-amber-900 dark:text-amber-200">{filas.length === 1 ? "1 operación sin asiento" : `${filas.length} operaciones sin asiento`}</h3>
+        <button type="button" onClick={reintentar} disabled={ocupado} className="btn-secondary text-sm disabled:opacity-50">{ocupado ? "Reintentando…" : "Reintentar"}</button>
+      </div>
+      <p className="mt-1 text-xs text-amber-800 dark:text-amber-300">Corregí lo que indica el motivo y reintentá. Mientras tanto no figuran en el balance.</p>
+      <div className="mt-3 max-h-72 overflow-y-auto"><table className="w-full text-left text-sm"><tbody>{filas.map((f) => {
+        const tipo = f.doc_tipo.replace("anulacion_", "")
+        return <tr key={f.doc_tipo + f.doc_id} className="border-t border-amber-200 dark:border-amber-900/60">
+          <td className="p-2 whitespace-nowrap">{f.doc_tipo === tipo ? "" : "Anulación: "}{DOCUMENTO[tipo] || tipo.replace(/_/g, " ")}{f.numero && <span className="ml-1 font-mono">{f.numero}</span>}</td>
+          <td className="p-2 whitespace-nowrap">{f.fecha ? formatDate(f.fecha) : ""}</td><td className="p-2">{f.motivo}</td></tr>
+      })}</tbody></table></div>
+    </div>
+  )
+}
+
 /** Asientos del período, uno por comprobante; al tocarlo se ven sus líneas. */
 export function LibroDiario({ desde, hasta, version, onCambio }: { desde: string; hasta: string; version: number; onCambio: () => void }) {
   const toast = useToast()

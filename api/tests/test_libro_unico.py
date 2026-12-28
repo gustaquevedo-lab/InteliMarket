@@ -144,6 +144,20 @@ def test_falta_de_cuenta_queda_pendiente_y_no_graba_nada():
     correr(p)
 
 
+def test_reintentar_asienta_lo_pendiente_cuando_se_corrige_la_causa():
+    async def p(db):
+        await _insert(db, "accounting_periods", company_id=EMPRESA, anio=2026, mes=12, estado="cerrado")
+        sid = await venta(db)
+        assert await libro.asentar_venta(db, sid) is False
+        assert (await libro.reintentar_pendientes(db, EMPRESA))["asentados"] == 0
+        await db.execute(text("UPDATE accounting_periods SET estado = 'abierto'"))
+        r = await libro.reintentar_pendientes(db, EMPRESA)
+        assert r == {"asentados": 1, "pendientes": []} and await saldos(db)
+        assert (await libro.reintentar_pendientes(db, EMPRESA))["asentados"] == 0
+
+    correr(p)
+
+
 def test_periodo_cerrado_no_asienta():
     async def p(db):
         await _insert(db, "accounting_periods", company_id=EMPRESA, anio=2026, mes=12, estado="cerrado")

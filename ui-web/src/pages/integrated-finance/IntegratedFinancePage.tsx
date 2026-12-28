@@ -8,7 +8,7 @@ import {
 import { api, downloadAuthenticated } from "../../api"
 import { formatDate, formatPYG } from "../../utils/format"
 import { useToast } from "../../context/ToastContext"
-import { AsientoManualModal, LibroDiario } from "./LibroDiario"
+import { AsientoManualModal, AsientosPendientes, LibroDiario } from "./LibroDiario"
 
 const COMPANY_ID = "00000000-0000-0000-0000-000000000010"
 
@@ -482,6 +482,7 @@ export default function IntegratedFinancePage() {
                 </div>
               )}
 
+              <AsientosPendientes version={version} onCambio={recargarLibro} />
               {currentPeriodObj && <LibroDiario desde={currentPeriodObj.fecha_inicio} hasta={currentPeriodObj.fecha_fin} version={version} onCambio={recargarLibro} />}
             </div>
           )}
