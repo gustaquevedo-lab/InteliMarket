@@ -43,4 +43,6 @@ y comparan con el legacy. Los movimientos del personal se copiaron desde octubre
 
 `cheques.sh` repite con datos del legacy los cheques a plazo del 14 al 23 de diciembre, los 52 devueltos de 2026, las 3.672 autorizaciones de caja y las seis cajas con diferencia mayor a 100.000 (30 s). Las pantallas: `pantallas/flujo_cheques.cjs`.
 
+`motivos_notas.sh` (50 s) compara las notas de crédito de 2026 por motivo y repite las 18 cajas de diciembre con descuentos (autorización, devoluciones y existencia).
+
 `retenciones.sh` (30 s) repite las 178 cajas de octubre a diciembre que retuvieron IVA a proveedores y compara monto propuesto y asiento; `permisos_actividades.sh` (25 s) intenta con un vendedor cada acción de crédito y compara el cierre de actividades con los comprobantes de fin de mes.

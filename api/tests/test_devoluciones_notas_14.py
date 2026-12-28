@@ -363,3 +363,40 @@ async def test_devolver_un_producto_sin_existencia_en_el_deposito():
          patch("api.src.fiscal.service.get_fiscal_config", return_value=None):
         await approve_return(db, str(ret.id), ReturnApprove(aprobado_por=uuid.uuid4()))
     assert [x.cantidad for x in added if isinstance(x, Stock)] == [2]
+
+
+# ── 03-18: motivos por empresa, con la marca de mercadería o descuento ──────
+
+def _db_motivos(filas):
+    db = AsyncMock()
+    r = MagicMock()
+    r.mappings.return_value.all.return_value = filas
+    db.execute.return_value = r
+    return db
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("motivo,descuento,pasa", [
+    ("no_es_su_pedido", False, True), ("promocion_2x1", True, True),
+    ("no_es_su_pedido", True, False), ("promocion_2x1", False, False), ("otro", False, False),
+])
+async def test_motivo_debe_corresponder_al_tipo_de_nota(motivo, descuento, pasa):
+    from api.src.returns.service import validar_motivo
+
+    db = _db_motivos([dict(codigo="no_es_su_pedido", nombre="No es su pedido", es_descuento=False),
+                      dict(codigo="promocion_2x1", nombre="Acciones 2x1", es_descuento=True)])
+    data = ReturnCreate(company_id=uuid.uuid4(), sale_id=uuid.uuid4(), motivo=motivo, es_descuento=descuento, items=[])
+    if pasa:
+        await validar_motivo(db, data)
+    else:
+        with pytest.raises(ValueError):
+            await validar_motivo(db, data)
+
+
+@pytest.mark.asyncio
+async def test_empresa_sin_catalogo_conserva_la_lista_general():
+    from api.src.returns.service import RETURN_MOTIVOS, catalogo_motivos, validar_motivo
+
+    db = _db_motivos([])
+    assert [m["codigo"] for m in await catalogo_motivos(db, uuid.uuid4())] == RETURN_MOTIVOS
+    await validar_motivo(db, ReturnCreate(company_id=uuid.uuid4(), sale_id=uuid.uuid4(), motivo="garantia", items=[]))

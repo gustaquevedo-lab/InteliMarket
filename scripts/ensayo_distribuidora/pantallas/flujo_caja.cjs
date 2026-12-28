@@ -4,7 +4,7 @@ const { chromium } = require(process.env.PW || "playwright-core"), fs = require(
 const out = process.argv[2] || "/tmp/flujo", UI = process.env.UI || "http://127.0.0.1:5199", P = JSON.parse(fs.readFileSync(0, "utf8"))
 fs.mkdirSync(out, { recursive: true })
 const num = s => Number(String(s).replace(/[^\d-]/g, "")), t0 = Date.now()
-const MOTIVO = { "sin dinero": "sin_dinero", "no es su pedido": "no_es_su_pedido", "faltante en deposito": "faltante" }
+const MOTIVO = { "sin dinero": "sin_dinero", "no es su pedido": "no_es_su_pedido", "faltante en deposito": "faltante", "pvd cerrado": "pvd_cerrado", "averiados": "averiados", "vencidos o por vencer": "vencido", "corto vencimiento y|o averiado": "corto_vencimiento" }
 ;(async () => {
   const b = await chromium.launch(); let n = 0, paso = "", mal = 0
   const abrir = async rol => {
@@ -41,7 +41,7 @@ const MOTIVO = { "sin dinero": "sin_dinero", "no es su pedido": "no_es_su_pedido
     for (const d of P.devoluciones) {
       if (await p.locator(`tr[data-factura="${d.factura}"]`).getByText(/devolvió/).count()) continue
       await p.locator(`tr[data-factura="${d.factura}"]`).getByRole("button", { name: "Devolvió" }).click(); const v = ventana(); await v.locator("table tbody tr").first().waitFor()
-      await v.locator("select[name=motivo-dev]").selectOption(MOTIVO[d.motivo.toLowerCase()] || "otro")
+      await v.locator("select[name=motivo-dev]").selectOption(MOTIVO[d.motivo.toLowerCase()] || "error_pedido")
       const suma = {}; for (const i of d.items) suma[i.sku] = (suma[i.sku] || 0) + i.cantidad
       for (const [sku, q] of Object.entries(suma)) await v.locator(`input[name="dev-${sku}"]`).first().fill(String(q))
       if (d === P.devoluciones[0]) await foto(p, "devolucion"); await v.getByRole("button", { name: "Registrar devolución" }).click(); await cerrada(); await p.locator(`tr[data-factura="${d.factura}"]`).getByText(/devolvió/).waitFor()

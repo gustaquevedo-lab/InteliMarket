@@ -1,4 +1,5 @@
 import logging
+from datetime import date
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
@@ -26,6 +27,10 @@ async def create_return(
     body.company_id = uuid.UUID(str(user["company_id"]))
     if not body.user_id:
         body.user_id = uuid.UUID(str(user["sub"]))
+    try:
+        await service.validar_motivo(db, body)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     try:
         ret = await service.create_return(db, body)
         await db.commit()
@@ -55,6 +60,16 @@ async def returns_kpi(company_id: str, db: AsyncSession = Depends(get_db)):
 @router.get("/returns/motivos")
 async def list_motivos():
     return service.RETURN_MOTIVOS
+
+
+@router.get("/returns/motivos/catalogo")
+async def catalogo_motivos(db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.catalogo_motivos(db, user["company_id"])
+
+
+@router.get("/returns/por-motivo")
+async def notas_por_motivo(desde: date, hasta: date, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    return await service.notas_por_motivo(db, user["company_id"], desde, hasta)
 
 
 @router.get("/returns/{return_id}", response_model=ReturnWithItems)

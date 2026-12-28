@@ -32,6 +32,7 @@ Variables de entorno (mismas que etl.py, MYSQL_HOST default apunta al legacy en 
 
 import json
 import os
+import re
 import sys
 import time
 import uuid
@@ -1350,32 +1351,55 @@ def sync_notas(pg, my):
     return ids, max_id
 
 
-# concepto de la nota en el legacy -> (tipo, motivo, que pasa con la mercaderia)
-_CONCEPTOS_NC = {
-    "no es su pedido": ("devolucion_fisica", "no_es_su_pedido", "reingreso_disponible"),
-    "faltante en deposito": ("devolucion_fisica", "faltante_deposito", "sin_movimiento"),
-    "sin dinero": ("devolucion_fisica", "sin_dinero_pvd", "reingreso_disponible"),
-    "corto vencimiento y|o averiado": ("devolucion_fisica", "averiado_danado", "merma_cuarentena"),
-    "averiados": ("devolucion_fisica", "averiado_danado", "merma_cuarentena"),
-    "pvd cerrado": ("devolucion_fisica", "pvd_cerrado", "reingreso_disponible"),
-    "vencidos o por vencer": ("devolucion_fisica", "vencido_corto_vencimiento", "merma_cuarentena"),
-    "reconocimiento vencidos": ("devolucion_fisica", "vencido_corto_vencimiento", "merma_cuarentena"),
-    "error al procesar el pedido": ("devolucion_fisica", "error_facturacion", "reingreso_disponible"),
-    "error de logistica": ("devolucion_fisica", "error_facturacion", "reingreso_disponible"),
-    "cambio de factura": ("anulacion_factura", "error_facturacion", "reingreso_disponible"),
-    "acciones 2x1": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
-    "acuerdo commercial": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
-    "descuentos absorvido gonzalito": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
-    "descuentos a recuperar": ("ajuste_financiero", "acuerdo_comercial", "sin_movimiento"),
+# conceptonotacredito: id -> (codigo del motivo, nombre en pantalla). Los codigos que ya usaba InteliMarket se conservan
+_MOTIVOS_NC = {
+    1: ("reconocimiento_vencidos", "Reconocimiento de vencidos"), 2: ("acuerdo_comercial", "Acuerdo comercial"),
+    3: ("diferencia_precio", "Descuento por diferencia de precio"), 4: ("descuentos_a_recuperar", "Descuentos a recuperar"),
+    5: ("bonificaciones_otorgadas", "Bonificaciones otorgadas"), 6: ("descuentos_absorbidos", "Descuentos absorbidos por la empresa"),
+    7: ("faltante", "Faltante en depósito"), 8: ("pvd_cerrado", "PVD cerrado"), 9: ("sin_dinero", "Sin dinero"),
+    10: ("no_es_su_pedido", "No es su pedido"), 11: ("no_esta_el_dueno", "No está el dueño"), 12: ("no_tiene_envases", "No tiene envases"),
+    13: ("corto_vencimiento", "Corto vencimiento o averiado"), 14: ("cambio_factura", "Cambio de factura"),
+    15: ("negociacion_puntual", "Negociación puntual"), 16: ("error_pedido", "Error al procesar el pedido"),
+    17: ("error_logistica", "Error de logística"), 18: ("promocion_2x1", "Acciones 2x1"), 19: ("faltante_inventario", "Faltante de inventario"),
+    20: ("averiados", "Averiados"), 21: ("vencido", "Vencidos o por vencer"), 22: ("promo_tapa_dorada", "Promo tapa dorada CC PET 250 ml"),
+    23: ("error_sistema", "Error de sistema"),
 }
+# que pasa con la mercaderia; el resto vuelve al deposito
+_IMPACTO_NC = {"faltante": "sin_movimiento", "corto_vencimiento": "merma_cuarentena", "averiados": "merma_cuarentena", "vencido": "merma_cuarentena"}
 
 
-def sync_devoluciones(pg):
+def _texto_concepto(c):
+    return " ".join(str(c or "").split()).lower()
+
+
+def sync_motivos_nc(pg, my):
+    """03-18: los conceptos de nota de credito con su marca (TIPO 0 descuento, 1 mercaderia). Devuelve texto -> codigo."""
+    with my.cursor() as cur:
+        cur.execute("SELECT Id_CONCEPTONOTACREDITO, CONCEPTO, TIPO FROM conceptonotacredito")
+        filas = cur.fetchall()
+    textos, rows = {}, []
+    for i, concepto, tipo in filas:
+        t = _texto_concepto(concepto)
+        codigo, nombre = _MOTIVOS_NC.get(i) or (re.sub(r"[^a-z0-9]+", "_", t).strip("_")[:50], " ".join(str(concepto).split())[:150])
+        textos[t] = codigo
+        rows.append((COMPANY_ID, codigo, nombre, not int(tipo or 0), i))
+    textos["descuentos a recuperara"] = "descuentos_a_recuperar"  # mal escrito en el legacy de 2016 a 2018
+    if not DRY_RUN:
+        with pg.cursor() as cur:
+            cur.executemany("""INSERT INTO return_reasons (company_id, codigo, nombre, es_descuento, legacy_id) VALUES (%s, %s, %s, %s, %s)
+                               ON CONFLICT (company_id, codigo) DO UPDATE SET es_descuento = EXCLUDED.es_descuento, legacy_id = EXCLUDED.legacy_id""", rows)
+        pg.commit()
+    log(f"  motivos de nota de credito: {len(rows)}")
+    return textos
+
+
+def sync_devoluciones(pg, textos):
     """Cada nota de credito del legacy tambien va a `returns` (pantalla Devoluciones). Sale de lo ya sincronizado en
     `sales`: se corto el 15-ago-2026 y completa sola lo que falte. No lleva fecha_aprobacion: asi no se vuelve a asentar."""
     with pg.cursor() as cur:
         cur.execute("CREATE TEMP TABLE tmp_conceptos (c text PRIMARY KEY, tipo text, motivo text, impacto text) ON COMMIT DROP")
-        cur.executemany("INSERT INTO tmp_conceptos VALUES (%s, %s, %s, %s)", [(c, *v) for c, v in _CONCEPTOS_NC.items()])
+        cur.executemany("INSERT INTO tmp_conceptos VALUES (%s, %s, %s, %s)",
+                        [(t, "anulacion_factura" if m == "cambio_factura" else "devolucion_fisica", m, _IMPACTO_NC.get(m, "reingreso_disponible")) for t, m in textos.items()])
         cur.execute(r"""
             INSERT INTO returns (id, company_id, sale_id, customer_id, numero, fecha, tipo, motivo, motivo_detalle, estado, moneda,
                                  subtotal, iva_10, iva_5, total, nota_credito_id, observaciones, impacto_stock, sifen_estado,
@@ -1409,34 +1433,36 @@ def sync_devoluciones(pg):
     log(f"  devoluciones: {cab} notas y {items} items agregados a returns{' [DRY RUN]' if DRY_RUN else ''}")
 
 
-def vincular_devoluciones(pg, my):
-    """Ata cada nota a su factura (IDFACVENTA) y la marca como descuento segun el legacy (DESCUENTO), no segun el concepto.
+def vincular_devoluciones(pg, my, textos, todas=False):
+    """Ata cada nota a su factura (IDFACVENTA) y la marca como descuento segun el legacy (DESCUENTO), no segun el concepto,
+    con su motivo (03-18). `todas`: vuelve a recorrer la historia (--once=motivos_nc).
     Sin esto InteliMarket dejaba devolver de nuevo lo ya devuelto alla (03-16). La primera vez recorre todas por tandas de PK."""
-    desde, _ = get_watermark(pg, "notas_vinculo")
+    desde = 0 if todas else get_watermark(pg, "notas_vinculo")[0]
     atadas = 0
     while True:
         with my.cursor() as cur:
-            cur.execute("SELECT IDNOTACREDITO, IDFACVENTA, DESCUENTO FROM notacredito WHERE IDNOTACREDITO > %s "
+            cur.execute("SELECT IDNOTACREDITO, IDFACVENTA, DESCUENTO, CONCEPTO FROM notacredito WHERE IDNOTACREDITO > %s "
                         "ORDER BY IDNOTACREDITO LIMIT 10000", (desde,))
             filas = cur.fetchall()
         if not filas:
             break
         with pg.cursor() as cur:
             cur.execute("""
-                UPDATE returns r SET sale_id = COALESCE(r.sale_id, f.id), es_descuento = v.d,
+                UPDATE returns r SET sale_id = COALESCE(r.sale_id, f.id), es_descuento = v.d, motivo = v.m, motivo_detalle = v.t,
                        tipo = CASE WHEN v.d THEN 'ajuste_financiero' ELSE r.tipo END,
                        impacto_stock = CASE WHEN v.d THEN 'sin_movimiento' ELSE r.impacto_stock END
-                FROM unnest(%s::uuid[], %s::uuid[], %s::boolean[]) v(id, fac, d) LEFT JOIN sales f ON f.id = v.fac
+                FROM unnest(%s::uuid[], %s::uuid[], %s::boolean[], %s::text[], %s::text[]) v(id, fac, d, m, t) LEFT JOIN sales f ON f.id = v.fac
                 WHERE r.id = v.id AND r.company_id = %s
-                  AND (r.es_descuento IS DISTINCT FROM v.d OR (r.sale_id IS NULL AND f.id IS NOT NULL))
-            """, ([str(uuid.uuid5(NS, f"nc:{i}")) for i, _, _ in filas], [str(uuid.uuid5(NS, f"fac:{f or 0}")) for _, f, _ in filas],
-                  [bool(d) for _, _, d in filas], COMPANY_ID))
+                  AND ((r.es_descuento, r.motivo, COALESCE(r.motivo_detalle, '')) IS DISTINCT FROM (v.d, v.m, v.t) OR (r.sale_id IS NULL AND f.id IS NOT NULL))
+            """, ([str(uuid.uuid5(NS, f"nc:{i}")) for i, _, _, _ in filas], [str(uuid.uuid5(NS, f"fac:{f or 0}")) for _, f, _, _ in filas],
+                  [bool(d) for _, _, d, _ in filas], [textos.get(_texto_concepto(c), "otro") for *_, c in filas],
+                  [" ".join(str(c or "").split()) for *_, c in filas], COMPANY_ID))
             atadas += cur.rowcount
         (pg.rollback if DRY_RUN else pg.commit)()
         desde = filas[-1][0]
         set_watermark(pg, "notas_vinculo", last_id=desde)
     if atadas:
-        log(f"  devoluciones: {atadas} notas atadas a su factura o marcadas como descuento{' [DRY RUN]' if DRY_RUN else ''}")
+        log(f"  devoluciones: {atadas} notas atadas a su factura o con motivo y marca corregidos{' [DRY RUN]' if DRY_RUN else ''}")
 
 
 def sync_items_notas(pg, my):
@@ -4081,6 +4107,7 @@ def main():
         "stock": None,       # necesita valid_wh, se arma abajo
         "ventas": None,      # necesita cli_ids
         "notas": None,
+        "motivos_nc": None,  # a mano: motivo y marca de toda la historia de notas
         "compras": None,     # necesita sup_map
         "cuentas": lambda: sync_cuentas(pg, my),
         "cuentas_docs": None,  # ar + ap, se arman abajo
@@ -4161,8 +4188,16 @@ def main():
         n_ids, _max_id = sync_notas(pg, my)
         notas_ids |= n_ids
         sync_items_notas(pg, my)
-        sync_devoluciones(pg)
-        vincular_devoluciones(pg, my)
+        textos = sync_motivos_nc(pg, my)
+        sync_devoluciones(pg, textos)
+        vincular_devoluciones(pg, my, textos)
+    if ONLY == "motivos_nc":
+        vincular_devoluciones(pg, my, sync_motivos_nc(pg, my), todas=True)
+        with pg.cursor() as cur:  # borradas en el legacy antes de que la purga las alcanzara: se anulan, no se borran
+            cur.execute("""UPDATE returns r SET estado = 'anulado' WHERE company_id = %s AND numero ~ '^NC[0-9]+$' AND estado = 'aprobado'
+                             AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.id = r.id) RETURNING numero""", (COMPANY_ID,))
+            log(f"  devoluciones anuladas porque su nota ya no existe: {sorted(x[0] for x in cur.fetchall())}")
+        (pg.rollback if DRY_RUN else pg.commit)()
     if not ONLY or ONLY == "sifen":
         sync_sifen_datos(pg, my)
     if not ONLY or ONLY == "borrados":

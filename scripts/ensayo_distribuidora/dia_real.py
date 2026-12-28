@@ -223,11 +223,12 @@ async def nota_de_credito(h, n, its, sid, s, iva):
         if si: usado[si[0]] += x["CANTIDAD"]
         pid = u5(f"prod:{cod(x['IDPRODUCTOS'])}"); lin.append(dict(sale_item_id=si and si[0], product_id=pid, cantidad=x["CANTIDAD"], precio_unitario=ent(x["SUBTOTAL"] / x["CANTIDAD"]), iva_tasa=iva.get(pid, 10)))
     det = f"caja {n['ID_CAJA']} nota {n['IDNOTACREDITO']}"; como("adm"); total = ent(n["MONTO"])
-    c = dict(company_id=CID, sale_id=s, customer_id=u5(f"cli:{n['IDCLIENTE']}"), motivo="otro", route_session_id=sid, warehouse_id=u5(f"wh:{n['IDDEPOSITO']}"), user_id=U["adm"]["id"])
+    c = dict(company_id=CID, sale_id=s, customer_id=u5(f"cli:{n['IDCLIENTE']}"), motivo=n.get("motivo") or ("acuerdo_comercial" if n["DESCUENTO"] else "no_es_su_pedido"), route_session_id=sid, warehouse_id=u5(f"wh:{n['IDDEPOSITO']}"), user_id=U["adm"]["id"])
     c.update(dict(es_descuento=True, tipo="descuento", monto_descuento=total) if n["DESCUENTO"] else dict(items=lin))
     r = await h.post("/api/v1/returns", json=c)
     if not cierto("nota de credito creada", r.status_code == 201, f"{det}: {r.status_code} {r.text[:200]}"): return
     for x in its: await q("UPDATE products SET costo_promedio=:c WHERE id=:p AND CAST(:c AS numeric)>0", c=x["COSTOPROMEDIO"], p=u5(f"prod:{cod(x['IDPRODUCTOS'])}"))
+    como("vend"); a = await h.post(f"/api/v1/returns/{r.json()['id']}/approve", json={}); cierto("el vendedor no aprueba la nota", a.status_code == 403, f"{det}: {a.status_code}")
     como("ger"); a = await h.post(f"/api/v1/returns/{r.json()['id']}/approve", json={})
     if cierto("nota de credito aprobada", a.status_code == 200, f"{det}: {a.text[:200]}"): cerca("total de la nota de credito", int(float(a.json()["total"])), total, 2 * len(its), det)
 
@@ -580,6 +581,50 @@ async def retenciones(h, D):
 OTROS = []
 
 
+async def notas(h, D):
+    """03-18, 03-20, 03-21: el informe por motivo de 2026 y las cajas reales con descuentos: autorizacion, devoluciones y existencia."""
+    B = "/api/v1/distribuidora"; como("adm"); r = await h.get("/api/v1/returns/motivos/catalogo"); cat = {m["codigo"]: m for m in r.json()}
+    igual("motivos con su marca", {(m["codigo"], m["es_descuento"]) for m in cat.values()}, {(c, bool(d)) for c, d in D["motivos"]})
+    r = await h.get("/api/v1/returns/por-motivo", params=dict(desde="2026-01-01", hasta=D["hasta"])); im = {(x["codigo"], x["es_descuento"]): (x["cantidad"], int(x["total"])) for x in r.json()}
+    lg = {(c, bool(d)): (n, m) for c, d, n, m in D["informe"]}
+    for k in sorted({*im, *lg}): igual("informe por motivo: cantidad", im.get(k, (0, 0))[0], lg.get(k, (0, 0))[0], str(k)); cerca("informe por motivo: monto", im.get(k, (0, 0))[1], lg.get(k, (0, 0))[1], 5, str(k))
+    print("       notas de 2026: InteliMarket", sum(v[0] for v in im.values()), sum(v[1] for v in im.values()), "legacy", sum(v[0] for v in lg.values()), sum(v[1] for v in lg.values()))
+    iva = {str(x[0]): float(x[1]) for x in await q("SELECT id,iva_tasa FROM products WHERE iva_tasa IS NOT NULL")}
+    cob = [str(x[0]) for x in await q("SELECT id FROM users WHERE activo ORDER BY id")]; tot = collections.Counter()
+    fac = [u5(f"fac:{n['IDFACVENTA']}") for c in D["cajas"] for n in c["notas"]]
+    await q("DELETE FROM return_items WHERE return_id IN (SELECT id FROM returns WHERE sale_id = ANY(CAST(:f AS uuid[])))", f=fac); await q("DELETE FROM returns WHERE sale_id = ANY(CAST(:f AS uuid[]))", f=fac)
+    n = D["cajas"][0]["notas"][0]; como("adm")
+    for m, d in (("otro", False), ("acuerdo_comercial", False), ("no_es_su_pedido", True)):
+        r = await h.post("/api/v1/returns", json=dict(company_id=CID, sale_id=u5(f"fac:{n['IDFACVENTA']}"), motivo=m, **(dict(es_descuento=True, monto_descuento=1000) if d else dict(items=[])))); cierto("motivo que no corresponde se rechaza", r.status_code == 400, f"{m} {d}: {r.status_code} {r.text[:120]}")
+    for k, c in enumerate(D["cajas"]):
+        i = c["caja"]; det = f"caja {i}"; como("sup"); r = await h.post(f"{B}/route-sessions", json=dict(company_id=CID, cobrador_id=cob[0], fecha=str(datetime.date(2027, 1, 1) + datetime.timedelta(days=k)), created_by=U["sup"]["id"])); sid = r.json()["id"]
+        ventas = sorted({u5(f"fac:{n['IDFACVENTA']}") for n in c["notas"]})
+        await q("UPDATE sales SET route_session_id=:s, condicion='contado', estado='completado' WHERE id = ANY(CAST(:v AS uuid[]))", s=sid, v=ventas)
+        await q("UPDATE accounts_receivable SET saldo_pendiente=0 WHERE sale_id = ANY(CAST(:v AS uuid[]))", v=ventas)
+        fisicas = [n for n in c["notas"] if not n["DESCUENTO"]]; desc = [n for n in c["notas"] if n["DESCUENTO"]]
+        async def hay(): return (await q("SELECT COALESCE(SUM(cantidad),0) FROM stock"))[0][0]
+        a = await hay()
+        for n in fisicas: await nota_de_credito(h, n, n["items"], sid, u5(f"fac:{n['IDFACVENTA']}"), iva)
+        igual("unidades que volvieron a la existencia", int(await hay() - a), sum(math.ceil(x["CANTIDAD"]) for n in fisicas for x in n["items"]), det)
+        for n in desc[:-1]: await nota_de_credito(h, n, [], sid, u5(f"fac:{n['IDFACVENTA']}"), iva)
+        parcial = sum(ent(n["MONTO"]) for n in desc[:-1])
+        async def autorizar():
+            como("sup"); r = await h.post(f"{B}/route-sessions/{sid}/request-auth", json=dict()); como("ger"); await h.post(f"{B}/route-session-authorizations/{r.json()['id']}/approve"); return r.json()["snapshot_montos"]["descuentos"]
+        async def cerrar():
+            venta = int((await q("SELECT SUM(total) FROM sales WHERE route_session_id=:s", s=sid))[0][0]); d = int((await q("SELECT COALESCE(SUM(total),0) FROM returns WHERE route_session_id=:s AND estado='aprobado'", s=sid))[0][0])
+            como("adm"); return await h.post(f"{B}/route-sessions/{sid}/close", json=dict(efectivo_declarado=venta - d, cheques_declarado=0, items=[]))
+        igual("descuentos por autorizar antes de la ultima nota", await autorizar(), parcial, det)
+        await nota_de_credito(h, desc[-1], [], sid, u5(f"fac:{desc[-1]['IDFACVENTA']}"), iva)
+        r = await cerrar(); cierto("otro descuento despues de autorizar: no cierra", r.status_code == 400 and "autoriz" in r.text, f"{det}: {r.status_code} {r.text[:200]}")
+        igual("descuentos autorizados = cajaautoriza", await autorizar(), c["autorizado"], det)
+        r = await cerrar()
+        if not cierto("autorizada, cierra", r.status_code == 200, f"{det}: {r.status_code} {r.text[:200]}"): continue
+        igual("la caja cierra sin diferencia", int(float(r.json()["diferencia"])), 0, det)
+        como("adm"); p = (await h.get(f"{B}/route-sessions/{sid}/planilla")).json(); dv = sum(int(x["total"]) for x in p["devoluciones"])
+        cerca("devoluciones en la rendicion = movimiento Devoluciones", dv, c["devoluciones"], 2 * len(c["notas"]), det); tot["notas"] += len(c["notas"]); tot["monto"] += dv; tot["legacy"] += c["devoluciones"]
+    print("      ", len(D["cajas"]), "cajas", dict(tot))
+
+
 async def permisos(h, D):
     """02-12: un vendedor no puede tocar limites, plazos, deudas ni autorizaciones; quien corresponde si. Cada ruta de credito que escribe, con su rol."""
     N = "00000000-0000-0000-0000-0000000000ff"; P = "/api/v1"
@@ -630,7 +675,7 @@ async def main():
     fin = lambda s, m, sin="#": next(p for p in v if p.endswith(s) and m in P[p] and sin not in p) + "?company_id=" + CID
     RUTA.update(crear=min((p for p in v if "post" in P[p] and "vehicle" not in p), key=len), paradas=fin("/stops", "patch"), romaneo=fin("/romaneo", "get"), facturar=fin("/invoice", "post"), confirmar=fin("/confirm", "post", "stop"), salida=fin("/salida", "post"), llegada=fin("/llegada", "post"), entregar=fin("/stops/{stop_id}/confirm", "post"))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://e", follow_redirects=True) as h:
-        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "permisos": permisos, "actividades": actividades}[PARTE](h, D)
+        await {"cargas": cargas, "cajas": cajas, "traslados": traslados, "conteos": conteos, "compras": compras, "diferencias": diferencias, "retenciones": retenciones, "notas": notas, "permisos": permisos, "actividades": actividades}[PARTE](h, D)
 err = None
 try: asyncio.run(asyncio.wait_for(main(), float(os.getenv("ENSAYO_LIMITE", "110"))))
 except BaseException as e: err = f"{type(e).__name__}: {e}"[:300]; traceback.print_exc(limit=-3)

@@ -1217,6 +1217,7 @@ export interface MapRouteData { route_id: string; route_name: string; seller_id:
 export interface MapCustomerData { customer_id: string; razon_social: string; lat: number; lng: number; route_id: string | null; color_index: number | null; visit_status: string; direccion?: string; ciudad?: string; telefono?: string }
 export interface SellerPerformance { seller_id: string; seller_name: string; photo_url: string | null; coverage_pct: number; conversion_rate: number; avg_ticket: number; total_amount: number; total_collected: number; avg_visit_minutes: number | null; stops_completed: number; stops_total: number; weekly_coverage: number[] }
 export interface Pagare { id: string; company_id: string; customer_id: string; receivable_account_id?: string; numero_pagare: string; monto_original: number; saldo_pendiente: number; fecha_emision: string; fecha_vencimiento: string; motivo?: string; estado: "vigente" | "pagado" | "protestado" | "anulado"; cobrador_id?: string; created_at: string }
+export interface NotaPorMotivo { codigo: string; nombre: string | null; es_descuento: boolean; cantidad: number; total: number }
 export interface DeliveryNote { id: string; company_id: string; customer_id: string; sale_id?: string; numero_nota: string; numero_factura_ref?: string; fecha: string; monto: number; concepto: "no_es_su_pedido" | "faltante_deposito" | "sin_dinero" | "vencimiento_averia" | "otro"; descripcion?: string; vendedor_id?: string; cobrador_id?: string; estado: "pendiente" | "aplicada" | "anulada"; aplicada_en_cobro_id?: string; created_at: string }
 export interface RouteCobranzaClient { customer_id: string; customer_name: string; customer_telefono?: string; saldo_total: number; n_docs: number; ultimo_cobro?: string }
 
@@ -3054,7 +3055,8 @@ export const api = {
       client.post<Return>("/v1/returns", { company_id: COMPANY_ID, ...data }),
     update: (id: string, data: Partial<Return>) => client.patch<Return>(`/v1/returns/${id}`, data),
     delete: (id: string) => client.delete<void>(`/v1/returns/${id}`),
-    motivos: () => client.get<string[]>("/v1/returns/motivos"),
+    catalogoMotivos: () => client.get<{ codigo: string; nombre: string | null; es_descuento: boolean | null }[]>("/v1/returns/motivos/catalogo"),
+    porMotivo: (desde: string, hasta: string) => client.get<NotaPorMotivo[]>("/v1/returns/por-motivo", { desde, hasta }),
     getItems: (id: string) => client.get<ReturnItem[]>(`/v1/returns/${id}/items`),
     approve: (id: string, warehouse_id?: string) =>
       client.post<Return>(`/v1/returns/${id}/approve`, warehouse_id ? { warehouse_id } : {}),

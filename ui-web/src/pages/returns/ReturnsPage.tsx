@@ -12,6 +12,8 @@ import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
 import { gs } from "../../utils/money"
+import { useMotivosNota } from "../../utils/motivosNota"
+import { NotasPorMotivo } from "./NotasPorMotivo"
 import { DevolucionProveedorPrintModal } from "../purchases/DevolucionProveedorPrintModal"
 
 interface SupplierCreditNote {
@@ -43,30 +45,6 @@ interface SupplierReturn {
   raw?: any
 }
 
-const MOTIVOS_LABELS: Record<string, string> = {
-  no_es_su_pedido: "No es su pedido",
-  faltante: "Faltante en depósito",
-  corto_vencimiento: "Corto vencimiento o averiado",
-  sin_dinero: "Sin dinero",
-  pvd_cerrado: "PVD cerrado",
-  acuerdo_comercial: "Acuerdo comercial",
-  promocion_2x1: "Acciones 2x1",
-  diferencia_precio: "Descuento por diferencia de precio",
-  averia_transporte: "Avería en transporte",
-  vencido: "Vencidos o por vencer",
-  devolucion_parcial: "Devolución parcial",
-  devolucion_total: "Devolución total",
-  producto_defectuoso: "Producto Defectuoso",
-  producto_equivocado: "Producto Equivocado",
-  vencimiento: "Vencimiento / Caducidad",
-  dano_transporte: "Daño en Transporte",
-  cliente_insatisfecho: "Cliente Insatisfecho",
-  error_venta: "Error en Facturación",
-  devolucion_voluntaria: "Devolución Voluntaria",
-  garantia: "Garantía de Calidad",
-  otro: "Otro Motivo",
-}
-
 /** Facturas a las que se les puede hacer una nota: las propias quedan "confirmado" y las del sistema anterior "completado". */
 const devolvible = (s: Sale) => ["confirmado", "completado"].includes(s.estado || "") && s.tipo_comprobante !== "notacredito"
 
@@ -94,13 +72,13 @@ export default function ReturnsPage() {
   const companyId = COMPANY_ID
 
   // Pestaña Principal
-  const [mainTab, setMainTab] = useState<"customer_returns" | "supplier_credit_notes" | "supplier_returns">("customer_returns")
+  const [mainTab, setMainTab] = useState<"customer_returns" | "por_motivo" | "supplier_credit_notes" | "supplier_returns">("customer_returns")
 
   // Estado: Devoluciones Clientes
   const [returns, setReturns] = useState<ReturnType[]>([])
   const [sales, setSales] = useState<Sale[]>([])
   const [warehouses, setWarehouses] = useState<Warehouse[]>([])
-  const [motivos, setMotivos] = useState<string[]>([])
+  const { para: motivosPara, nombre: motivoLabel, error: errorMotivos } = useMotivosNota()
   const [search, setSearch] = useState("")
   const [filterStatus, setFilterStatus] = useState<string>("todos")
   const [loadingReturns, setLoadingReturns] = useState(true)
@@ -148,15 +126,13 @@ export default function ReturnsPage() {
   const fetchCustomerReturns = async () => {
     setLoadingReturns(true)
     try {
-      const [returnsData, warehousesData, motivosData, kpiData] = await Promise.allSettled([
+      const [returnsData, warehousesData, kpiData] = await Promise.allSettled([
         api.returns.list({ estado: filterStatus !== "todos" ? filterStatus : undefined, search: search.trim().length >= 3 ? search.trim() : undefined, limit: 200 }),
         api.warehouses.list(),
-        api.returns.motivos(),
         api.returns.kpi(),
       ])
       if (returnsData.status === "fulfilled") setReturns(returnsData.value)
       if (warehousesData.status === "fulfilled") setWarehouses(warehousesData.value)
-      if (motivosData.status === "fulfilled") setMotivos(motivosData.value)
       if (kpiData.status === "fulfilled") setKpi(kpiData.value)
     } catch {
       setReturns([])
@@ -521,7 +497,6 @@ export default function ReturnsPage() {
     }
   }
 
-  const motivoLabel = (m: string) => MOTIVOS_LABELS[m] || m.replace(/_/g, " ")
   const condicionLabel = (c: string) => CONDICION_LABELS[c] || c.replace(/_/g, " ")
 
   return (
@@ -662,6 +637,7 @@ export default function ReturnsPage() {
       <div className="bg-slate-100 dark:bg-slate-800/80 backdrop-blur-md p-1.5 rounded-2xl border border-slate-200 dark:border-slate-700/80 flex flex-wrap gap-1.5 shadow-sm">
         {[
           { id: "customer_returns", label: "Devoluciones de Clientes (RMA)", icon: RotateCcw, count: returns.length },
+          { id: "por_motivo", label: "Notas por motivo", icon: Tag, count: undefined },
           { id: "supplier_credit_notes", label: "Notas de Crédito Proveedores", icon: Building2, count: creditNotes.length },
           { id: "supplier_returns", label: "Devoluciones a Proveedores", icon: Truck, count: supplierReturns.length },
         ].map((t) => {
@@ -837,6 +813,8 @@ export default function ReturnsPage() {
           </div>
         </div>
       )}
+
+      {mainTab === "por_motivo" && <NotasPorMotivo nombre={motivoLabel} />}
 
       {/* ══════════════════════ TAB 2: NC PROVEEDORES ══════════════════════ */}
       {mainTab === "supplier_credit_notes" && (
@@ -1169,7 +1147,7 @@ export default function ReturnsPage() {
                   id="nc-descuento-toggle"
                   type="checkbox"
                   checked={esDescuento}
-                  onChange={e => setEsDescuento(e.target.checked)}
+                  onChange={e => { setEsDescuento(e.target.checked); setMotivo("") }}
                   className="rounded border-slate-300"
                 />
                 <label htmlFor="nc-descuento-toggle" className="text-xs font-bold text-slate-700 dark:text-slate-200">
@@ -1296,10 +1274,11 @@ export default function ReturnsPage() {
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-2.5 text-xs font-bold"
                   >
                     <option value="">Seleccionar motivo...</option>
-                    {motivos.map(m => (
-                      <option key={m} value={m}>{motivoLabel(m)}</option>
+                    {motivosPara(esDescuento).map(m => (
+                      <option key={m.codigo} value={m.codigo}>{motivoLabel(m.codigo)}</option>
                     ))}
                   </select>
+                  {errorMotivos && <p className="mt-1 text-xs text-red-600">{errorMotivos}</p>}
                 </div>
 
                 <div>

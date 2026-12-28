@@ -6,6 +6,7 @@ import { Modal } from "../../../components/Modal"
 import { useToast } from "../../../context/ToastContext"
 import { formatDate, formatInputPYG, formatPYG } from "../../../utils/format"
 import { gs } from "../../../utils/money"
+import { useMotivosNota } from "../../../utils/motivosNota"
 import { MOVIMIENTOS } from "./tipos"
 
 export const CAMPO = "w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -145,9 +146,6 @@ export function FirmaModal({ session, factura, onClose, onDone }: Base & { factu
   )
 }
 
-const MOTIVOS: [string, string][] = [["no_es_su_pedido", "No es su pedido"], ["sin_dinero", "Sin dinero"], ["pvd_cerrado", "Local cerrado"], ["faltante", "Faltante"], ["corto_vencimiento", "Corto vencimiento"],
-  ["vencido", "Vencido"], ["averia_transporte", "Avería de transporte"], ["diferencia_precio", "Diferencia de precio"], ["devolucion_total", "Devolución total"], ["otro", "Otro"]]
-
 type FacturaVieja = { id: string; numero: string; factura_numero?: string | null; fecha: string; total: number; condicion: string }
 
 /** Nota de crédito de una factura que salió en otra caja: se busca por cliente y la rinde esta caja. */
@@ -202,7 +200,8 @@ export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }:
   const { ocupado, guardar } = useGuardar(onDone, onClose)
   const [items, setItems] = useState<any[] | null>(null)
   const [cant, setCant] = useState<Record<string, string>>({})
-  const [motivo, setMotivo] = useState("no_es_su_pedido")
+  const { para: motivosPara, nombre: nombreMotivo, error: errorMotivos } = useMotivosNota()
+  const [motivo, setMotivo] = useState("")
   const [descuento, setDescuento] = useState(false)
   const [monto, setMonto] = useState(0)
   const [tasa, setTasa] = useState("10")
@@ -225,16 +224,16 @@ export function DevolucionModal({ session, factura, otraCaja, onClose, onDone }:
 
   return (
     <Modal open onClose={onClose} size="lg" closeOnOverlay={false} title={otraCaja ? "Nota de crédito de otra factura" : "Devolución"} subtitle={`${factura.numero} · ${factura.cliente || ""}`}
-      footer={<div className="flex items-center justify-between"><span className="text-sm font-bold">Devuelve {formatPYG(total)}</span><Pie texto="Registrar devolución" ocupado={ocupado} disabled={total <= 0 || pasado} onClick={() => guardar(crear, "Devolución registrada")} /></div>}>
+      footer={<div className="flex items-center justify-between"><span className="text-sm font-bold">Devuelve {formatPYG(total)}</span><Pie texto="Registrar devolución" ocupado={ocupado} disabled={total <= 0 || pasado || !motivo} onClick={() => guardar(crear, "Devolución registrada")} /></div>}>
       {!items ? <Loader2 className="h-5 w-5 animate-spin text-slate-400" /> : (
         <div className="space-y-4">
           <div className="flex items-end gap-3">
-            <div className="flex-1"><label className={LABEL}>Motivo</label><select name="motivo-dev" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)}>{MOTIVOS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
+            <div className="flex-1"><label className={LABEL}>Motivo</label><select name="motivo-dev" className={CAMPO} value={motivo} onChange={(e) => setMotivo(e.target.value)}><option value="">Elegí el motivo</option>{motivosPara(descuento).map((m) => <option key={m.codigo} value={m.codigo}>{nombreMotivo(m.codigo)}</option>)}</select>{errorMotivos && <p className="mt-1 text-xs text-red-600">{errorMotivos}</p>}</div>
             {!descuento && <button type="button" className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold" onClick={() => setCant(Object.fromEntries(items.map((i) => [i.id, String(i.cantidad_disponible)])))}>Devuelve todo</button>}
           </div>
           {otraCaja && <>
             <p className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900 dark:bg-blue-950 dark:text-blue-100">Baja lo que hay que entregar en esta caja. Si al cliente no se le devuelve efectivo, cargá después un <b>Otro ingreso</b> por el mismo monto en la cuenta de notas a aplicar. La deuda de la factura no cambia.</p>
-            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="solo-descuento" checked={descuento} onChange={(e) => setDescuento(e.target.checked)} /> Es un descuento: no vuelve mercadería</label>
+            <label className="flex items-center gap-2 text-sm"><input type="checkbox" name="solo-descuento" checked={descuento} onChange={(e) => { setDescuento(e.target.checked); setMotivo("") }} /> Es un descuento: no vuelve mercadería</label>
           </>}
           {descuento ? (
             <div className="flex gap-3">

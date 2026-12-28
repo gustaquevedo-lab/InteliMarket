@@ -1,6 +1,6 @@
 from api.src.common.money import gs, iva_incluido
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import math
 import uuid
 from zoneinfo import ZoneInfo
@@ -35,6 +35,40 @@ RETURN_MOTIVOS = [
     "dano_transporte", "cliente_insatisfecho", "error_venta",
     "devolucion_voluntaria", "garantia", "otro",
 ]
+
+
+async def catalogo_motivos(db: AsyncSession, company_id) -> list[dict]:
+    """Los motivos de la empresa con su marca (03-18). Sin catalogo propio, la lista general, que sirve para ambos."""
+    filas = (await db.execute(text("""SELECT codigo, nombre, es_descuento FROM return_reasons
+        WHERE company_id = :c AND activo ORDER BY es_descuento, nombre"""), {"c": str(company_id)})).mappings().all()
+    return [dict(f) for f in filas] or [{"codigo": m, "nombre": None, "es_descuento": None} for m in RETURN_MOTIVOS]
+
+
+async def validar_motivo(db: AsyncSession, data: ReturnCreate) -> None:
+    descuento = bool(data.es_descuento or (data.tipo or "").lower() in ("descuento", "ajuste_financiero"))
+    motivos = {m["codigo"]: m for m in await catalogo_motivos(db, data.company_id)}
+    if not any(m["nombre"] for m in motivos.values()):
+        return
+    m = motivos.get(data.motivo)
+    if not m:
+        raise ValueError("Elegí un motivo de la lista")
+    if m["es_descuento"] != descuento:
+        raise ValueError(f"«{m['nombre']}» es un motivo de {'descuento' if m['es_descuento'] else 'devolución de mercadería'}")
+
+
+async def notas_por_motivo(db: AsyncSession, company_id, desde: date, hasta: date) -> list[dict]:
+    """Notas de credito aprobadas entre dos dias, por motivo (03-18)."""
+    r = await db.execute(text("""
+        SELECT r.motivo AS codigo, COALESCE(max(m.nombre), CASE WHEN r.motivo <> 'otro' THEN r.motivo END) AS nombre,
+               r.es_descuento, count(*) AS cantidad, COALESCE(sum(r.total), 0)::bigint AS total
+        FROM returns r LEFT JOIN return_reasons m ON m.company_id = r.company_id AND m.codigo = r.motivo
+        WHERE r.company_id = :c AND r.estado = 'aprobado'
+          AND r.fecha >= (CAST(:d AS date)::timestamp AT TIME ZONE 'America/Asuncion')
+          AND r.fecha < ((CAST(:h AS date) + 1)::timestamp AT TIME ZONE 'America/Asuncion')
+        GROUP BY r.motivo, r.es_descuento ORDER BY total DESC
+    """), {"c": str(company_id), "d": desde, "h": hasta})
+    return [dict(f) for f in r.mappings().all()]
+
 
 RETURN_CONDITIONS = ["buen_estado", "defectuoso", "danado", "vencido", "incompleto"]
 
