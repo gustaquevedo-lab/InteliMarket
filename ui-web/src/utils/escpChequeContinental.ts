@@ -87,7 +87,7 @@ export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
     pagoMes: { y: 2.3, x: 8.6, style: "grande_negrita" },
     pagoAnio: { y: 2.3, x: 9.3, style: "grande_negrita" },
     orden: { y: 4.5, x: 3.1, style: "normal" },
-    letrasL1: { y: 5.5, x: 3.1, style: "normal" },
+    letrasL1: { y: 5.8, x: 3.1, style: "normal" },
     letrasL2: { y: 7.0, x: 1.7, style: "normal" },
     cruzado: { y: 0, x: 2.0, style: "grande_negrita" },
     // ── TALÓN IZQUIERDO (tope derecho 1.2 antes de perforación; concepto L2 en -0.5) ──

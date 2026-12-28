@@ -52,6 +52,7 @@ const STORAGE_KEYS = {
   IMPRIMIR_TALON: "intelimarket_cheque_imprimir_talon",
   PLAZA: "intelimarket_cheque_plaza",
   LAYOUT_V4: "intelimarket_cheque_continental_layout_v4",
+  MIGRATED_LETRAS_58: "intelimarket_cheque_continental_letras_58",
 }
 
 const CUERPO_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
@@ -212,10 +213,22 @@ export default function ImprimirChequeContinentalModal({
     if (savedPlaza) setPlaza(savedPlaza)
     if (rawLayout) {
       try {
-        setLayout(mergeLayoutContinental(JSON.parse(rawLayout)))
+        const parsed = JSON.parse(rawLayout)
+        const merged = mergeLayoutContinental(parsed)
+        if (
+          !localStorage.getItem(STORAGE_KEYS.MIGRATED_LETRAS_58) &&
+          parsed?.fields?.letrasL1?.y === 5.5
+        ) {
+          merged.fields.letrasL1.y = 5.8
+          localStorage.setItem(STORAGE_KEYS.LAYOUT_V4, JSON.stringify(merged))
+        }
+        localStorage.setItem(STORAGE_KEYS.MIGRATED_LETRAS_58, "1")
+        setLayout(merged)
       } catch {
         setLayout(cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL))
       }
+    } else {
+      localStorage.setItem(STORAGE_KEYS.MIGRATED_LETRAS_58, "1")
     }
   }, [])
 
@@ -496,7 +509,7 @@ export default function ImprimirChequeContinentalModal({
                   Formulario Continuo 3.0&quot; ESC/P
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300 dark:border-purple-700">
-                  Calibración v4
+                  Calibración v4.1
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
