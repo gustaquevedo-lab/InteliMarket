@@ -174,7 +174,7 @@ async def test_ruc_repetido_avisa_solo_si_la_empresa_lo_permite(monkeypatch):
     monkeypatch.setattr(cust_service, "get_customer_by_ruc",
                         AsyncMock(return_value=SimpleNamespace(razon_social="Otro")))
     monkeypatch.setattr(cust_service, "create_customer", AsyncMock(return_value=SimpleNamespace()))
-    cuerpo = SimpleNamespace(ruc="44444401-7", company_id=uuid.uuid4())
+    cuerpo = SimpleNamespace(ruc="44444401-7", company_id=uuid.uuid4(), precio_politica=0, credito_preventa_habilitado=False)
     _estricto(monkeypatch, False)
     with pytest.raises(HTTPException):
         await cust_router.create_customer(cuerpo, AsyncMock(), USER)

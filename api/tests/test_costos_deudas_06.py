@@ -42,11 +42,13 @@ def test_sync_productos_uses_preciopromedio_for_costo_promedio(monkeypatch):
         def fetchall(self):
             if "SHOW COLUMNS" in self.sql:
                 return []
+            if "FROM presentacion" in self.sql:
+                return [(9, "CAJA X12"), (0, "N")]
             return [
-                ("2262", None, "PROD 2262", 1, "1", 0, 0, None, None, 6760, Decimal("7202.32"), 8, Decimal("2.80"), None, 7, 5, 50),
-                ("3012", None, "PROD 3012", 1, "1", 0, 0, None, None, 14836, Decimal("14828.78"), 6, Decimal("1.0"), None, 7, 0, 0),
-                ("21", None, "PROD 21", 1, "1", 0, 0, None, None, 4333, Decimal("4333.27"), 12, Decimal("1.0"), None, 7, 10, 60),
-                ("1445", None, "PROD 1445", 1, "1", 0, 0, None, None, 1705, Decimal("1585.23"), 12, Decimal("1.0"), None, None, None, None),
+                ("2262", None, "PROD 2262", 1, "1", 0, 0, None, None, 6760, Decimal("7202.32"), 8, Decimal("2.80"), None, 7, 5, 50, 30, 2.2, 1.5, "SAP X4", 9, 1),
+                ("3012", None, "PROD 3012", 1, "1", 0, 0, None, None, 14836, Decimal("14828.78"), 6, Decimal("1.0"), None, 7, 0, 0, 0, 0.0, 1.0, "N", 0, 0),
+                ("21", None, "PROD 21", 1, "1", 0, 0, None, None, 4333, Decimal("4333.27"), 12, Decimal("1.0"), None, 7, 10, 60, 10, 0.5, 0.0, "0", None, 0),
+                ("1445", None, "PROD 1445", 1, "1", 0, 0, None, None, 1705, Decimal("1585.23"), 12, Decimal("1.0"), None, None, None, None, None, None, None, None, None, None),
             ]
 
     class FakeMy:
@@ -73,6 +75,10 @@ def test_sync_productos_uses_preciopromedio_for_costo_promedio(monkeypatch):
     extra = {r[idx["sku"]]: (r[idx["iva_tasa"]], r[idx["linea_id"]]) for r in captured["rows"]}
     assert extra == {"2262": (5, linea), "3012": (0, linea), "21": (10, linea), "1445": (10, None)}
     assert {r[idx["sku"]]: r[idx["cajas_por_pallet"]] for r in captured["rows"]} == {"2262": 50, "3012": None, "21": 60, "1445": None}
+    ficha = [idx[c] for c in ("cajas_por_piso", "peso_bruto_kg", "comision", "referencia_proveedor", "presentacion", "envase_retornable")]
+    assert {r[idx["sku"]]: tuple(r[i] for i in ficha) for r in captured["rows"]} == {
+        "2262": (30, Decimal("2.200"), 1.5, "SAP X4", "CAJA X12", True), "3012": (None, None, 1.0, None, None, False),
+        "21": (10, Decimal("0.500"), 0.0, None, None, False), "1445": (None, None, None, None, None, False)}
     assert by_sku["2262"] == (7203, 6760)
     assert by_sku["3012"] == (14829, 14836)
     assert by_sku["21"] == (4334, 4333)

@@ -363,14 +363,17 @@ async def auto_sync_product(db: AsyncSession, company_id: str, product: Product)
     """Called after a product's price/data changes. Pushes the update to every scale
     configured with sync_automatico=True and scoped to this product's category
     (categorias_ids vacio en la balanza = recibe todas las categorias)."""
-    r = await db.execute(
-        select(ScaleConfig).where(
-            ScaleConfig.company_id == company_id,
-            ScaleConfig.activa == True,  # noqa: E712
-            ScaleConfig.sync_automatico == True,  # noqa: E712
+    # En un punto de guardado: si esta consulta falla y quien llama se traga el error, la transacción queda
+    # rota y el commit descarta también el cambio del producto, sin avisar.
+    async with db.begin_nested():
+        r = await db.execute(
+            select(ScaleConfig).where(
+                ScaleConfig.company_id == company_id,
+                ScaleConfig.activa == True,  # noqa: E712
+                ScaleConfig.sync_automatico == True,  # noqa: E712
+            )
         )
-    )
-    scales = list(r.scalars().all())
+        scales = list(r.scalars().all())
     if not scales:
         return []
 

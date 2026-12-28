@@ -11,6 +11,7 @@ import uuid
 from api.src.credit_accounts.models import pedidos_abiertos_sql
 from api.src.customers.models import Customer
 from api.src.customers.schemas import CustomerCreate, CustomerUpdate
+from api.src.distribuidora.pricing_policy import NAME_TO_SLUG, POLICY_LABELS, POLICY_TO_BASE_SLUG
 
 
 
@@ -93,8 +94,58 @@ async def list_customers(
     return list(result.scalars().all())
 
 
+async def catalogos_ficha(db: AsyncSession, company_id: str) -> dict:
+    """Valores para elegir en la ficha: los que ya usa algún cliente."""
+    async def usados(columna: str) -> list[str]:
+        return list((await db.execute(text(
+            f"SELECT {columna} FROM customers WHERE company_id = :c AND {columna} IS NOT NULL GROUP BY 1 ORDER BY 1"), {"c": company_id})).scalars())
+
+    subramos = (await db.execute(text("""
+        SELECT DISTINCT ON (cod_subramo) cod_subramo, subramo_nombre, cod_ramo, ramo_nombre FROM customers
+        WHERE company_id = :c AND subramo_nombre IS NOT NULL ORDER BY cod_subramo, updated_at DESC"""), {"c": company_id})).mappings()
+    cobradores = (await db.execute(text("""
+        SELECT e.user_id AS id, TRIM(CONCAT(e.nombre, ' ', COALESCE(e.apellido, ''))) AS nombre, e.codigo, e.activo FROM employees e
+        WHERE e.company_id = :c AND e.user_id IS NOT NULL
+          AND (e.activo OR e.user_id IN (SELECT cobrador_id FROM customers WHERE company_id = :c))
+        ORDER BY 2"""), {"c": company_id})).mappings()
+    return {
+        "barrios": await usados("barrio"), "zonas": await usados("zona"), "canales": await usados("canal_venta"),
+        "categorias": await usados("categoria_cliente"), "listas": [{"codigo": k, "nombre": v} for k, v in POLICY_LABELS.items()],
+        "subramos": sorted((dict(r) for r in subramos), key=lambda r: r["subramo_nombre"]), "cobradores": [dict(r) for r in cobradores],
+    }
+
+
+async def _con_ramo(db: AsyncSession, company_id, datos: dict) -> None:
+    """El subramo manda: su nombre y su ramo salen del que ya usan los demás clientes."""
+    if "cod_subramo" not in datos:
+        return
+    cod = (datos["cod_subramo"] or "").strip() or None
+    fila = (await db.execute(text("""
+        SELECT subramo_nombre, cod_ramo, ramo_nombre FROM customers
+        WHERE company_id = :c AND cod_subramo = :s AND subramo_nombre IS NOT NULL ORDER BY updated_at DESC LIMIT 1"""),
+        {"c": str(company_id), "s": cod})).first() if cod else None
+    if cod and not fila:
+        raise ValueError(f"No existe el subramo {cod}")
+    datos.update(cod_subramo=cod, subramo_nombre=fila.subramo_nombre if fila else None,
+                 cod_ramo=fila.cod_ramo if fila else None, ramo_nombre=fila.ramo_nombre if fila else None)
+
+
+async def _con_lista(db: AsyncSession, company_id, datos: dict) -> None:
+    """La lista elegida es una política (11-02): guarda también su lista de precios base."""
+    politica = datos["precio_politica"]
+    if politica not in POLICY_LABELS:
+        raise ValueError(f"No existe la lista de precios {politica}")
+    base = POLICY_TO_BASE_SLUG[politica]
+    nombre = next((n for n, slug in NAME_TO_SLUG.items() if slug == base), None)
+    datos["price_list_id"] = (await db.execute(text("SELECT id FROM price_lists WHERE company_id = :c AND nombre = :n LIMIT 1"),
+                                               {"c": str(company_id), "n": nombre})).scalar() if nombre else None
+
+
 async def create_customer(db: AsyncSession, data: CustomerCreate) -> Customer:
     data_dict = data.model_dump()
+    await _con_ramo(db, data.company_id, data_dict)
+    if data_dict["precio_politica"]:
+        await _con_lista(db, data.company_id, data_dict)
     from decimal import Decimal
     # Asegurar sincronización de ambos campos de límite
     limite = None
@@ -133,6 +184,12 @@ async def update_customer(db: AsyncSession, customer_id: str, data: CustomerUpda
         return None
     from decimal import Decimal
     update_data = data.model_dump(exclude_unset=True)
+    if update_data.get("cod_subramo", customer.cod_subramo) != customer.cod_subramo:
+        await _con_ramo(db, customer.company_id, update_data)
+    else:
+        update_data.pop("cod_subramo", None)
+    if update_data.get("precio_politica") is not None and update_data["precio_politica"] != customer.precio_politica:
+        await _con_lista(db, customer.company_id, update_data)
 
     # Sincronizar credito_limite y limite_credito si alguno fue enviado
     nuevo_limite = None

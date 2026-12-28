@@ -96,9 +96,9 @@ def test_sync_clientes_does_not_write_credito_limite(monkeypatch):
         def fetchall(self):
             return [
                 ("C001", "CLI UNO", None, None, "123", "80000001", "1", "Dir", "PJC", "0981", "a@b.com",
-                 1, 0, 0, 2, None),
+                 1, 0, 0, 2, None, "OBRERO", "0", "HOGAR", "C", "IMPORTES CONSOLIDADOS", "0", "N"),
                 ("C002", "CLI OCHO", None, None, "456", "80000002", "2", "Dir", "PJC", "0982", "b@b.com",
-                 0, 30, 0, 8, None),
+                 0, 30, 0, 8, None, "0", None, "0", ".", None, "271525", ""),
             ]
 
     class FakeMy:
@@ -125,6 +125,10 @@ def test_sync_clientes_does_not_write_credito_limite(monkeypatch):
     r1, r2 = captured["rows"]
     assert r1[col_idx["precio_politica"]] == 2
     assert r1[col_idx["price_list_id"]] == sync.plist_id("pl4")
+    # 11-01: lo que el legacy rellena con 0, N o punto queda vacío
+    ficha = ("barrio", "zona", "canal_venta", "categoria_cliente", "contribuyente", "telefono2", "observacion")
+    assert [r1[col_idx[c]] for c in ficha] == ["OBRERO", None, "HOGAR", "C", "IMPORTES CONSOLIDADOS", None, None]
+    assert [r2[col_idx[c]] for c in ficha] == [None, None, None, None, None, "271525", None]
     assert r1[col_idx["credito_preventa_habilitado"]] is True
     assert r2[col_idx["precio_politica"]] == 8
     assert r2[col_idx["price_list_id"]] == sync.plist_id("pl7")

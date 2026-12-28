@@ -27,7 +27,19 @@ class CategoryResponse(BaseModel):
         from_attributes = True
 
 
-class ProductCreate(BaseModel):
+class FichaEmpaque(BaseModel):
+    """Empaque y códigos del proveedor (11-05)."""
+    cajas_por_piso: Optional[int] = Field(default=None, ge=0)
+    cajas_por_pallet: Optional[int] = Field(default=None, ge=0)
+    peso_bruto_kg: Optional[Decimal] = Field(default=None, ge=0)
+    comision: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    codisap: Optional[str] = Field(default=None, max_length=40)
+    referencia_proveedor: Optional[str] = Field(default=None, max_length=255)
+    presentacion: Optional[str] = Field(default=None, max_length=100)
+    envase_retornable: bool = False
+
+
+class ProductCreate(FichaEmpaque):
     company_id: UUID
     categoria_id: Optional[UUID] = None
     supplier_id: Optional[UUID] = None
@@ -65,7 +77,7 @@ class ProductCreate(BaseModel):
         return self
 
 
-class ProductUpdate(BaseModel):
+class ProductUpdate(FichaEmpaque):
     sku: Optional[str] = None
     categoria_id: Optional[UUID] = None
     supplier_id: Optional[UUID] = None
@@ -146,3 +158,7 @@ class ProductResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class ProductDetalle(ProductResponse, FichaEmpaque):
+    """La ficha completa de un producto; la lista no trae estos datos."""

@@ -117,6 +117,12 @@ def txt_keep(v, maxlen=None):
     return s[:maxlen] if maxlen else s
 
 
+def ficha(v, maxlen=None):
+    """Texto opcional de una ficha: el legacy rellena lo vacio con 0, N o un punto."""
+    s = txt(v)
+    return None if s is None or s in ("N", ".") else (s[:maxlen] if maxlen else s)
+
+
 def money(v):
     if v is None:
         return 0
@@ -422,6 +428,8 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
         # El peso de la carga del legacy (Resumen.exe) es CANTIDAD * PESO_LIQUIDO.
         cur.execute("SHOW COLUMNS FROM productos LIKE 'PESO%'")
         pesos = [r[0] for r in cur.fetchall()]
+        cur.execute("SELECT IDPRESENTACION, NOMBRE FROM presentacion")
+        presentaciones = {i: ficha(nombre, 100) for i, nombre in cur.fetchall()}
         peso_col_name = "PESO_LIQUIDO" if "PESO_LIQUIDO" in pesos else (pesos[0] if pesos else None)
 
     peso_expr = peso_col_name if peso_col_name else "NULL as PESO"
@@ -432,10 +440,10 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
         for row in batch:
             if full:
                 (_pk, codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette, piso, bruto, comision, refprov, present, envase) = row
             else:
                 (codigo, cod_barra, nombre, id_cat, id_prov, servicio, inactivo, fecha, fecmod,
-                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette) = row
+                 preciocosto, preciopromedio, cant_caja, cajaunit_raw, peso_raw, id_linea, impuesto, cant_palette, piso, bruto, comision, refprov, present, envase) = row
             cod = txt_keep(codigo, 50)
             if not cod:
                 continue
@@ -462,7 +470,9 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
                          "servicio" if servicio == 1 else "producto",
                          not bool(inactivo), costo_prom, costo_ultimo, peso_kg, unidades_por_caja, caja_unitaria_factor,
                          cat_id, linea_map.get(id_linea), impuesto if impuesto in (0, 5, 10) else 10,
-                         cant_palette if (cant_palette or 0) > 0 else None))
+                         cant_palette if (cant_palette or 0) > 0 else None,
+                         piso if (piso or 0) > 0 else None, num3(bruto) if (bruto or 0) > 0 else None, comision,
+                         ficha(refprov, 255), presentaciones.get(present), envase == 1))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
@@ -472,7 +482,10 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
                                      # el sistema lee categoria_id; category_id queda por las consultas viejas
                                      "categoria_id", "linea_id",
                                      # la tasa cambia en el legacy; antes quedaba la de la carga inicial
-                                     "iva_tasa", "cajas_por_pallet"], rows)
+                                     "iva_tasa", "cajas_por_pallet",
+                                     # 11-05: empaque y codigos de la ficha
+                                     "cajas_por_piso", "peso_bruto_kg", "comision", "referencia_proveedor",
+                                     "presentacion", "envase_retornable"], rows)
         if not DRY_RUN and prod_ids:
             with pg.cursor() as cur:
                 cur.execute(
@@ -489,7 +502,8 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     if full:
         sql = (
             f"SELECT IDPRODUCTO, CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE, "
+            f"CANT_PISO, PESO_BRUTO, COMISION, REFUNILEVER, ID_PRESENTACION, ENVASES "
             f"FROM productos WHERE IDPRODUCTO > %s ORDER BY IDPRODUCTO LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -503,7 +517,8 @@ def sync_productos(pg, my, cat_map, sup_map=None, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             f"SELECT CODIGO, COD_BARRA, NOMBRE, ID_CATEGORIA, ID_PROVEEDOR, SERVICIO, INACTIVO, "
-            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE "
+            f"FECHA, FECMOD, PRECIOCOSTO, PRECIOPROMEDIO, CANT_CAJA, CAJAUNIT, {peso_expr}, ID_LINEA, IMPUESTO, CANT_PALETTE, "
+            f"CANT_PISO, PESO_BRUTO, COMISION, REFUNILEVER, ID_PRESENTACION, ENVASES "
             f"FROM productos WHERE FECMOD > %s ORDER BY FECMOD",
             (since,),
         )
@@ -737,10 +752,10 @@ def sync_clientes(pg, my, full=FULL_RELOAD):
         for row in batch:
             if full:
                 (_pk, idcli, razon, nombre, apellido, nrodoc, ruc, dv, direc, localidad, tel, email,
-                 limaut, diascred, inactivo, lista, fecmod) = row
+                 limaut, diascred, inactivo, lista, fecmod, *datos) = row
             else:
                 (idcli, razon, nombre, apellido, nrodoc, ruc, dv, direc, localidad, tel, email,
-                 limaut, diascred, inactivo, lista, fecmod) = row
+                 limaut, diascred, inactivo, lista, fecmod, *datos) = row
             idc = txt_keep(idcli, 15)
             if not idc:
                 continue
@@ -757,24 +772,27 @@ def sync_clientes(pg, my, full=FULL_RELOAD):
             credito_preventa = bool(limaut == 1 or (str(limaut).strip() == "1" if limaut is not None else False))
             rows.append((uuid.uuid5(NS, f"cli:{idc}"), COMPANY_ID, "juridica" if txt(razon) else "fisica",
                          ruc_dv(ruc, dv), txt_keep(nrodoc, 20), razon_social[:255], txt(direc),
-                         txt_keep(localidad, 100), txt_keep(tel, 20), txt_keep(email, 255), pl,
+                         txt_keep(localidad, 100), txt_keep(tel, 25), txt_keep(email, 255), pl,
                          lista_code, credito_preventa,
                          "credito" if (diascred or 0) > 0 else "contado",
-                         not bool(inactivo)))
+                         not bool(inactivo), *(ficha(v, n) for v, n in zip(datos, (60, 60, 40, 10, 120, 25, None)))))
             dt = _valid_mod_ts(fecmod)
             if dt and (max_ts is None or dt > max_ts):
                 max_ts = dt
         n = upsert(pg, "customers", ["id", "company_id", "tipo_persona", "ruc", "ci", "razon_social",
                                       "direccion", "ciudad", "telefono", "email", "price_list_id",
                                       "precio_politica", "credito_preventa_habilitado",
-                                      "pago_default", "activo"], rows)
+                                      "pago_default", "activo", "barrio", "zona", "canal_venta",
+                                      "categoria_cliente", "contribuyente", "telefono2", "observacion"], rows)
         return n, max_ts
 
+    # 11-01: datos comerciales de la ficha, en el orden de las columnas de arriba
+    datos_ficha = "BARRIO, ZONA, CANAL_DE_VENTA, CATEGPRIO, CONTRIBUYENTE, TELEFONO2, OBSERVACION"
     ids, max_ts, total = set(), (None if full else since), 0
     if full:
         sql = (
             "SELECT IDD, IDCLIENTES, RAZONSOCIAL, NOMBRE, APELLIDO, NRODOCUMENTO, RUC, DV, "
-            "DIRECION, LOCALIDAD, TELEFONO1, EMAIL, LIMAUT, DIASCRED, INACTIVO, LISTA, FECMOD "
+            f"DIRECION, LOCALIDAD, TELEFONO1, EMAIL, LIMAUT, DIASCRED, INACTIVO, LISTA, FECMOD, {datos_ficha} "
             "FROM clientes WHERE IDD > %s ORDER BY IDD LIMIT %s"
         )
         for batch in _fetch_chunked_by_pk(my, sql, pk_col_idx=0):
@@ -788,7 +806,7 @@ def sync_clientes(pg, my, full=FULL_RELOAD):
     with my.cursor() as cur:
         cur.execute(
             "SELECT IDCLIENTES, RAZONSOCIAL, NOMBRE, APELLIDO, NRODOCUMENTO, RUC, DV, "
-            "DIRECION, LOCALIDAD, TELEFONO1, EMAIL, LIMAUT, DIASCRED, INACTIVO, LISTA, FECMOD "
+            f"DIRECION, LOCALIDAD, TELEFONO1, EMAIL, LIMAUT, DIASCRED, INACTIVO, LISTA, FECMOD, {datos_ficha} "
             "FROM clientes WHERE FECMOD > %s ORDER BY FECMOD", (since,))
         legacy_rows = cur.fetchall()
     if not legacy_rows:
@@ -4460,8 +4478,9 @@ def main():
         sync_cuentas(pg, my)
 
     log("\n[4b] Cuentas por cobrar/pagar a nivel documento (con vencimiento real)")
-    if not ONLY or ONLY == "cuentas_docs":
+    if not ONLY or ONLY in ("cuentas_docs", "cobradores"):
         sync_cobradores(pg, my)
+    if not ONLY or ONLY == "cuentas_docs":
         sync_ctas_a_cobrar_docs(pg, my)
         sync_ctas_a_pagar_docs(pg, my, sup_map)
 

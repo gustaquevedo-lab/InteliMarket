@@ -232,6 +232,10 @@ export async function downloadAuthenticated(path: string, params: Record<string,
 
 // ========== TYPE STUBS ==========
 export interface Product { id: string; sku: string; nombre: string; descripcion?: string | null; categoria_id?: string | null; supplier_id?: string; supplier_nombre?: string; codigo_barra?: string; unidad_medida?: string; tipo?: string; tipo_producto?: "producto" | "materia_prima" | "insumo" | "servicio"; tipo_venta?: string; iva_tasa?: number; stock_minimo?: number; stock_maximo?: number; peso_kg?: number; plu_balanza?: number | null; es_pesable?: boolean; tiene_vencimiento?: boolean; tiene_lotes?: boolean; imagen_url?: string | null; precio_venta?: number; precio_regular?: number; precio_promo?: number; en_promocion?: boolean; precio_mayorista?: number | null; precio_mayorista_min_qty?: number | null; precio_promedio_real?: number | null; costo_promedio?: number; ultimo_costo?: number; costo_landed?: number; costo_unitario?: number; precio_costo?: number; activo?: boolean; created_at?: string; updated_at?: string; precio?: number; categoria?: Category; stock?: number }
+/** Datos de la ficha del producto que solo usa la distribuidora; vienen al pedir un producto, no en la lista. */
+export interface ProductFicha { unidades_por_caja: number | null; caja_unitaria_factor: number | null; cajas_por_piso: number | null; cajas_por_pallet: number | null; peso_bruto_kg: number | null; comision: number | null; codisap: string | null; referencia_proveedor: string | null; presentacion: string | null; envase_retornable: boolean }
+export interface CustomerFicha { cod_subramo: string | null; cobrador_id: string | null; precio_politica: number; credito_preventa_habilitado: boolean; canal_venta: string | null; categoria_cliente: string | null; barrio: string | null; zona: string | null; contribuyente: string | null; telefono2: string | null; observacion: string | null }
+export interface CustomerCatalogos { barrios: string[]; zonas: string[]; canales: string[]; categorias: string[]; listas: { codigo: number; nombre: string }[]; subramos: { cod_subramo: string; subramo_nombre: string; cod_ramo: string | null; ramo_nombre: string | null }[]; cobradores: { id: string; nombre: string; codigo: string; activo: boolean }[] }
 export interface Category { id: string; nombre: string; codigo?: string; parent_id?: string; company_id?: string; activo?: boolean; created_at?: string }
 export interface Customer { id: string; nombre: string; email?: string; telefono?: string; ruc?: string; extra_club_numero?: string | null; empresa_vinculada_nombre?: string | null; empresa_vinculada_ruc?: string | null; razon_social?: string; nombre_fantasia?: string | null; ci?: string; direccion?: string; ciudad?: string; departamento?: string | null; condicion_iva?: string | null; pago_default?: string | null; contacto?: string | null; tipo?: string; tipo_persona?: string; activo?: boolean; es_agente_retencion?: boolean; regimen_retencion?: string; porcentaje_retencion_iva?: number; saldo_pendiente?: number; limite_credito?: number; credito_limite?: number; credito_usado?: number; created_at?: string; updated_at?: string }
 export interface DocumentoSinAprobar { id: string; documento: string; numero: string; fecha: string; total: number; sifen_estado: string; factura_numero?: string | null; error?: string | null; cliente?: string | null }
@@ -1847,7 +1851,7 @@ export const api = {
   },
   products: {
     list: (params?: { search?: string; categoria_id?: string; supplier_id?: string; activo?: boolean; tipo_producto?: string; include_inactive?: boolean; updated_since?: string; limit?: number; offset?: number }) => client.get<Product[]>(`/v1/companies/${COMPANY_ID}/products`, { search: params?.search, categoria_id: params?.categoria_id, supplier_id: params?.supplier_id, activo: params?.activo !== undefined ? params?.activo.toString() : undefined, tipo_producto: params?.tipo_producto, include_inactive: params?.include_inactive ? "true" : undefined, updated_since: params?.updated_since, limit: params?.limit, offset: params?.offset }),
-    get: (id: string) => client.get<Product>(`/v1/products/${id}`),
+    get: (id: string) => client.get<Product & ProductFicha>(`/v1/products/${id}`),
     getStats: () => client.get<ProductsStatsResponse>(`/v1/companies/${COMPANY_ID}/products/stats`),
     get360: (id: string) => client.get<Product360Response>(`/v1/products/${id}/360`),
     getNextSku: () => client.get<{ next_sku: string }>("/v1/products/next-sku", { company_id: COMPANY_ID }),
@@ -1955,7 +1959,8 @@ export const api = {
   },
   customers: {
     list: (params?: { search?: string; tipo?: string; activo?: boolean; exclude_proveedores?: boolean; updated_since?: string; limit?: number; offset?: number }) => client.get<Customer[]>(`/v1/companies/${COMPANY_ID}/customers`, params),
-    get: (id: string) => client.get<Customer>(`/v1/customers/${id}`),
+    get: (id: string) => client.get<Customer & CustomerFicha>(`/v1/customers/${id}`),
+    catalogos: () => client.get<CustomerCatalogos>(`/v1/companies/${COMPANY_ID}/customers/catalogos`),
     get360: (id: string) => client.get<any>(`/v1/customer360/profile/${id}`),
     consolidatedDebts: (companyId: string, params?: { search?: string; solo_con_deuda?: boolean; solo_con_rechazados?: boolean; limit?: number; offset?: number }) =>
       client.get<any>(`/v1/companies/${companyId}/customers/consolidated-debts`, params),

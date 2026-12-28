@@ -11,7 +11,7 @@ from api.src.db import get_db
 from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.products.schemas import (
-    ProductCreate, ProductUpdate, ProductResponse,
+    ProductCreate, ProductUpdate, ProductDetalle, ProductResponse,
     CategoryCreate, CategoryResponse,
 )
 from api.src.distribuidora.planilla_precios import exigir_planilla
@@ -185,7 +185,7 @@ async def get_product_360(product_id: str, db: AsyncSession = Depends(get_db)):
     return data
 
 
-@router.get("/products/{product_id}", response_model=ProductResponse)
+@router.get("/products/{product_id}", response_model=ProductDetalle)
 async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
     product = await service.get_product(db, product_id)
     if not product:
@@ -194,7 +194,7 @@ async def get_product(product_id: str, db: AsyncSession = Depends(get_db)):
     return product
 
 
-@router.patch("/products/{product_id}", response_model=ProductResponse)
+@router.patch("/products/{product_id}", response_model=ProductDetalle)
 async def update_product(
     product_id: str,
     body: ProductUpdate,

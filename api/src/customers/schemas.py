@@ -7,7 +7,20 @@ from uuid import UUID
 from decimal import Decimal
 
 
-class CustomerCreate(BaseModel):
+class FichaComercial(BaseModel):
+    """Datos comerciales del cliente (11-01). El nombre del subramo y su ramo los pone el servidor."""
+    barrio: Optional[str] = Field(default=None, max_length=60)
+    zona: Optional[str] = Field(default=None, max_length=60)
+    canal_venta: Optional[str] = Field(default=None, max_length=40)
+    categoria_cliente: Optional[str] = Field(default=None, max_length=10)
+    cod_subramo: Optional[str] = Field(default=None, max_length=20)
+    cobrador_id: Optional[UUID] = None
+    contribuyente: Optional[str] = Field(default=None, max_length=120)
+    telefono2: Optional[str] = Field(default=None, max_length=25)
+    observacion: Optional[str] = None
+
+
+class CustomerCreate(FichaComercial):
     company_id: UUID
     tipo_persona: str = "juridica"
     tipo: Optional[str] = "cliente"
@@ -39,7 +52,7 @@ class CustomerCreate(BaseModel):
     activo: bool = True
 
 
-class CustomerUpdate(BaseModel):
+class CustomerUpdate(FichaComercial):
     razon_social: Optional[str] = None
     ruc: Optional[str] = None
     ci: Optional[str] = None
@@ -116,3 +129,9 @@ class CustomerResponse(BaseModel):
     class Config:
         from_attributes = True
 
+
+class CustomerDetalle(CustomerResponse, FichaComercial):
+    """La ficha completa de un cliente. La lista no la trae: son más de diez mil."""
+    subramo_nombre: Optional[str] = None
+    cod_ramo: Optional[str] = None
+    ramo_nombre: Optional[str] = None

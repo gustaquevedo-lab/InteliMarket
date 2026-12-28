@@ -14,7 +14,9 @@ import {
   ResponsiveContainer, PieChart, Pie, Cell, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend
 } from "recharts"
-import { api, type Customer } from "../../api"
+import { api, type Customer, type CustomerFicha } from "../../api"
+import { useFeatures } from "../../context/FeatureContext"
+import FichaComercialCliente, { FICHA_VACIA, cambios, fichaDe } from "./FichaComercialCliente"
 import { useToast } from "../../context/ToastContext"
 import { usePermissions } from "../../context/PermissionsContext"
 import { useConfirm } from "../../components/ConfirmDialog"
@@ -70,7 +72,11 @@ export default function CustomersPage() {
 
   // Modales
   const [showForm, setShowForm] = useState(false)
-  const [modalTab, setModalTab] = useState<"fiscal" | "convenio" | "credito" | "contacto">("fiscal")
+  const [modalTab, setModalTab] = useState<"fiscal" | "convenio" | "credito" | "contacto" | "comercial">("fiscal")
+  const distribuidora = useFeatures().verticalSlug === "distribuidora"
+  const [ficha, setFicha] = useState<CustomerFicha>(FICHA_VACIA)
+  const [fichaOriginal, setFichaOriginal] = useState<CustomerFicha | null>(FICHA_VACIA) // null: todavía no llegó
+  const fichaPedida = useRef("") // si se abre otro cliente antes de que responda, gana el último
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
   const [viewingCustomer, setViewingCustomer] = useState<Customer | null>(null)
   const [saving, setSaving] = useState(false)
@@ -323,6 +329,9 @@ export default function CustomersPage() {
 
   const handleOpenCreate = () => {
     setEditingCustomer(null)
+    fichaPedida.current = ""
+    setFicha(FICHA_VACIA)
+    setFichaOriginal(FICHA_VACIA)
     setModalTab("fiscal")
     setSelectedConvenioOption("")
     setForm({
@@ -356,6 +365,12 @@ export default function CustomersPage() {
 
   const handleOpenEdit = (c: Customer) => {
     setEditingCustomer(c)
+    if (distribuidora) {
+      setFichaOriginal(null)
+      fichaPedida.current = c.id
+      api.customers.get(c.id).then(d => { if (fichaPedida.current !== d.id) return; setFicha(fichaDe(d)); setFichaOriginal(fichaDe(d)) })
+        .catch(() => toast.error("Error", "No se pudieron cargar los datos comerciales del cliente"))
+    }
     setModalTab("fiscal")
     const tieneConvenio = Boolean(c.empresa_vinculada_nombre && c.empresa_vinculada_nombre.trim().length > 0)
     const tieneExtraClub = Boolean(c.extra_club_numero && c.extra_club_numero.trim().length > 0)
@@ -501,6 +516,12 @@ export default function CustomersPage() {
       return
     }
 
+    if (distribuidora && !editingCustomer && !(ficha.cod_subramo && ficha.cobrador_id)) {
+      toast.error("Faltan datos", "Elegí el tipo de negocio y el cobrador")
+      setModalTab("comercial")
+      return
+    }
+
     // Si está marcado como Extra Club pero el UUID está vacío o no es válido, generar UUID v4 estándar
     let finalExtraClubNumero = form.extra_club_numero ? form.extra_club_numero.trim().toLowerCase() : null
     if (form.es_extra_club) {
@@ -539,6 +560,7 @@ export default function CustomersPage() {
         direccion: form.direccion.trim() || null,
         ciudad: form.ciudad.trim() || "Pedro Juan Caballero",
         departamento: form.departamento.trim() || "Amambay",
+        ...(distribuidora && fichaOriginal ? cambios(fichaOriginal, ficha) : {}),
       }
 
       let targetQuery = finalExtraClubNumero || payload.ci || payload.ruc || ""
@@ -1226,6 +1248,20 @@ export default function CustomersPage() {
                 <MapPin className="w-3.5 h-3.5" />
                 <span>4. Contacto & Domicilio</span>
               </button>
+              {distribuidora && (
+                <button
+                  type="button"
+                  onClick={() => setModalTab("comercial")}
+                  className={`flex-1 py-2 rounded-xl transition flex items-center justify-center gap-1.5 ${
+                    modalTab === "comercial"
+                      ? "bg-white dark:bg-slate-900 text-amber-600 dark:text-amber-400 shadow-sm"
+                      : "text-slate-600 dark:text-slate-400 hover:text-slate-900"
+                  }`}
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>5. Comercial</span>
+                </button>
+              )}
             </div>
 
             {/* CONTENIDO PESTAÑA 1: FISCAL & IDENTIDAD */}
@@ -1808,10 +1844,14 @@ export default function CustomersPage() {
               </div>
             )}
 
+            {modalTab === "comercial" && (fichaOriginal
+              ? <FichaComercialCliente value={ficha} onChange={setFicha} />
+              : <p className="text-xs text-slate-400">Cargando…</p>)}
+
             {/* Pie del Modal con Acciones */}
             <div className="flex items-center justify-between pt-3 border-t border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <span>Pestaña {modalTab === "fiscal" ? "1 de 4" : modalTab === "convenio" ? "2 de 4" : modalTab === "credito" ? "3 de 4" : "4 de 4"}</span>
+                <span>Pestaña {["fiscal", "convenio", "credito", "contacto", "comercial"].indexOf(modalTab) + 1} de {distribuidora ? 5 : 4}</span>
               </div>
 
               <div className="flex items-center gap-2">

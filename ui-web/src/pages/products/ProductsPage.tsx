@@ -14,6 +14,7 @@ import {
   api,
   COMPANY_ID,
   type Product,
+  type ProductFicha,
   type Category,
   type ProductVariant,
   type PackBarcode,
@@ -27,6 +28,9 @@ import { formatPYG } from "../../utils/format"
 import { Modal, ModalFooter } from "../../components/Modal"
 import { useAuth } from "../../context/AuthContext"
 import { usePermissions } from "../../context/PermissionsContext"
+import { useFeatures } from "../../context/FeatureContext"
+import { cambios } from "../customers/FichaComercialCliente"
+import FichaEmpaqueProducto, { FICHA_PRODUCTO_VACIA, fichaDeProducto } from "./FichaEmpaqueProducto"
 import CurrencyInput from "../../components/CurrencyInput"
 import Product360Modal from "./Product360Modal"
 
@@ -395,6 +399,10 @@ export default function ProductsPage() {
   }
   const [productTiers, setProductTiers] = useState<LocalProductTier[]>([])
   const [loadingTiers, setLoadingTiers] = useState(false)
+  const distribuidora = useFeatures().verticalSlug === "distribuidora"
+  const [ficha, setFicha] = useState<ProductFicha>(FICHA_PRODUCTO_VACIA)
+  const [fichaOriginal, setFichaOriginal] = useState<ProductFicha | null>(FICHA_PRODUCTO_VACIA) // null: todavía no llegó
+  const fichaPedida = useRef("") // si se abre otro producto antes de que responda, gana el último
   const [form, setForm] = useState({
     sku: "",
     nombre: "",
@@ -714,7 +722,7 @@ export default function ProductsPage() {
     setSaving(true)
     try {
       const isPeso = form.tipo_venta === "peso"
-      const payload: Partial<Product> & { sku: string; nombre: string } = {
+      const payload: Partial<Product & ProductFicha> & { sku: string; nombre: string } = {
         sku: form.sku.trim(),
         nombre: form.nombre.trim(),
         codigo_barra: form.codigo_barra?.trim() || undefined,
@@ -736,6 +744,9 @@ export default function ProductsPage() {
         iva_tasa: Number(form.iva_tasa) !== undefined ? Number(form.iva_tasa) : 10,
         tiene_vencimiento: !!form.es_perecedero,
         tiene_lotes: !!form.tiene_lotes,
+        ...(distribuidora && fichaOriginal ? cambios(fichaOriginal, ficha) : {}),
+        // el alta exige unidades por caja en todo producto físico
+        ...(editingProduct ? {} : { unidades_por_caja: distribuidora ? ficha.unidades_por_caja : form.tiene_pack ? Number(form.pack_cantidad) || 1 : 1 }),
       }
 
       let savedProduct: Product
@@ -871,6 +882,13 @@ export default function ProductsPage() {
     setFormTab("general")
     setShowForm(true)
 
+    if (distribuidora) {
+      setFichaOriginal(null)
+      fichaPedida.current = p.id
+      api.products.get(p.id).then(d => { if (fichaPedida.current !== d.id) return; setFicha(fichaDeProducto(d)); setFichaOriginal(fichaDeProducto(d)) })
+        .catch(() => toast.error("Error", "No se pudieron cargar los datos de empaque del producto"))
+    }
+
     // Cargar si ya tiene código de caja/pack registrado
     api.products.packBarcodes.list(p.id).then((packs: PackBarcode[]) => {
       if (packs && packs.length > 0) {
@@ -902,6 +920,9 @@ export default function ProductsPage() {
 
   const handleNewClick = async () => {
     setEditingProduct(null)
+    fichaPedida.current = ""
+    setFicha(FICHA_PRODUCTO_VACIA)
+    setFichaOriginal(FICHA_PRODUCTO_VACIA)
     setCostoUnlocked(true)
     setProductTiers([])
     let nextSku = "126595"
@@ -3309,6 +3330,9 @@ export default function ProductsPage() {
           ────────────────────────────────────────────────────────── */}
           {formTab === "empaque" && (
             <div className="space-y-4 animate-fade-in">
+              {distribuidora && (fichaOriginal
+                ? <FichaEmpaqueProducto value={ficha} onChange={setFicha} />
+                : <p className="text-xs text-slate-400">Cargando…</p>)}
               {/* CASO 1: PRODUCTO PESABLE / BALANZA */}
               {(form.tipo_venta === "peso" || form.unidad_medida === "KG") ? (
                 <div className="rounded-2xl p-4 border bg-amber-500/10 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700 shadow-sm space-y-3">
