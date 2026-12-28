@@ -668,6 +668,16 @@ async def export_diary(
     )
 
 
+@router.get("/accounting/disponibilidades")
+async def get_disponibilidades(
+    fecha_desde: date = Query(), fecha_hasta: date = Query(), db: AsyncSession = Depends(get_db), user=Depends(require_auth),
+):
+    """Cajas y bancos por mes (05-25)."""
+    if fecha_hasta < fecha_desde or (fecha_hasta - fecha_desde).days > 366:
+        raise HTTPException(status_code=400, detail="El rango máximo es de un año")
+    return await libro.disponibilidades(db, user["company_id"], fecha_desde, fecha_hasta)
+
+
 @router.get("/accounting/controles")
 async def get_controles_libro(
     fecha_desde: date = Query(), fecha_hasta: date = Query(), db: AsyncSession = Depends(get_db), user=Depends(require_auth),

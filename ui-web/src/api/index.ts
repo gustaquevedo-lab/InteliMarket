@@ -1272,6 +1272,10 @@ export interface TreasuryDailySummary {
   bank_accounts?: Array<{ id: string; banco: string; tipo: string; numero_cuenta: string; moneda: string; saldo_actual: number; account_code?: string }>
   deposits?: Array<{ id: string; bank_name: string; account_number: string; referencia?: string; monto_efectivo: number; monto_menudo: number; monto_cheques: number; global_closing_id?: string | null; journal_entry_id?: string | null; created_at?: string }>
 }
+export interface BoletaDeposito {
+  fecha: string; referencia?: string | null; banco: string; cuenta: string; titular?: string | null; tipo?: string | null; efectivo: number; menudo: number; cheques: number; total: number
+  anulado_at?: string | null; anulado_motivo?: string | null; detalle_cheques: { numero: string; banco?: string | null; plaza?: string | null; librador?: string | null; monto: number; mismo_banco: boolean }[]
+}
 export interface PlanillaCierreGlobal {
   grupo_numero: number; sucursal: string; fecha: string; estado: string; cerrado_por?: string | null; created_at?: string | null
   revertido_por?: string | null; revertido_motivo?: string | null; revertido_at?: string | null
@@ -4176,6 +4180,7 @@ export const api = {
         client.get<TreasuryGlobalClosing[]>('/v1/distribuidora/treasury/global-closings', companyId ? ({ company_id: companyId } as any) : undefined),
       sucursales: () => client.get<{ codigo: string; nombre: string }[]>('/v1/distribuidora/sucursales-caja'),
       cambiarSucursal: (id: string, sucursal: string) => client.post(`/v1/distribuidora/route-sessions/${id}/sucursal`, { sucursal }),
+      boletaDeposito: (id: string) => client.get<BoletaDeposito>(`/v1/distribuidora/treasury/bank-deposits/${id}/boleta`),
       planillaCierreGlobal: (closingId: string) =>
         client.get<PlanillaCierreGlobal>(`/v1/distribuidora/treasury/global-closings/${closingId}/planilla`),
       revertGlobalClosing: (closingId: string, motivo: string) =>
@@ -4298,6 +4303,7 @@ export const api = {
       downloadAuthenticated("/v1/integrated-finance/accounting/ledger/export", { account_code, fecha_desde, fecha_hasta }, `Mayor_${account_code}_${fecha_desde}_${fecha_hasta}.xlsx`),
     getControlReconciliation: (fecha_corte: string) => client.get<any>("/v1/integrated-finance/accounting/reconciliation", { fecha_corte }),
     listPendingEntries: () => client.get<{ doc_tipo: string; doc_id: string; motivo: string; numero: string | null; fecha: string | null }[]>("/v1/integrated-finance/accounting/pendientes"),
+    getDisponibilidades: (fecha_desde: string, fecha_hasta: string) => client.get<{ meses: string[]; cuentas: { codigo: string; nombre: string; saldo_anterior: number; saldo: number; meses: Record<string, { debe: number; haber: number; saldo: number }> }[] }>("/v1/integrated-finance/accounting/disponibilidades", { fecha_desde, fecha_hasta }),
     getLedgerChecks: (fecha_desde: string, fecha_hasta: string) => client.get<any>("/v1/integrated-finance/accounting/controles", { fecha_desde, fecha_hasta }),
     regenerateEntry: (clave: string, motivo: string) => client.post<{ cambio: boolean; lineas: number; reverso?: string }>(`/v1/integrated-finance/accounting/journal/${encodeURIComponent(clave)}/regenerar`, { motivo }),
     retryPendingEntries: () => client.post<{ asentados: number; pendientes: unknown[] }>("/v1/integrated-finance/accounting/pendientes/reintentar"),

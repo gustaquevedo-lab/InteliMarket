@@ -1061,6 +1061,9 @@ async def create_bank_account(db: AsyncSession, data: BankAccountCreate) -> Bank
 
 
 async def list_bank_accounts(db: AsyncSession, company_id: str) -> list[BankAccount]:
+    from api.src.integrated_finance import libro
+    await libro.actualizar_saldos_bancos(db, company_id)
+    await db.commit()
     result = await db.execute(
         select(BankAccount).where(
             BankAccount.company_id == uuid.UUID(company_id),

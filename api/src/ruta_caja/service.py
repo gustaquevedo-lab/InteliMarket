@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -1124,6 +1125,8 @@ async def get_treasury_daily_summary(db: AsyncSession, company_id: str, fecha: d
     abiertas = {str(r[0]): int(r[1]) for r in open_res.fetchall()}
 
     # Cuentas bancarias (05-25)
+    await libro.actualizar_saldos_bancos(db, company_id)
+    await db.commit()
     banks_res = await db.execute(
         text("""
             SELECT id, banco, tipo, numero_cuenta, moneda, saldo_actual, account_code
@@ -1545,6 +1548,30 @@ async def list_global_closings(db: AsyncSession, company_id: str, limit: int = 5
         }
         for r in res.fetchall()
     ]
+
+
+def _palabras_banco(nombre) -> set:
+    """«Banco Continental (Principal)» y «CONTINENTAL SA» son el mismo: el nombre del cheque se escribe a mano."""
+    return set(re.findall(r"[a-z]{3,}", (nombre or "").lower())) - {"banco", "bco", "paraguay", "principal", "operativa", "nacional", "del", "saeca"}
+
+
+async def boleta_deposito(db: AsyncSession, company_id: str, deposit_id: str) -> dict:
+    """Regla 05-21: lo que va en la boleta, con los cheques separados entre los del mismo banco y los de otros."""
+    d = (await db.execute(text("""
+        SELECT b.id, b.fecha, b.referencia, b.bank_name AS banco, b.account_number AS cuenta, k.titular, k.tipo, b.monto_efectivo::bigint AS efectivo, b.monto_menudo::bigint AS menudo,
+               b.monto_cheques::bigint AS cheques, b.check_ids, b.anulado_at, b.anulado_motivo
+        FROM bank_deposits b LEFT JOIN bank_accounts k ON k.id = b.bank_account_id WHERE b.id = CAST(:i AS uuid) AND b.company_id = :c"""), {"i": deposit_id, "c": str(company_id)})).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Depósito no encontrado")
+    det = [dict(r._mapping) for r in (await db.execute(text("""
+        SELECT ch.numero, ch.banco, ch.plaza, ch.monto::bigint AS monto, COALESCE(ch.titular, c.razon_social) AS librador
+        FROM checks ch LEFT JOIN customers c ON c.id = ch.customer_id WHERE ch.company_id = :c AND ch.id = ANY(CAST(:ids AS uuid[])) ORDER BY ch.banco, ch.numero"""),
+        {"c": str(company_id), "ids": [str(x) for x in d.check_ids or []]})).fetchall()]
+    del_banco = _palabras_banco(d.banco)
+    for x in det:
+        x["mismo_banco"] = bool(del_banco & _palabras_banco(x["banco"]))
+    r = dict(d._mapping); r.pop("check_ids")
+    return {**r, "total": d.efectivo + d.menudo + d.cheques, "detalle_cheques": det}
 
 
 async def _anular_deposito(db: AsyncSession, company_id: str, dep_id: str, motivo: str, user_id: str) -> None:

@@ -12,7 +12,7 @@ Se activa por empresa: solo si tiene roles cargados (Casa Gonzalito). El resto s
 import json
 import logging
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -201,6 +201,46 @@ async def _banco(db, company_id, bank_account_id) -> str:
 
 
 # ── Venta (09-03) ───────────────────────────────────────────────────────────
+
+async def actualizar_saldos_bancos(db, company_id) -> None:
+    """Regla 05-25: con libro único el saldo de cada banco es el de su cuenta contable, no una suma aparte que se desvía. No confirma."""
+    if not await libro_activo(db, company_id):
+        return
+    await _filas_sin_retorno(db, """
+        UPDATE bank_accounts b SET saldo_actual = s.saldo FROM (
+            SELECT k.id, COALESCE(SUM(CASE WHEN e.tipo = 'debe' THEN e.monto ELSE -e.monto END), 0) AS saldo
+            FROM bank_accounts k JOIN general_ledger_accounts a ON a.company_id = k.company_id AND a.codigo_legacy = k.account_code
+            LEFT JOIN general_ledger_entries e ON e.account_id = a.id AND e.company_id = k.company_id
+                 AND e.origen_legacy IS DISTINCT FROM 'assientohist' AND COALESCE(e.fecha_doc, e.fecha) <= :hoy
+            WHERE k.company_id = :c GROUP BY k.id) s
+        WHERE b.id = s.id AND b.saldo_actual IS DISTINCT FROM s.saldo""", c=company_id, hoy=hoy())
+
+
+async def disponibilidades(db, company_id, desde: date, hasta: date) -> dict:
+    """Informe mensual de cajas y bancos (Disponible.exe): lo que entró, lo que salió y el saldo al cierre de cada mes."""
+    filas = await _filas(db, """
+        SELECT a.codigo_legacy, a.nombre, CASE WHEN COALESCE(e.fecha_doc, e.fecha) < :d THEN '' ELSE to_char(COALESCE(e.fecha_doc, e.fecha), 'YYYY-MM') END AS mes,
+               SUM(CASE WHEN e.tipo = 'debe' THEN e.monto ELSE 0 END) AS debe, SUM(CASE WHEN e.tipo = 'debe' THEN 0 ELSE e.monto END) AS haber
+        FROM general_ledger_entries e JOIN general_ledger_accounts a ON a.id = e.account_id
+        WHERE e.company_id = :c AND a.sector ILIKE '%dispon%' AND e.origen_legacy IS DISTINCT FROM 'assientohist' AND COALESCE(e.fecha_doc, e.fecha) <= :h
+        GROUP BY 1, 2, 3 ORDER BY 1, 3""", c=company_id, d=desde, h=hasta)
+    meses, m = [], desde.replace(day=1)
+    while m <= hasta:
+        meses.append(f"{m:%Y-%m}"); m = (m + timedelta(days=32)).replace(day=1)
+    cuentas: dict = {}
+    for cod, nombre, mes, debe, haber in filas:
+        x = cuentas.setdefault(cod, {"codigo": cod, "nombre": nombre, "saldo_anterior": 0, "meses": {}})
+        if mes:
+            x["meses"][mes] = {"debe": int(debe), "haber": int(haber)}
+        else:
+            x["saldo_anterior"] = int(debe - haber)
+    for x in cuentas.values():
+        saldo = x["saldo_anterior"]
+        for k in meses:
+            y = x["meses"].setdefault(k, {"debe": 0, "haber": 0}); saldo += y["debe"] - y["haber"]; y["saldo"] = saldo
+        x["saldo"] = saldo
+    return {"meses": meses, "cuentas": [x for x in cuentas.values() if x["saldo"] or x["saldo_anterior"] or any(y["debe"] or y["haber"] for y in x["meses"].values())]}
+
 
 async def asentar_venta(db, sale_id):
     s = await _fila(db, """SELECT company_id, numero, fecha, condicion, moneda, total, iva_10, iva_5, base_exenta,

@@ -28,6 +28,9 @@ async def get_liquidity_control_tower(db: AsyncSession, company_id: str) -> Liqu
     today = now.date()
 
     # 1. Cuentas Bancarias Reales
+    from api.src.integrated_finance import libro
+    await libro.actualizar_saldos_bancos(db, company_id)
+    await db.commit()
     q_bancos = text("""
         SELECT 
             COALESCE(banco, 'Banco') as banco,

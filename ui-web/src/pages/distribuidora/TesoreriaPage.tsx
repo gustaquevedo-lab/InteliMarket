@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { escribirCierre } from "./rendicion/imprimirCierre"
+import { escribirBoleta, escribirCierre } from "./rendicion/imprimirCierre"
 import { api, TreasuryDailySummary, TreasuryGlobalClosing, MaturingCheck, COMPANY_ID } from "../../api"
 import { formatDate } from "../../utils/format"
 import { hoyPy } from "../../api/distribuidoraB"
@@ -140,11 +140,11 @@ export default function TesoreriaPage() {
     }
   }
 
-  const imprimirCierre = async (id: string) => {
+  const imprimir = async <T,>(pedir: () => Promise<T>, escribir: (w: Window, d: T) => void) => {
     const w = window.open("", "_blank")  // antes de pedir los datos: si no, el navegador la bloquea
-    if (!w) { toast.error("El navegador bloqueó la ventana de la planilla"); return }
-    try { escribirCierre(w, await api.distribuidora.rutaCaja.planillaCierreGlobal(id)) }
-    catch (e: any) { w.close(); toast.error(e?.message || "No se pudo leer el cierre") }
+    if (!w) { toast.error("El navegador bloqueó la ventana de impresión"); return }
+    try { escribir(w, await pedir()) }
+    catch (e: any) { w.close(); toast.error(e?.message || "No se pudo imprimir") }
   }
 
   const handleRevertClosing = async (id: string) => {
@@ -384,6 +384,26 @@ export default function TesoreriaPage() {
             </div>
           </div>
 
+          {!!summary?.deposits?.length && (
+            <div>
+              <h2 className="font-semibold text-gray-800 mb-2">Depósitos del día</h2>
+              <div className="rounded-lg border overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-gray-50"><tr>{["Boleta", "Banco", "Cuenta", "Efectivo", "Cheques", ""].map((h, i) => <th key={i} className={`px-3 py-2 text-xs text-gray-500 ${i === 3 || i === 4 ? "text-right" : "text-left"}`}>{h}</th>)}</tr></thead>
+                  <tbody className="divide-y">
+                    {summary.deposits.map(d => (
+                      <tr key={d.id}>
+                        <td className="px-3 py-2 font-medium">{d.referencia}</td><td className="px-3 py-2">{d.bank_name}</td><td className="px-3 py-2">{d.account_number}</td>
+                        <td className="px-3 py-2 text-right">{formatPYG(d.monto_efectivo + d.monto_menudo)}</td><td className="px-3 py-2 text-right">{formatPYG(d.monto_cheques)}</td>
+                        <td className="px-3 py-2 text-right"><button onClick={() => imprimir(() => api.distribuidora.rutaCaja.boletaDeposito(d.id), escribirBoleta)} className="text-xs text-blue-600 hover:underline">Imprimir boleta</button></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <div>
             <h2 className="font-semibold text-gray-800 mb-2">Últimos cierres globales</h2>
             {closings.length === 0 ? (
@@ -418,7 +438,7 @@ export default function TesoreriaPage() {
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          <button onClick={() => imprimirCierre(c.id)} className="mr-3 text-xs text-blue-600 hover:underline">Imprimir</button>
+                          <button onClick={() => imprimir(() => api.distribuidora.rutaCaja.planillaCierreGlobal(c.id), escribirCierre)} className="mr-3 text-xs text-blue-600 hover:underline">Imprimir</button>
                           {ultimoActivo(c) && (
                             <button onClick={() => handleRevertClosing(c.id)} className="text-xs text-red-600 hover:underline inline-flex items-center gap-1">
                               <RotateCcw size={12} /> Revertir
