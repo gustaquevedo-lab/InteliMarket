@@ -137,7 +137,7 @@ async def login(body: LoginRequest, db: AsyncSession = Depends(get_db)):
         "tenant_id": tenant_id,
         "tenant_slug": tenant_slug,
     })
-    refresh_token = create_refresh_token({"sub": str(user.id)})
+    refresh_token = create_refresh_token({"sub": str(user.id), "sid": session_id})
 
     return TokenResponse(access_token=access_token, refresh_token=refresh_token)
 
@@ -157,11 +157,16 @@ async def refresh_token_endpoint(body: dict, db: AsyncSession = Depends(get_db))
         if not user or not user.activo:
             raise HTTPException(status_code=401, detail="Usuario inactivo o no encontrado")
 
+        # Un ingreso posterior desplaza a este también al renovar (los tokens de antes no traen `sid` y siguen hasta vencer)
+        sid = payload.get("sid")
+        if sid and user.current_session_id and sid != user.current_session_id:
+            raise HTTPException(status_code=401, detail="Sesión reemplazada por otro inicio de sesión")
+
         tenant_id = None
         tenant_slug = None
         user_tenants = await get_user_tenants(db, user.id)
         if user_tenants:
-            primary = next((t for t in user_tenants if t.is_default), user_tenants[0])
+            primary = max(user_tenants, key=lambda t: t.rol or "")  # la misma empresa que elige el ingreso
             tenant = await get_tenant_by_id(db, primary.tenant_id)
             if tenant:
                 tenant_id = str(tenant.id)
@@ -179,7 +184,7 @@ async def refresh_token_endpoint(body: dict, db: AsyncSession = Depends(get_db))
         if user.current_session_id:
             token_payload["sid"] = user.current_session_id
         access_token = create_access_token(token_payload)
-        new_refresh = create_refresh_token({"sub": str(user.id)})
+        new_refresh = create_refresh_token({"sub": str(user.id), **({"sid": sid} if sid else {})})
         return TokenResponse(access_token=access_token, refresh_token=new_refresh)
     except HTTPException:
         raise

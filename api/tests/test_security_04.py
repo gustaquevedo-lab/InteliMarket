@@ -119,3 +119,39 @@ def test_no_hardcoded_secrets_in_frontend_or_sync_scripts():
         text = path.read_text(encoding="utf-8")
         for secret in forbidden:
             assert secret not in text, f"Secreto expuesto en {path}: {secret}"
+
+
+@pytest.mark.asyncio
+async def test_renovar_sesion_vigente_y_rechazar_la_desplazada():
+    from types import SimpleNamespace as NS
+
+    from api.src.auth.jwt import create_refresh_token, decode_token
+
+    u = NS(id=uuid.uuid4(), activo=True, email="a@example.com", nombre="A", rol="operador", is_superadmin=False, current_session_id="nueva")
+    res = MagicMock()
+    res.scalar_one_or_none.return_value = u
+    db = MagicMock(execute=AsyncMock(return_value=res))
+    empresa = AsyncMock(return_value=NS(id=uuid.uuid4(), slug="s"))
+    with patch.object(auth_router, "get_user_tenants", AsyncMock(return_value=[NS(tenant_id=uuid.uuid4(), rol="operador")])), \
+            patch.object(auth_router, "get_tenant_by_id", empresa):
+        r = await auth_router.refresh_token_endpoint({"refresh_token": create_refresh_token({"sub": str(u.id), "sid": "nueva"})}, db)
+        assert decode_token(r.access_token)["sid"] == decode_token(r.refresh_token)["sid"] == "nueva"
+        with pytest.raises(HTTPException) as exc:
+            await auth_router.refresh_token_endpoint({"refresh_token": create_refresh_token({"sub": str(u.id), "sid": "vieja"})}, db)
+    assert exc.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_usuario_borrado_no_sigue_con_su_ingreso_abierto():
+    res = MagicMock()
+    res.first.return_value = None
+    db = MagicMock(execute=AsyncMock(return_value=res))
+    uid = str(uuid.uuid4())
+    for token, entra in (({"sub": uid, "sid": "s"}, False), ({"sub": uid, "driver_id": uid}, True)):
+        with patch.object(auth_mw, "get_current_user_from_token", return_value=token):
+            if entra:
+                assert (await auth_mw.get_current_user(_make_request(), credentials=MagicMock(credentials="t"), db=db))["id"] == uid
+            else:
+                with pytest.raises(HTTPException) as exc:
+                    await auth_mw.get_current_user(_make_request(), credentials=MagicMock(credentials="t"), db=db)
+                assert exc.value.status_code == 401

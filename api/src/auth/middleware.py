@@ -47,6 +47,9 @@ async def get_current_user(
                 select(User.activo, User.current_session_id, User.rol, User.is_superadmin).where(User.id == uid)
             )
             db_user_row = db_res.first()
+            # solo el ingreso de un usuario lleva `sid`: choferes y vendedores sin usuario entran con el suyo
+            if not db_user_row and user.get("sid"):
+                raise HTTPException(status_code=401, detail="El usuario ya no existe")
             if db_user_row:
                 activo, current_sid, rol, is_superadmin = db_user_row
                 if not activo:
