@@ -10,6 +10,7 @@ import { api, type CommissionRule, type SalesCommission, type TenantUser } from 
 import { useToast } from "../../context/ToastContext"
 import { useConfirm } from "../../components/ConfirmDialog"
 import { formatPYG, formatDate } from "../../utils/format"
+import { useFeatures } from "../../context/FeatureContext"
 import LiquidacionMensual from "./LiquidacionMensual"
 
 type RuleForm = {
@@ -45,7 +46,14 @@ const emptyRuleForm: RuleForm = {
   valido_hasta: "",
 }
 
+/** Distribuidora liquida por mes sobre la venta neta sin IVA (10-20); el cálculo por ticket queda para las demás. */
 export default function CommissionsPage() {
+  const { verticalSlug } = useFeatures()
+  if (verticalSlug !== "distribuidora") return <ComisionesPorTicket />
+  return <div className="p-4 md:p-6 space-y-4"><h1 className="text-2xl font-black">Comisiones de vendedores</h1><LiquidacionMensual /></div>
+}
+
+function ComisionesPorTicket() {
   const toast = useToast()
   const confirm = useConfirm()
 

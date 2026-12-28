@@ -109,6 +109,13 @@ async def monthly_base(
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    if fmt == "csv" and include_breakdown:
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=["vendedor_codigo", "proveedor", "linea", "neto_sin_iva_gs"])
+        w.writeheader()
+        w.writerows(res["breakdown"])
+        return Response(content="\ufeff" + buf.getvalue(), media_type="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="ventas_vendedor_linea_{periodo_ym}.csv"'})
     if fmt == "csv":
         buf = io.StringIO()
         writer = csv.DictWriter(
@@ -125,7 +132,7 @@ async def monthly_base(
         for row in res["items"]:
             writer.writerow(row)
         return Response(
-            content=buf.getvalue(),
+            content="\ufeff" + buf.getvalue(),
             media_type="text/csv",
             headers={"Content-Disposition": f'attachment; filename="base_comisiones_{periodo_ym}.csv"'},
         )

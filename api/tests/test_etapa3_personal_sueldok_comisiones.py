@@ -298,15 +298,10 @@ def test_monthly_commission_base_excludes_4059_and_adjusts_credit():
                 "nc_descuento_sin_iva": Decimal("2000000"),
             }
         ]
-        r_mora = MagicMock()
-        r_mora.mappings.return_value.all.return_value = [
-            {"vendedor_codigo": "4413", "mora_sin_iva": Decimal("5000000.2"), "facturas_mora": 2}
-        ]
-        r_reint = MagicMock()
-        r_reint.mappings.return_value.all.return_value = [
-            {"vendedor_codigo": "4413", "reintegro_sin_iva": Decimal("1000000"), "facturas_reint": 1}
-        ]
-        db.execute.side_effect = [r_sales, r_mora, r_reint]
+        r_aj = MagicMock()
+        fila = lambda tipo, monto: {"tipo": tipo, "vendedor_codigo": "4413", "receivable_id": "r", "sale_id": None, "numero": "1", "vence": date(2026, 9, 1), "monto": Decimal(monto)}
+        r_aj.mappings.return_value.all.return_value = [fila("descuento_mora", "4000000.2"), fila("descuento_mora", "1000000"), fila("reintegro_cobro", "1000000")]
+        db.execute.side_effect = [r_sales, r_aj]
 
         res = await comm_service.get_monthly_commission_base(db, "00000000-0000-0000-0000-000000000010", "2026-11")
         assert "4059" in res["excluded_codes"]
@@ -326,7 +321,8 @@ def test_aug17_simulation_blocked_from_approval_without_owner_flag():
         r_set = MagicMock()
         r_set.first.return_value = SimpleNamespace(
             id="s1", estado="simulacion", modo="simulacion_reglas_agosto",
-            requiere_aprobacion_dueno=True, total_liquidado_gs=97_200_000,
+            requiere_aprobacion_dueno=True, total_liquidado_gs=97_200_000, periodo_anho=2026, periodo_mes=11, vendedor_codigo="4413",
+            ajustes_credito=[{"tipo": "descuento_mora", "receivable_id": "r", "sale_id": None, "numero": "306", "monto_gs": 100}],
         )
         db.execute.return_value = r_set
         with pytest.raises(ValueError, match="aprobación explícita del dueño"):
@@ -335,11 +331,20 @@ def test_aug17_simulation_blocked_from_approval_without_owner_flag():
             )
 
         db2 = AsyncMock()
-        db2.execute.side_effect = [r_set, MagicMock()]
+        db2.execute.side_effect = [r_set, MagicMock(), MagicMock()]
         ok = await comm_service.approve_monthly_settlement(
             db2, "00000000-0000-0000-0000-000000000010", "s1", "u1", aprobacion_dueno_confirmada=True,
         )
         assert ok["estado"] == "aprobada"
+
+        # la misma factura en dos liquidaciones aprobadas: la segunda se frena
+        repetida = MagicMock()
+        repetida.first.return_value = None
+        db3 = AsyncMock()
+        db3.execute.side_effect = [r_set, MagicMock(), repetida]
+        with pytest.raises(ValueError, match="306 ya se ajustó"):
+            await comm_service.approve_monthly_settlement(
+                db3, "00000000-0000-0000-0000-000000000010", "s1", "u1", aprobacion_dueno_confirmada=True)
 
     asyncio.run(_run())
 

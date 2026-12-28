@@ -72,6 +72,8 @@ export const metasApi = {
 
 export const comisionesApi = {
   base: (periodo_ym: string, dias_mora: number) => client.get<any>("/v1/commissions/monthly-base", { periodo_ym, dias_mora }),
+  descargar: (periodo_ym: string, dias_mora: number, porLinea: boolean) =>
+    downloadAuthenticated("/v1/commissions/monthly-base", { periodo_ym, dias_mora, fmt: "csv", include_breakdown: porLinea }, `${porLinea ? "ventas_vendedor_linea" : "base_comisiones"}_${periodo_ym}.csv`),
   simular: (periodo_ym: string, dias_mora: number, modo: string, persist: boolean) =>
     client.post<any>(`/v1/commissions/simulate-monthly?${new URLSearchParams({ periodo_ym, dias_mora: String(dias_mora), modo, persist: String(persist) })}`, {}),
   aprobar: (id: string) => client.post<any>(`/v1/commissions/monthly-settlements/${id}/approve`, { aprobacion_dueno_confirmada: true }),

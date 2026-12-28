@@ -9,6 +9,7 @@ Restricciones:
 from __future__ import annotations
 
 import calendar
+import json
 import uuid
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -187,6 +188,49 @@ async def calculate_batch_commissions(db: AsyncSession, company_id: str) -> dict
     )
 
 
+async def _ajustes_credito(db: AsyncSession, company_id: str, corte_mora: date) -> dict[str, list[dict]]:
+    """10-19, factura por factura y sin IVA: el crédito vencido que todavía no se descontó (`descuento_mora`) y el que se
+    descontó en una liquidación aprobada y después se cobró entero (`reintegro_cobro`)."""
+    rows = (await db.execute(
+        text("""
+            SELECT 'descuento_mora' AS tipo, trim(s.vendedor_codigo) AS vendedor_codigo, ar.id AS receivable_id, s.id AS sale_id,
+                   ar.numero_documento AS numero, ar.fecha_vencimiento AS vence,
+                   CASE WHEN s.total > 0 THEN (ar.saldo_pendiente / s.total) * (s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0))
+                        ELSE ar.saldo_pendiente / 1.1 END AS monto
+            FROM accounts_receivable ar
+            -- lo copiado del legacy no lleva sale_id: su factura es la del mismo número y cliente
+            JOIN sales s ON s.id = COALESCE(ar.sale_id, (
+                SELECT v.id FROM sales v WHERE v.company_id = ar.company_id AND v.factura_numero = ar.numero_documento
+                   AND v.customer_id = ar.customer_id AND v.tipo_comprobante = 'factura' ORDER BY v.fecha DESC LIMIT 1))
+            WHERE ar.company_id = :cid AND ar.estado IN ('pendiente', 'parcial') AND ar.saldo_pendiente > 0
+              AND ar.fecha_vencimiento <= :corte AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
+              AND trim(s.vendedor_codigo) <> ALL(:excl)
+              AND NOT EXISTS (SELECT 1 FROM commission_credit_adjustments a
+                               WHERE a.company_id = ar.company_id AND a.receivable_id = ar.id AND a.tipo = 'descuento_mora')
+            UNION ALL
+            SELECT 'reintegro_cobro', a.vendedor_codigo, a.receivable_id, a.sale_id, ar.numero_documento, ar.fecha_vencimiento, a.monto_base_sin_iva
+            FROM commission_credit_adjustments a JOIN accounts_receivable ar ON ar.id = a.receivable_id
+            WHERE a.company_id = :cid AND a.tipo = 'descuento_mora' AND ar.saldo_pendiente <= 0  -- cobrada, o anulada por una devolución que ya resta sola
+              AND NOT EXISTS (SELECT 1 FROM commission_credit_adjustments b
+                               WHERE b.company_id = a.company_id AND b.receivable_id = a.receivable_id AND b.tipo = 'reintegro_cobro')
+            ORDER BY 6, 5
+        """),
+        {"cid": company_id, "corte": corte_mora, "excl": list(EXCLUDED_COMMISSION_CODES)},
+    )).mappings().all()
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        out.setdefault(r["vendedor_codigo"], []).append({
+            "tipo": r["tipo"], "receivable_id": str(r["receivable_id"]), "sale_id": str(r["sale_id"]) if r["sale_id"] else None,
+            "numero": r["numero"], "vence": r["vence"].isoformat() if r["vence"] else None, "monto_gs": int(gs(r["monto"] or 0)),
+        })
+    return out
+
+
+def _suma_ajuste(ajustes: list[dict], tipo: str) -> tuple[int, int]:
+    montos = [a["monto_gs"] for a in ajustes if a["tipo"] == tipo]
+    return sum(montos), len(montos)
+
+
 async def get_monthly_commission_base(
     db: AsyncSession,
     company_id: str,
@@ -229,7 +273,8 @@ async def get_monthly_commission_base(
             ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
             WHERE s.company_id = :cid
               AND s.estado NOT IN ('anulado', 'cancelado')
-              AND s.fecha >= :ini AND s.fecha < :fin_excl
+              AND s.fecha >= CAST(CAST(:ini AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
+              AND s.fecha < CAST(CAST(:fin_excl AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
               AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
               AND trim(s.vendedor_codigo) <> ALL(:excl)
             GROUP BY trim(s.vendedor_codigo)
@@ -238,60 +283,7 @@ async def get_monthly_commission_base(
         {"cid": company_id, "ini": p_ini, "fin_excl": p_fin_excl, "excl": list(EXCLUDED_COMMISSION_CODES)},
     )).mappings().all()
 
-    # Crédito no cobrado vencido (> dias_mora) aún no descontado (10-19)
-    mora_rows = (await db.execute(
-        text("""
-            SELECT
-                trim(s.vendedor_codigo) AS vendedor_codigo,
-                COALESCE(SUM(
-                    CASE WHEN s.total > 0
-                         THEN (ar.saldo_pendiente / s.total) * (s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0))
-                         ELSE ar.saldo_pendiente / 1.1 END
-                ), 0) AS mora_sin_iva,
-                COUNT(*) AS facturas_mora
-            FROM accounts_receivable ar
-            JOIN sales s ON s.id = ar.sale_id
-            WHERE ar.company_id = :cid
-              AND ar.estado IN ('pendiente', 'parcial')
-              AND ar.saldo_pendiente > 0
-              AND ar.fecha_vencimiento <= :corte_mora
-              AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
-              AND trim(s.vendedor_codigo) <> ALL(:excl)
-              AND NOT EXISTS (
-                  SELECT 1 FROM commission_credit_adjustments cca
-                  WHERE cca.company_id = ar.company_id
-                    AND cca.receivable_id = ar.id
-                    AND cca.tipo = 'descuento_mora'
-              )
-            GROUP BY trim(s.vendedor_codigo)
-        """),
-        {"cid": company_id, "corte_mora": corte_mora, "excl": list(EXCLUDED_COMMISSION_CODES)},
-    )).mappings().all()
-    mora_map = {r["vendedor_codigo"]: (int(gs(r["mora_sin_iva"] or 0)), int(r["facturas_mora"] or 0)) for r in mora_rows}
-
-    # Reintegros de facturas previamente descontadas ya cobradas (10-19)
-    reint_rows = (await db.execute(
-        text("""
-            SELECT
-                cca.vendedor_codigo,
-                COALESCE(SUM(cca.monto_base_sin_iva), 0) AS reintegro_sin_iva,
-                COUNT(*) AS facturas_reint
-            FROM commission_credit_adjustments cca
-            JOIN accounts_receivable ar ON ar.id = cca.receivable_id
-            WHERE cca.company_id = :cid
-              AND cca.tipo = 'descuento_mora'
-              AND (ar.estado = 'pagada' OR ar.saldo_pendiente <= 0)
-              AND NOT EXISTS (
-                  SELECT 1 FROM commission_credit_adjustments cca2
-                  WHERE cca2.company_id = cca.company_id
-                    AND cca2.receivable_id = cca.receivable_id
-                    AND cca2.tipo = 'reintegro_cobro'
-              )
-            GROUP BY cca.vendedor_codigo
-        """),
-        {"cid": company_id},
-    )).mappings().all()
-    reint_map = {r["vendedor_codigo"]: (int(gs(r["reintegro_sin_iva"] or 0)), int(r["facturas_reint"] or 0)) for r in reint_rows}
+    ajustes = await _ajustes_credito(db, company_id, corte_mora)
 
     items = []
     tot_bruta = 0
@@ -302,8 +294,9 @@ async def get_monthly_commission_base(
         vcod = r["vendedor_codigo"]
         bruta = int(gs(r["venta_bruta_sin_iva"] or 0))
         dev = int(gs(r["devoluciones_sin_iva"] or 0))
-        mora, mora_cnt = mora_map.get(vcod, (0, 0))
-        reint, reint_cnt = reint_map.get(vcod, (0, 0))
+        propios = ajustes.get(vcod, [])
+        mora, mora_cnt = _suma_ajuste(propios, "descuento_mora")
+        reint, reint_cnt = _suma_ajuste(propios, "reintegro_cobro")
         venta_neta = bruta - dev
         base_com = venta_neta - mora + reint
         tot_bruta += bruta
@@ -326,6 +319,7 @@ async def get_monthly_commission_base(
             "facturas_mora_cnt": mora_cnt,
             "reintegro_credito_cobrado_gs": reint,
             "facturas_reintegro_cnt": reint_cnt,
+            "ajustes_credito": propios,
             "base_comisionable_gs": base_com,
         })
 
@@ -369,11 +363,22 @@ async def get_monthly_commission_base(
             ) cn ON s.total < 0 AND cn.numero = CASE WHEN s.numero LIKE 'NC%' THEN substr(s.numero, 3) ELSE s.numero END
                 WHERE s.company_id = :cid
                   AND s.estado NOT IN ('anulado', 'cancelado')
-                  AND s.fecha >= :ini AND s.fecha < :fin_excl
+                  AND s.fecha >= CAST(CAST(:ini AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
+              AND s.fecha < CAST(CAST(:fin_excl AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
                   AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL
                   AND trim(s.vendedor_codigo) <> ALL(:excl)
                 GROUP BY 1, 2, 3
                 HAVING COALESCE(SUM(si.total), 0) <> 0
+                UNION ALL
+                -- las facturas de servicio traen los renglones en cero: su importe está solo en la cabecera
+                SELECT trim(s.vendedor_codigo), 'SERVICIOS', 'Facturas de servicio', SUM(s.total - COALESCE(s.iva_10, 0) - COALESCE(s.iva_5, 0))
+                FROM sales s
+                WHERE s.company_id = :cid AND s.estado NOT IN ('anulado', 'cancelado') AND s.total > 0
+                  AND s.fecha >= CAST(CAST(:ini AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
+                  AND s.fecha < CAST(CAST(:fin_excl AS date) AS timestamp) AT TIME ZONE 'America/Asuncion'
+                  AND NULLIF(trim(s.vendedor_codigo), '') IS NOT NULL AND trim(s.vendedor_codigo) <> ALL(:excl)
+                  AND NOT EXISTS (SELECT 1 FROM sale_items si WHERE si.sale_id = s.id AND si.total <> 0)
+                GROUP BY 1
                 ORDER BY 1, 4 DESC
             """),
             {"cid": company_id, "ini": p_ini, "fin_excl": p_fin_excl, "excl": list(EXCLUDED_COMMISSION_CODES)},
@@ -502,13 +507,14 @@ async def simulate_monthly_settlements(
                          descuento_credito_mora_gs, reintegro_credito_cobrado_gs,
                          comision_base_pct, factor_escala_comision_pct, monto_comision_gs,
                          movilidad_base_gs, factor_escala_movilidad_pct, monto_movilidad_gs,
-                         bono_superavit_gs, total_liquidado_gs, modo, estado, requiere_aprobacion_dueno, notas)
+                         bono_superavit_gs, total_liquidado_gs, modo, estado, requiere_aprobacion_dueno, notas, ajustes_credito)
                     VALUES
                         (gen_random_uuid(), :cid, :rid, :mes, :anho, :ini, :fin,
                          :vneta, :vbruta, :dev, :mora, :reint,
                          :cpct, :fcom, :mcom, :movb, :fmov, :mmov, :bono, :tot,
                          :modo, 'simulacion', true,
-                         'Simulación — requiere aprobación explícita del dueño antes de pagar.')
+                         'Simulación — requiere aprobación explícita del dueño antes de pagar.',
+                         CAST(:ajustes AS jsonb))
                     ON CONFLICT (company_id, sales_rep_id, periodo_mes, periodo_anho) DO NOTHING
                     RETURNING id
                 """),
@@ -518,7 +524,7 @@ async def simulate_monthly_settlements(
                     "dev": it["devoluciones_sin_iva_gs"], "mora": it["descuento_credito_mora_gs"],
                     "reint": it["reintegro_credito_cobrado_gs"], "cpct": com_pct, "fcom": f_com,
                     "mcom": m_com, "movb": mov_base, "fmov": f_mov, "mmov": m_mov, "bono": bono,
-                    "tot": tot_rep, "modo": modo,
+                    "tot": tot_rep, "modo": modo, "ajustes": json.dumps(it["ajustes_credito"]),
                 },
             )
             # Sin id: ya hay una liquidación aprobada para ese vendedor y mes; no se pisa.
@@ -547,7 +553,10 @@ async def approve_monthly_settlement(
 ) -> dict:
     """Bloquea aprobación si las reglas del 17-ago no tienen aprobación explícita del dueño."""
     row = (await db.execute(
-        text("SELECT id, estado, modo, requiere_aprobacion_dueno, total_liquidado_gs FROM monthly_commission_settlements WHERE id = :id AND company_id = :cid"),
+        text("""SELECT m.id, m.estado, m.modo, m.requiere_aprobacion_dueno, m.total_liquidado_gs, m.ajustes_credito, m.periodo_anho, m.periodo_mes,
+                       trim(r.funcionario_codigo) AS vendedor_codigo
+                FROM monthly_commission_settlements m LEFT JOIN sales_reps r ON r.id = m.sales_rep_id
+                WHERE m.id = :id AND m.company_id = :cid FOR UPDATE OF m"""),
         {"id": settlement_id, "cid": company_id},
     )).first()
     if not row:
@@ -567,4 +576,15 @@ async def approve_monthly_settlement(
         """),
         {"uid": user_id, "now": now_utc, "id": settlement_id, "cid": company_id},
     )
+    # 10-19: queda escrito qué facturas se descontaron o devolvieron; así no se repiten el mes siguiente
+    for aj in row.ajustes_credito or []:
+        nuevo = (await db.execute(
+            text("""INSERT INTO commission_credit_adjustments
+                        (company_id, settlement_id, periodo_ym, vendedor_codigo, sale_id, receivable_id, tipo, monto_base_sin_iva, monto_ajuste_gs)
+                    VALUES (:cid, :sid, :ym, :ven, :sale, :rec, :tipo, :m, :m) ON CONFLICT DO NOTHING RETURNING id"""),
+            {"cid": company_id, "sid": settlement_id, "ym": f"{row.periodo_anho}-{row.periodo_mes:02d}", "ven": row.vendedor_codigo,
+             "sale": aj["sale_id"], "rec": aj["receivable_id"], "tipo": aj["tipo"], "m": aj["monto_gs"]},
+        )).first()
+        if nuevo is None:
+            raise ValueError(f"La factura {aj['numero']} ya se ajustó en otra liquidación aprobada. Volvé a guardar la simulación de este mes.")
     return {"id": settlement_id, "estado": "aprobada", "total_liquidado_gs": int(row.total_liquidado_gs or 0)}
