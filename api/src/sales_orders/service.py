@@ -486,19 +486,33 @@ async def notify_ready_and_ask_billing(
         dispatch_mode = "template_reengage"
         first_name = ((cust.razon_social if cust else "") or "Cliente").split(",")[0].split(" ")[0].strip().title() or "Cliente"
         lang_code = "pt_BR" if is_pt else "es"
-        tpl_summary = (
-            f"seu pedido {order.numero} esta pronto! Responda este mensagem com seu RUC ou 'Sem nome' para receber sua Nota Fiscal e QR de retirada"
-            if is_pt
-            else f"tu pedido {order.numero} ya esta listo! Responde este mensaje con tu RUC o 'Sin nombre' para enviarte tu Factura y QR de retiro"
-        )
+        # Intentar primero la plantilla UTILITY 'pedido_listo_extra' (más barata, transaccional)
         send_res = await meta_cloud_client.send_template_message(
             phone=cust_phone,
-            template_name="ofertas_extra_mayorista",
+            template_name="pedido_listo_extra",
             language_code=lang_code,
-            body_params=[first_name, tpl_summary],
+            body_params=[first_name, order.numero],
             cfg_override=meta_cfg,
         )
-        logged_content = f"[Plantilla ofertas_extra_mayorista ({lang_code}) — reapertura 24h] {first_name}: {tpl_summary}"
+        if send_res.get("success"):
+            used_tpl = "pedido_listo_extra"
+            logged_content = f"[Plantilla UTILITY pedido_listo_extra ({lang_code})] {first_name} · Pedido {order.numero} listo para factura y retiro"
+        else:
+            # Respaldo temporal mientras Meta aprueba 'pedido_listo_extra'
+            used_tpl = "ofertas_extra_mayorista"
+            tpl_summary = (
+                f"seu pedido {order.numero} esta pronto! Responda esta mensagem com seu RUC ou 'Sem nome' para receber sua Nota Fiscal e QR de retirada"
+                if is_pt
+                else f"tu pedido {order.numero} ya esta listo! Responde este mensaje con tu RUC o 'Sin nombre' para enviarte tu Factura y QR de retiro"
+            )
+            send_res = await meta_cloud_client.send_template_message(
+                phone=cust_phone,
+                template_name="ofertas_extra_mayorista",
+                language_code=lang_code,
+                body_params=[first_name, tpl_summary],
+                cfg_override=meta_cfg,
+            )
+            logged_content = f"[Plantilla {used_tpl} ({lang_code}) — reapertura 24h] {first_name}: {tpl_summary}"
 
     if not send_res.get("success"):
         raise ValueError(f"No se pudo enviar la consulta por WhatsApp: {send_res.get('detail') or 'Error de Meta API'}")
