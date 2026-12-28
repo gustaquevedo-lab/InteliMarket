@@ -88,8 +88,10 @@ async def conciliar(db: AsyncSession, company_id, fecha: date) -> dict:
                                 "diferencia": datos[cta][0] - datos[cta][1]}
     control = [cta for cta, _, _ in CUENTAS]
     de_proveedor = sorted((k for k in datos if k not in control), key=lambda k: -abs(datos[k][1] or datos[k][0]))
-    nombres = {} if not de_proveedor else dict((await db.execute(text("""SELECT cuenta_contable, string_agg(DISTINCT razon_social, ', ') FROM suppliers
-        WHERE company_id = :c AND cuenta_contable = ANY(:q) GROUP BY 1"""), {"c": p["c"], "q": de_proveedor})).all())
+    nombres = {} if not de_proveedor else dict((await db.execute(text("""SELECT cuenta_contable, array_to_string((array_agg(razon_social ORDER BY debe DESC, razon_social))[1:3], ', ')
+            || CASE WHEN count(*) > 3 THEN ' y ' || (count(*) - 3) || ' más' ELSE '' END
+        FROM (SELECT s.cuenta_contable, s.razon_social, bool_or(EXISTS (SELECT 1 FROM supplier_invoices i WHERE i.supplier_id = s.id AND i.saldo_pendiente <> 0)) AS debe
+              FROM suppliers s WHERE s.company_id = :c AND s.cuenta_contable = ANY(:q) GROUP BY 1, 2) x GROUP BY 1"""), {"c": p["c"], "q": de_proveedor})).all())
     return {"fecha_corte": str(fecha), "fechas": fechas, "sin_foto": not datos,
             "items": [fila(cta, nombre) for cta, nombre, _ in CUENTAS if cta in datos],
             "proveedores": [fila(k, nombres.get(k) or "Proveedor") for k in de_proveedor]}

@@ -16,6 +16,7 @@ const [out = "/tmp/flujo"] = process.argv.slice(2), UI = process.env.UI || "http
     await p.locator("[data-grupo='4371'] button").click(); await p.getByText("Cheque a plazo").first().waitFor(); await p.screenshot({ path: `${out}/cartera.png` })
     await p.goto(UI + "/integrated-finance"); await p.getByRole("button", { name: "Mayor & Conciliación" }).click(); await p.locator("[data-cuenta='1212']").waitFor()
     ok("personal", await p.locator("[data-cuenta='1131']").count()); ok("proveedores", await p.locator("[data-cuenta^='21']").count() > 10)
+    ok("ninguna fila enorme", await p.evaluate(() => [...document.querySelectorAll("[data-panel=conciliacion] tr")].every(r => r.getBoundingClientRect().height < 90)))
     await p.locator("[data-panel=conciliacion]").screenshot({ path: `${out}/conciliacion.png` })
   } catch (e) { mal++; console.log("FALLO", String(e).slice(0, 400)); await p.screenshot({ path: `${out}/fallo.png` }) }
   console.log(mal ? `MAL: ${mal}` : "TODO BIEN"); await b.close()
