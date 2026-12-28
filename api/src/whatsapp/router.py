@@ -3026,15 +3026,16 @@ async def _handle_meta_extrabot_inbound(
                 _clear_billing_sess()
                 conv.session_data = sess
                 flag_modified(conv, "session_data")
-                await db.commit()
+                await db.flush()
                 try:
-                    await sales_orders_service.invoice_and_notify_whatsapp_order(
-                        db,
-                        order_id=str(b_ord.id),
-                        punto_emision="001-020",
-                        send_pickup_whatsapp=True,
-                        billing_mode="sin_nombre",
-                    )
+                    async with async_session_factory() as inv_db:
+                        await sales_orders_service.invoice_and_notify_whatsapp_order(
+                            inv_db,
+                            order_id=str(b_ord.id),
+                            punto_emision="001-020",
+                            send_pickup_whatsapp=True,
+                            billing_mode="sin_nombre",
+                        )
                 except Exception as inv_err:
                     logger.error(f"Error auto-facturando Sin Nombre pedido {b_ord.numero}: {inv_err}")
                     await _send_and_record(
@@ -3049,17 +3050,18 @@ async def _handle_meta_extrabot_inbound(
                 _clear_billing_sess()
                 conv.session_data = sess
                 flag_modified(conv, "session_data")
-                await db.commit()
+                await db.flush()
                 try:
-                    await sales_orders_service.invoice_and_notify_whatsapp_order(
-                        db,
-                        order_id=str(b_ord.id),
-                        punto_emision="001-020",
-                        send_pickup_whatsapp=True,
-                        billing_mode="con_ruc",
-                        billing_ruc=k_ruc,
-                        billing_razon_social=k_name,
-                    )
+                    async with async_session_factory() as inv_db:
+                        await sales_orders_service.invoice_and_notify_whatsapp_order(
+                            inv_db,
+                            order_id=str(b_ord.id),
+                            punto_emision="001-020",
+                            send_pickup_whatsapp=True,
+                            billing_mode="con_ruc",
+                            billing_ruc=k_ruc,
+                            billing_razon_social=k_name,
+                        )
                 except Exception as inv_err:
                     logger.error(f"Error auto-facturando RUC guardado pedido {b_ord.numero}: {inv_err}")
                     await _send_and_record(
@@ -3075,17 +3077,18 @@ async def _handle_meta_extrabot_inbound(
                     _clear_billing_sess()
                     conv.session_data = sess
                     flag_modified(conv, "session_data")
-                    await db.commit()
+                    await db.flush()
                     try:
-                        await sales_orders_service.invoice_and_notify_whatsapp_order(
-                            db,
-                            order_id=str(b_ord.id),
-                            punto_emision="001-020",
-                            send_pickup_whatsapp=True,
-                            billing_mode="con_ruc",
-                            billing_ruc=c_ruc,
-                            billing_razon_social=c_name or None,
-                        )
+                        async with async_session_factory() as inv_db:
+                            await sales_orders_service.invoice_and_notify_whatsapp_order(
+                                inv_db,
+                                order_id=str(b_ord.id),
+                                punto_emision="001-020",
+                                send_pickup_whatsapp=True,
+                                billing_mode="con_ruc",
+                                billing_ruc=c_ruc,
+                                billing_razon_social=c_name or None,
+                            )
                     except Exception as inv_err:
                         logger.error(f"Error auto-facturando RUC confirmado pedido {b_ord.numero}: {inv_err}")
                         await _send_and_record(
