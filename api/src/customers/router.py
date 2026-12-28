@@ -10,7 +10,7 @@ from api.src.auth.middleware import require_auth
 from api.src.rbac.deps import require_permission
 from api.src.rbac import service as rbac_service
 from api.src.customers.schemas import CustomerCreate, CustomerDetalle, CustomerUpdate, CustomerResponse
-from api.src.customers import service
+from api.src.customers import ruc, service
 from api.src.sales_orders import permisos
 
 router = APIRouter(prefix="/api/v1", tags=["customers"], dependencies=[Depends(require_auth)])
@@ -150,75 +150,9 @@ async def delete_customer(
 
 @router.get("/customers/lookup-ruc/{ruc_or_ci}")
 async def lookup_ruc(ruc_or_ci: str, db: AsyncSession = Depends(get_db)):
-    """Busca un RUC/CI en base de datos interna y calcula DV oficial SET/DNIT"""
-    from sqlalchemy import text
-    clean = "".join([c for c in ruc_or_ci if c.isdigit()])
-    if not clean:
+    """Busca un RUC/CI en clientes, proveedores y el padrón, y calcula el dígito verificador."""
+    res = await ruc.buscar(db, ruc_or_ci)
+    if res is None:
         raise HTTPException(status_code=400, detail="Documento inválido")
-
-    # 1. Calcular DV oficial SET con Módulo 11
-    suma = 0
-    factor = 2
-    for i in reversed(clean):
-        suma += int(i) * factor
-        factor = 2 if factor == 11 else factor + 1
-    resto = suma % 11
-    dv = 11 - resto if resto > 1 else 0
-    ruc_completo = f"{clean}-{dv}"
-
-    # 2. Buscar en base de datos local (customers, suppliers, companies)
-    query = text("""
-        SELECT razon_social, nombre_fantasia, ruc, telefono, email, 'cliente' as origen
-        FROM customers
-        WHERE ruc = :ruc OR ruc = :clean OR ci = :clean OR ruc LIKE :prefix
-        LIMIT 1
-    """)
-    r = await db.execute(query, {"ruc": ruc_completo, "clean": clean, "prefix": f"{clean}-%"})
-    row = r.fetchone()
-
-    if row:
-        return {
-            "ruc": row.ruc or ruc_completo,
-            "ci": clean,
-            "dv": str(dv),
-            "nombre": row.nombre_fantasia or row.razon_social,
-            "razon_social": row.razon_social or row.nombre_fantasia,
-            "telefono": row.telefono or "",
-            "email": row.email or "",
-            "encontrado_en_db": True,
-            "fuente": "Base Interna InteliMarket"
-        }
-
-    # Buscar en proveedores si no estaba en clientes
-    sup_q = text("""
-        SELECT razon_social, ruc, telefono, email
-        FROM suppliers
-        WHERE ruc = :ruc OR ruc = :clean OR ruc LIKE :prefix
-        LIMIT 1
-    """)
-    sup_r = await db.execute(sup_q, {"ruc": ruc_completo, "clean": clean, "prefix": f"{clean}-%"})
-    sup_row = sup_r.fetchone()
-
-    if sup_row:
-        return {
-            "ruc": sup_row.ruc or ruc_completo,
-            "ci": clean,
-            "dv": str(dv),
-            "nombre": sup_row.razon_social,
-            "razon_social": sup_row.razon_social,
-            "telefono": sup_row.telefono or "",
-            "email": sup_row.email or "",
-            "encontrado_en_db": True,
-            "fuente": "Padrón Proveedores"
-        }
-
-    return {
-        "ruc": ruc_completo,
-        "ci": clean,
-        "dv": str(dv),
-        "nombre": "",
-        "razon_social": "",
-        "encontrado_en_db": False,
-        "fuente": "Cálculo Módulo 11 SET"
-    }
+    return res
 

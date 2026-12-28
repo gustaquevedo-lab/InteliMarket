@@ -9676,6 +9676,12 @@ export default function PurchasesPage() {
                         type="text"
                         value={supplierForm.ruc}
                         onChange={(e) => setSupplierForm(prev => ({ ...prev, ruc: e.target.value }))}
+                        onBlur={async () => {
+                          const doc = supplierForm.ruc.trim()
+                          if (!doc || supplierForm.tipo_proveedor === "brasilero") return
+                          const r = await api.customers.lookupRuc(doc).catch(() => null)
+                          if (r?.encontrado_en_db) setSupplierForm(prev => prev.ruc.trim() !== doc ? prev : { ...prev, ruc: r.ruc, razon_social: prev.razon_social || r.razon_social })
+                        }}
                         placeholder={supplierForm.tipo_proveedor === "brasilero" ? "Ej: 02.916.265/0001-60" : "Ej: 80012345-6"}
                         className="input-field w-full text-xs font-mono font-bold"
                       />
