@@ -2901,7 +2901,14 @@ async def get_corporate_agreement_pending_docs(
         WHERE ar.company_id = :company_id
           AND TRIM(c.empresa_vinculada_nombre) ILIKE :empresa_nombre
           AND ar.estado = 'pendiente'
-          AND ar.corporate_remission_id IS NULL{extra_sql}
+          AND ar.corporate_remission_id IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM labor_settlements ls
+              WHERE ls.company_id = ar.company_id
+                AND ls.estado != 'anulado'
+                AND COALESCE(NULLIF(c.ci, ''), c.ruc, '') != ''
+                AND REGEXP_REPLACE(COALESCE(ls.employee_ci, ''), '[^0-9A-Za-z]', '', 'g') = REGEXP_REPLACE(COALESCE(NULLIF(c.ci, ''), c.ruc, ''), '[^0-9A-Za-z]', '', 'g')
+          ){extra_sql}
         ORDER BY COALESCE(c.razon_social, 'Funcionario') ASC, ar.fecha_vencimiento ASC NULLS LAST, ar.fecha_emision ASC
     """)
     result = await db.execute(query, params)
@@ -2999,6 +3006,13 @@ async def create_corporate_remission(db: AsyncSession, company_id: str, data, us
             WHERE ar.company_id = :company_id AND TRIM(c.empresa_vinculada_nombre) ILIKE :empresa
               AND ar.estado = 'pendiente' AND ar.corporate_remission_id IS NULL
               AND DATE(ar.fecha_emision AT TIME ZONE 'America/Asuncion') <= :fecha_corte
+              AND NOT EXISTS (
+                  SELECT 1 FROM labor_settlements ls
+                  WHERE ls.company_id = ar.company_id
+                    AND ls.estado != 'anulado'
+                    AND COALESCE(NULLIF(c.ci, ''), c.ruc, '') != ''
+                    AND REGEXP_REPLACE(COALESCE(ls.employee_ci, ''), '[^0-9A-Za-z]', '', 'g') = REGEXP_REPLACE(COALESCE(NULLIF(c.ci, ''), c.ruc, ''), '[^0-9A-Za-z]', '', 'g')
+              )
               {extra_filter}
         """)
         r_docs = await db.execute(q_docs, {
