@@ -930,6 +930,19 @@ async def invoice_and_notify_whatsapp_order(
             else:
                 r_pass = await meta_cloud_client.send_text_message(cust_phone, cap_pass, cfg_override=meta_cfg)
 
+            # Resolver código/SKU real para la columna CÓDIGO (igual a FacturaA4Modal.tsx)
+            from api.src.products.models import Product as _ProdCod
+            prod_codes: dict[str, str] = {}
+            p_uuids = [si.product_id for si in sale_items_inputs if si.product_id]
+            if p_uuids:
+                cod_rows = (
+                    await db.execute(
+                        select(_ProdCod.id, _ProdCod.sku, _ProdCod.codigo_barra).where(_ProdCod.id.in_(p_uuids))
+                    )
+                ).all()
+                for _pid, _sku, _bar in cod_rows:
+                    prod_codes[str(_pid)] = str(_sku or _bar or "—")
+
             # Generar y adjuntar PDF oficial de Factura Autoimpresor 001-020
             pdf_bytes = generate_autoimpresor_invoice_pdf(
                 factura_numero=sale.numero,
@@ -940,6 +953,7 @@ async def invoice_and_notify_whatsapp_order(
                 items=[
                     {
                         "cantidad": float(si.cantidad),
+                        "codigo": prod_codes.get(str(si.product_id), "SERV") if si.product_id else "DELIV",
                         "descripcion": si.descripcion or "Producto",
                         "precio_unitario": float(si.precio_unitario),
                         "total": float((Decimal(str(si.cantidad)) * Decimal(str(si.precio_unitario))).quantize(Decimal("1"))),
@@ -953,6 +967,7 @@ async def invoice_and_notify_whatsapp_order(
                 payment_label=payment_human,
                 pickup_pin=pin4,
                 fecha_emision_utc=sale.created_at,
+                customer_phone=f"+{cust_phone}" if cust_phone else None,
             )
             pdf_fname = f"Factura_{sale.numero}.pdf"
             up_pdf = await meta_cloud_client.upload_media(

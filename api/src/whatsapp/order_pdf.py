@@ -13,8 +13,9 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
+import os
 from reportlab.platypus import (
-    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable, Image as RLImage
 )
 from reportlab.lib.colors import HexColor
 
@@ -310,6 +311,17 @@ def _numero_a_letras_py(monto: int) -> str:
     return " ".join(out).strip()
 
 
+def _find_logo_extra_path() -> Optional[str]:
+    candidates = [
+        "/home/intellihouse/intelimarket/ui-web/public/logo_extra.png",
+        "/home/intellihouse/intelimarket/ui-web-dist/logo_extra.png",
+        "/var/www/intelimarket-ui/current/logo_extra.png",
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../ui-web/public/logo_extra.png")),
+        os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../ui-web-dist/logo_extra.png")),
+    ]
+    return next((p for p in candidates if os.path.exists(p)), None)
+
+
 def generate_autoimpresor_invoice_pdf(
     factura_numero: str,
     order_numero: str,
@@ -325,118 +337,154 @@ def generate_autoimpresor_invoice_pdf(
     timbrado_numero: str = "18545636",
     timbrado_vigencia: str = "01/01/2026 al 31/01/2027",
     fecha_emision_utc: Optional[datetime] = None,
+    customer_phone: Optional[str] = None,
 ) -> bytes:
     """
-    Genera el PDF Oficial de Factura Autoimpresor (Punto 001-020 — Canal Digital WhatsApp)
-    para Extra Supermercado Mayorista (GRUPO SANTA TERESA E.A.S., RUC 80150377-9).
-    Cumple estrictamente zona horaria America/Asuncion y regla canónica PYG sin 'Gs.'.
+    Genera el PDF Oficial de Factura Autoimpresor A4 (001-020) con el mismo formato
+    visual que FacturaA4Modal.tsx (001-011 / administración): logo_extra.png, recuadro
+    negro Timbrado/RUC/FACTURA, checkboxes CONTADO/CRÉDITO y grilla legal SET/DNIT.
+    Cumple zona horaria America/Asuncion y regla PYG sin 'Gs.'.
     """
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
         pagesize=A4,
-        rightMargin=12 * mm,
-        leftMargin=12 * mm,
-        topMargin=12 * mm,
-        bottomMargin=12 * mm,
+        rightMargin=8 * mm,
+        leftMargin=8 * mm,
+        topMargin=8 * mm,
+        bottomMargin=8 * mm,
     )
 
-    navy = HexColor("#001654")
-    orange = HexColor("#EE7B1D")
+    black = HexColor("#000000")
+    gray_hdr = HexColor("#F3F4F6")
+    gray_box = HexColor("#F9FAFB")
+    gray_txt = HexColor("#374151")
     tz_py = ZoneInfo("America/Asuncion")
     dt_local = (fecha_emision_utc or datetime.now(tz_py)).astimezone(tz_py)
     fecha_str = dt_local.strftime("%d/%m/%Y %H:%M")
 
-    st_company = ParagraphStyle("InvComp", fontName="Helvetica-Bold", fontSize=13, textColor=navy, leading=16)
-    st_sub = ParagraphStyle("InvSub", fontName="Helvetica", fontSize=8, textColor=DARK_COLOR, leading=11)
-    st_box_center = ParagraphStyle("InvBoxC", fontName="Helvetica-Bold", fontSize=9, textColor=navy, alignment=TA_CENTER, leading=12)
-    st_fac_num = ParagraphStyle("InvNum", fontName="Helvetica-Bold", fontSize=12, textColor=orange, alignment=TA_CENTER, leading=15)
-    st_lbl = ParagraphStyle("InvLbl", fontName="Helvetica", fontSize=8.5, textColor=DARK_COLOR, leading=12)
-    st_th = ParagraphStyle("InvTH", fontName="Helvetica-Bold", fontSize=8, textColor=WHITE, alignment=TA_CENTER)
-    st_td_l = ParagraphStyle("InvTDL", fontName="Helvetica", fontSize=8, textColor=DARK_COLOR, alignment=TA_LEFT)
-    st_td_c = ParagraphStyle("InvTDC", fontName="Helvetica", fontSize=8, textColor=DARK_COLOR, alignment=TA_CENTER)
-    st_td_r = ParagraphStyle("InvTDR", fontName="Helvetica", fontSize=8, textColor=DARK_COLOR, alignment=TA_RIGHT)
-    st_td_rb = ParagraphStyle("InvTDRB", fontName="Helvetica-Bold", fontSize=8.5, textColor=DARK_COLOR, alignment=TA_RIGHT)
+    st_razon = ParagraphStyle("InvRazon", fontName="Helvetica-Bold", fontSize=11, textColor=black, leading=13)
+    st_fant = ParagraphStyle("InvFant", fontName="Helvetica-Bold", fontSize=9.5, textColor=black, leading=11.5)
+    st_sub = ParagraphStyle("InvSub", fontName="Helvetica", fontSize=7.8, textColor=gray_txt, leading=10)
+    st_timb = ParagraphStyle("InvTimb", fontName="Helvetica-Bold", fontSize=8, textColor=black, alignment=TA_CENTER, leading=10.5)
+    st_timb_sm = ParagraphStyle("InvTimbSm", fontName="Helvetica", fontSize=7, textColor=gray_txt, alignment=TA_CENTER, leading=9)
+    st_fac_bar = ParagraphStyle("InvFacBar", fontName="Helvetica-Bold", fontSize=9.5, textColor=WHITE, alignment=TA_CENTER, leading=11.5)
+    st_fac_num = ParagraphStyle("InvNum", fontName="Helvetica-Bold", fontSize=10.5, textColor=black, alignment=TA_CENTER, leading=13)
+    st_lbl = ParagraphStyle("InvLbl", fontName="Helvetica", fontSize=8.5, textColor=black, leading=11)
+    st_lbl_r = ParagraphStyle("InvLblR", fontName="Helvetica", fontSize=8.5, textColor=black, alignment=TA_RIGHT, leading=11)
+    st_th = ParagraphStyle("InvTH", fontName="Helvetica-Bold", fontSize=7.5, textColor=black, alignment=TA_CENTER, leading=9)
+    st_th_l = ParagraphStyle("InvTHL", fontName="Helvetica-Bold", fontSize=7.5, textColor=black, alignment=TA_LEFT, leading=9)
+    st_th_r = ParagraphStyle("InvTHR", fontName="Helvetica-Bold", fontSize=7.5, textColor=black, alignment=TA_RIGHT, leading=9)
+    st_td_l = ParagraphStyle("InvTDL", fontName="Helvetica", fontSize=7.8, textColor=black, alignment=TA_LEFT, leading=9.5)
+    st_td_c = ParagraphStyle("InvTDC", fontName="Helvetica", fontSize=7.8, textColor=black, alignment=TA_CENTER, leading=9.5)
+    st_td_r = ParagraphStyle("InvTDR", fontName="Helvetica", fontSize=7.8, textColor=black, alignment=TA_RIGHT, leading=9.5)
+    st_td_rb = ParagraphStyle("InvTDRB", fontName="Helvetica-Bold", fontSize=8, textColor=black, alignment=TA_RIGHT, leading=10)
 
     elements = []
 
-    # 1. CABECERA FISCAL AUTOIMPRESOR (DNIT PARAGUAY)
-    left_block = [
-        Paragraph("<b>EXTRA SUPERMERCADO MAYORISTA</b>", st_company),
+    # 1. ENCABEZADO: EMISOR + LOGO_EXTRA.PNG (IZQ) | RECUADRO TIMBRADO SET (DER) — IGUAL A FacturaA4Modal.tsx
+    logo_path = _find_logo_extra_path()
+    emisor_text = [
+        Paragraph("GRUPO SANTA TERESA E.A.S.", st_razon),
+        Paragraph("Extra Supermercado Mayorista", st_fant),
         Paragraph(
-            "<b>GRUPO SANTA TERESA E.A.S.</b><br/>"
             "Comercio al por mayor y menor de productos de supermercado<br/>"
-            "Calle Carlos Antonio López c/ Alejo García — Barrio General Díaz<br/>"
-            "Pedro Juan Caballero · Amambay · Paraguay · Tel.: +595 985 656668",
+            "Alejo García esq. Carlos Antonio López · Pedro Juan Caballero, Paraguay<br/>"
+            "Tel: +595 985 656668",
             st_sub,
         ),
     ]
-    right_block = [
-        Paragraph(
-            f"<b>TIMBRADO Nº {timbrado_numero}</b><br/>"
-            f"<font size='7.5'>Vigencia: {timbrado_vigencia}</font><br/>"
-            f"<b>RUC: 80150377-9</b><br/>"
-            f"<font size='8'>AUTOIMPRESOR · CONDICIÓN: CONTADO</font>",
-            st_box_center,
-        ),
-        Paragraph(f"<b>FACTURA</b><br/>{factura_numero}", st_fac_num),
-    ]
+    if logo_path:
+        try:
+            logo_img = RLImage(logo_path, width=32 * mm, height=13 * mm, kind="proportional")
+            left_tbl = Table([[logo_img, emisor_text]], colWidths=[34 * mm, 92 * mm])
+            left_tbl.setStyle(TableStyle([
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+            ]))
+            left_cell = left_tbl
+        except Exception:
+            left_cell = emisor_text
+    else:
+        left_cell = emisor_text
 
-    hdr_tbl = Table([[left_block, right_block]], colWidths=[116 * mm, 70 * mm])
+    timb_inner = Table(
+        [
+            [Paragraph(f"TIMBRADO Nº {timbrado_numero}", st_timb)],
+            [Paragraph(f"Válido: {timbrado_vigencia}", st_timb_sm)],
+            [Paragraph("RUC: 80150377-9", st_timb)],
+            [Paragraph("FACTURA", st_fac_bar)],
+            [Paragraph(f"Nº {factura_numero}", st_fac_num)],
+        ],
+        colWidths=[64 * mm],
+    )
+    timb_inner.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 1.5, black),
+        ("BACKGROUND", (0, 0), (-1, -1), gray_box),
+        ("BACKGROUND", (0, 3), (0, 3), black),
+        ("TOPPADDING", (0, 0), (-1, -1), 1.8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 2),
+    ]))
+
+    hdr_tbl = Table([[left_cell, timb_inner]], colWidths=[128 * mm, 66 * mm])
     hdr_tbl.setStyle(TableStyle([
-        ("BOX", (0, 0), (0, 0), 0.8, GRAY_BORDER),
-        ("BOX", (1, 0), (1, 0), 1.2, navy),
-        ("BACKGROUND", (1, 0), (1, 0), GRAY_LIGHT),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 7),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("LINEBELOW", (0, 0), (-1, 0), 1.6, black),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(hdr_tbl)
-    elements.append(Spacer(1, 3 * mm))
+    elements.append(Spacer(1, 2.5 * mm))
 
-    # 2. DATOS DEL RECEPTOR / PAGO
-    pin_str = f" &nbsp;|&nbsp; <b>PIN de Retiro:</b> {pickup_pin}" if pickup_pin else ""
+    # 2. DATOS DEL CLIENTE / RECEPTOR (RECUADRO LEGAL)
+    pin_str = f" &nbsp;·&nbsp; <b>PIN Retiro:</b> {pickup_pin}" if pickup_pin else ""
+    tel_str = customer_phone or "—"
     cust_rows = [
         [
-            Paragraph(f"<b>Fecha y Hora de Emisión:</b> {fecha_str}", st_lbl),
-            Paragraph("<b>Condición de Venta:</b> CONTADO", st_lbl),
+            Paragraph(f"<b>Fecha de Emisión:</b> {fecha_str}", st_lbl),
+            Paragraph("<b>Condición:</b> &nbsp; [X] CONTADO &nbsp;&nbsp; [ ] CRÉDITO", st_lbl_r),
         ],
         [
-            Paragraph(f"<b>Nombre o Razón Social:</b> {(customer_name or 'CONSUMIDOR FINAL').upper()}", st_lbl),
-            Paragraph(f"<b>RUC / C.I. Nº:</b> {customer_doc or '44444401-7'}", st_lbl),
+            Paragraph(f"<b>Nombre o Razón Social:</b> {(customer_name or 'SIN NOMBRE').upper()}", st_lbl),
+            Paragraph(f"<b>R.U.C. / C.I. Nº:</b> {customer_doc or '44444401-7'}", st_lbl_r),
         ],
         [
             Paragraph(f"<b>Dirección:</b> {customer_address or 'PEDRO JUAN CABALLERO'}", st_lbl),
-            Paragraph(f"<b>Medio de Pago:</b> {payment_label}", st_lbl),
+            Paragraph(f"<b>Teléfono:</b> {tel_str}", st_lbl_r),
         ],
         [
-            Paragraph(f"<b>Pedido Origen:</b> {order_numero} (Canal Oficial WhatsApp){pin_str}", st_lbl),
-            Paragraph("<b>Moneda:</b> Guaraníes (PYG)", st_lbl),
+            Paragraph(f"<b>Referencia:</b> Pedido {order_numero} (WhatsApp Oficial){pin_str}", st_lbl),
+            Paragraph(f"<b>Pago:</b> {payment_label}", st_lbl_r),
         ],
     ]
-    cust_tbl = Table(cust_rows, colWidths=[116 * mm, 70 * mm])
+    cust_tbl = Table(cust_rows, colWidths=[116 * mm, 78 * mm])
     cust_tbl.setStyle(TableStyle([
-        ("BOX", (0, 0), (-1, -1), 0.8, GRAY_BORDER),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, GRAY_BORDER),
+        ("BOX", (0, 0), (-1, -1), 0.9, black),
         ("BACKGROUND", (0, 0), (-1, -1), WHITE),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
     ]))
     elements.append(cust_tbl)
-    elements.append(Spacer(1, 3 * mm))
+    elements.append(Spacer(1, 2.5 * mm))
 
-    # 3. DETALLE DE MERCADERÍAS (COLUMNAS REGLAMENTARIAS: EXENTAS | 5% | 10%, SIN PREFIJO Gs.)
+    # 3. TABLA OFICIAL DE ÍTEMS Y MERCADERÍAS (IGUAL A FacturaA4Modal.tsx)
     t_rows = [[
-        Paragraph("Cant.", st_th),
-        Paragraph("Descripción", st_th),
-        Paragraph("Precio Unit.", st_th),
-        Paragraph("Exentas", st_th),
-        Paragraph("Gravadas 5%", st_th),
-        Paragraph("Gravadas 10%", st_th),
+        Paragraph("CANT.", st_th),
+        Paragraph("CÓDIGO", st_th),
+        Paragraph("DESCRIPCIÓN DE MERCADERÍAS Y/O SERVICIOS", st_th_l),
+        Paragraph("PRECIO UNIT.", st_th_r),
+        Paragraph("EXENTAS", st_th_r),
+        Paragraph("GRAV. 5%", st_th_r),
+        Paragraph("GRAV. 10%", st_th_r),
     ]]
     sum_ex = 0
     sum_g5 = 0
@@ -447,6 +495,7 @@ def generate_autoimpresor_invoice_pdf(
         pu = int(round(float(it.get("precio_unitario") or 0)))
         sub = int(round(float(it.get("total") or (qty * pu))))
         tasa = int(round(float(it.get("iva_tasa") if it.get("iva_tasa") is not None else 10)))
+        cod_s = str(it.get("codigo") or it.get("sku") or "—")[:18]
         c_ex = _fmt_gs(sub) if tasa == 0 else "0"
         c_5 = _fmt_gs(sub) if tasa == 5 else "0"
         c_10 = _fmt_gs(sub) if tasa == 10 else "0"
@@ -458,6 +507,7 @@ def generate_autoimpresor_invoice_pdf(
             sum_g10 += sub
         t_rows.append([
             Paragraph(qty_s, st_td_c),
+            Paragraph(cod_s, st_td_c),
             Paragraph(str(it.get("descripcion") or "Producto")[:95], st_td_l),
             Paragraph(_fmt_gs(pu), st_td_r),
             Paragraph(c_ex, st_td_r),
@@ -466,6 +516,7 @@ def generate_autoimpresor_invoice_pdf(
         ])
 
     t_rows.append([
+        Paragraph("", st_td_c),
         Paragraph("", st_td_c),
         Paragraph("<b>SUBTOTALES</b>", st_td_rb),
         Paragraph("", st_td_r),
@@ -476,17 +527,19 @@ def generate_autoimpresor_invoice_pdf(
 
     det_tbl = Table(
         t_rows,
-        colWidths=[16 * mm, 76 * mm, 24 * mm, 22 * mm, 24 * mm, 24 * mm],
+        colWidths=[13 * mm, 24 * mm, 79 * mm, 22 * mm, 18 * mm, 19 * mm, 19 * mm],
         repeatRows=1,
     )
     det_tbl.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), navy),
-        ("GRID", (0, 0), (-1, -1), 0.5, GRAY_BORDER),
+        ("BACKGROUND", (0, 0), (-1, 0), gray_hdr),
+        ("BOX", (0, 0), (-1, -1), 0.9, black),
+        ("INNERGRID", (0, 0), (-1, -1), 0.45, black),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [WHITE, GRAY_LIGHT]),
-        ("BACKGROUND", (0, -1), (-1, -1), HexColor("#F1F5F9")),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("BACKGROUND", (0, -1), (-1, -1), gray_hdr),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
     ]))
     elements.append(det_tbl)
     elements.append(Spacer(1, 2.5 * mm))
@@ -501,7 +554,7 @@ def generate_autoimpresor_invoice_pdf(
     foot_rows = [
         [
             Paragraph(f"<b>TOTAL A PAGAR (GUARANÍES):</b> SON GUARANÍES {letras}.-", st_lbl),
-            Paragraph(f"<b>₲\u00A0{_fmt_gs(tot_int)}</b>", ParagraphStyle("TotBig", fontName="Helvetica-Bold", fontSize=12, textColor=navy, alignment=TA_RIGHT)),
+            Paragraph(f"<b>{_fmt_gs(tot_int)}</b>", ParagraphStyle("TotBig", fontName="Helvetica-Bold", fontSize=11.5, textColor=black, alignment=TA_RIGHT)),
         ],
         [
             Paragraph(
@@ -510,19 +563,19 @@ def generate_autoimpresor_invoice_pdf(
                 f"<b>TOTAL IVA: {_fmt_gs(iva_tot_int)}</b>",
                 st_lbl,
             ),
-            Paragraph("<font size='7.5' color='#64748B'>Original: Cliente · Duplicado: Archivo Tributario</font>", ParagraphStyle("Orig", fontName="Helvetica", fontSize=7.5, alignment=TA_RIGHT)),
+            Paragraph("Original: Cliente · Duplicado: Archivo Tributario", ParagraphStyle("Orig", fontName="Helvetica", fontSize=7, textColor=gray_txt, alignment=TA_RIGHT)),
         ],
     ]
-    foot_tbl = Table(foot_rows, colWidths=[140 * mm, 46 * mm])
+    foot_tbl = Table(foot_rows, colWidths=[132 * mm, 62 * mm])
     foot_tbl.setStyle(TableStyle([
-        ("BOX", (0, 0), (-1, -1), 1.0, navy),
-        ("INNERGRID", (0, 0), (-1, -1), 0.5, GRAY_BORDER),
-        ("BACKGROUND", (0, 0), (-1, 0), HexColor("#FFF7ED")),
+        ("BOX", (0, 0), (-1, -1), 1.0, black),
+        ("INNERGRID", (0, 0), (-1, -1), 0.5, black),
+        ("BACKGROUND", (0, 0), (-1, 0), gray_hdr),
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 7),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-        ("TOPPADDING", (0, 0), (-1, -1), 5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
     ]))
     elements.append(foot_tbl)
 
