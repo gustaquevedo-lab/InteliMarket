@@ -60,12 +60,11 @@ async def customer_credit(
         "activo": account.activo,
         "movements": [
             {
-                "id": str(m.id),
-                "tipo": m.tipo,
-                "monto": float(m.monto),
-                "saldo_nuevo": float(m.saldo_nuevo),
-                "fecha": m.created_at.isoformat(),
-                "observaciones": m.observaciones,
+                "id": m["id"],
+                "tipo": m["tipo"],
+                "monto": m["monto"],
+                "fecha": m["fecha"].isoformat() if m["fecha"] else None,
+                "observaciones": m["referencia"],
             }
             for m in movements
         ],
