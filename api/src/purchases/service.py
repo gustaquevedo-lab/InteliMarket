@@ -2102,7 +2102,7 @@ async def get_product_supplier_comparison(
     # Registrar proveedor habitual base
     if habitual_sup_id:
         sid_str = str(habitual_sup_id)
-        costo_base = prod.ultimo_costo or prod.costo_unitario or Decimal("0")
+        costo_base = prod.ultimo_costo or prod.costo_promedio or Decimal("0")
         suppliers_data[sid_str] = {
             "supplier_id": habitual_sup_id,
             "razon_social": habitual_sup_nombre or "Proveedor Habitual",
@@ -2291,7 +2291,7 @@ async def get_product_supplier_comparison(
                 item["telefono"] = s_obj.telefono
 
     # Determinar costo de referencia
-    costo_referencia = prod.ultimo_costo or prod.costo_unitario or Decimal("0")
+    costo_referencia = prod.ultimo_costo or prod.costo_promedio or Decimal("0")
     if habitual_sup_id and str(habitual_sup_id) in suppliers_data:
         hab_p = suppliers_data[str(habitual_sup_id)]["ultimo_precio"]
         if hab_p and hab_p > 0:
@@ -2331,7 +2331,7 @@ async def get_product_supplier_comparison(
         "nombre": prod.nombre,
         "sku": prod.sku,
         "codigo_barra": prod.codigo_barra,
-        "costo_unitario_actual": prod.costo_unitario or Decimal("0"),
+        "costo_unitario_actual": prod.costo_promedio or Decimal("0"),
         "ultimo_costo": prod.ultimo_costo or Decimal("0"),
         "habitual_supplier_id": habitual_sup_id,
         "habitual_supplier_nombre": habitual_sup_nombre,

@@ -28,7 +28,7 @@ class WithholdingConfigUpdate(BaseModel):
 class WithholdingConfigResponse(BaseModel):
     id: UUID
     company_id: UUID
-    supplier_id: UUID
+    supplier_id: Optional[UUID] = None  # sin proveedor = regla general
     tipo: str
     activo: bool
     categoria: Optional[str] = None

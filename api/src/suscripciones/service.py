@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, date, timedelta
 from typing import Optional, Any
-from sqlalchemy import select, func as sa_func, and_, desc
+from sqlalchemy import Float, select, func as sa_func, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.suscripciones.models import (
@@ -517,7 +517,7 @@ async def get_dashboard(db: AsyncSession, company_id: str) -> dict:
 
     retention_r = await db.execute(
         select(
-            (sa_func.count().filter(SubscriptionPlan.status == "cancelled").cast(sa_func.Float)
+            (sa_func.count().filter(SubscriptionPlan.status == "cancelled").cast(Float)
              / sa_func.nullif(sa_func.count(), 0)) * 100
         ).where(SubscriptionPlan.company_id == company_id)
     )

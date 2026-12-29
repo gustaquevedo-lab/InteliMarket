@@ -81,7 +81,7 @@ async def public_stock(
 ):
     from sqlalchemy import text
 
-    query = "SELECT s.product_id, p.nombre, p.sku, s.cantidad, w.nombre as warehouse FROM stock s JOIN products p ON p.id = s.product_id JOIN warehouses w ON w.id = s.warehouse_id WHERE s.company_id = :cid"
+    query = "SELECT s.product_id, p.nombre, p.sku, s.cantidad, w.nombre as warehouse FROM stock s JOIN products p ON p.id = s.product_id JOIN warehouses w ON w.id = s.warehouse_id WHERE w.company_id = :cid"
     params = {"cid": company_id}
     if product_ids:
         id_list = [x.strip() for x in product_ids.split(",")]

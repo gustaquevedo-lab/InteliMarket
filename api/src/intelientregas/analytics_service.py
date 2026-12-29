@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from uuid import UUID
 from decimal import Decimal
 
-from sqlalchemy import select, func, and_
+from sqlalchemy import Integer, and_, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.intelientregas.models import Delivery, Driver, Vehicle, Route, RouteStop, DeliveryZone, DeliveryStatus
@@ -307,8 +307,8 @@ async def get_delivery_performance_kpi(db: AsyncSession, company_id: str, days: 
     r = await db.execute(
         select(
             func.count(Delivery.id),
-            func.sum(func.cast(Delivery.estado == "delivered", func.INT)),
-            func.sum(func.cast(Delivery.estado == "failed", func.INT)),
+            func.sum(cast(Delivery.estado == "delivered", Integer)),
+            func.sum(cast(Delivery.estado == "failed", Integer)),
             func.avg(Delivery.costo_delivery),
         ).where(
             Delivery.company_id == company_id,

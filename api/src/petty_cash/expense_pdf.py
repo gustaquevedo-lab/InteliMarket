@@ -527,7 +527,7 @@ def generate_expenses_analytical_report_pdf(
 
     for e in expenses:
         f_gasto = _format_date(e.get("fecha_gasto"))
-        fac = f"{e.get('tipo_comprobante', 'FAC')[:4]} {e.get('numero_factura') or 'S/N'}"
+        fac = f"{(e.get('tipo_comprobante') or 'FAC')[:4]} {e.get('numero_factura') or 'S/N'}"
         prov = f"{e.get('proveedor') or 'S/P'}<br/><font size=6.5 color='#64748B'>{e.get('ruc') or ''}</font>"
         sector = e.get("cost_center_nombre") or "-"
         forma = e.get("forma_pago_resumen") or (e.get("tipo_pago") or "-").upper()

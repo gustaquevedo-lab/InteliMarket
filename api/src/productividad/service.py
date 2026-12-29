@@ -396,7 +396,7 @@ async def get_weekly_trends(db: AsyncSession, company_id: str, weeks: int = 8) -
 async def get_dashboard(
     db: AsyncSession, company_id: str, fecha_desde: str, fecha_hasta: str,
 ) -> dict:
-    area_metrics = await get_area_metrics(db, company_id, fecha_desde, fecha_hasta)
+    area_metrics = [m.model_dump() for m in await get_area_metrics(db, company_id, fecha_desde, fecha_hasta)]
     ranking = await get_ranking(db, company_id, limit=50)
     weekly_trends = await get_weekly_trends(db, company_id)
 
