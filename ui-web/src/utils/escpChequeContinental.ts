@@ -13,6 +13,7 @@
 
 export type EscpFontStyle =
   | "normal"
+  | "normal_negrita"
   | "grande_negrita"
   | "extra_grande_negrita"
   | "condensed"
@@ -25,6 +26,7 @@ export const ESCP_FONT_STYLE_META: Record<
   { label: string; cpi: number; width60PerChar: number }
 > = {
   normal: { label: "Normal (12 CPI)", cpi: 12, width60PerChar: 5 },
+  normal_negrita: { label: "Normal Negrita (12 CPI)", cpi: 12, width60PerChar: 5 },
   grande_negrita: { label: "Grande Negrita (10 CPI)", cpi: 10, width60PerChar: 6 },
   extra_grande_negrita: { label: "Extra Grande Negrita (8.57 CPI)", cpi: 60 / 7, width60PerChar: 7 },
   condensed: { label: "Condensed (17.14 CPI)", cpi: 120 / 7, width60PerChar: 3.5 },
@@ -78,23 +80,23 @@ export const DEFAULT_LAYOUT_CONTINENTAL: ChequeContinentalLayout = {
   alturaChequeLineas: 18,
   antiWrap80Col: true,
   fields: {
-    // ── CUERPO DEL CHEQUE (calibración v4 verificada sobre foto real CT 935455) ──
-    montoNum: { y: 0, x: 7.5, style: "grande_negrita" },
-    emiDia: { y: 2.3, x: 5.6, style: "grande_negrita" },
-    emiMes: { y: 2.3, x: 6.1, style: "grande_negrita" },
-    emiAnio: { y: 2.3, x: 6.8, style: "grande_negrita" },
-    pagoDia: { y: 2.3, x: 8.0, style: "grande_negrita" },
-    pagoMes: { y: 2.3, x: 8.6, style: "grande_negrita" },
-    pagoAnio: { y: 2.3, x: 9.3, style: "grande_negrita" },
-    orden: { y: 4.5, x: 3.1, style: "normal" },
-    letrasL1: { y: 5.8, x: 3.1, style: "normal" },
-    letrasL2: { y: 7.0, x: 1.7, style: "normal" },
-    cruzado: { y: 0, x: 2.0, style: "grande_negrita" },
-    // ── TALÓN IZQUIERDO (tope derecho 1.2 antes de perforación; concepto L2 en -0.5) ──
+    // ── CUERPO DEL CHEQUE (calibración v5 — papel desplazado ~5 mm a la izquierda) ──
+    montoNum: { y: -0.5, x: 7.5, style: "grande_negrita" },
+    emiDia: { y: 2.3, x: 5.3, style: "grande_negrita" },
+    emiMes: { y: 2.3, x: 5.8, style: "grande_negrita" },
+    emiAnio: { y: 2.3, x: 6.7, style: "grande_negrita" },
+    pagoDia: { y: 2.3, x: 7.7, style: "grande_negrita" },
+    pagoMes: { y: 2.3, x: 8.3, style: "grande_negrita" },
+    pagoAnio: { y: 2.3, x: 9.2, style: "condensed_bold" },
+    orden: { y: 4.5, x: 2.9, style: "normal" },
+    letrasL1: { y: 5.9, x: 2.9, style: "normal" },
+    letrasL2: { y: 7.0, x: 1.5, style: "normal" },
+    cruzado: { y: 0, x: 1.8, style: "grande_negrita" },
+    // ── TALÓN IZQUIERDO (tope derecho 1.2 antes de perforación; orden y concepto en 0) ──
     talonVenc: { y: 0.6, x: 0.3, style: "condensed" },
     talonFecha: { y: 1.6, x: 0.1, style: "condensed" },
-    talonOrden: { y: 3.0, x: 0.1, style: "condensed" },
-    talonConcepto: { y: 4.5, x: 0.2, style: "condensed" },
+    talonOrden: { y: 3.0, x: 0, style: "condensed" },
+    talonConcepto: { y: 4.5, x: 0, style: "condensed" },
     talonConceptoL2: { y: 5.5, x: -0.5, style: "condensed" },
     talonMonto: { y: 12.5, x: 0.3, style: "condensed_bold" },
   },
@@ -405,6 +407,9 @@ function styleBytes(style: EscpFontStyle): number[] {
     case "normal":
       // 12 CPI Elite, sin condensado, sin negrita, sin doble pasada, sin doble ancho
       return [ESC, 0x4D, DC2, ESC, 0x46, ESC, 0x48, ESC, 0x57, 0x00]
+    case "normal_negrita":
+      // 12 CPI Elite + Emphasized (ESC E) + Double-Strike (ESC G)
+      return [ESC, 0x4D, DC2, ESC, 0x45, ESC, 0x47, ESC, 0x57, 0x00]
     case "grande_negrita":
       // 10 CPI Pica + Emphasized (ESC E) + Double-Strike (ESC G)
       return [ESC, 0x50, DC2, ESC, 0x45, ESC, 0x47, ESC, 0x57, 0x00]
@@ -435,18 +440,27 @@ function pushVerticalFeed(out: number[], dots216: number) {
   }
 }
 
+function pushReverseVerticalFeed(out: number[], dots216: number) {
+  let remaining = Math.round(dots216)
+  while (remaining > 0) {
+    const chunk = Math.min(255, remaining)
+    out.push(ESC, 0x6A, chunk) // ESC j n -> retrocede n/216" en modo Epson ESC/P
+    remaining -= chunk
+  }
+}
+
 function formatMontoNum(monto: number): string {
   const entero = Math.round(Math.abs(monto))
   const conPuntos = entero.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ".")
   return `*${conPuntos}*`
 }
 
-function rulerXTo60(x: number, offsetX: number): number {
+export function rulerXTo60(x: number, offsetX: number): number {
   return Math.max(0, Math.round(((x + offsetX) * 10 + 3) * 5))
 }
 
 function rulerYTo216(y: number, offsetY: number): number {
-  return Math.max(0, Math.round((y + offsetY) * 36))
+  return Math.max(-144, Math.round((y + offsetY) * 36))
 }
 
 interface PrintItem {
@@ -602,6 +616,10 @@ export function generarEscpChequeContinentalBytes(data: ChequeContinentalData): 
     if (rowY > currentYDots) {
       out.push(CR)
       pushVerticalFeed(out, rowY - currentYDots)
+      currentYDots = rowY
+    } else if (rowY < currentYDots) {
+      out.push(CR)
+      pushReverseVerticalFeed(out, currentYDots - rowY)
       currentYDots = rowY
     }
 

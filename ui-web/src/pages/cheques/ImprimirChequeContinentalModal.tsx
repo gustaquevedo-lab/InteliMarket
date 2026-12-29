@@ -13,6 +13,7 @@ import {
   cloneLayoutContinental,
   mergeLayoutContinental,
   maxCharsEntreX,
+  rulerXTo60,
   generarEscpChequeContinentalBytes,
   generarEscpPruebaAlineacionBytes,
   generarEscpReglaCalibracionBytes,
@@ -51,8 +52,7 @@ const STORAGE_KEYS = {
   PRINTER: "intelimarket_cheque_printer",
   IMPRIMIR_TALON: "intelimarket_cheque_imprimir_talon",
   PLAZA: "intelimarket_cheque_plaza",
-  LAYOUT_V4: "intelimarket_cheque_continental_layout_v4",
-  MIGRATED_LETRAS_58: "intelimarket_cheque_continental_letras_58",
+  LAYOUT_V5: "intelimarket_cheque_continental_layout_v5",
 }
 
 const CUERPO_FIELD_ROWS: { key: ChequeFieldKey; label: string }[] = [
@@ -206,7 +206,7 @@ export default function ImprimirChequeContinentalModal({
     const savedPrinter = localStorage.getItem(STORAGE_KEYS.PRINTER) || ""
     const savedTalon = localStorage.getItem(STORAGE_KEYS.IMPRIMIR_TALON)
     const savedPlaza = localStorage.getItem(STORAGE_KEYS.PLAZA) || "Pedro Juan Caballero"
-    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V4)
+    const rawLayout = localStorage.getItem(STORAGE_KEYS.LAYOUT_V5)
 
     if (savedPrinter) setSelectedPrinter(savedPrinter)
     if (savedTalon !== null) setImprimirTalon(savedTalon === "true")
@@ -214,21 +214,10 @@ export default function ImprimirChequeContinentalModal({
     if (rawLayout) {
       try {
         const parsed = JSON.parse(rawLayout)
-        const merged = mergeLayoutContinental(parsed)
-        if (
-          !localStorage.getItem(STORAGE_KEYS.MIGRATED_LETRAS_58) &&
-          parsed?.fields?.letrasL1?.y === 5.5
-        ) {
-          merged.fields.letrasL1.y = 5.8
-          localStorage.setItem(STORAGE_KEYS.LAYOUT_V4, JSON.stringify(merged))
-        }
-        localStorage.setItem(STORAGE_KEYS.MIGRATED_LETRAS_58, "1")
-        setLayout(merged)
+        setLayout(mergeLayoutContinental(parsed))
       } catch {
         setLayout(cloneLayoutContinental(DEFAULT_LAYOUT_CONTINENTAL))
       }
-    } else {
-      localStorage.setItem(STORAGE_KEYS.MIGRATED_LETRAS_58, "1")
     }
   }, [])
 
@@ -299,7 +288,7 @@ export default function ImprimirChequeContinentalModal({
 
   const persistLayout = (next: ChequeContinentalLayout) => {
     setLayout(next)
-    localStorage.setItem(STORAGE_KEYS.LAYOUT_V4, JSON.stringify(next))
+    localStorage.setItem(STORAGE_KEYS.LAYOUT_V5, JSON.stringify(next))
   }
 
   const updateLayoutGlobal = <K extends Exclude<keyof ChequeContinentalLayout, "fields">>(
@@ -505,7 +494,7 @@ export default function ImprimirChequeContinentalModal({
                   Formulario Continuo 3.0&quot; ESC/P
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full font-black bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300 border border-purple-300 dark:border-purple-700">
-                  Calibración v4.1
+                  Calibración v5
                 </span>
               </div>
               <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -773,13 +762,17 @@ export default function ImprimirChequeContinentalModal({
                 </div>
 
                 {layout.antiWrap80Col &&
-                  CUERPO_FIELD_ROWS.some(
-                    row => layout.fields[row.key].x + layout.offsetX >= 9.1
-                  ) && (
+                  CUERPO_FIELD_ROWS.some(row => {
+                    const field = layout.fields[row.key]
+                    return (
+                      rulerXTo60(field.x, layout.offsetX) >
+                      Math.floor(480 - 2 * ESCP_FONT_STYLE_META[field.style].width60PerChar) + 2
+                    )
+                  }) && (
                     <div className="p-2 bg-amber-950/50 border border-amber-500/40 rounded-lg text-[10px] text-amber-200 flex items-start gap-2">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
                       <span>
-                        Hay campos en <strong>X ≥ 9.1</strong> (ej. Pago Año en 9.3). El carro físico de la LX-300+ llega a <strong>8.0&quot; (~9.2 en la regla)</strong>; si ese texto queda unos milímetros a la izquierda, corré el papel ~5 mm a la izquierda en el tractor y bajá <strong>Offset X Global</strong> a <code>-0.3</code>.
+                        Hay campos que superan el borde físico de <strong>8.0&quot; (480/60&quot;)</strong> de la LX-300+ con la fuente seleccionada. Usá una fuente más compacta (ej. <em>Condensed Negrita</em>) o desplazá el papel hacia la izquierda en el tractor y bajá <strong>Offset X Global</strong>.
                       </span>
                     </div>
                   )}
@@ -798,7 +791,9 @@ export default function ImprimirChequeContinentalModal({
                       {CUERPO_FIELD_ROWS.map(row => {
                         const field = layout.fields[row.key]
                         const nearEdge =
-                          layout.antiWrap80Col && field.x + layout.offsetX >= 9.1
+                          layout.antiWrap80Col &&
+                          rulerXTo60(field.x, layout.offsetX) >
+                            Math.floor(480 - 2 * ESCP_FONT_STYLE_META[field.style].width60PerChar) + 2
                         return (
                           <tr key={row.key} className="hover:bg-slate-800/60">
                             <td className="py-1.5 pr-2 font-semibold text-slate-200 whitespace-nowrap">
@@ -817,7 +812,7 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={0}
+                                min={-2}
                                 max={18}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
@@ -904,7 +899,7 @@ export default function ImprimirChequeContinentalModal({
                                 value={field.y}
                                 onChange={v => updateLayoutField(row.key, { y: v })}
                                 step={0.1}
-                                min={0}
+                                min={-2}
                                 max={18}
                                 decTitle="Subir campo"
                                 incTitle="Bajar campo"
