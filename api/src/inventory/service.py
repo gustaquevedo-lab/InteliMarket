@@ -8,6 +8,7 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 import uuid
 
+from api.src.common.cantidad import a_cantidad
 from api.src.inventory.models import (
     Warehouse, Stock, InventoryMovement,
     StockTransfer, StockTransferItem,
@@ -348,7 +349,8 @@ async def get_low_stock(
 
 
 async def record_movement(db: AsyncSession, data: MovementCreate) -> InventoryMovement:
-    movement = InventoryMovement(**data.model_dump())
+    cantidad = a_cantidad(data.cantidad)
+    movement = InventoryMovement(**{**data.model_dump(), "cantidad": cantidad})
     db.add(movement)
 
     stock = await get_stock(db, str(data.warehouse_id), str(data.product_id))
@@ -363,14 +365,14 @@ async def record_movement(db: AsyncSession, data: MovementCreate) -> InventoryMo
         db.add(stock)
         await db.flush()
 
-    new_qty = stock.cantidad + data.cantidad
+    new_qty = stock.cantidad + cantidad
     stock.cantidad = new_qty
 
-    if data.cantidad > 0 and data.costo_unitario:
+    if cantidad > 0 and data.costo_unitario:
         old_cost = stock.costo_unitario or 0
-        old_qty = stock.cantidad - data.cantidad
-        if old_qty + data.cantidad > 0:
-            stock.costo_unitario = (old_cost * old_qty + data.costo_unitario * data.cantidad) / (old_qty + data.cantidad)
+        old_qty = stock.cantidad - cantidad
+        if old_qty + cantidad > 0:
+            stock.costo_unitario = (old_cost * old_qty + data.costo_unitario * cantidad) / (old_qty + cantidad)
 
     stock.updated_at = datetime.now(timezone.utc)
     await db.flush()
@@ -381,7 +383,7 @@ async def record_movement(db: AsyncSession, data: MovementCreate) -> InventoryMo
 async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.UUID | None = None) -> StockTransfer:
     if data.warehouse_origen_id == data.warehouse_destino_id:
         raise ValueError("El depósito de origen y el de destino son el mismo")
-    if not data.items or any(int(i["cantidad"]) <= 0 for i in data.items):
+    if not data.items or any(a_cantidad(i["cantidad"]) <= 0 for i in data.items):
         raise ValueError("Cada producto del traslado necesita una cantidad mayor a cero")
     transfer_code = f"TRF-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
     transfer = StockTransfer(
@@ -397,13 +399,13 @@ async def create_transfer(db: AsyncSession, data: TransferCreate, user_id: uuid.
 
     for item_data in data.items:
         pid = uuid.UUID(item_data["product_id"]) if isinstance(item_data["product_id"], str) else item_data["product_id"]
-        qty = int(item_data["cantidad"])
+        qty = a_cantidad(item_data["cantidad"])
         # Regla 06-10: validar disponible (existencia - reservada) y reservar al crear el traslado.
         src_stock = await get_stock(db, str(data.warehouse_origen_id), str(pid))
-        disponible = (src_stock.cantidad - int(src_stock.cantidad_reservada or 0)) if src_stock else 0
+        disponible = (src_stock.cantidad - a_cantidad(src_stock.cantidad_reservada or 0)) if src_stock else 0
         if disponible < qty:
             raise ValueError(f"Stock disponible insuficiente en depósito origen (pide {qty}, disponible {disponible})")
-        src_stock.cantidad_reservada = int(src_stock.cantidad_reservada or 0) + qty
+        src_stock.cantidad_reservada = a_cantidad(src_stock.cantidad_reservada or 0) + qty
         item = StockTransferItem(
             transfer_id=transfer.id,
             product_id=pid,
@@ -465,7 +467,7 @@ async def list_transfers(db: AsyncSession, company_id: str) -> list[dict]:
             "destino": wh_names.get(t.warehouse_destino_id, "—"),
             "fecha": t.created_at.astimezone(ZoneInfo("America/Asuncion")).date().isoformat() if t.created_at else None,
             "itemsCount": len(items),
-            "valorTotal": sum(i["cantidad"] * i["precio_venta"] for i in items),
+            "valorTotal": sum(int(gs(i["cantidad"] * Decimal(str(i["precio_venta"])))) for i in items),
             "estado": {"pendiente": "Borrador", "en_transito": "En Tránsito", "completada": "Recibido"}.get(t.estado, t.estado),
             "asignado": None,
             "responsable": nombres.get(t.user_id_envio),
@@ -503,7 +505,7 @@ async def complete_transfer(db: AsyncSession, transfer_id: str, user_id: uuid.UU
     for item in items:
         src_stock = origen[item.product_id]
         src_stock.cantidad -= item.cantidad_enviada
-        src_stock.cantidad_reservada = max(0, int(src_stock.cantidad_reservada or 0) - int(item.cantidad_enviada))
+        src_stock.cantidad_reservada = max(0, a_cantidad(src_stock.cantidad_reservada or 0) - a_cantidad(item.cantidad_enviada))
         for wh, signo, tipo in ((transfer_obj.warehouse_origen_id, -1, "transferencia"),
                                 (transfer_obj.warehouse_destino_id, 1, "transferencia")):
             db.add(InventoryMovement(
@@ -791,8 +793,8 @@ async def _asentar_ajuste_motor(db: AsyncSession, adjustment: InventoryAdjustmen
     from datetime import date
     try:
         from api.src.integrated_finance.auto_posting import PostingEngine, ACC_INVENTARIO, ACC_GASTOS_VARIOS
-        neto = sum(Decimal(str(it.diferencia or 0)) * Decimal(str(it.costo_unitario or 0)) for it in items)
-        neto_abs = abs(neto).quantize(Decimal("1"))
+        neto = sum(_impacto(it.diferencia or 0, it.costo_unitario or 0) for it in items)
+        neto_abs = abs(neto)
         if neto_abs > 0:
             engine = PostingEngine(db, str(adjustment.company_id))
             await engine.ensure_accounts()
@@ -855,7 +857,7 @@ async def approve_adjustment_administracion(
                 product_id=item.product_id,
                 variant_id=item.variant_id,
                 tipo="ajuste",
-                cantidad=int(item.diferencia),
+                cantidad=a_cantidad(item.diferencia),
                 costo_unitario=item.costo_unitario,
                 referencia_type="adjustment",
                 referencia_id=adjustment.id,
@@ -868,18 +870,18 @@ async def approve_adjustment_administracion(
             db.add(movement)
 
             stock = await get_stock(db, str(adjustment.warehouse_id), str(item.product_id))
-            if (adjustment.motivo_codigo or "").startswith("merma_") and (int(stock.cantidad) if stock else 0) + int(item.diferencia) < 0:
-                raise ValueError(f"La baja de {item.product_nombre} ({-int(item.diferencia)}) supera el stock ({int(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
+            if (adjustment.motivo_codigo or "").startswith("merma_") and (a_cantidad(stock.cantidad) if stock else 0) + a_cantidad(item.diferencia) < 0:
+                raise ValueError(f"La baja de {item.product_nombre} ({-a_cantidad(item.diferencia)}) supera el stock ({a_cantidad(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
             if stock:
                 # Suma la diferencia contada: lo vendido entre el conteo y la aprobacion no se pierde.
-                stock.cantidad = stock.cantidad + int(item.diferencia)
+                stock.cantidad = stock.cantidad + a_cantidad(item.diferencia)
                 stock.updated_at = datetime.now(timezone.utc)
             else:
                 stock = Stock(
                     warehouse_id=adjustment.warehouse_id,
                     product_id=item.product_id,
                     variant_id=item.variant_id,
-                    cantidad=int(item.diferencia),
+                    cantidad=a_cantidad(item.diferencia),
                     costo_unitario=item.costo_unitario,
                 )
                 db.add(stock)
@@ -1021,7 +1023,7 @@ async def approve_adjustment(db: AsyncSession, adjustment_id: str, user_id: uuid
                 product_id=item.product_id,
                 variant_id=item.variant_id,
                 tipo="ajuste",
-                cantidad=int(item.diferencia),
+                cantidad=a_cantidad(item.diferencia),
                 costo_unitario=item.costo_unitario,
                 referencia_type="adjustment",
                 referencia_id=adjustment.id,
@@ -1031,11 +1033,11 @@ async def approve_adjustment(db: AsyncSession, adjustment_id: str, user_id: uuid
             db.add(movement)
 
             stock = await get_stock(db, str(adjustment.warehouse_id), str(item.product_id))
-            if (adjustment.motivo_codigo or "").startswith("merma_") and (int(stock.cantidad) if stock else 0) + int(item.diferencia) < 0:
-                raise ValueError(f"La baja de {item.product_nombre} ({-int(item.diferencia)}) supera el stock ({int(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
+            if (adjustment.motivo_codigo or "").startswith("merma_") and (a_cantidad(stock.cantidad) if stock else 0) + a_cantidad(item.diferencia) < 0:
+                raise ValueError(f"La baja de {item.product_nombre} ({-a_cantidad(item.diferencia)}) supera el stock ({a_cantidad(stock.cantidad) if stock else 0}). Rechazala y cargala de nuevo.")
             if stock:
                 # Suma la diferencia contada: lo vendido entre el conteo y la aprobacion no se pierde.
-                stock.cantidad = stock.cantidad + int(item.diferencia)
+                stock.cantidad = stock.cantidad + a_cantidad(item.diferencia)
                 stock.updated_at = datetime.now(timezone.utc)
 
     adjustment.estado = "aprobado"
@@ -1240,7 +1242,7 @@ async def record_quick_merma(
     if await regla_empresa(db, comp_uuid, CONTROL_ESTRICTO):
         # 06-14: la baja no descuenta sola; espera las dos firmas, que mueven el stock y hacen el asiento.
         stock = await get_stock(db, warehouse_id, product_id)
-        hay, n = int(stock.cantidad) if stock else 0, int(cantidad)
+        hay, n = a_cantidad(stock.cantidad) if stock else 0, a_cantidad(cantidad)
         if n <= 0:
             raise ValueError("La cantidad de merma debe ser mayor a 0")
         if n > hay:
@@ -1275,7 +1277,7 @@ async def record_quick_merma(
     # 2. Obtener stock actual y rechazar si merma > stock (06-14)
     stock = await get_stock(db, warehouse_id, product_id)
     stock_actual = stock.cantidad if stock else 0
-    qty_int = int(cantidad)
+    qty_int = a_cantidad(cantidad)
     if qty_int <= 0:
         raise ValueError("La cantidad de merma debe ser mayor a 0")
     if qty_int > stock_actual:
@@ -1288,7 +1290,7 @@ async def record_quick_merma(
         product_id=prod_uuid,
         cantidad_sistema=stock_actual,
         cantidad_fisica=nuevo_stock,
-        diferencia=-int(cantidad),
+        diferencia=-a_cantidad(cantidad),
         costo_unitario=costo,
     )
     db.add(adj_item)
@@ -1299,7 +1301,7 @@ async def record_quick_merma(
         warehouse_id=wh_uuid,
         product_id=prod_uuid,
         tipo="merma",
-        cantidad=-int(cantidad),
+        cantidad=-a_cantidad(cantidad),
         costo_unitario=costo,
         referencia_type="adjustment",
         referencia_id=adjustment.id,
@@ -1328,7 +1330,7 @@ async def record_quick_merma(
         "product_nombre": product.nombre,
         "cantidad_merma": cantidad,
         "costo_unitario": costo,
-        "impacto_financiero_gs": cantidad * costo,
+        "impacto_financiero_gs": int(gs(Decimal(str(cantidad)) * Decimal(str(costo)))),
         "stock_restante": nuevo_stock,
     }
 
@@ -1346,8 +1348,8 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
                     COUNT(DISTINCT s.product_id) as total_skus_almacenados,
                     COALESCE(SUM(s.cantidad), 0) as total_unidades_fisicas,
                     COALESCE(SUM(s.cantidad_reservada), 0) as total_unidades_reservadas,
-                    COALESCE(SUM(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) FILTER (WHERE s.cantidad > 0), 0) as valor_total_costo,
-                    COALESCE(SUM(s.cantidad * COALESCE(p.precio_venta, 0)), 0) as valor_total_venta_proyectada,
+                    COALESCE(SUM(CEIL(s.cantidad * COALESCE(NULLIF(s.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0))) FILTER (WHERE s.cantidad > 0), 0) as valor_total_costo,
+                    COALESCE(SUM(CEIL(s.cantidad * COALESCE(p.precio_venta, 0))), 0) as valor_total_venta_proyectada,
                     (SELECT COUNT(*) FROM products q
                      WHERE q.company_id = :comp_id AND q.activo AND q.tipo <> 'servicio'
                        AND COALESCE((SELECT SUM(x.cantidad) FROM stock x WHERE x.product_id = q.id), 0) <= 0
@@ -1362,7 +1364,7 @@ async def get_inventory_stats(db: AsyncSession, company_id: str) -> dict:
             mermas_agg AS (
                 SELECT 
                     COALESCE(COUNT(im.id), 0) as cant_mermas_mes,
-                    COALESCE(SUM(ABS(im.cantidad) * COALESCE(im.costo_unitario, 0)), 0) as monto_mermas_mes_gs
+                    COALESCE(SUM(CEIL(ABS(im.cantidad) * COALESCE(im.costo_unitario, 0))), 0) as monto_mermas_mes_gs
                 FROM inventory_movements im
                 WHERE im.company_id = :comp_id 
                   AND im.tipo = 'merma'
@@ -1441,7 +1443,7 @@ async def get_lots_expiries(
             sl.cantidad as cantidad_inicial,
             sl.cantidad_disponible,
             sl.costo_unitario,
-            (sl.costo_unitario * sl.cantidad_disponible) as costo_total_disponible,
+            CEIL(sl.costo_unitario * sl.cantidad_disponible) as costo_total_disponible,
             sl.fecha_ingreso,
             sl.fecha_vencimiento,
             CASE 
@@ -1495,8 +1497,8 @@ async def get_lots_expiries(
             "product_nombre": r.product_nombre,
             "product_codigo": r.product_codigo,
             "categoria": r.categoria.strip() if r.categoria else "General",
-            "cantidad_inicial": int(r.cantidad_inicial or 0),
-            "cantidad_disponible": int(r.cantidad_disponible or 0),
+            "cantidad_inicial": a_cantidad(r.cantidad_inicial or 0),
+            "cantidad_disponible": a_cantidad(r.cantidad_disponible or 0),
             "costo_unitario": float(r.costo_unitario or 0),
             "costo_total_disponible": float(r.costo_total_disponible or 0),
             "fecha_ingreso": r.fecha_ingreso.isoformat() if r.fecha_ingreso else None,

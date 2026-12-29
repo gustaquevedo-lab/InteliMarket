@@ -128,8 +128,8 @@ class ProductResponse(BaseModel):
     tiene_serial: Optional[bool] = False
     stock_minimo: Optional[int] = 0
     stock_maximo: Optional[int] = None
-    stock_actual: Optional[int] = 0
-    stock_disponible: Optional[int] = 0
+    stock_actual: Optional[int | float] = 0
+    stock_disponible: Optional[int | float] = 0
     peso_kg: Optional[Decimal] = None
     unidades_por_caja: Optional[Decimal] = None
     caja_unitaria_factor: Optional[Decimal] = None

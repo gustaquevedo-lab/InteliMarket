@@ -9,7 +9,7 @@ from datetime import date
 
 class InventoryCountItem(BaseModel):
     product_id: UUID
-    cantidad_real: int = Field(..., ge=0)
+    cantidad_real: int | float = Field(..., ge=0)
     lote: Optional[str] = None
     fecha_vencimiento: Optional[date] = None
 
@@ -21,9 +21,9 @@ class InventoryCountInput(BaseModel):
 
 class InventoryDiscrepancy(BaseModel):
     product_id: UUID
-    cantidad_sistema: int
-    cantidad_real: int
-    diferencia: int
+    cantidad_sistema: int | float
+    cantidad_real: int | float
+    diferencia: int | float
 
 
 class InventoryCountResult(BaseModel):
@@ -33,8 +33,8 @@ class InventoryCountResult(BaseModel):
 
 class ReceiveRemitItem(BaseModel):
     product_id: UUID
-    cantidad_recibida: int = Field(..., ge=0)
-    cantidad_bonificada: int = Field(0, ge=0)
+    cantidad_recibida: int | float = Field(..., ge=0)
+    cantidad_bonificada: int | float = Field(0, ge=0)
     lote: Optional[str] = None
     fecha_vencimiento: Optional[date] = None
 

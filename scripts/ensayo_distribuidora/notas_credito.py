@@ -87,7 +87,7 @@ async def main():
                 de_mas = any(vend.get((n["IDFACVENTA"], y["IDPRODUCTOS"].strip()), 0) < float(acred.get((n["IDFACVENTA"], y["IDPRODUCTOS"].strip()), 0)) for y in x) or sum(ent(m["MONTO"]) for m in leg("SELECT MONTO FROM notacredito WHERE IDFACVENTA=%s", n["IDFACVENTA"])) > ent(leg("SELECT MONTO FROM fac_ventas WHERE IDFACVENTAS=%s", n["IDFACVENTA"])[0]["MONTO"])
                 (pasadas if de_mas else err).append((i, tipo, str(e)[:160])); continue
             espejo[str(r.id)] = i
-            res[(tipo, "con numero" if r.nota_credito_numero else r.nota_credito_error)] += 1; entra += 0 if n["DESCUENTO"] else sum(math.ceil(y["CANTIDAD"]) for y in x)  # la existencia es entera
+            res[(tipo, "con numero" if r.nota_credito_numero else r.nota_credito_error)] += 1; entra += 0 if n["DESCUENTO"] else sum(y["CANTIDAD"] for y in x)
             iva = lambda k: sum(ent(y["IMPUESTO"]) for y in x if float(y["TSIVA"]) == k)
             a = (int(r.total), str(r.vendedor_codigo or "").lstrip("0"), str(r.customer_id), str(r.warehouse_id)); b = (ent(n["MONTO"]), str(n["IDVENDEDOR"] or "").strip().lstrip("0"), u("cli", n["IDCLIENTE"].strip()), u("wh", n["IDDEPOSITO"]))
             if any(y["CANTIDAD"] % 1 for y in x) and abs(a[0] - b[0]) <= len(x): b = (a[0], *b[1:])  # kilos: 1 Gs hacia arriba
@@ -96,7 +96,7 @@ async def main():
         print("      ", dict(res), f"{time.time() - t:.0f} s")
         print(f"       frenadas porque el legacy acredito mas de lo vendido: {len(pasadas)}", pasadas)
         igual(f"{len(notas)} notas rehechas: rechazadas sin razon", len(err), 0, err); igual("con monto, IVA, vendedor, cliente o deposito distinto", len(dif), 0, dif)
-        igual("unidades que volvieron a la existencia", float((await stock()).scalar() - antes), float(entra))
+        igual("unidades que volvieron a la existencia", round(float((await stock()).scalar() - antes), 2), round(float(entra), 2))
 
         # 03-24: las mismas notas vistas por comisiones, metas, informes y libro de IVA: migradas contra hechas aca
         import datetime

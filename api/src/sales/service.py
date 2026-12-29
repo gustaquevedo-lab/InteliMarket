@@ -1,9 +1,9 @@
 """Sales service"""
 
+from api.src.common.cantidad import a_cantidad
 from api.src.common.ventas import VENTA_HECHA
 from api.src.common.company import datos_empresa, logo_origen, rotulo, unir
 from api.src.common.money import gs, iva_incluido
-import math
 import logging
 import base64
 import os
@@ -842,8 +842,8 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
     pedido: dict = {}
     for item_data in data.items:
         if item_data.product_id not in servicios:
-            # Regla 03-03: no truncar decimales (2,5 kg -> 3 en stock entero)
-            pedido[item_data.product_id] = pedido.get(item_data.product_id, 0) + int(math.ceil(float(item_data.cantidad)))
+            # Regla 03-21: 2,5 kg descuentan 2,5
+            pedido[item_data.product_id] = pedido.get(item_data.product_id, 0) + a_cantidad(item_data.cantidad)
 
     if pedido and not data.warehouse_id:
         # Regla 06-05: con varios depósitos no se elige uno al azar
@@ -872,7 +872,7 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
     for item_data in data.items:
         if item_data.product_id in servicios:
             continue
-        qty_to_deduct = int(math.ceil(float(item_data.cantidad)))
+        qty_to_deduct = a_cantidad(item_data.cantidad)
         warehouse_id = None
         stock = filas[item_data.product_id]
         if stock:
@@ -896,7 +896,7 @@ async def _deduct_stock_for_sale(db: AsyncSession, sale: Sale, data: SaleCreate)
             for lot in lots:
                 if remaining <= 0:
                     break
-                deduct = min(remaining, int(lot.cantidad_disponible))
+                deduct = min(remaining, lot.cantidad_disponible)
                 lot.cantidad_disponible -= deduct
                 lot.cantidad -= deduct
                 actual_cost += Decimal(str(deduct)) * Decimal(str(lot.costo_unitario))
@@ -1846,7 +1846,7 @@ async def cancel_sale(
             stock_q = stock_q.where(Stock.warehouse_id == origin_wh)
         stock = (await db.execute(stock_q.limit(1).with_for_update().execution_options(populate_existing=True))).scalar_one_or_none()
         if stock:
-            qty = math.ceil(item.cantidad)   # lo mismo que descontó la venta
+            qty = a_cantidad(item.cantidad)   # lo mismo que descontó la venta
             stock.cantidad += qty
             stock.updated_at = datetime.now(timezone.utc)
 

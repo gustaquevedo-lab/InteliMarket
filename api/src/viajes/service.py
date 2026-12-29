@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional
@@ -12,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import case, select, delete, func, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.cantidad import a_cantidad
 from api.src.viajes.models import Trip, TripStop, TripStopItem, TripVehicle
 from api.src.viajes.schemas import (
     BatchInvoiceRequest,
@@ -244,7 +244,7 @@ async def validate_trip_batch(db: AsyncSession, trip_id: str, company_id: str) -
             sum_items += Decimal(str(it.total or 0))
             prod_ids.add(it.product_id)
             key = (wh_id, str(it.product_id))
-            demanda[key] = demanda.get(key, 0) + int(math.ceil(float(it.cantidad or 0)))
+            demanda[key] = demanda.get(key, 0) + a_cantidad(it.cantidad)
 
         if abs(Decimal(str(order.total or 0)) - sum_items) > Decimal("1"):
             errores.append(f"Pedido {order.numero}: total ({order.total}) distinto al detalle ({sum_items})")
@@ -267,7 +267,7 @@ async def validate_trip_batch(db: AsyncSession, trip_id: str, company_id: str) -
             if wh_id:
                 q = q.where(Stock.warehouse_id == UUID(wh_id))
             st = (await db.execute(q.order_by(Stock.cantidad.desc()).limit(1))).scalar_one_or_none()
-            hay = int(st.cantidad or 0) if st else 0
+            hay = st.cantidad if st else 0
             if hay < cant_req:
                 faltantes.append({
                     "product_id": pid_str,

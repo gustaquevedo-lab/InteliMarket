@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react"
+import CantidadInput from "../../components/CantidadInput"
 import { ArrowLeftRight, Search, Plus, Trash2, CheckCircle2, Printer, Sparkles, Eye, Loader2 } from "lucide-react"
 import { api, type Warehouse, type Product } from "../../api"
 import { useToast } from "../../context/ToastContext"
@@ -272,7 +273,7 @@ export default function TransferenciasPage() {
               {newItems.map(it => (
                 <div key={it.product_id} className="flex items-center gap-2 border rounded p-2 bg-gray-50 text-sm">
                   <span className="flex-1">{it.sku} — {it.nombre}</span>
-                  <input type="number" min={1} value={it.cantidad} onChange={e => setNewItems(prev => prev.map(x => x.product_id === it.product_id ? { ...x, cantidad: Math.max(1, Number(e.target.value) || 1) } : x))} className="w-20 border rounded px-2 py-1 text-right" />
+                  <CantidadInput aria-label={`Cantidad de ${it.nombre}`} className="w-20 border rounded px-2 py-1 text-right" valor={it.cantidad} onCambio={(cantidad) => setNewItems(prev => prev.map(x => x.product_id === it.product_id ? { ...x, cantidad } : x))} />
                   <button onClick={() => setNewItems(prev => prev.filter(x => x.product_id !== it.product_id))} className="text-red-500"><Trash2 size={14} /></button>
                 </div>
               ))}

@@ -78,9 +78,9 @@ async def base():
 async def stock_para(items):
     """Devuelve al deposito lo que el legacy vendio despues de la foto: la mercaderia estaba el dia que se repite."""
     dem = collections.Counter()
-    for i in items: dem[(u5(f"wh:{i['IDDEPOSITO']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}"))] += ent(i["CANTIDAD"])
+    for i in items: dem[(u5(f"wh:{i['IDDEPOSITO']}"), u5(f"prod:{cod(i['IDPRODUCTOS'])}"))] += float(i["CANTIDAD"] or 0)
     for (w, p), n in dem.items():
-        await q("UPDATE stock SET cantidad=GREATEST(cantidad,0)+CAST(:n AS int) WHERE warehouse_id=:w AND product_id=:p", n=n, w=w, p=p)
+        await q("UPDATE stock SET cantidad=GREATEST(cantidad,0)+CAST(:n AS numeric) WHERE warehouse_id=:w AND product_id=:p", n=n, w=w, p=p)
         if not await q("SELECT 1 FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p):
             await q("INSERT INTO stock(id,warehouse_id,product_id,cantidad,cantidad_reservada) VALUES(gen_random_uuid(),:w,:p,:n,0)", n=n, w=w, p=p)
     return dem
@@ -158,7 +158,7 @@ async def cargas(h, D):
         s_ = sum((i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] for i in items[f["IDFACVENTAS"]])
         if abs(s_ - f["MONTO"]) > 5: malas.add(f["IDFACVENTAS"]); C["factura mal sumada en el legacy (se compara contra sus lineas)"]["n"] += 1; f["MONTO"] = ent(s_); [i.update(IMPUESTO=(i["PRECVENTA"] - i["DESCUENTO"]) * i["CANTIDAD"] * float(prod[cod(i["IDPRODUCTOS"])]["IMPUESTO"]) / (100 + float(prod[cod(i["IDPRODUCTOS"])]["IMPUESTO"]))) for i in items[f["IDFACVENTAS"]]]
     dem = await stock_para([i for l in items.values() for i in l])
-    foto = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
+    foto = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad::float,cantidad_reservada::float FROM stock")}
     numeros = lambda: q("SELECT (SELECT md5(string_agg(f::text,'' ORDER BY f::text)) FROM punto_emision_secuencias f),(SELECT count(*) FROM sales),(SELECT count(*) FROM inventory_movements)"); num0 = await numeros()
     porcarga = grupo(F, lambda f: f["IDRESUMEN"]); resumen = grupo(D["item_resumen"], lambda i: i["ID_RESUMEN"]); hechos = {}
     for c in D["cargas"]:
@@ -171,8 +171,8 @@ async def cargas(h, D):
             cerca("total del pedido", int(float(o["total"])), sum(ent(f["MONTO"]) for f in fs), partidas(its), f"carga {rid} cliente {fs[0]['IDCLIENTE']} " + " ".join(f"{cod(i['IDPRODUCTOS'])}:{i['CANTIDAD']}x{i['PRECVENTA']}-{i['DESCUENTO']}" for i in its if i["CANTIDAD"] % 1)); hechos[rid].append((o, fs, its))
     igual("pedir no gasta numeros de factura ni crea ventas ni movimientos (01-01)", [tuple(x) for x in await numeros()], [tuple(x) for x in num0])
     # 01-02 reserva
-    ahora = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
-    for k, n in dem.items(): igual("reserva sube lo pedido y el stock no se mueve", (ahora[k][0] - foto[k][0], ahora[k][1] - foto[k][1]), (0, n), f"producto {k[1][:8]}")
+    ahora = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad::float,cantidad_reservada::float FROM stock")}
+    for k, n in dem.items(): igual("reserva sube lo pedido y el stock no se mueve", (round(ahora[k][0] - foto[k][0], 2), round(ahora[k][1] - foto[k][1], 2)), (0, round(n, 2)), f"producto {k[1][:8]}")
     for c in D["cargas"]:
         rid = c["IDFACRESUMEN"]
         for o, *_ in hechos[rid]: await aprobar(h, o)
@@ -205,8 +205,8 @@ async def cargas(h, D):
             v = (await q("SELECT s.total,s.iva_10,s.iva_5 FROM sales s JOIN sales_orders o ON o.sale_id=s.id WHERE o.id=:o", o=o["id"]))[0]
             cerca("total de cada factura", int(v[0]), sum(ent(f["MONTO"]) for f in fs), partidas(its), f"carga {rid} cliente {fs[0]['IDCLIENTE']}")
             cerca("IVA de cada factura", int((v[1] or 0) + (v[2] or 0)), int(round(sum(i["IMPUESTO"] for i in its))), len(its) + 1, f"carga {rid} cliente {fs[0]['IDCLIENTE']}")
-    fin = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad,cantidad_reservada FROM stock")}
-    for k, n in dem.items(): igual("facturar baja el stock y libera la reserva", (foto[k][0] - fin[k][0], fin[k][1] - foto[k][1]), (n, 0), f"producto {k[1][:8]}")
+    fin = {(str(r[0]), str(r[1])): (r[2], r[3]) for r in await q("SELECT warehouse_id,product_id,cantidad::float,cantidad_reservada::float FROM stock")}
+    for k, n in dem.items(): igual("facturar baja el stock y libera la reserva", (round(foto[k][0] - fin[k][0], 2), round(fin[k][1] - foto[k][1], 2)), (round(n, 2), 0), f"producto {k[1][:8]}")
 
 
 CLIENTE_CAJA = "cli:3393"   # movimiento no guarda el cliente; el pagaré del 23/12 es de este
@@ -329,7 +329,7 @@ async def cajas(h, D):
                             # 04-19: la base de comision suma los renglones negativos de cada vendedor
                             com = await q("SELECT COALESCE(sum(-n.total),0), bool_and(n.vendedor_codigo IS NOT DISTINCT FROM v.vendedor_codigo), max(v.vendedor_codigo) FROM sales v JOIN returns r ON r.sale_id=v.id JOIN notas_credito_debito d ON d.id=r.nota_credito_id LEFT JOIN sales n ON n.numero='NC'||d.numero AND n.company_id=v.company_id AND n.total<0 WHERE v.id=:v", v=venta[nfac[s[1]]])
                             igual("el rechazo resta en la comision del mismo vendedor", (int(com[0][0]), com[0][1], bool(com[0][2])), (int(sum(x[1] for x in nc)), True, True), det)
-                            igual("unidades que vuelven al deposito", int((await hay_())[0][0] - st), sum(math.ceil(z["CANTIDAD"]) for z in lin), det)
+                            igual("unidades que vuelven al deposito", round(float((await hay_())[0][0] - st), 2), round(sum(z["CANTIDAD"] for z in lin), 2), det)
                             todo = all(float(x[1]) == rec[x[0]] for x in its); igual("estado de la parada", (await q("SELECT estado FROM trip_stops WHERE id=:s", s=s[0]))[0][0], "rechazado_total" if todo else "rechazado_parcial", det)
                     como("sup"); a = await h.post(p(RUTA["llegada"]), json=dict(km_llegada=int(rs[-1]["KILOMLLEGADA"]))); cierto("llegada registrada", a.status_code == 200, a.text[:200])
                     v = (await q("SELECT patente,chofer_nombre,ayudante_nombre,km_salida,km_llegada FROM trips WHERE id=:t", t=t["id"]))[0]
@@ -438,7 +438,7 @@ async def fijar_stock(w, p, n):
     await q("DELETE FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p)
     await q("INSERT INTO stock(id,warehouse_id,product_id,cantidad,cantidad_reservada) VALUES(gen_random_uuid(),:w,:p,:n,0)", w=w, p=p, n=n)
 async def hay(w, p):
-    r = await q("SELECT cantidad,cantidad_reservada FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p); return tuple(map(int, r[0])) if r else (0, 0)
+    r = await q("SELECT cantidad,cantidad_reservada FROM stock WHERE warehouse_id=:w AND product_id=:p", w=w, p=p); return tuple(map(float, r[0])) if r else (0, 0)
 
 
 async def traslados(h, D):
@@ -573,7 +573,7 @@ async def compras(h, D):
         igual("lineas guardadas", (await q("SELECT count(*) FROM purchase_order_items WHERE purchase_order_id=:i", i=x[3]))[0][0], len(its), et)
         for p, n in mov.items():
             c = h_.get(p); ex = int(round(float(c["EXISTTOT"]))) if c else 10 ** 5; pid = u5(f"prod:{p}")
-            igual("existencia despues de la compra", (await hay(w, pid))[0], ex + int(round(n)), f"{et} {p}")
+            igual("existencia despues de la compra", round((await hay(w, pid))[0], 2), round(ex + n, 2), f"{et} {p}")
             y = (await q("SELECT costo_promedio, ultimo_costo FROM products WHERE id=:p", p=pid))[0]; una = [i for i in its if cod(i["IDPRODUCTO"]) == p]
             if c and len(una) == 1 and n > 0 and n % 1 == 0:   # por kilo: InteliMarket no guarda decimales de existencia
                 cerca("costo promedio", float(y[0]), float(c["PPNUEVO"]), 1.5, f"{et} {p}"); cerca("ultimo costo", float(y[1]), float(una[0]["PRECIOCOSTO"]), 1, f"{et} {p}")
@@ -731,7 +731,7 @@ async def notas(h, D):
         async def hay(): return (await q("SELECT COALESCE(SUM(cantidad),0) FROM stock"))[0][0]
         a = await hay()
         for n in fisicas: await nota_de_credito(h, n, n["items"], sid, u5(f"fac:{n['IDFACVENTA']}"), iva)
-        igual("unidades que volvieron a la existencia", int(await hay() - a), sum(math.ceil(x["CANTIDAD"]) for n in fisicas for x in n["items"]), det)
+        igual("unidades que volvieron a la existencia", round(float(await hay() - a), 2), round(sum(x["CANTIDAD"] for n in fisicas for x in n["items"]), 2), det)
         for n in desc[:-1]: await nota_de_credito(h, n, [], sid, u5(f"fac:{n['IDFACVENTA']}"), iva)
         parcial = sum(ent(n["MONTO"]) for n in desc[:-1])
         async def autorizar():

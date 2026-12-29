@@ -18,6 +18,7 @@ from datetime import date, timedelta
 from typing import Optional
 from sqlalchemy import text, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
+from api.src.common.cantidad import a_cantidad
 from api.src.financial.models import SupplierInvoice
 from api.src.common.money import gs, iva_incluido
 
@@ -422,7 +423,7 @@ async def get_sales_by_category(db: AsyncSession, company_id: Optional[str] = No
     return [
         {
             "categoria": r["categoria"],
-            "cantidad": int(r["cantidad"]),
+            "cantidad": a_cantidad(r["cantidad"]),
             "monto": float(r["monto"]),
             "porcentaje": round((float(r["monto"]) / total) * 100, 1),
         }
@@ -469,7 +470,7 @@ async def get_sales_by_product(db: AsyncSession, company_id: Optional[str] = Non
         {
             "producto": r["producto"],
             "sku": r["sku"],
-            "cantidad": int(r["cantidad"]),
+            "cantidad": a_cantidad(r["cantidad"]),
             "monto": float(r["monto"]),
             "costo": float(r["costo"] or 0),
             "margen": round(margen_bruto(float(r["monto"]), float(r["iva"] or 0), float(r["costo"] or 0))["margen_bruto_pct"], 1),
@@ -620,7 +621,7 @@ async def get_sales_daily_consolidation(db: AsyncSession, company_id: str, fecha
 
 def _con_porcentaje(filas: list, clave: str) -> list:
     total = sum(float(r["monto"] or 0) for r in filas)
-    return [{clave: r[clave], "cantidad": int(r["cantidad"]), "monto": float(r["monto"] or 0), "porcentaje": _pct(float(r["monto"] or 0), total)} for r in filas]
+    return [{clave: r[clave], "cantidad": a_cantidad(r["cantidad"]), "monto": float(r["monto"] or 0), "porcentaje": _pct(float(r["monto"] or 0), total)} for r in filas]
 
 
 async def get_sales_by_payment_method(db: AsyncSession, company_id: str, fecha_desde: Optional[date] = None, fecha_hasta: Optional[date] = None) -> list:
@@ -694,7 +695,7 @@ async def get_inventory_summary(db: AsyncSession, company_id: Optional[str] = No
         SELECT
             COUNT(DISTINCT s.product_id) as total_productos,
             COALESCE(SUM(s.cantidad), 0) as total_unidades,
-            COALESCE(SUM(s.cantidad * COALESCE(s.costo_unitario, 0)), 0) as valor_total
+            COALESCE(SUM(CEIL(s.cantidad * COALESCE(s.costo_unitario, 0))), 0) as valor_total
         FROM stock s
         JOIN warehouses w ON w.id = s.warehouse_id
         WHERE {where}
@@ -741,7 +742,7 @@ async def get_inventory_detail(db: AsyncSession, company_id: Optional[str] = Non
             s.cantidad_reservada as reservada,
             s.cantidad - s.cantidad_reservada as disponible,
             s.costo_unitario as costo_promedio,
-            s.cantidad * COALESCE(s.costo_unitario, 0) as valor_total,
+            CEIL(s.cantidad * COALESCE(s.costo_unitario, 0)) as valor_total,
             CASE WHEN s.cantidad - s.cantidad_reservada <= p.stock_minimo THEN true ELSE false END as bajo_stock
         FROM stock s
         JOIN products p ON p.id = s.product_id
@@ -784,8 +785,8 @@ async def get_inventory_rotation(db: AsyncSession, company_id: Optional[str] = N
     results = (await _exec(db, query, {"company_id": company_id})).all()
     items = []
     for r in results:
-        ventas_30d = int(r["ventas_30d"] or 0)
-        stock = int(r["stock_actual"] or 0)
+        ventas_30d = a_cantidad(r["ventas_30d"])
+        stock = a_cantidad(r["stock_actual"])
         if ventas_30d > 0:
             dias = round((stock / ventas_30d) * 30, 1)
             clasificacion = "A" if ventas_30d > 100 else "B" if ventas_30d > 30 else "C" if ventas_30d > 5 else "D"
@@ -1086,7 +1087,7 @@ async def get_fifo_costing(db: AsyncSession, company_id: Optional[str] = None, p
             }
 
         costo = float(r["costo_unitario"])
-        cantidad = int(r["cantidad_disponible"])
+        cantidad = a_cantidad(r["cantidad_disponible"])
         costo_total = float(r["costo_total"])
 
         products[pid]["total_stock"] += cantidad
@@ -1157,7 +1158,7 @@ async def get_lifo_costing(db: AsyncSession, company_id: Optional[str] = None, p
             }
 
         costo = float(r["costo_unitario"])
-        cantidad = int(r["cantidad_disponible"])
+        cantidad = a_cantidad(r["cantidad_disponible"])
         costo_total = float(r["costo_total"])
 
         products[pid]["total_stock"] += cantidad

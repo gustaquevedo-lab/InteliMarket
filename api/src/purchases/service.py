@@ -1,5 +1,6 @@
 """Purchases service — suppliers, orders, receipts, requisitions, forecasting, suggestions, budgets, reports"""
 
+from api.src.common.cantidad import a_cantidad, de_bultos
 from api.src.common.money import gs, iva_incluido
 from sqlalchemy import select, text, case, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -824,7 +825,7 @@ async def create_receipt(db: AsyncSession, data: ReceiptCreate) -> PurchaseRecei
 
     for item_data in data.items:
         cost = item_data.costo_unitario
-        qty = round(float(item_data.cantidad_recibida))
+        qty = a_cantidad(item_data.cantidad_recibida)
 
         po_price = po_price_map.get(str(item_data.product_id))
         if po_price and po_price > 0:
@@ -1122,7 +1123,7 @@ async def cancel_receipt(db: AsyncSession, receipt_id: str) -> PurchaseReceipt:
             await libro.revertir(db, receipt.company_id, "compra", inv_id)
 
     for item in receipt.items:
-        qty = round(float(item.cantidad_recibida))
+        qty = a_cantidad(item.cantidad_recibida)
 
         # Con lote cargado la referencia es "lote - recepción"
         lots = (await db.execute(
@@ -1750,7 +1751,7 @@ async def generate_purchase_suggestions(db: AsyncSession, company_id: str) -> di
                 select(Stock).where(Stock.product_id == pid)
             )
             stocks = list(stock_result.scalars().all())
-            current_stock = Decimal(str(sum(int(s.cantidad) for s in stocks)))
+            current_stock = Decimal(str(sum(s.cantidad for s in stocks)))
 
             # Preventa pendiente de Inteliforce / ventas en calle
             pending_orders_res = await db.execute(
@@ -3736,7 +3737,7 @@ async def create_direct_purchase_invoice(
     for it in items:
         # Como viene en la factura: tantos bultos de tantas unidades, precio y descuento por bulto
         upe = Decimal(str(it.get("unidades_empaque") or 1))
-        qty = Decimal(str(it.get("cantidad") or 0)) * upe
+        qty = Decimal(de_bultos(it.get("cantidad"), upe))
         precio = Decimal(str(it.get("precio_unitario") or 0)) / upe
         if it.get("total") is not None and qty:  # el importe impreso en la linea manda sobre precio x cantidad
             desc = precio - abs(Decimal(str(it["total"])) / qty)
@@ -3807,7 +3808,7 @@ async def create_direct_purchase_invoice(
     for ni in norm_items:
         if ni["is_service"] or not ni["product_id"] or not warehouse_id:
             continue
-        qty_int = int(round(float(ni["qty"])))
+        qty_int = a_cantidad(ni["qty"])
         if qty_int == 0:
             continue
         st = (await db.execute(

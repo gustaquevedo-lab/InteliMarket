@@ -1,4 +1,3 @@
-import math
 from decimal import Decimal
 from datetime import datetime, timezone
 import uuid
@@ -7,6 +6,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, text, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.cantidad import a_cantidad
 from api.src.sales_orders.models import OrderBacklog, SalesOrder, SalesOrderItem
 from api.src.sales_orders.schemas import OrderItemInput, SalesOrderCreate, SalesOrderUpdate
 from api.src.customers.models import Customer
@@ -74,9 +74,9 @@ async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, ite
     stock_by_prod = {s.product_id: s for s in res.scalars().all()}
     cortos = []
     for pid, qty in items_qty.items():
-        qty_int = int(math.ceil(float(qty)))
+        qty_int = a_cantidad(qty)
         st = stock_by_prod.get(pid)
-        disponible = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0)) if st else 0
+        disponible = max(0, st.cantidad - (st.cantidad_reservada or 0)) if st else 0
         if qty_int > 0 and (not st or disponible < qty_int):
             cortos.append((pid, disponible, qty_int))
     if cortos:
@@ -85,11 +85,11 @@ async def reserve_stock_for_order(db: AsyncSession, warehouse_id: uuid.UUID, ite
         raise ValueError("Stock disponible insuficiente: " + "; ".join(
             f"{nombres.get(p) or p}: disponible={d}, solicitado={q}" for p, d, q in cortos))
     for pid, qty in items_qty.items():
-        qty_int = int(math.ceil(float(qty)))
+        qty_int = a_cantidad(qty)
         if qty_int <= 0:
             continue
         st = stock_by_prod[pid]
-        st.cantidad_reservada = int(st.cantidad_reservada or 0) + qty_int
+        st.cantidad_reservada = (st.cantidad_reservada or 0) + qty_int
 
 
 async def separar_faltantes(db: AsyncSession, warehouse_id: uuid.UUID, items: list[OrderItemInput]) -> tuple[list, list]:
@@ -100,10 +100,10 @@ async def separar_faltantes(db: AsyncSession, warehouse_id: uuid.UUID, items: li
         .order_by(Stock.product_id)
         .with_for_update()
     )
-    libre = {s.product_id: int(s.cantidad or 0) - int(s.cantidad_reservada or 0) for s in res.scalars().all()}
+    libre = {s.product_id: s.cantidad - (s.cantidad_reservada or 0) for s in res.scalars().all()}
     entran, esperan = [], []
     for i in items:
-        pide = math.ceil(i.cantidad)
+        pide = a_cantidad(i.cantidad)
         if pide <= libre.get(i.product_id, 0):
             libre[i.product_id] -= pide
             entran.append(i)
@@ -119,7 +119,7 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
     items_res = await db.execute(select(SalesOrderItem).where(SalesOrderItem.order_id == order.id))
     qty_by_prod: dict[uuid.UUID, int] = {}
     for it in items_res.scalars().all():
-        qty_by_prod[it.product_id] = qty_by_prod.get(it.product_id, 0) + int(math.ceil(float(it.cantidad or 0)))
+        qty_by_prod[it.product_id] = qty_by_prod.get(it.product_id, 0) + a_cantidad(it.cantidad)
     if not qty_by_prod:
         return
     res = await db.execute(
@@ -130,7 +130,7 @@ async def release_stock_for_order(db: AsyncSession, order: SalesOrder) -> None:
     )
     for st in res.scalars().all():
         liberar = qty_by_prod.get(st.product_id, 0)
-        st.cantidad_reservada = max(0, int(st.cantidad_reservada or 0) - liberar)
+        st.cantidad_reservada = max(0, (st.cantidad_reservada or 0) - liberar)
 
 
 PLAZOS_DIAS = (8, 15, 30)
@@ -347,7 +347,7 @@ async def cotizar(db: AsyncSession, company_id, customer_id, warehouse_id, items
     if warehouse_id:
         for st in (await db.execute(select(Stock).where(
                 Stock.warehouse_id == warehouse_id, Stock.product_id.in_(list(cant))))).scalars():
-            disponible[st.product_id] = max(0, int(st.cantidad or 0) - int(st.cantidad_reservada or 0))
+            disponible[st.product_id] = max(0, st.cantidad - (st.cantidad_reservada or 0))
     out, iva_10, iva_5, total, bruto = [], Decimal(0), Decimal(0), Decimal(0), Decimal(0)
     for n, i in enumerate(lineas):
         t, p = _calculate_taxes(i.model_dump()), prods[i.product_id]
@@ -829,13 +829,13 @@ async def list_faltantes(db: AsyncSession, company_id: str, warehouse_id: str | 
     """Regla 02-18: lo pedido y sin facturar contra la existencia de cada depósito. Con `todo`, también lo que alcanza."""
     filas = (await db.execute(text("""
         WITH pedido AS (
-            SELECT o.warehouse_id, i.product_id, SUM(CEIL(i.cantidad))::bigint AS pedido, COUNT(DISTINCT o.id)::int AS pedidos
+            SELECT o.warehouse_id, i.product_id, SUM(i.cantidad)::float AS pedido, COUNT(DISTINCT o.id)::int AS pedidos
             FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id
             WHERE o.company_id = :c AND o.estado = ANY(:e) AND o.warehouse_id IS NOT NULL AND (CAST(:w AS uuid) IS NULL OR o.warehouse_id = CAST(:w AS uuid))
             GROUP BY 1, 2)
         SELECT p.warehouse_id::text, w.nombre AS deposito, p.product_id::text, pr.sku, pr.nombre, p.pedido, p.pedidos,
-               COALESCE(s.cantidad, 0)::bigint AS existencia, COALESCE(s.cantidad_reservada, 0)::bigint AS reservado,
-               GREATEST(p.pedido - GREATEST(COALESCE(s.cantidad, 0), 0), 0)::bigint AS faltante
+               COALESCE(s.cantidad, 0)::float AS existencia, COALESCE(s.cantidad_reservada, 0)::float AS reservado,
+               GREATEST(p.pedido - GREATEST(COALESCE(s.cantidad, 0), 0), 0)::float AS faltante
         FROM pedido p JOIN products pr ON pr.id = p.product_id JOIN warehouses w ON w.id = p.warehouse_id
         LEFT JOIN stock s ON s.product_id = p.product_id AND s.warehouse_id = p.warehouse_id
         ORDER BY faltante DESC, p.pedido DESC, pr.sku"""),
@@ -845,7 +845,7 @@ async def list_faltantes(db: AsyncSession, company_id: str, warehouse_id: str | 
     quien: dict[tuple, list] = {}
     if cortos:
         for r in (await db.execute(text("""
-            SELECT o.warehouse_id::text AS w, i.product_id::text AS p, o.numero, o.estado, k.razon_social AS cliente, SUM(CEIL(i.cantidad))::bigint AS cantidad
+            SELECT o.warehouse_id::text AS w, i.product_id::text AS p, o.numero, o.estado, k.razon_social AS cliente, SUM(i.cantidad)::float AS cantidad
             FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id LEFT JOIN customers k ON k.id = o.customer_id
             WHERE o.company_id = :c AND o.estado = ANY(:e) AND i.product_id = ANY(CAST(:p AS uuid[]))
             GROUP BY 1, 2, 3, 4, 5, o.created_at ORDER BY o.created_at"""), {"c": str(company_id), "e": list(RESERVED_STATES), "p": cortos})).mappings():
@@ -872,7 +872,7 @@ async def list_pendientes(db: AsyncSession, company_id: str) -> list[dict]:
         SELECT b.id::text, b.fecha, b.customer_id::text, k.codigo_legacy AS cliente_codigo, k.razon_social AS cliente, b.vendedor_codigo,
                b.condicion, b.plazo_dias, b.forma_pago, b.warehouse_id::text, w.nombre AS deposito, b.product_id::text, p.sku, p.nombre,
                b.cantidad::float, b.precio_unitario::float, b.descuento_unitario::float, o.numero AS pedido,
-               GREATEST(COALESCE(s.cantidad, 0) - COALESCE(s.cantidad_reservada, 0), 0)::int AS disponible
+               GREATEST(COALESCE(s.cantidad, 0) - COALESCE(s.cantidad_reservada, 0), 0)::float AS disponible
         FROM order_backlog b JOIN customers k ON k.id = b.customer_id JOIN products p ON p.id = b.product_id JOIN warehouses w ON w.id = b.warehouse_id
         LEFT JOIN stock s ON s.product_id = b.product_id AND s.warehouse_id = b.warehouse_id
         LEFT JOIN sales_orders o ON o.id = b.order_id

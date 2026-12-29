@@ -1,7 +1,7 @@
+from api.src.common.cantidad import a_cantidad
 from api.src.common.money import gs, iva_incluido
 from decimal import Decimal
 from datetime import date, datetime, timezone
-import math
 import uuid
 from zoneinfo import ZoneInfo
 
@@ -554,8 +554,8 @@ async def approve_return(db: AsyncSession, return_id: str, data: ReturnApprove) 
     if not es_descuento:
         # en orden fijo, como las ventas: dos notas a la vez no se traban entre sí
         for item in sorted(return_items, key=lambda i: str(i.product_id)):
-            # Regla 03-21: no truncar decimales (2,5 kg -> 3 en stock entero)
-            qty = int(math.ceil(float(item.cantidad)))
+            # Regla 03-21: devolver 2,5 kg suma 2,5
+            qty = a_cantidad(item.cantidad)
             stock_result = await db.execute(
                 select(Stock).where(
                     Stock.product_id == item.product_id,

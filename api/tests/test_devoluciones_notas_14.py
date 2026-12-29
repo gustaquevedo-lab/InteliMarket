@@ -252,7 +252,7 @@ async def test_discount_credit_note_computes_iva_and_skips_stock():
 # ── 03-21: devolución física de 2.5 kg suma ceil (3) ─────────────────────────
 
 @pytest.mark.asyncio
-async def test_approve_return_ceils_fractional_quantity():
+async def test_devolver_por_peso_suma_exacto():
     from api.src.returns.service import approve_return
 
     cid = uuid.uuid4()
@@ -275,7 +275,7 @@ async def test_approve_return_ceils_fractional_quantity():
     with patch("api.src.returns.service.get_return", return_value=ret), \
          patch("api.src.fiscal.service.get_fiscal_config", return_value=None):
         await approve_return(db, str(ret.id), ReturnApprove(aprobado_por=uuid.uuid4(), warehouse_id=wh))
-    assert st.cantidad == 13  # 10 + ceil(2.5) = 13
+    assert st.cantidad == Decimal("12.5")
 
 
 # ── 03-13: emisión electrónica NC vía Intelifact ─────────────────────────────

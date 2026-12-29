@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi import HTTPException
 
+from api.src.common.cantidad import a_cantidad
 from api.src.common.money import gs
 from api.src.products.models import Product, ProductCategory
 from api.src.products.schemas import ProductCreate, ProductUpdate, CategoryCreate
@@ -411,7 +412,7 @@ async def list_products(
             """),
             {"p_ids": p_ids}
         )
-        stock_map = {r.product_id: (int(r.stock_total), int(r.stock_disponible)) for r in stock_map_res}
+        stock_map = {r.product_id: (a_cantidad(r.stock_total), a_cantidad(r.stock_disponible)) for r in stock_map_res}
         for p in products:
             st, sd = stock_map.get(p.id, (0, 0))
             p.__dict__["stock_actual"] = st
@@ -721,7 +722,7 @@ async def get_products_stats(db: AsyncSession, company_id: str) -> dict:
     total_pesables = pesables_q.scalar() or 0
 
     valorizado_q = await db.execute(
-        select(func.sum(Stock.cantidad * func.coalesce(Stock.costo_unitario, 0)))
+        select(func.sum(func.ceil(Stock.cantidad * func.coalesce(Stock.costo_unitario, 0))))
         .select_from(Stock).join(Product, Product.id == Stock.product_id)
         .where(Product.company_id == c_uuid)
     )

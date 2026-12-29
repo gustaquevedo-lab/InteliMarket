@@ -158,7 +158,7 @@ async def test_validate_trip_batch_detects_stock_shortage_and_header_mismatch():
 # ── 03-03: _deduct_stock_for_sale no trunca decimales (2.5 -> 3) ─────────────
 
 @pytest.mark.asyncio
-async def test_deduct_stock_ceils_fractional_quantity():
+async def test_venta_por_peso_descuenta_exacto():
     from api.src.sales.service import _deduct_stock_for_sale
 
     pid = uuid.uuid4()
@@ -178,7 +178,7 @@ async def test_deduct_stock_ceils_fractional_quantity():
         _res_list([]),          # lots
     ]
     await _deduct_stock_for_sale(db, sale, data)
-    assert stock.cantidad == 7  # 10 - ceil(2.5) = 7 (antes truncaba a 2 -> 8)
+    assert stock.cantidad == Decimal("7.5")
 
 
 @pytest.mark.asyncio

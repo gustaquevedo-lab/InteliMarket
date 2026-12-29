@@ -243,7 +243,7 @@ async def get_consolidated_dashboard(db: AsyncSession, company_id: str) -> dict:
         try:
             stock_row = await db.execute(
                 text("""
-                    SELECT COALESCE(SUM(s.cantidad * s.costo_unitario), 0) as valor
+                    SELECT COALESCE(SUM(CEIL(s.cantidad * s.costo_unitario)), 0) as valor
                     FROM stock s
                     JOIN warehouses w ON w.id = s.warehouse_id
                     WHERE w.branch_id = :bid
