@@ -5,7 +5,7 @@ from uuid import UUID
 from datetime import date, datetime, timezone, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, status
-from sqlalchemy import select, func
+from sqlalchemy import text, select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.src.db import get_db
@@ -111,8 +111,8 @@ async def get_analytics(
         ).where(
             Delivery.company_id == company_id,
             Delivery.created_at >= seven_days_ago,
-        ).group_by(func.date_trunc("day", Delivery.created_at))
-        .order_by(func.date_trunc("day", Delivery.created_at))
+        ).group_by(text("1"))
+        .order_by(text("1"))
     )
     by_day = [{"date": str(row[0]), "count": row[1]} for row in r.all()]
 
