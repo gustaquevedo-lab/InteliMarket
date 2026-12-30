@@ -226,10 +226,14 @@ async def inventory_valuation(
     warehouse_id: str | None = Query(None),
     supplier_id: str | None = Query(None),
     fecha_corte: date | None = Query(None),
+    section_id: str | None = Query(None),
+    category_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth)
 ):
-    return await service.get_inventory_valuation(db, user["company_id"], warehouse_id, supplier_id, fecha_corte)
+    return await service.get_inventory_valuation(
+        db, user["company_id"], warehouse_id, supplier_id, fecha_corte, section_id, category_id
+    )
 
 
 @router.get("/inventory/supplier-analysis")
@@ -520,11 +524,15 @@ async def export_inventory_valuation_pdf(
     warehouse_id: str | None = Query(None),
     supplier_id: str | None = Query(None),
     fecha_corte: date | None = Query(None),
+    section_id: str | None = Query(None),
+    category_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth)
 ):
     company_id = user["company_id"]
-    data = await service.get_inventory_valuation(db, company_id, warehouse_id, supplier_id, fecha_corte)
+    data = await service.get_inventory_valuation(
+        db, company_id, warehouse_id, supplier_id, fecha_corte, section_id, category_id
+    )
     company = await _get_company_info(db, company_id)
     generated_by = user.get("user_nombre") or user.get("user_email") or "Auditoría de Stock"
     pdf_bytes = pdf_reports.generate_inventory_valuation_pdf(company, data, fecha_corte, generated_by)
@@ -536,11 +544,15 @@ async def export_inventory_valuation_xlsx(
     warehouse_id: str | None = Query(None),
     supplier_id: str | None = Query(None),
     fecha_corte: date | None = Query(None),
+    section_id: str | None = Query(None),
+    category_id: str | None = Query(None),
     db: AsyncSession = Depends(get_db),
     user=Depends(require_auth)
 ):
     company_id = user["company_id"]
-    data = await service.get_inventory_valuation(db, company_id, warehouse_id, supplier_id, fecha_corte)
+    data = await service.get_inventory_valuation(
+        db, company_id, warehouse_id, supplier_id, fecha_corte, section_id, category_id
+    )
     xlsx_bytes = export_service.export_inventory_valuation_xlsx(data, fecha_corte)
     return _excel_response(xlsx_bytes, f"stock_valorizado_{fecha_corte or 'actual'}.xlsx")
 

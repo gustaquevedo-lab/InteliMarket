@@ -387,6 +387,38 @@ def generate_inventory_valuation_pdf(company: dict, data: dict, fecha_corte: dat
     elements.append(t2)
     elements.append(Spacer(1, 5 * mm))
 
+    # 2b. Concentración por Sección
+    sections = data.get("by_section", [])
+    if sections:
+        elements.append(_accent_bar("2b. Distribución de Capital Inmovilizado por Sección"))
+        elements.append(Spacer(1, 2 * mm))
+
+        t2b_data = [["Sección", "SKUs", "Unidades", "Capital Valorizado", "% Stock"]]
+        for sec in sections:
+            t2b_data.append([
+                sec.get("section_name", "Sin Sección")[:35],
+                str(sec.get("total_products", 0)),
+                f"{int(sec.get('total_units', 0)):,}".replace(",", "."),
+                _fmt_gs(sec.get("total_value", 0)),
+                f"{sec.get('percentage', 0):.1f}%",
+            ])
+
+        t2b = Table(t2b_data, colWidths=[75 * mm, 20 * mm, 25 * mm, 45 * mm, 21 * mm])
+        t2b.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), PRIMARY_COLOR),
+            ("TEXTCOLOR", (0, 0), (-1, 0), WHITE),
+            ("FONTNAME", (0, 0), (-1, 0), FONT_BOLD),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (1, 0), (4, -1), "RIGHT"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [WHITE, GRAY_LIGHT]),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("BOX", (0, 0), (-1, -1), 0.5, HexColor("#CBD5E1")),
+            ("INNERGRID", (0, 0), (-1, -1), 0.5, HexColor("#E2E8F0")),
+        ]))
+        elements.append(t2b)
+        elements.append(Spacer(1, 5 * mm))
+
     # 3. Muestra Detallada de Artículos
     elements.append(_accent_bar("3. Detalle de Artículos en Inventario (Top Valuados)"))
     elements.append(Spacer(1, 2 * mm))

@@ -1573,9 +1573,11 @@ async def get_inventory_valuation(
     warehouse_id: Optional[str] = None,
     supplier_id: Optional[str] = None,
     fecha_corte: Optional[date] = None,
+    section_id: Optional[str] = None,
+    category_id: Optional[str] = None,
 ) -> dict:
-    """Stock valorizado con soporte para filtro de proveedor y reconstrucción
-    histórica hacia atrás a fecha de corte por delta de inventory_movements."""
+    """Stock valorizado con soporte para filtro de proveedor, sección, categoría
+    y reconstrucción histórica hacia atrás a fecha de corte por delta de inventory_movements."""
     params = {"company_id": company_id}
     where_prod = "p.company_id = :company_id AND w.company_id = :company_id"
     if warehouse_id:
@@ -1584,6 +1586,18 @@ async def get_inventory_valuation(
     if supplier_id:
         where_prod += " AND p.supplier_id = :supplier_id"
         params["supplier_id"] = supplier_id
+    if section_id:
+        if section_id == "sin-seccion":
+            where_prod += " AND pc.section_id IS NULL"
+        else:
+            where_prod += " AND pc.section_id = CAST(:section_id AS uuid)"
+            params["section_id"] = section_id
+    if category_id:
+        if category_id == "sin-categoria":
+            where_prod += " AND p.categoria_id IS NULL"
+        else:
+            where_prod += " AND p.categoria_id = CAST(:category_id AS uuid)"
+            params["category_id"] = category_id
 
     if fecha_corte:
         # Reconstrucción hacia atrás: Stock(fecha_corte) = Stock(actual) - Movimientos(posteriores)
@@ -1605,7 +1619,10 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
+                COALESCE(pc.id::text, 'sin-categoria') as category_id,
                 COALESCE(pc.nombre, '') as categoria,
+                COALESCE(ps.id::text, 'sin-seccion') as section_id,
+                COALESCE(ps.nombre, 'Sin Sección') as section_name,
                 COALESCE(p.precio_venta, 0) as precio_venta,
                 COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
@@ -1619,6 +1636,7 @@ async def get_inventory_valuation(
             JOIN products p ON p.id = s.product_id
             JOIN warehouses w ON w.id = s.warehouse_id
             LEFT JOIN product_categories pc ON pc.id = p.categoria_id
+            LEFT JOIN product_sections ps ON ps.id = pc.section_id
             LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             LEFT JOIN post_movs pm ON pm.product_id = s.product_id AND pm.warehouse_id = s.warehouse_id
             WHERE {where_prod}
@@ -1632,7 +1650,10 @@ async def get_inventory_valuation(
                 p.sku,
                 p.nombre as producto,
                 p.unidad_medida,
+                COALESCE(pc.id::text, 'sin-categoria') as category_id,
                 COALESCE(pc.nombre, '') as categoria,
+                COALESCE(ps.id::text, 'sin-seccion') as section_id,
+                COALESCE(ps.nombre, 'Sin Sección') as section_name,
                 COALESCE(p.precio_venta, 0) as precio_venta,
                 COALESCE(p.stock_minimo, 0) as stock_minimo,
                 p.supplier_id,
@@ -1646,6 +1667,7 @@ async def get_inventory_valuation(
             JOIN products p ON p.id = s.product_id
             JOIN warehouses w ON w.id = s.warehouse_id
             LEFT JOIN product_categories pc ON pc.id = p.categoria_id
+            LEFT JOIN product_sections ps ON ps.id = pc.section_id
             LEFT JOIN suppliers sup ON sup.id = p.supplier_id
             WHERE {where_prod} AND s.cantidad > 0
             ORDER BY valor_total DESC
@@ -1656,6 +1678,7 @@ async def get_inventory_valuation(
     items = []
     by_warehouse_dict: dict[str, dict] = {}
     by_supplier_dict: dict[str, dict] = {}
+    by_section_dict: dict[str, dict] = {}
 
     total_value = 0.0
     total_units = 0.0
@@ -1673,6 +1696,8 @@ async def get_inventory_valuation(
         w_name = str(r["warehouse_name"])
         s_id = str(r["supplier_id"] or "none")
         s_name = str(r["supplier_name"])
+        sec_id = str(r["section_id"] or "sin-seccion")
+        sec_name = str(r["section_name"] or "Sin Sección")
 
         total_value += val
         total_units += stk
@@ -1683,7 +1708,10 @@ async def get_inventory_valuation(
             "sku": r["sku"] or "",
             "producto": r["producto"] or "",
             "unidad_medida": r["unidad_medida"] or "UN",
+            "category_id": r["category_id"] or "sin-categoria",
             "categoria": r["categoria"] or "",
+            "section_id": sec_id,
+            "section_name": sec_name,
             "stock_minimo": float(r["stock_minimo"] or 0),
             "supplier_id": str(r["supplier_id"]) if r["supplier_id"] else None,
             "supplier_name": s_name,
@@ -1725,6 +1753,20 @@ async def get_inventory_valuation(
         by_supplier_dict[s_id]["total_units"] += stk
         by_supplier_dict[s_id]["_prods"].add(p_id)
 
+        # Agrupación por sección
+        if sec_id not in by_section_dict:
+            by_section_dict[sec_id] = {
+                "section_id": sec_id,
+                "section_name": sec_name,
+                "total_products": 0,
+                "total_units": 0.0,
+                "total_value": 0.0,
+                "_prods": set(),
+            }
+        by_section_dict[sec_id]["total_value"] += val
+        by_section_dict[sec_id]["total_units"] += stk
+        by_section_dict[sec_id]["_prods"].add(p_id)
+
     by_warehouse = []
     for w in by_warehouse_dict.values():
         by_warehouse.append({
@@ -1748,9 +1790,21 @@ async def get_inventory_valuation(
         })
     by_supplier.sort(key=lambda x: x["total_value"], reverse=True)
 
+    by_section = []
+    for sec in by_section_dict.values():
+        by_section.append({
+            "section_id": sec["section_id"],
+            "section_name": sec["section_name"],
+            "total_products": len(sec["_prods"]),
+            "total_units": sec["total_units"],
+            "total_value": sec["total_value"],
+            "percentage": round((sec["total_value"] / max(total_value, 1)) * 100, 1),
+        })
+    by_section.sort(key=lambda x: x["total_value"], reverse=True)
+
     snapshot_oficial = None
     total_value_reconstruido = total_value
-    if fecha_corte and not warehouse_id and not supplier_id:
+    if fecha_corte and not warehouse_id and not supplier_id and not section_id and not category_id:
         snap_rows = list(
             await _exec(
                 db,
@@ -1777,6 +1831,7 @@ async def get_inventory_valuation(
         "total_units": total_units,
         "by_warehouse": by_warehouse,
         "by_supplier": by_supplier,
+        "by_section": by_section,
         "items": items,
     }
 

@@ -455,9 +455,25 @@ def export_sales_executive_xlsx(data: dict, fecha_desde: Optional[date] = None, 
         ))
     _write_data(ws3, h3, r3)
 
+    # Hoja 4: Resumen por Sección
+    ws4 = wb.create_sheet("Por Sección")
+    _write_title(ws4, "Distribución de Capital Inmovilizado por Sección", None, None)
+    h4 = ["Sección", "SKUs Activos", "Unidades en Stock", "Capital Valorizado", "% del Inventario"]
+    r4 = []
+    for sec in data.get("by_section", []):
+        r4.append((
+            sec.get("section_name", "Sin Sección"),
+            sec.get("total_products", 0),
+            sec.get("total_units", 0),
+            sec.get("total_value", 0),
+            f"{sec.get('percentage', 0):.2f}%",
+        ))
+    _write_data(ws4, h4, r4)
+
     _auto_width(ws1)
     _auto_width(ws2)
     _auto_width(ws3)
+    _auto_width(ws4)
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -475,12 +491,14 @@ def export_inventory_valuation_xlsx(data: dict, fecha_corte: Optional[date] = No
     periodo_str = f"A fecha de corte: {fecha_corte.strftime('%d/%m/%Y')}" if fecha_corte else "Stock Físico al Día"
     _write_title(ws1, f"Informe de Inventario Valorizado — {periodo_str}", None, None)
 
-    h1 = ["SKU", "Producto", "Unidad", "Proveedor", "Depósito", "Stock", "Costo Unit. (Gs.)", "Valor Total (Gs.)"]
+    h1 = ["SKU", "Producto", "Sección", "Categoría", "Unidad", "Proveedor", "Depósito", "Stock", "Costo Unit.", "Valor Total"]
     r1 = []
     for it in data.get("items", []):
         r1.append((
             it.get("sku", ""),
             it.get("producto", ""),
+            it.get("section_name", "Sin Sección"),
+            it.get("categoria", "") or "Sin Categoría",
             it.get("unidad_medida", "UN"),
             it.get("supplier_name", "Sin Proveedor"),
             it.get("warehouse_name", ""),
@@ -520,9 +538,25 @@ def export_inventory_valuation_xlsx(data: dict, fecha_corte: Optional[date] = No
         ))
     _write_data(ws3, h3, r3)
 
+    # Hoja 4: Resumen por Sección
+    ws4 = wb.create_sheet("Por Sección")
+    _write_title(ws4, "Distribución de Capital Inmovilizado por Sección", None, None)
+    h4 = ["Sección", "SKUs Activos", "Unidades en Stock", "Capital Valorizado", "% del Inventario"]
+    r4 = []
+    for sec in data.get("by_section", []):
+        r4.append((
+            sec.get("section_name", "Sin Sección"),
+            sec.get("total_products", 0),
+            sec.get("total_units", 0),
+            sec.get("total_value", 0),
+            f"{sec.get('percentage', 0):.2f}%",
+        ))
+    _write_data(ws4, h4, r4)
+
     _auto_width(ws1)
     _auto_width(ws2)
     _auto_width(ws3)
+    _auto_width(ws4)
 
     buf = io.BytesIO()
     wb.save(buf)

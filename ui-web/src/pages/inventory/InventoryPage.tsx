@@ -124,6 +124,8 @@ export default function InventoryPage() {
   const [loadingValuation, setLoadingValuation] = useState(false)
   const [valuationWarehouse, setValuationWarehouse] = useState<string>("all")
   const [valuationSupplier, setValuationSupplier] = useState<string>("all")
+  const [valuationSection, setValuationSection] = useState<string>("all")
+  const [valuationCategory, setValuationCategory] = useState<string>("all")
   const [valuationFechaCorte, setValuationFechaCorte] = useState<string>("")
   const [valuationSearch, setValuationSearch] = useState<string>("")
   const [kpiDetailModal, setKpiDetailModal] = useState<"capital" | "skus" | "volumen" | null>(null)
@@ -151,6 +153,8 @@ export default function InventoryPage() {
   const [downloadingValuationPdf, setDownloadingValuationPdf] = useState(false)
   const [downloadingValuationXlsx, setDownloadingValuationXlsx] = useState(false)
   const [suppliersList, setSuppliersList] = useState<any[]>([])
+  const [sectionsList, setSectionsList] = useState<any[]>([])
+  const [categoriesList, setCategoriesList] = useState<any[]>([])
 
   const [expiriesData, setExpiriesData] = useState<any>(null)
   const [loadingExpiries, setLoadingExpiries] = useState(false)
@@ -593,9 +597,19 @@ export default function InventoryPage() {
 
   const loadSuppliers = useCallback(async () => {
     try {
-      const sups = await api.purchases.listSuppliers()
+      const [sups, secs, cats] = await Promise.all([
+        api.purchases.listSuppliers(),
+        api.sections.list().catch(() => []),
+        api.categories.list().catch(() => []),
+      ])
       if (Array.isArray(sups)) {
         setSuppliersList(sups)
+      }
+      if (Array.isArray(secs)) {
+        setSectionsList(secs.filter((s: any) => s.activo !== false))
+      }
+      if (Array.isArray(cats)) {
+        setCategoriesList(cats.filter((c: any) => c.activo !== false))
       }
     } catch {
       // ignore
@@ -608,6 +622,8 @@ export default function InventoryPage() {
       const res = await api.reports.inventoryValuation({
         warehouse_id: valuationWarehouse === "all" ? undefined : valuationWarehouse,
         supplier_id: valuationSupplier === "all" ? undefined : valuationSupplier,
+        section_id: valuationSection === "all" ? undefined : valuationSection,
+        category_id: valuationCategory === "all" ? undefined : valuationCategory,
         fecha_corte: valuationFechaCorte || undefined,
       })
       setValuationData(res)
@@ -616,7 +632,7 @@ export default function InventoryPage() {
     } finally {
       setLoadingValuation(false)
     }
-  }, [valuationWarehouse, valuationSupplier, valuationFechaCorte, toast])
+  }, [valuationWarehouse, valuationSupplier, valuationSection, valuationCategory, valuationFechaCorte, toast])
 
   const handleExportValuationPdf = async () => {
     setDownloadingValuationPdf(true)
@@ -624,6 +640,8 @@ export default function InventoryPage() {
       await api.reports.downloadInventoryValuationPdf({
         warehouse_id: valuationWarehouse === "all" ? undefined : valuationWarehouse,
         supplier_id: valuationSupplier === "all" ? undefined : valuationSupplier,
+        section_id: valuationSection === "all" ? undefined : valuationSection,
+        category_id: valuationCategory === "all" ? undefined : valuationCategory,
         fecha_corte: valuationFechaCorte || undefined,
       })
       toast.success("PDF Descargado", "Informe institucional de stock valorizado descargado")
@@ -640,6 +658,8 @@ export default function InventoryPage() {
       await api.reports.downloadInventoryValuationXlsx({
         warehouse_id: valuationWarehouse === "all" ? undefined : valuationWarehouse,
         supplier_id: valuationSupplier === "all" ? undefined : valuationSupplier,
+        section_id: valuationSection === "all" ? undefined : valuationSection,
+        category_id: valuationCategory === "all" ? undefined : valuationCategory,
         fecha_corte: valuationFechaCorte || undefined,
       })
       toast.success("Excel Descargado", "Planilla contable de stock valorizado descargada")
@@ -1215,6 +1235,49 @@ export default function InventoryPage() {
                   </select>
                 </div>
 
+                {/* Filtro Sección */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Sección</label>
+                  <select
+                    value={valuationSection}
+                    onChange={(e) => {
+                      setValuationSection(e.target.value)
+                      setValuationCategory("all")
+                    }}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200"
+                  >
+                    <option value="all">Todas las Secciones</option>
+                    {sectionsList.map((sec: any) => (
+                      <option key={sec.id} value={sec.id}>{sec.nombre}</option>
+                    ))}
+                    <option value="sin-seccion">Sin Sección</option>
+                  </select>
+                </div>
+
+                {/* Filtro Categoría */}
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Categoría</label>
+                  <select
+                    value={valuationCategory}
+                    onChange={(e) => setValuationCategory(e.target.value)}
+                    className="bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-200 max-w-[200px]"
+                  >
+                    <option value="all">Todas las Categorías</option>
+                    {categoriesList
+                      .filter((c: any) =>
+                        valuationSection === "all"
+                          ? true
+                          : valuationSection === "sin-seccion"
+                          ? !c.section_id
+                          : c.section_id === valuationSection
+                      )
+                      .map((c: any) => (
+                        <option key={c.id} value={c.id}>{c.nombre}</option>
+                      ))}
+                    <option value="sin-categoria">Sin Categoría</option>
+                  </select>
+                </div>
+
                 {/* Filtro Proveedor con Buscador Interactivo */}
                 <div className="w-full sm:w-80">
                   <SupplierSearchInput
@@ -1364,6 +1427,68 @@ export default function InventoryPage() {
             </button>
           </div>
 
+          {/* CONCENTRACIÓN DE CAPITAL POR SECCIÓN */}
+          {valuationData?.by_section && valuationData.by_section.length > 0 && (
+            <div className="card p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm space-y-3">
+              <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2 gap-3">
+                <div>
+                  <h4 className="text-sm font-black text-slate-900 dark:text-white">
+                    Capital Inmovilizado por Sección
+                  </h4>
+                  <p className="text-xs text-slate-400">
+                    Distribución de stock valorizado por sección (hacé clic para filtrar o quitar filtro)
+                  </p>
+                </div>
+                {valuationSection !== "all" && (
+                  <button
+                    type="button"
+                    onClick={() => { setValuationSection("all"); setValuationCategory("all") }}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition whitespace-nowrap"
+                  >
+                    Ver todas las secciones
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {valuationData.by_section.map((sec: any, idx: number) => {
+                  const isActive = valuationSection === sec.section_id
+                  return (
+                    <button
+                      key={sec.section_id || idx}
+                      type="button"
+                      onClick={() => {
+                        setValuationSection(isActive ? "all" : sec.section_id)
+                        setValuationCategory("all")
+                      }}
+                      className={`text-left p-3 rounded-xl border transition cursor-pointer space-y-1 ${
+                        isActive
+                          ? "bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500 shadow-sm"
+                          : "bg-slate-50 dark:bg-slate-800/50 border-slate-200/60 dark:border-slate-700/60 hover:border-emerald-400 dark:hover:border-emerald-500/60 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/20"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-slate-800 dark:text-slate-200 truncate max-w-[150px]" title={sec.section_name}>
+                          {sec.section_name}
+                        </span>
+                        <span className="text-[10px] font-mono font-bold text-emerald-600 bg-emerald-50 dark:bg-emerald-950 px-1.5 py-0.5 rounded shrink-0">
+                          {sec.percentage}%
+                        </span>
+                      </div>
+                      <p className="text-sm font-black font-mono text-emerald-600 dark:text-emerald-400">
+                        {formatPYG(sec.total_value)}
+                      </p>
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>{sec.total_products} SKUs</span>
+                        <span>{sec.total_units.toLocaleString("es-PY")} un.</span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           {/* CONCENTRACIÓN DE CAPITAL POR PROVEEDOR */}
           {valuationData?.by_supplier && valuationData.by_supplier.length > 0 && (
             <div className="card p-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl shadow-sm space-y-3">
@@ -1472,7 +1597,12 @@ export default function InventoryPage() {
                             {it.sku}
                           </td>
                           <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
-                            {it.producto}
+                            <div>{it.producto}</div>
+                            {(it.section_name || it.categoria) && (
+                              <div className="text-[10px] font-normal text-slate-400">
+                                {it.section_name || "Sin Sección"}{it.categoria ? ` · ${it.categoria}` : ""}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-slate-500 dark:text-slate-400 text-[11px]">
                             {it.supplier_name}

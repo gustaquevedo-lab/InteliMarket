@@ -4272,7 +4272,7 @@ export const api = {
       downloadAuthenticated("/api/reports/export/sales-executive.pdf", params, `informe_ventas_utilidad_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.pdf`),
     downloadSalesExecutiveXlsx: (params?: { fecha_desde?: string; fecha_hasta?: string; branch_id?: string }) =>
       downloadAuthenticated("/api/reports/export/sales-executive.xlsx", params, `informe_ventas_utilidad_${params?.fecha_desde || "inicio"}_${params?.fecha_hasta || "hoy"}.xlsx`),
-    inventoryValuation: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string }) =>
+    inventoryValuation: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string; section_id?: string; category_id?: string }) =>
       client.get<{
         fecha_corte: string | null;
         total_value: number;
@@ -4294,11 +4294,23 @@ export const api = {
           total_value: number;
           percentage: number;
         }>;
+        by_section: Array<{
+          section_id: string;
+          section_name: string;
+          total_products: number;
+          total_units: number;
+          total_value: number;
+          percentage: number;
+        }>;
         items: Array<{
           product_id: string;
           sku: string;
           producto: string;
           unidad_medida: string;
+          category_id: string;
+          categoria: string;
+          section_id: string;
+          section_name: string;
           supplier_id: string | null;
           supplier_name: string;
           warehouse_id: string;
@@ -4308,9 +4320,9 @@ export const api = {
           valor_total: number;
         }>;
       }>("/api/reports/inventory/valuation", params),
-    downloadInventoryValuationPdf: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string }) =>
+    downloadInventoryValuationPdf: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string; section_id?: string; category_id?: string }) =>
       downloadAuthenticated("/api/reports/export/inventory-valuation.pdf", params, `stock_valorizado_${params?.fecha_corte || "actual"}.pdf`),
-    downloadInventoryValuationXlsx: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string }) =>
+    downloadInventoryValuationXlsx: (params?: { warehouse_id?: string; supplier_id?: string; fecha_corte?: string; section_id?: string; category_id?: string }) =>
       downloadAuthenticated("/api/reports/export/inventory-valuation.xlsx", params, `stock_valorizado_${params?.fecha_corte || "actual"}.xlsx`),
     inventoryRotationFiltered: (params?: { supplier_id?: string }) =>
       client.get<any[]>("/api/reports/inventory/rotation", params),
