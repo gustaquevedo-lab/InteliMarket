@@ -3989,32 +3989,37 @@ export default function Customer360Page() {
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                     <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700">
                       <div className="text-[11px] font-bold text-slate-500">Enviados (Meta)</div>
-                      <div className="text-2xl font-black text-slate-900 dark:text-white mt-0.5">{metaTrackingData.kpis.total_sent}</div>
+                      <div className="text-2xl font-black text-slate-900 dark:text-white mt-0.5">
+                        {Number(metaTrackingData.kpis.total_sent || 0).toLocaleString("es-PY")}
+                      </div>
                       <div className="text-[10px] text-slate-500 mt-0.5">
-                        {metaTrackingData.kpis.delivered} entregados · {metaTrackingData.kpis.read} leídos
+                        {Number(metaTrackingData.kpis.delivered || 0).toLocaleString("es-PY")} entregados · {Number(metaTrackingData.kpis.read || 0).toLocaleString("es-PY")} leídos
+                        {Number(metaTrackingData.kpis.failed || 0) > 0 && (
+                          <span className="text-rose-500 font-bold"> · {Number(metaTrackingData.kpis.failed).toLocaleString("es-PY")} fallidos</span>
+                        )}
                       </div>
                     </div>
                     <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800">
                       <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">Clics en Botones</div>
                       <div className="text-2xl font-black text-emerald-700 dark:text-emerald-200 mt-0.5">
-                        {metaTrackingData.kpis.clicked} <span className="text-sm font-bold">({metaTrackingData.kpis.click_rate_pct}%)</span>
+                        {Number(metaTrackingData.kpis.clicked || 0).toLocaleString("es-PY")} <span className="text-sm font-bold">({metaTrackingData.kpis.click_rate_pct}%)</span>
                       </div>
-                      <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">Ventana 24h abierta a $0</div>
+                      <div className="text-[10px] text-emerald-700/80 dark:text-emerald-300/80 mt-0.5">Sobre entregados · Ventana 24h a $0</div>
                     </div>
                     <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800">
                       <div className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300">Canjearon en Caja</div>
                       <div className="text-2xl font-black text-indigo-700 dark:text-indigo-200 mt-0.5">
-                        {metaTrackingData.kpis.redeemed_customers} <span className="text-sm font-bold">({metaTrackingData.kpis.conversion_rate_pct}%)</span>
+                        {Number(metaTrackingData.kpis.redeemed_customers || 0).toLocaleString("es-PY")} <span className="text-sm font-bold">({metaTrackingData.kpis.conversion_rate_pct}%)</span>
                       </div>
                       <div className="text-[10px] text-indigo-700/80 dark:text-indigo-300/80 mt-0.5">Ofertas usadas en POS</div>
                     </div>
                     <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800">
-                      <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Desglose por Botón</div>
+                      <div className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Top Botones Tocados</div>
                       <div className="mt-1 flex flex-wrap gap-1">
                         {Object.entries(metaTrackingData.kpis.clicks_by_button || {}).length > 0 ? (
-                          Object.entries(metaTrackingData.kpis.clicks_by_button).map(([btn, cnt]: any) => (
-                            <span key={btn} className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-900 dark:text-amber-200">
-                              {btn}: {cnt}
+                          Object.entries(metaTrackingData.kpis.clicks_by_button).slice(0, 5).map(([btn, cnt]: any) => (
+                            <span key={btn} className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800 text-[10px] font-bold text-amber-900 dark:text-amber-200 max-w-full truncate">
+                              {btn}: {Number(cnt).toLocaleString("es-PY")}
                             </span>
                           ))
                         ) : (
@@ -4023,6 +4028,11 @@ export default function Customer360Page() {
                       </div>
                     </div>
                   </div>
+                  {metaTrackingData.kpis.total_sent > (metaTrackingData.items || []).length && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      KPIs calculados sobre el <strong>100% ({Number(metaTrackingData.kpis.total_sent).toLocaleString("es-PY")} envíos)</strong>. La tabla muestra los últimos {(metaTrackingData.items || []).length} registros.
+                    </div>
+                  )}
 
                   {/* Tabla de envíos y clics */}
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-x-auto">

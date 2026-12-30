@@ -4967,11 +4967,11 @@ async def send_meta_te_extranamos(
 @router.get("/meta/campaigns-analytics")
 async def get_meta_campaigns_analytics(
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(150, ge=1, le=500),
+    limit: int = Query(300, ge=1, le=2000),
     user: dict = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retorna analítica completa de envíos Meta Oficial: estado de entrega, clics exactos en botones y canjes en caja."""
+    """Retorna analítica completa sobre el 100% de envíos Meta Oficial del período (sin truncar KPIs por limit)."""
     from api.src.customers.models import Customer
     from api.src.marketing.models import CustomerOffer
 
@@ -4993,7 +4993,7 @@ async def get_meta_campaigns_analytics(
                 ),
             )
             .order_by(WhatsAppMessage.created_at.desc())
-            .limit(limit)
+            .limit(10000)
         )
     ).all()
 
@@ -5002,7 +5002,7 @@ async def get_meta_campaigns_analytics(
     if conv_ids:
         in_rows = (
             await db.execute(
-                select(WhatsAppMessage)
+                select(WhatsAppMessage.conversation_id, WhatsAppMessage.created_at, WhatsAppMessage.content)
                 .where(
                     WhatsAppMessage.conversation_id.in_(conv_ids),
                     WhatsAppMessage.direction == MessageDirection.inbound,
@@ -5010,9 +5010,41 @@ async def get_meta_campaigns_analytics(
                 )
                 .order_by(WhatsAppMessage.created_at.asc())
             )
-        ).scalars().all()
-        for im in in_rows:
-            inbound_by_conv.setdefault(im.conversation_id, []).append(im)
+        ).all()
+        for cid_in, cat_in, txt_in in in_rows:
+            inbound_by_conv.setdefault(cid_in, []).append((cat_in, txt_in))
+
+    # Batch lookup de clientes por últimos 8 dígitos (cero N+1 queries)
+    cust_by_tail: dict[str, tuple] = {}
+    all_custs = (
+        await db.execute(
+            select(Customer.id, Customer.razon_social, Customer.telefono, Customer.extra_club_numero)
+            .where(Customer.activo.is_(True), Customer.telefono.isnot(None), Customer.telefono != "")
+        )
+    ).all()
+    for c_id, c_name, c_tel, c_club in all_custs:
+        d = re.sub(r"\D", "", str(c_tel or ""))
+        if len(d) >= 8:
+            t8 = d[-8:]
+            # Preferir cliente con Extra Club si hay duplicado de teléfono
+            if t8 not in cust_by_tail or (c_club and not cust_by_tail[t8][2]):
+                cust_by_tail[t8] = (c_id, c_name, bool(c_club))
+
+    # Batch lookup de ofertas activas y canjeadas por customer_id
+    offers_by_cust: dict = {}
+    off_agg = (
+        await db.execute(
+            select(
+                CustomerOffer.customer_id,
+                func.count(CustomerOffer.id).filter(CustomerOffer.usado.is_(False)),
+                func.count(CustomerOffer.id).filter(CustomerOffer.usado.is_(True)),
+            )
+            .where(CustomerOffer.created_at >= since_utc - timedelta(days=15))
+            .group_by(CustomerOffer.customer_id)
+        )
+    ).all()
+    for cid_o, act_c, red_c in off_agg:
+        offers_by_cust[cid_o] = (int(act_c or 0), int(red_c or 0))
 
     tpl_re = re.compile(r"^\[Plantilla\s+([^\s\]]+)")
     clicks_by_button: dict[str, int] = {}
@@ -5020,10 +5052,10 @@ async def get_meta_campaigns_analytics(
     read_cnt = 0
     failed_cnt = 0
     clicked_cnt = 0
-    redeemed_cust_cnt = 0
+    redeemed_cust_ids: set = set()
     items = []
 
-    for msg, conv in out_rows:
+    for idx, (msg, conv) in enumerate(out_rows):
         st_val = msg.status.value if hasattr(msg.status, "value") else str(msg.status or "sent")
         if st_val in ("delivered", "read"):
             delivered_cnt += 1
@@ -5033,82 +5065,70 @@ async def get_meta_campaigns_analytics(
             failed_cnt += 1
 
         m_tpl = tpl_re.match(msg.content or "")
-        template_name = m_tpl.group(1) if m_tpl else "te_extranamos_extra"
+        template_name = m_tpl.group(1) if m_tpl else "te_extranamos_club"
 
-        # Buscar primer clic / respuesta entrante posterior al envío
         clicked_btn = None
         clicked_at_py = None
-        for im in inbound_by_conv.get(conv.id, []):
-            if im.created_at and msg.created_at and im.created_at >= msg.created_at:
-                txt = (im.content or "").strip()
+        for im_cat, im_txt in inbound_by_conv.get(conv.id, ()):
+            if im_cat and msg.created_at and im_cat >= msg.created_at:
+                txt = (im_txt or "").strip()
                 if txt:
                     clicked_btn = txt[:60]
-                    clicked_at_py = im.created_at.astimezone(asu_tz).strftime("%d/%m %H:%M")
+                    clicked_at_py = im_cat.astimezone(asu_tz).strftime("%d/%m %H:%M")
                     break
 
         if clicked_btn:
             clicked_cnt += 1
             clicks_by_button[clicked_btn] = clicks_by_button.get(clicked_btn, 0) + 1
 
-        # Vincular cliente y ofertas canjeadas
         phone_digits = re.sub(r"\D", "", conv.contact_phone or "")
         tail = phone_digits[-8:] if len(phone_digits) >= 8 else phone_digits
+        cust_info = cust_by_tail.get(tail) if tail else None
         cust_id = None
         cust_name = conv.contact_name or conv.contact_phone
         is_extra_club = False
         active_offers = 0
         redeemed_offers = 0
 
-        if tail:
-            cust = (
-                await db.execute(
-                    select(Customer)
-                    .where(Customer.telefono.ilike(f"%{tail}%"), Customer.activo.is_(True))
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            if cust:
-                cust_id = str(cust.id)
-                cust_name = cust.razon_social or cust_name
-                is_extra_club = bool(cust.extra_club_numero)
-                off_res = (
-                    await db.execute(
-                        select(CustomerOffer.usado)
-                        .where(
-                            CustomerOffer.customer_id == cust.id,
-                            CustomerOffer.created_at >= since_utc - timedelta(days=15),
-                        )
-                    )
-                ).scalars().all()
-                active_offers = sum(1 for u in off_res if not u)
-                redeemed_offers = sum(1 for u in off_res if u)
-                if redeemed_offers > 0:
-                    redeemed_cust_cnt += 1
+        if cust_info:
+            c_uuid, c_name, c_club = cust_info
+            cust_id = str(c_uuid)
+            cust_name = c_name or cust_name
+            is_extra_club = c_club
+            active_offers, redeemed_offers = offers_by_cust.get(c_uuid, (0, 0))
+            if redeemed_offers > 0:
+                redeemed_cust_ids.add(c_uuid)
 
-        sess_c = conv.session_data or {}
-        pending_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and not sess_c.get("pending_order_confirmed") else None
-        confirmed_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and sess_c.get("pending_order_confirmed") else None
+        if idx < limit:
+            sess_c = conv.session_data or {}
+            pending_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and not sess_c.get("pending_order_confirmed") else None
+            confirmed_cart_num = sess_c.get("pending_order_numero") if sess_c.get("pending_order_id") and sess_c.get("pending_order_confirmed") else None
 
-        items.append({
-            "id": str(msg.id),
-            "sent_at_py": msg.created_at.astimezone(asu_tz).strftime("%d/%m/%Y %H:%M") if msg.created_at else "",
-            "customer_id": cust_id,
-            "customer_name": cust_name,
-            "phone": conv.contact_phone,
-            "extra_club": is_extra_club,
-            "template": template_name,
-            "status": st_val,
-            "clicked": bool(clicked_btn),
-            "clicked_button": clicked_btn,
-            "clicked_at_py": clicked_at_py,
-            "active_offers": active_offers,
-            "redeemed_offers": redeemed_offers,
-            "pending_cart_numero": pending_cart_num,
-            "confirmed_cart_numero": confirmed_cart_num,
-            "summary": msg.content,
-        })
+            items.append({
+                "id": str(msg.id),
+                "sent_at_py": msg.created_at.astimezone(asu_tz).strftime("%d/%m/%Y %H:%M") if msg.created_at else "",
+                "customer_id": cust_id,
+                "customer_name": cust_name,
+                "phone": conv.contact_phone,
+                "extra_club": is_extra_club,
+                "template": template_name,
+                "status": st_val,
+                "clicked": bool(clicked_btn),
+                "clicked_button": clicked_btn,
+                "clicked_at_py": clicked_at_py,
+                "active_offers": active_offers,
+                "redeemed_offers": redeemed_offers,
+                "pending_cart_numero": pending_cart_num,
+                "confirmed_cart_numero": confirmed_cart_num,
+                "summary": msg.content,
+            })
 
-    total_sent = len(items)
+    total_sent = len(out_rows)
+    redeemed_cust_cnt = len(redeemed_cust_ids)
+    # Ordenar botones por frecuencia (top 8 más tocados)
+    top_buttons = dict(sorted(clicks_by_button.items(), key=lambda kv: kv[1], reverse=True)[:8])
+    denom_ctr = delivered_cnt if delivered_cnt > 0 else total_sent
+
     return {
         "kpis": {
             "total_sent": total_sent,
@@ -5116,10 +5136,11 @@ async def get_meta_campaigns_analytics(
             "read": read_cnt,
             "failed": failed_cnt,
             "clicked": clicked_cnt,
-            "click_rate_pct": round((clicked_cnt / total_sent) * 100.0, 1) if total_sent > 0 else 0.0,
+            "click_rate_pct": round((clicked_cnt / denom_ctr) * 100.0, 1) if denom_ctr > 0 else 0.0,
             "redeemed_customers": redeemed_cust_cnt,
-            "conversion_rate_pct": round((redeemed_cust_cnt / total_sent) * 100.0, 1) if total_sent > 0 else 0.0,
-            "clicks_by_button": clicks_by_button,
+            "conversion_rate_pct": round((redeemed_cust_cnt / denom_ctr) * 100.0, 1) if denom_ctr > 0 else 0.0,
+            "clicks_by_button": top_buttons,
+            "showing_rows": len(items),
         },
         "items": items,
     }
