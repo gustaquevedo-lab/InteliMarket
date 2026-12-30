@@ -635,7 +635,7 @@ async def create_labor_settlement(
     if rec_payment_id:
         rp_res = await db.execute(select(ReceivablePayment.numero_recibo).where(ReceivablePayment.id == rec_payment_id))
         rec_payment_num = rp_res.scalar_one_or_none()
-    elif data.confirmar_compensacion and monto_extra_club_dec > Decimal("0"):
+    elif monto_extra_club_dec > Decimal("0"):
         from api.src.sueldok.compensations_service import process_settlement_compensation
         rec_payment = await process_settlement_compensation(
             db=db,
@@ -812,6 +812,19 @@ async def update_labor_settlement(
         settlement.descuentos_varios = data.descuentos_varios
     if data.descuento_extra_club is not None:
         settlement.descuento_extra_club = Decimal(str(data.descuento_extra_club))
+    if not settlement.receivable_payment_id and Decimal(str(settlement.descuento_extra_club or 0)) > Decimal("0"):
+        from api.src.sueldok.compensations_service import process_settlement_compensation
+        rec_pay = await process_settlement_compensation(
+            db=db,
+            company_id=company_id,
+            employee_nombre=settlement.employee_nombre,
+            employee_ci=settlement.employee_ci,
+            monto_extra_club=Decimal(str(settlement.descuento_extra_club)),
+            referencia=f"Finiquito {settlement.employee_nombre}",
+            user_id=None,
+        )
+        if rec_pay:
+            settlement.receivable_payment_id = rec_pay.id
     if data.descuento_anticipos is not None:
         settlement.descuento_anticipos = Decimal(str(data.descuento_anticipos))
     if data.observaciones is not None:
