@@ -52,6 +52,11 @@ def wh_uuid(id_dep):
     return uuid.uuid5(NS, f"wh:{id_dep}")
 
 
+def cant(v) -> Decimal:
+    """Existencia con sus fracciones (3 decimales, como la base): redondear de un lado y truncar del otro inventa diferencias."""
+    return Decimal(str(v or 0)).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
 def fetch_chunked(my, sql, batch_size=5000, sleep_s=0.05):
     last_pk = 0
     while True:
@@ -158,12 +163,12 @@ def main():
         )
         for wid, pid, qty, res in cur.fetchall():
             dep = valid_wh_by_id[wid]
-            pg_stock[(dep, pid)] = int(qty or 0)
-            pg_disp[(dep, pid)] = max(0, int(qty or 0) - int(res or 0))
+            pg_stock[(dep, pid)] = cant(qty)
+            pg_disp[(dep, pid)] = max(0, cant(qty) - cant(res))
     # Regla 01-02: disponible = existencia - reservas, piso 0
     with my.cursor() as cur:
         cur.execute("SELECT ID_DEPOSITO, IDPRODUCTO, SUM(CANTIDAD) FROM reservas GROUP BY 1, 2")
-        reservas = {(int(d or 0), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}")): int(c or 0) for d, p, c in cur.fetchall() if txt_keep(p, 50)}
+        reservas = {(int(d or 0), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}")): cant(c) for d, p, c in cur.fetchall() if txt_keep(p, 50)}
     disp_checked, disp_con_reserva, disp_diffs = 0, 0, []
 
     stock_diffs_by_dep = defaultdict(int)
@@ -185,7 +190,7 @@ def main():
         if pid not in pg_products:
             continue
         stock_checked += 1
-        leg_qty = int(round(float(existencia or 0)))
+        leg_qty = cant(existencia)
         key = (int(id_dep), pid)
         if key not in pg_stock:
             if leg_qty != 0:
