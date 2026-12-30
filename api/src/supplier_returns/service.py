@@ -1,3 +1,4 @@
+from api.src.common.cantidad import a_cantidad
 from api.src.common.money import iva_sobre_neto
 from decimal import Decimal
 from datetime import datetime, timezone, date
@@ -190,7 +191,7 @@ async def approve_return(db: AsyncSession, return_id: str, data: SupplierReturnA
     return_obj.supplier_invoice_id = await _create_supplier_credit_note(db, return_obj)
 
     for item in return_items:
-        qty = int(item.cantidad)
+        qty = a_cantidad(item.cantidad)
         stock_result = await db.execute(
             select(Stock).where(
                 Stock.product_id == item.product_id,

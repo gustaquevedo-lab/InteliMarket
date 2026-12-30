@@ -187,7 +187,7 @@ async def get_inter_agent_sync(db: AsyncSession, company_id: str) -> InterAgentS
             COALESCE(SUM(st.cantidad), 0) as stock_qty, 
             p.costo_promedio, 
             p.precio_venta,
-            (COALESCE(SUM(st.cantidad), 0) * p.costo_promedio) as valor_stock
+            CEIL(COALESCE(SUM(st.cantidad), 0) * p.costo_promedio) as valor_stock
         FROM products p
         JOIN stock st ON p.id = st.product_id
         WHERE p.company_id = :cid AND p.costo_promedio > 0

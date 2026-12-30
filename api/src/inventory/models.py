@@ -7,6 +7,7 @@ from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.sql import func
 from sqlalchemy.orm import relationship
 
+from api.src.common.cantidad import Cantidad
 from api.src.db import Base
 
 
@@ -66,8 +67,8 @@ class Stock(Base):
     warehouse_id = Column(UUID(as_uuid=True), nullable=False)
     product_id = Column(UUID(as_uuid=True), nullable=False)
     variant_id = Column(UUID(as_uuid=True))
-    cantidad = Column(Integer, nullable=False, default=0)
-    cantidad_reservada = Column(Integer, nullable=False, default=0)
+    cantidad = Column(Cantidad, nullable=False, default=0)
+    cantidad_reservada = Column(Cantidad, nullable=False, default=0)
     costo_unitario = Column(Numeric(15, 0))
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -80,8 +81,8 @@ class StockLot(Base):
     warehouse_id = Column(UUID(as_uuid=True), nullable=False)
     product_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     variant_id = Column(UUID(as_uuid=True))
-    cantidad = Column(Integer, nullable=False, default=0)
-    cantidad_disponible = Column(Integer, nullable=False, default=0)
+    cantidad = Column(Cantidad, nullable=False, default=0)
+    cantidad_disponible = Column(Cantidad, nullable=False, default=0)
     costo_unitario = Column(Numeric(15, 0), nullable=False)
     costo_total = Column(Numeric(18, 0), nullable=False)
     referencia = Column(String(100))
@@ -103,7 +104,7 @@ class InventoryMovement(Base):
     product_id = Column(UUID(as_uuid=True), nullable=False)
     variant_id = Column(UUID(as_uuid=True))
     tipo = Column(String(30), nullable=False)
-    cantidad = Column(Integer, nullable=False)
+    cantidad = Column(Cantidad, nullable=False)
     costo_unitario = Column(Numeric(15, 0))
     referencia_type = Column(String(30))
     referencia_id = Column(UUID(as_uuid=True))
@@ -140,8 +141,8 @@ class StockTransferItem(Base):
     transfer_id = Column(UUID(as_uuid=True), ForeignKey("stock_transfers.id"), nullable=False)
     product_id = Column(UUID(as_uuid=True), nullable=False)
     variant_id = Column(UUID(as_uuid=True))
-    cantidad_enviada = Column(Integer, nullable=False)
-    cantidad_recibida = Column(Integer)
+    cantidad_enviada = Column(Cantidad, nullable=False)
+    cantidad_recibida = Column(Cantidad)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     transfer = relationship("StockTransfer")

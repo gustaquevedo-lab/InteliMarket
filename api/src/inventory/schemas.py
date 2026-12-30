@@ -92,8 +92,8 @@ class StockResponse(BaseModel):
     warehouse_id: UUID
     product_id: UUID
     variant_id: Optional[UUID] = None
-    cantidad: int
-    cantidad_reservada: int
+    cantidad: int | float
+    cantidad_reservada: int | float
     costo_unitario: Optional[Decimal] = None
     updated_at: datetime
     nombre: Optional[str] = None
@@ -116,7 +116,7 @@ class MovementCreate(BaseModel):
     product_id: UUID
     variant_id: Optional[UUID] = None
     tipo: str
-    cantidad: int
+    cantidad: int | float
     costo_unitario: Optional[Decimal] = None
     referencia_type: Optional[str] = None
     referencia_id: Optional[str] = None
@@ -131,7 +131,7 @@ class MovementResponse(BaseModel):
     product_id: UUID
     variant_id: Optional[UUID] = None
     tipo: str
-    cantidad: int
+    cantidad: int | float
     costo_unitario: Optional[Decimal] = None
     referencia_type: Optional[str] = None
     referencia_id: Optional[UUID] = None

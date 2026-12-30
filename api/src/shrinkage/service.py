@@ -32,12 +32,12 @@ async def get_dashboard(db: AsyncSession, company_id: str, fecha_desde: str, fec
         SELECT COALESCE(SUM(total), 0) FROM sales WHERE company_id = :c AND estado NOT IN ('anulado', 'anulada', 'cancelado')
           AND fecha >= CAST(:d AS date)::timestamp {dia} AND fecha < CAST(:h AS date)::timestamp {dia}"""), p)).scalar() or 0)
     total_inv = int((await db.execute(text("""
-        SELECT COALESCE(SUM(s.cantidad * COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), s.costo_unitario, 0)), 0)
+        SELECT COALESCE(SUM(CEIL(s.cantidad * COALESCE(NULLIF(p.costo_promedio, 0), NULLIF(p.ultimo_costo, 0), s.costo_unitario, 0))), 0)
         FROM stock s JOIN products p ON p.id = s.product_id
         WHERE p.company_id = :c AND p.activo AND p.tipo <> 'servicio' AND s.cantidad > 0"""), {"c": p["c"]})).scalar() or 0)
     filas = (await db.execute(text(f"""
         SELECT (m.created_at {dia})::date AS dia, w.nombre AS deposito, m.referencia_id, a.codigo, u.nombre AS responsable, m.motivo,
-               COALESCE(cat.nombre, 'Sin categoría') AS categoria, m.product_id, -m.cantidad * COALESCE(m.costo_unitario, 0) AS monto
+               COALESCE(cat.nombre, 'Sin categoría') AS categoria, m.product_id, CEIL(-m.cantidad * COALESCE(m.costo_unitario, 0)) AS monto
         FROM inventory_movements m JOIN warehouses w ON w.id = m.warehouse_id
              LEFT JOIN products p ON p.id = m.product_id LEFT JOIN product_categories cat ON cat.id = COALESCE(p.categoria_id, p.category_id)
              LEFT JOIN inventory_adjustments a ON a.id = m.referencia_id LEFT JOIN users u ON u.id = m.user_id

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import CantidadInput from "../../components/CantidadInput"
 import { FORMAS_PAGO } from "../../utils/formaPago"
 import { AlertTriangle, Loader2, Plus, Search, X } from "lucide-react"
 import { api, type CotizacionPedido, type Product, type Quote, type Warehouse } from "../../api"
@@ -215,8 +216,7 @@ export default function NuevoPedidoModal({ open, onClose, onCreated, cotizacion 
                         {!!c?.unidades_por_caja && c.unidades_por_caja > 1 && <span className="text-xs text-gray-400"> · caja de {c.unidades_por_caja}</span>}</td>
                       <td className={`px-3 py-2 text-right font-mono ${corto ? "text-red-600 font-bold" : "text-gray-500"}`}>{c?.disponible ?? "—"}</td>
                       <td className="px-3 py-2 text-right">
-                        <input type="number" min={1} step={1} aria-label={`Cantidad de ${l.nombre}`} className="input-field text-right w-24 text-sm inline-block"
-                          value={l.cantidad} onChange={(e) => cambiar(l.product_id, { cantidad: Math.max(1, Math.trunc(Number(e.target.value)) || 1) })} />
+                        <CantidadInput aria-label={`Cantidad de ${l.nombre}`} className="input-field text-right w-24 text-sm inline-block" valor={l.cantidad} onCambio={(cantidad) => cambiar(l.product_id, { cantidad })} />
                       </td>
                       <td className="px-3 py-2 text-right font-mono">{c ? (c.precio_unitario > 0 ? formatPYG(c.precio_unitario) : <span className="text-red-600 font-bold">Sin precio</span>) : "—"}</td>
                       <td className="px-3 py-2 text-right font-mono">{c?.descuento_unitario ? `-${formatPYG(c.descuento_unitario)}` : "—"}</td>

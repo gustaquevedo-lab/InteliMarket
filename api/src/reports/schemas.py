@@ -24,7 +24,7 @@ class SalesSummary(BaseModel):
 
 class SalesByPeriod(BaseModel):
     periodo: str
-    cantidad: int
+    cantidad: int | float
     monto: float
     iva_10: float
     items: int
@@ -32,7 +32,7 @@ class SalesByPeriod(BaseModel):
 
 class SalesByCategory(BaseModel):
     categoria: str
-    cantidad: int
+    cantidad: int | float
     monto: float
     porcentaje: float
 
@@ -40,7 +40,7 @@ class SalesByCategory(BaseModel):
 class SalesByProduct(BaseModel):
     producto: str
     sku: str
-    cantidad: int
+    cantidad: int | float
     monto: float
     costo: float
     margen: float
@@ -61,7 +61,7 @@ class InventoryReportParams(BaseModel):
 
 class InventorySummary(BaseModel):
     total_productos: int
-    total_unidades: int
+    total_unidades: int | float
     valor_total: float
     valor_costo: float
     bajo_stock: int
@@ -73,9 +73,9 @@ class InventoryItem(BaseModel):
     sku: str
     categoria: str
     warehouse: str
-    cantidad: int
-    reservada: int
-    disponible: int
+    cantidad: int | float
+    reservada: int | float
+    disponible: int | float
     costo_unitario: float
     valor_total: float
     bajo_stock: bool
@@ -84,8 +84,8 @@ class InventoryItem(BaseModel):
 class InventoryRotation(BaseModel):
     producto: str
     sku: str
-    ventas_30d: int
-    stock_actual: int
+    ventas_30d: int | float
+    stock_actual: int | float
     dias_inventario: float
     clasificacion: str  # A: alta, B: media, C: baja, D: sin movimiento
 

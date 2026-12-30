@@ -11,6 +11,7 @@ from sqlalchemy import select, func, and_, or_, distinct
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from api.src.common.cantidad import a_cantidad
 from api.src.supermer.models import SupplierReturn, SupplierReturnItem
 from api.src.products.models import Product
 from api.src.financial.models import SupplierInvoice, SupplierInvoiceItem, SupplierReturn as FinancialSupplierReturn
@@ -573,7 +574,7 @@ async def complete_supplier_return(
     facturas_impactadas: Dict[uuid.UUID, Decimal] = {}
 
     for item in sr.items:
-        cant = int(item.cantidad)
+        cant = a_cantidad(item.cantidad)
         # 1. IMPACTO EN STOCK
         if wh_id and cant > 0:
             stk_q = select(Stock).where(Stock.warehouse_id == wh_id, Stock.product_id == item.producto_id)

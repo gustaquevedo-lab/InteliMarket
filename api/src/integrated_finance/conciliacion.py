@@ -33,7 +33,7 @@ CUENTAS = [
                     WHERE d.company_id = :c AND {PROPIO.format(t='d')} AND d.estado = 'aprobado' AND {VENTA_EN_CAJA}), 0)"""),
     ("1131", "Anticipos al personal", """SELECT SUM(CASE WHEN signo = 'debito' THEN monto ELSE -monto END) FROM employee_account_movements
         WHERE company_id = :c AND NOT cerrado AND NOT anulado AND contramovimiento_id IS NULL"""),
-    ("1212", "Mercaderías al costo promedio", """SELECT SUM(s.cantidad * p.costo_promedio) FROM stock s JOIN products p ON p.id = s.product_id
+    ("1212", "Mercaderías al costo promedio", """SELECT SUM(CEIL(s.cantidad * p.costo_promedio)) FROM stock s JOIN products p ON p.id = s.product_id
         WHERE p.company_id = :c AND p.activo AND p.tipo_producto <> 'servicio'"""),
 ]
 # Varios proveedores pueden compartir cuenta: se comparan juntos. Solo las de deuda (21…); otras fichas apuntan a caja o a gastos.

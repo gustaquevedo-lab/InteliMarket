@@ -45,6 +45,7 @@ import pymysql.cursors
 import psycopg
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+from api.src.common.cantidad import a_cantidad  # noqa: E402
 from api.src.common.money import gs, desglose_iva_incluido  # noqa: E402  (redondeo de Gs. / IVA)
 from api.src.distribuidora.pricing_policy import POLICY_TO_BASE_SLUG  # noqa: E402  (regla 11-02)
 
@@ -955,7 +956,7 @@ def sync_stock(pg, my, valid_wh, full=FULL_RELOAD):
                 uuid.uuid5(NS, f"stock:{id_dep}:{cod}"),
                 wh,
                 pid,
-                int(round(float(existencia or 0))),
+                a_cantidad(existencia),
                 0,
                 datetime.now(timezone.utc),
             )
@@ -1001,16 +1002,16 @@ def sync_reservas(pg, my):
     propios (PV-) sin facturar y los traslados propios pendientes. Se recalcula entero cada vez; el que ya no tiene reserva vuelve a 0."""
     with my.cursor() as cur:
         cur.execute("SELECT ID_DEPOSITO, IDPRODUCTO, SUM(CANTIDAD) FROM reservas GROUP BY 1, 2 HAVING SUM(CANTIDAD) > 0")
-        filas = [(wh_uuid(d), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}"), int(c)) for d, p, c in cur.fetchall() if txt_keep(p, 50)]
+        filas = [(wh_uuid(d), uuid.uuid5(NS, f"prod:{txt_keep(p, 50)}"), a_cantidad(c)) for d, p, c in cur.fetchall() if txt_keep(p, 50)]
     with pg.cursor() as cur:
-        cur.execute("CREATE TEMP TABLE tmp_reservas (w uuid, p uuid, c int) ON COMMIT DROP")
+        cur.execute("CREATE TEMP TABLE tmp_reservas (w uuid, p uuid, c numeric(15,3)) ON COMMIT DROP")
         cur.executemany("INSERT INTO tmp_reservas VALUES (%s, %s, %s)", filas)
         cur.execute("""
             WITH r AS (
-                SELECT w, p, sum(c)::int c FROM (
+                SELECT w, p, sum(c) c FROM (
                     SELECT w, p, c FROM tmp_reservas
                     UNION ALL
-                    SELECT o.warehouse_id, i.product_id, ceil(i.cantidad)::int
+                    SELECT o.warehouse_id, i.product_id, i.cantidad
                     FROM sales_orders o JOIN sales_order_items i ON i.order_id = o.id
                     WHERE o.company_id = %(c)s AND o.numero LIKE 'PV-%%' AND o.warehouse_id IS NOT NULL
                       AND o.estado IN ('borrador', 'pendiente_aprobacion', 'aprobado', 'en_preparacion', 'listo')
@@ -3043,7 +3044,7 @@ def sync_kardex(pg, my, valid_wh):
     with pg.cursor() as cur:
         cur.execute("SELECT id, cantidad, tipo, warehouse_id, created_at, costo_unitario FROM inventory_movements WHERE company_id = %s "
                     "AND referencia_type = 'legacy_histexisinv' AND created_at >= %s", (COMPANY_ID, safe_dt(desde)))
-        antes = {str(r[0]): (int(r[1]), r[2], str(r[3]), r[4].replace(tzinfo=None), int(r[5] or 0)) for r in cur.fetchall()}
+        antes = {str(r[0]): (a_cantidad(r[1]), r[2], str(r[3]), r[4].replace(tzinfo=None), int(r[5] or 0)) for r in cur.fetchall()}
     vistos = set()
     with my.cursor() as cur:
         cur.execute("SELECT MIN(ID) FROM histexisinv WHERE FECHA >= %s", (desde,))
@@ -3072,7 +3073,7 @@ def sync_kardex(pg, my, valid_wh):
             break
         last_pk = batch[-1][0]
         rows = []
-        for (kid, orig, idprod, dep, cant, fecha, numdoc, pcost, pprom, idunico) in batch:
+        for (kid, orig, idprod, dep, cantidad, fecha, numdoc, pcost, pprom, idunico) in batch:
             f = safe_dt(fecha)
             if not f or f.date().isoformat() < desde:
                 continue
@@ -3087,7 +3088,7 @@ def sync_kardex(pg, my, valid_wh):
             tipo = _ORIG_MAP.get(orig_low)
             if not tipo:
                 tipo = "transferencia" if "transferencia" in orig_low else "ajuste"
-            qty = int(round(float(cant or 0)))
+            qty = a_cantidad(cantidad)
             if qty == 0:
                 continue
             costo = int(gs(pprom if pprom else pcost))

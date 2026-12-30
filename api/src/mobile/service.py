@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.src.common.cantidad import a_cantidad
 from api.src.inventory.models import Stock, StockLot, InventoryMovement
 from api.src.purchases.models import PurchaseOrder, PurchaseOrderItem, PurchaseSuggestion
 from api.src.sales.models import Sale
@@ -24,7 +25,7 @@ async def count_inventory(
 
     for item in items:
         product_id = uuid.UUID(item["product_id"])
-        cantidad_real = int(item["cantidad_real"])
+        cantidad_real = a_cantidad(item["cantidad_real"])
 
         result = await db.execute(
             select(Stock).where(
@@ -110,7 +111,7 @@ async def receive_remit(
 
     for item in items:
         product_id = uuid.UUID(item["product_id"])
-        cantidad_recibida = int(item["cantidad_recibida"])
+        cantidad_recibida = a_cantidad(item["cantidad_recibida"])
 
         result = await db.execute(
             select(PurchaseOrderItem).where(
@@ -285,8 +286,8 @@ async def receive_remit(
 
     for item in items:
         product_id = uuid.UUID(item["product_id"])
-        cantidad_recibida = int(item["cantidad_recibida"])
-        cantidad_bonificada = int(item.get("cantidad_bonificada", 0))
+        cantidad_recibida = a_cantidad(item["cantidad_recibida"])
+        cantidad_bonificada = a_cantidad(item.get("cantidad_bonificada", 0))
         cantidad_total = cantidad_recibida + cantidad_bonificada
 
         # Find matching order item
