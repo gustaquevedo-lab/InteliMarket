@@ -25,19 +25,40 @@ logger = logging.getLogger("whatsapp.catalog_commerce")
 
 ASU_TZ = ZoneInfo("America/Asuncion")
 
-# Políticas de Meta Commerce: excluir alcohol, tabaco y artículos restringidos para mantener el catálogo 100% aprobado
+# Políticas de Meta Commerce: excluir alcohol, cerveza abreviada, tabaco, fármacos y químicos peligrosos
 _PROHIBITED_RE = re.compile(
     r"\b("
-    r"cerveza|cerveja|chopp|vino|vinho|whisky|whiskey|vodka|caña|cana\s+paraguaya|cachaca|cachaça|"
-    r"gin\b|ron\b|rum\b|fernet|tequila|licor|champagne|espumante|sidra|aperitivo|campari|aperol|"
-    r"skol|brahma|pilsen|heineken|corona|budweiser|stella\s+artois|amstel|petra|bavaria|antarctica|"
-    r"itaipava|bohemia|spaten|smirnoff|absolut|jack\s+daniels|johnnie\s+walker|chivas|ballantines|"
+    r"cerveza|cerveja|cerv|chopp|vino|vinho|whisky|whiskey|vodka|caña|cana\s+paraguaya|cachaca|cachaça|"
+    r"gin|ron|rum|fernet|tequila|licor|champagne|espumante|sidra|aperitivo|campari|aperol|"
+    r"skol|brahma|brahmita|pilsen|heineken|corona|coronita|budweiser|stella\s+artois|amstel|petra|bavaria|antarctica|"
+    r"itaipava|bohemia|spaten|michelob|miller|patagonia|schin|conti|smirnoff|absolut|jack\s+daniels|johnnie\s+walker|chivas|ballantines|"
     r"red\s+label|black\s+label|old\s+parr|jagermeister|amarula|baileys|cynar|gancia|martini|"
-    r"cigarrillo|cigarro|tabaco|vape|vaper|pod\s+descart|marlboro|lucky\s+strike|kent\b|pall\s+mall|"
-    r"ibuprofeno|paracetamol|diclofenac|amoxicilina|omeprazol|ketorolac|jeringa"
+    r"cigarrillo|cigarro|tabaco|vape|vaper|pod\s+descart|marlboro|lucky\s+strike|kent|pall\s+mall|"
+    r"ibuprofeno|paracetamol|diclofenac|amoxicilina|omeprazol|ketorolac|jeringa|jarabe|comprimido|capsula|"
+    r"acido\s+muriatico|veneno|raticida|herbicida|preservativo|condon"
     r")\b",
     re.IGNORECASE,
 )
+
+# Meta rechaza automáticamente títulos con la palabra "ALCOHOL" (incluso alcohol en gel / 70°); permitir solo "vinagre"
+_ALCOHOL_WORD_RE = re.compile(r"\b(alcohol|álcool)\b", re.IGNORECASE)
+_PET_RE = re.compile(r"\b(dog|cat|perro|gato|cachorro|mascota|racion|ração|whiskas|pedigree|pronto\s+cat|pronto\s+dog)\b", re.IGNORECASE)
+_CLEANING_RE = re.compile(r"\b(jab|jabon|sabão|sabao|detergente|lavandina|ayudin|desinfectante|suavizante|limpia|limpa|cloro|esponja|escoba|mopa|aromatizante|sachet\s+aromat|suavitel|skip|ariel|omo|downy|cif|lysoform|poett|magistral)\b", re.IGNORECASE)
+_AUTO_RE = re.compile(r"\b(rodabrill|pulir|silicona\s+auto|cera\s+auto|shampoo\s+auto|pretinho)\b", re.IGNORECASE)
+
+
+def _format_meta_title(raw_title: str) -> str:
+    """Convierte títulos ALL-CAPS de ERP a Title Case aceptado por Meta Commerce Manager."""
+    words = []
+    for w in raw_title.split():
+        # Mantener unidades y empaques cortos tipo (12), 500ML, 1.5L, 250GR, 5KG
+        if re.match(r"^\(?\d+([.,]\d+)?(ml|l|lt|gr|g|kg|un|u|cc|cm|m)?\)?$", w, re.I):
+            words.append(w.upper())
+        elif len(w) <= 2 and w.isalpha():
+            words.append(w.upper() if w.upper() in ("PY", "BR", "LT", "ML", "KG", "GR", "XL", "XX") else w.lower())
+        else:
+            words.append(w.capitalize())
+    return " ".join(words)[:150]
 
 # Carnes, aves y pescados -> taxonomía exacta de alimento para evitar falsos positivos de "animales vivos" en Meta
 _MEAT_RE = re.compile(
@@ -63,7 +84,12 @@ _SMALL_FRACTION_RE = re.compile(
 
 
 def is_prohibited_for_meta_catalog(nombre: str) -> bool:
-    return bool(_PROHIBITED_RE.search(nombre or ""))
+    txt = nombre or ""
+    if _PROHIBITED_RE.search(txt):
+        return True
+    if _ALCOHOL_WORD_RE.search(txt) and "vinagre" not in txt.lower():
+        return True
+    return False
 
 
 def get_weighable_fraction(prod: Any) -> Optional[Dict[str, Any]]:
@@ -159,21 +185,31 @@ async def build_meta_catalog_csv(
 
         # Pesables: publicar en fracción amigable (250g panadería/fiambrería, 500g carnicería/verdulería)
         wf = get_weighable_fraction(p)
+        clean_title = _format_meta_title(raw_title)
         if wf:
             mult = float(wf["fraction_kg"])
             p_venta = max(50, int(round(p_venta_base * mult)))
             p_reg = max(50, int(round(p_reg_base * mult))) if has_promo else 0
-            title = f"{raw_title} ({wf['label_es']})"[:150]
+            title = f"{clean_title} ({wf['label_es']})"[:150]
         else:
             p_venta = int(round(p_venta_base))
             p_reg = int(round(p_reg_base)) if has_promo else 0
-            title = raw_title[:150]
+            title = clean_title[:150]
 
         retailer_id = (p.sku or str(p.id)).strip()[:100]
         is_meat = bool(_MEAT_RE.search(raw_title))
         if is_meat:
             google_cat = "Food, Beverages & Tobacco > Food Items > Meat, Seafood & Eggs"
             desc_extra = "Corte alimenticio refrigerado/envasado para consumo familiar — Carnicería Extra Supermercado Mayorista"
+        elif _PET_RE.search(raw_title):
+            google_cat = "Animals & Pet Supplies > Pet Supplies"
+            desc_extra = "Producto para mascotas disponible en Extra Supermercado Mayorista — Pedro Juan Caballero"
+        elif _AUTO_RE.search(raw_title):
+            google_cat = "Vehicles & Parts > Vehicle Parts & Accessories"
+            desc_extra = "Cuidado automotriz disponible en Extra Supermercado Mayorista — Pedro Juan Caballero"
+        elif _CLEANING_RE.search(raw_title):
+            google_cat = "Home & Garden > Household Supplies"
+            desc_extra = "Limpieza y hogar disponible en Extra Supermercado Mayorista — Pedro Juan Caballero"
         elif wf:
             google_cat = "Food, Beverages & Tobacco > Food Items"
             desc_extra = f"Producto fresco pesable ({wf['label_es']}; peso final verificado en balanza) — Extra Supermercado Mayorista"
