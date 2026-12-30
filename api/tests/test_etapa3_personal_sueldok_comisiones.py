@@ -372,3 +372,23 @@ def test_un_anticipo_de_sueldok_no_bloquea_la_planilla():
     nov = [_fila("10", "111", anticipos_gs=500, origen_sueldok_gs=300)]
     r = _planilla([_item("111", 10000, 500, loanDeduction=300, totalNet=10000 - 900 - 800)], nov)
     assert r["diferencias"] == [] and r["cierre"]["anticipos_descontados"] == 800
+
+
+def test_retenciones_a_depositar_de_la_planilla():
+    from api.src.sueldok.pagos import retenciones_de
+    it = {"ci": "1.234", "nombre": "P", "judicialDeduction": 700000, "otherDeduction": 150000}
+    otros = lambda **k: {"otherDeductions": [{"id": "o1", "ci": "1234", "amount": 150000, "status": "active", "thirdPartyName": "X", **k}]}
+    claves = lambda plan: {r["clave"]: r["monto"] for r in retenciones_de(it, plan, "2026-12")}
+    judicial = {"ret:2026-12:1234:judicial": 700000}
+    assert claves(otros()) == {**judicial, "ret:2026-12:1234:o1": 150000}
+    # sin nombre del tercero, o con un importe que no es el descontado, no se inventa a quién pagarle
+    assert claves(otros(thirdPartyName="")) == claves(otros(amount=1)) == claves({}) == judicial
+
+
+def test_la_planilla_dice_que_retencion_falta_pagar():
+    r = _planilla([_item("111", 10000, 500, judicialDeduction=300, totalNet=10000 - 900 - 800)], [_fila("10", "111", anticipos_gs=500)])
+    assert "judicial" in r["diferencias"][0]["motivo"]
+
+
+def test_reenviar_no_manda_deuda_negativa_a_quien_tiene_saldo_a_favor():
+    assert sueldok_service._deuda({**_fila("10", "111", sobrantes_gs=7), "descuento_gs": -7}, "2026-12", date(2026, 12, 31))["amount"] == 0

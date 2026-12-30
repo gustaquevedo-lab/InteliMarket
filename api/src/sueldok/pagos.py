@@ -21,6 +21,7 @@ from api.src.sueldok import service as sk
 
 OVERVIEW = "/http/api/intelimarket/overview"
 MEDIOS = {"transferencia": "bank_transfer", "efectivo": "cash", "cheque": "check"}
+RETENCION = "ret:"  # clave de un depósito a un juzgado o a un tercero
 _ent = lambda v: int(gs(v or 0))
 
 
@@ -115,7 +116,50 @@ async def _eventos() -> list[dict]:
     return [e for e in r.get("events") or [] if e.get("entityType") in ("advance", "loan")]
 
 
+async def _retenciones(db, cid) -> list[dict]:
+    """Embargos y convenios con terceros que la planilla del mes abierto le retiene a cada uno: la empresa los deposita.
+
+    Como en el sistema anterior, el depósito va contra Anticipos al personal (1131) y el cierre del mes lo descuenta."""
+    ym = (await _q(db, "SELECT min(periodo_ym) FROM payroll_periods WHERE company_id = :c AND estado <> 'cerrado'", c=cid)).scalar()
+    if not ym:
+        return []
+    plan = (await sk._llamar_sueldok("GET", OVERVIEW, params={"periodo": ym})).get("approvedPayroll") or {}
+    if plan.get("periodo") != ym or plan.get("type", "monthly") != "monthly" or plan.get("status") not in ("approved", "paid"):
+        return []
+    return [r for it in plan.get("items") or [] for r in retenciones_de(it, plan, ym)]
+
+
+def retenciones_de(it: dict, plan: dict, ym: str) -> list[dict]:
+    ci = sk._solo_digitos(it.get("ci"))
+    suyas = lambda k: [x for x in plan.get(k) or [] if sk._solo_digitos(x.get("ci")) == ci and x.get("status") == "active"]
+    fila = lambda que, para, clave, monto, dato: {"clave": f"{RETENCION}{ym}:{ci}:{clave}", "ym": ym, "ci": it.get("ci"), "nombre": it.get("nombre") or "",
+                                                  "concepto": f"{que} {it.get('nombre') or ''} {ym}", "para": para, "dato": dato, "monto": monto}
+    r = []
+    if _ent(it.get("judicialDeduction")):
+        j = suyas("judicialDeductions")
+        r.append(fila("Retención judicial", ", ".join(x["courtName"] for x in j if x.get("courtName")) or "Juzgado", "judicial", _ent(it["judicialDeduction"]),
+                      ", ".join(f"Exp. {x['causeNumber']}" for x in j if x.get("causeNumber")) or "Ver oficio"))
+    otros = suyas("otherDeductions")
+    # solo lo que es de un tercero con nombre y suma lo descontado; lo demás queda como diferencia para revisar
+    if _ent(it.get("otherDeduction")) and otros and all(x.get("thirdPartyName") for x in otros) and sum(_ent(x.get("amount")) for x in otros) == _ent(it["otherDeduction"]):
+        r += [fila(f"Descuento {x['thirdPartyName']}", x["thirdPartyName"], x["id"], _ent(x["amount"]), x.get("invoiceReference") or x.get("description") or "Convenio") for x in otros]
+    return r
+
+
+async def _retencion(db, cid, clave: str) -> dict:
+    x = next((r for r in await _retenciones(db, cid) if r["clave"] == clave), None)
+    if not x:
+        raise ValueError("Esa retención ya no está en la planilla aprobada del mes abierto")
+    emp = await _funcionario(db, cid, x["ci"])
+    vence = (await _q(db, "SELECT fecha_fin FROM payroll_periods WHERE company_id = :c AND periodo_ym = :ym", c=cid, ym=x["ym"])).scalar()
+    return {"concepto": x["concepto"], "personas": [{"nombre": emp["nombre"], "cedula": emp["cedula"], "banco": x["para"], "cuenta": x["dato"], "medio": "transferencia",
+                                                     "monto": x["monto"], "codigo": emp["codigo"], "cuotas": 1, "vence": vence.isoformat(), "tercero": x["para"]}],
+            "cuenta": "1131", "sueldok_tipo": None, "sueldok_id": clave}  # SueldOK no espera aviso
+
+
 async def _anticipo(db, cid, clave: str) -> dict:
+    if clave.startswith(RETENCION):
+        return await _retencion(db, cid, clave)
     ev = next((e for e in await _eventos() if e["entityId"] == clave), None)
     if not ev or not ev.get("employee"):
         raise ValueError("Ese anticipo ya no está pendiente en SueldOK")
@@ -158,6 +202,7 @@ async def listar(db, cid) -> dict:
                      for x in ov.get("liquidations") or [] if not x.get("payoutConfirmed")]
         porpagar += [{"tipo": "anticipo", "clave": e["entityId"], "concepto": f"{'Préstamo' if e['entityType'] == 'loan' else 'Anticipo'} {(e.get('employee') or {}).get('name', '')}",
                       "monto": _ent(e.get("amount"))} for e in ev]
+        porpagar += [{"tipo": "anticipo", "clave": r["clave"], "concepto": r["concepto"], "monto": r["monto"]} for r in await _retenciones(db, cid)]
     except sk.SueldokNoResponde as e:
         aviso = f"{e}. Solo se muestran los sueldos cerrados y las órdenes ya hechas."
     return {"por_pagar": [p for p in porpagar if (p["tipo"], p["clave"]) not in con_orden and p["monto"] >= 0], "ordenes": ordenes, "ips": ips, "aviso": aviso}
@@ -250,10 +295,16 @@ async def pagar(db, cid, oid, bank_account_id: str | None, fecha: date, referenc
     movs = list(o["movimientos"])
     if o["tipo"] == "anticipo":
         p = o["personas"][0]
+        if p.get("vence"):  # una retención se descuenta en su mes, aunque se deposite después
+            vence = date.fromisoformat(p["vence"])
+            if await cuentas.fecha_en_periodo_abierto(db, cid, vence) != vence:
+                raise ValueError("El mes de esa retención ya está cerrado: anulá la orden")
+        else:
+            vence = await cuentas.fecha_en_periodo_abierto(db, cid, fecha)
         # SueldOK lo descuenta solo: la referencia evita mandárselo de nuevo como deuda
         r = await cuentas.create_movement(db, str(cid), MovementCreate(
             employee_codigo=p["codigo"], employee_nombre=p["nombre"], cedula=p["cedula"], tipo="anticipo", monto=monto, cuotas=p["cuotas"], fecha=fecha,
-            fecha_vencimiento=await cuentas.fecha_en_periodo_abierto(db, cid, fecha), concepto=f"{o['concepto']} ({o['numero']})", referencia=sk.DE_SUELDOK + o["sueldok_id"]),
+            fecha_vencimiento=vence, tercero_nombre=p.get("tercero"), concepto=f"{o['concepto']} ({o['numero']})", referencia=sk.DE_SUELDOK + o["sueldok_id"]),
             created_by=user_id, skip_venc_check=True)
         movs = [m["id"] for m in r["movimientos"]]
     elif o["tipo"] == "liquidacion" and movs:

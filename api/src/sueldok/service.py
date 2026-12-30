@@ -273,7 +273,7 @@ def _deuda(n: dict, periodo_ym: str, fecha: date) -> dict:
     """Un renglón por persona y mes: reenviar con la misma referencia corrige el importe, no lo suma."""
     partes = [f"{t} {n[k]:,}".replace(",", ".") for k, t in (*_CONCEPTOS, ("sobrantes_gs", "Sobrantes a favor")) if n.get(k)]
     return {"ci": n["cedula"], "originStore": "Cuenta del personal", "ticketReference": f"IM-{periodo_ym}-{n['employee_codigo']}",
-            "description": "; ".join(partes) or "Sin descuentos", "amount": n["descuento_gs"], "purchaseDate": fecha.isoformat(), "payrollPeriod": periodo_ym}
+            "description": "; ".join(partes) or "Sin descuentos", "amount": max(0, n["descuento_gs"]), "purchaseDate": fecha.isoformat(), "payrollPeriod": periodo_ym}
 
 
 async def send_period_novedades(
@@ -305,7 +305,7 @@ async def send_period_novedades(
                 COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND NOT {origen} AND COALESCE(cuota_total, 1) <= 1 THEN monto ELSE 0 END), 0) AS anticipos_gs,
                 COALESCE(SUM(CASE WHEN tipo='anticipo' AND signo='debito' AND NOT {origen} AND COALESCE(cuota_total, 1) > 1 THEN monto ELSE 0 END), 0) AS cuotas_gs,
                 COALESCE(SUM(CASE WHEN tipo='consumo' AND signo='debito' THEN monto ELSE 0 END), 0) AS consumos_gs,
-                COALESCE(SUM(CASE WHEN tipo='tercero' AND signo='debito' THEN monto ELSE 0 END), 0) AS terceros_gs,
+                COALESCE(SUM(CASE WHEN tipo='tercero' AND signo='debito' AND NOT {origen} THEN monto ELSE 0 END), 0) AS terceros_gs,
                 COALESCE(SUM(CASE WHEN tipo='faltante' AND signo='debito' THEN monto ELSE 0 END), 0) AS faltantes_gs,
                 COALESCE(SUM(CASE WHEN tipo='sobrante' AND signo='credito' THEN monto ELSE 0 END), 0) AS sobrantes_gs,
                 COALESCE(SUM(CASE WHEN tipo='saldo_negativo_anterior' AND signo='debito' THEN monto ELSE 0 END), 0) AS saldo_negativo_anterior_gs,
@@ -407,6 +407,20 @@ async def send_period_novedades(
     return {**res, "status": "enviado", "synced": True}
 
 
+def _motivo(cuenta: int, retenido: int, judicial: int, otros: int) -> str:
+    if retenido > 0 and judicial:
+        return "Falta pagar la retención judicial: está en Pagos"
+    if retenido > 0 and otros:
+        return "Descuento a un tercero sin pagar: está en Pagos. Si no aparece, falta el nombre del tercero en SueldOK"
+    if retenido > 0:
+        return "Anticipo o préstamo de SueldOK que no se pagó desde InteliMarket"
+    if retenido < 0:
+        return "Se pagó desde InteliMarket y SueldOK no lo descontó"
+    if cuenta:
+        return "La cuenta cambió después del envío: volvé a enviar las novedades y recalculá la planilla"
+    return "Falta la bonificación por su saldo a favor"
+
+
 async def traer_planilla(db: AsyncSession, company_id: str, periodo_ym: str) -> dict:
     """Trae la planilla aprobada en SueldOK y propone el cierre. Las diferencias por persona impiden cerrar: hay que resolverlas antes."""
     planilla = (await _llamar_sueldok("GET", "/http/api/intelimarket/overview", params={"periodo": periodo_ym})).get("approvedPayroll")
@@ -431,6 +445,7 @@ async def traer_planilla(db: AsyncSession, company_id: str, periodo_ym: str) -> 
             diferencias.append({
                 "nombre": it.get("nombre"), "cedula": it.get("ci"), "cuenta_personal": debe + origen,
                 "sueldok": ent("commercialDeduction") + otros - (ent("bonus") if a_favor else 0),
+                "motivo": _motivo(ent("commercialDeduction") - max(0, debe), otros - origen, ent("judicialDeduction"), ent("otherDeduction")),
             })
         neto = round(it.get("totalNet") or 0)
         t["sueldos_jornales"] += ent("totalGross") - ent("attendanceDeduction") - a_favor

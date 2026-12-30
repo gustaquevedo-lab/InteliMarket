@@ -292,8 +292,8 @@ export default function CuentaPersonalPage() {
             <p className="text-sm text-gray-500">Con la planilla aprobada en SueldOK, traela y revisá los totales. Solo se admite desde el último día del período.</p>
             <button className="btn-outline" disabled={busy} onClick={traerPlanilla}>Traer planilla de SueldOK</button>
             {planilla && (planilla.diferencias.length
-              ? <><p className="text-sm text-red-600 font-bold">{planilla.diferencias.length} funcionarios no coinciden con la cuenta del personal. Corregilos en SueldOK y volvé a traerla.</p>
-                <Tabla cabecera={["Funcionario", "Cédula", "Cuenta del personal", "SueldOK"]} filas={planilla.diferencias.map((d: any) => [d.nombre, d.cedula, formatPYG(d.cuenta_personal), d.sueldok === null ? "No está en la planilla" : formatPYG(d.sueldok)])} /></>
+              ? <><p className="text-sm text-red-600 font-bold">{planilla.diferencias.length} funcionarios no coinciden con la cuenta del personal. Resolvelos y volvé a traer la planilla.</p>
+                <Tabla cabecera={["Funcionario", "Cédula", "Cuenta del personal", "SueldOK", "Qué pasa"]} filas={planilla.diferencias.map((d: any) => [d.nombre, d.cedula, formatPYG(d.cuenta_personal), d.sueldok === null ? "No está en la planilla" : formatPYG(d.sueldok), d.motivo || ""])} /></>
               : <p className="text-sm text-emerald-700 font-bold">Planilla de {planilla.funcionarios} funcionarios, sin diferencias.</p>)}
             <div className="grid grid-cols-2 gap-3">
               {[...CIERRE_DEBE, ...CIERRE_HABER, ["aguinaldo_provision", "Provisión de aguinaldo"]].map(([k, l]) => (

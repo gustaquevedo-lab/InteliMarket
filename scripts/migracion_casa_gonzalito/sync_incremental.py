@@ -2409,6 +2409,7 @@ def sync_plan_de_cuentas(pg, my):
     return {str(cod) for (cod, *_r) in legacy_rows}
 
 
+CONTAB_IDS_HORA = 6000  # IDASIENTO hacia atras en cada corrida horaria (~5 dias)
 CONTAB_MARGEN_IDS = 20000  # IDASIENTO hacia atras (~1 mes): alcanza lo que el legacy re-fecho antes de la ventana
 
 
@@ -3459,6 +3460,33 @@ def sync_cta_cte_personal(pg, my, completo=True):
     log(f"  cta_cte_personal: {len(per_rows)} periodos, {len(mov_rows)} movimientos, {len(nc_upd)} NC descuento marcadas")
 
 
+def sync_contabilidad_reciente(pg, my):
+    """Cada hora, las ultimas lineas de assiento (altas, cambios y bajas). Sin esto el libro queda en las 05:00 y la
+    conciliacion de la noche lo compara con documentos del dia. Lo re-fechado mas atras lo corrige la ventana diaria."""
+    with my.cursor() as cur:
+        cur.execute("SELECT MAX(IDASIENTO) FROM assiento")
+        ultimo = cur.fetchone()[0]
+    if not ultimo:
+        return
+    desde_id = max(0, int(ultimo) - CONTAB_IDS_HORA)
+    sql = ASIENTO_SELECT + "FROM assiento WHERE IDASIENTO > %s ORDER BY IDASIENTO LIMIT %s"
+    leg_rows = [r for lote in _fetch_chunked_by_pk(my, sql, 0, start_pk=desde_id) for r in lote]
+    if DRY_RUN:
+        log(f"  contab_reciente (DRY_RUN): {len(leg_rows)} lineas desde el asiento {desde_id}")
+        return
+    acc_map = _cuentas_por_codigo(pg)
+    rows = [f for f in (_fila_asiento(r, acc_map) for r in leg_rows) if f]
+    if not rows:
+        return
+    with pg.cursor() as cur:  # se compara por numero de linea y no por fecha: la fecha se cambia hacia atras
+        cur.execute(
+            "DELETE FROM general_ledger_entries WHERE company_id = %s AND origen_legacy LIKE 'legacy:%%' "
+            "AND legacy_id > %s", (COMPANY_ID, desde_id))
+        deleted = cur.rowcount
+    n = upsert(pg, "general_ledger_entries", ASIENTO_COLS, rows)  # confirma tambien el borrado
+    log(f"  contab_reciente: {n} lineas desde el asiento {desde_id} ({deleted} previas reemplazadas)")
+
+
 def sync_contabilidad_ventana(pg, my):
     """Reglas 09-01, 09-02, 09-15: resincroniza assiento en ventana (altas, cambios, bajas) con GROUPO y FECHADOC.
     Trae por rango de PK desde un margen antes de la ventana, asi actualiza tambien las lineas que el legacy
@@ -4444,6 +4472,7 @@ def main():
         "paresa_maestros": lambda: sync_paresa_maestros(pg, my),
         "relacionglobal": lambda: sync_relacionglobal(pg, my),
         "contab_ventana": lambda: sync_contabilidad_ventana(pg, my),
+        "contab_reciente": lambda: sync_contabilidad_reciente(pg, my),
         "puntos_emision": lambda: sync_puntos_emision(pg, my),
         "cta_cte_personal": lambda: sync_cta_cte_personal(pg, my),
         "precios": None,     # necesita codigos, se arma abajo
@@ -4611,6 +4640,8 @@ def main():
     # ~70.000 lineas del MySQL productivo: una vez por dia, de madrugada, no en cada corrida horaria
     if ONLY in ("contabilidad", "contab_ventana") or diaria:
         sync_contabilidad_ventana(pg, my)
+    elif not ONLY or ONLY == "contab_reciente":
+        sync_contabilidad_reciente(pg, my)
 
     log("\n[4g] Efectivo por caja + pedidos de vendedores de ruta")
     if not ONLY or ONLY == "efectivo":
