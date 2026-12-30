@@ -1372,9 +1372,9 @@ async def delete_unpaid_order(
                 select(WhatsAppConversation)
                 .where(
                     WhatsAppConversation.tenant_id == tenant.id,
-                    WhatsAppConversation.phone.ilike(f"%{tail}%"),
+                    WhatsAppConversation.contact_phone.ilike(f"%{tail}%"),
                 )
-                .order_by(WhatsAppConversation.updated_at.desc())
+                .order_by(WhatsAppConversation.last_message_at.desc().nullslast(), WhatsAppConversation.created_at.desc())
                 .limit(1)
             )
         ).scalar_one_or_none()
