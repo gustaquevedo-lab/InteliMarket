@@ -115,10 +115,22 @@ async function run() {
     }, OTHER_TOKEN)
     await pOther.goto(`${UI_BASE}/epix`, { waitUntil: 'networkidle' })
     await pOther.waitForTimeout(1500)
-    if (pOther.url().includes('/epix')) {
-      throw new Error(`FUGA DE SIGILO: usuario no-dev permaneció en ${pOther.url()}`)
+    const otherText = await pOther.locator('body').innerText()
+    if (/e-pix/i.test(otherText)) {
+      throw new Error('FUGA DE SIGILO: usuario no-dev vio la palabra e-PIX en /epix')
     }
-    console.log(`✓ Usuario no-dev redirigido silenciosamente desde /epix -> ${pOther.url()}`)
+    const otherManifest = await pOther.evaluate(() => document.querySelector('link[rel="manifest"]')?.getAttribute('href') || '')
+    if (/epix/i.test(otherManifest)) {
+      throw new Error(`FUGA DE SIGILO: usuario no-dev recibió manifest ${otherManifest}`)
+    }
+    const otherSharedTok = await pOther.evaluate(() => localStorage.getItem('access_token'))
+    if (otherSharedTok !== OTHER_TOKEN) {
+      throw new Error('La página /epix modificó o borró el access_token compartido del ERP')
+    }
+    if (!/Iniciá sesión para continuar/i.test(otherText)) {
+      throw new Error(`Se esperaba pantalla neutra de login en /epix para otro usuario, se vio: ${otherText.slice(0, 120)}`)
+    }
+    console.log('✓ Con otro usuario del ERP en localStorage, /epix muestra login neutro sin revelar e-PIX ni tocar su sesión')
     await ctxOther.close()
 
     // ── 2. Dual-context: POS (Desktop) + e-PIX PWA (Mobile) en Producción ───
