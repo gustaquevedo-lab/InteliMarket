@@ -105,9 +105,20 @@ export default function CarniceriaTvDigitalPage() {
     })
   }
 
-  const [tvData, setTvData] = useState<TvCutsResponse | null>(null)
+  const cacheKey = `tv_carniceria_cached_data_${companyId || "default"}`
+  const [tvData, setTvData] = useState<TvCutsResponse | null>(() => {
+    try {
+      const raw = localStorage.getItem(cacheKey)
+      if (!raw) return null
+      const parsed = JSON.parse(raw)
+      return parsed?.cuts ? parsed : null
+    } catch {
+      return null
+    }
+  })
   const tvDataRef = useRef<TvCutsResponse | null>(null)
   tvDataRef.current = tvData
+  const [isOffline, setIsOffline] = useState(false)
 
   // Selección de pantalla (TV 1 o TV 2) para que nunca repitan productos entre ambas TVs
   const [tvScreen, setTvScreen] = useState<1 | 2>(() => {
@@ -162,28 +173,31 @@ export default function CarniceriaTvDigitalPage() {
     return () => clearInterval(timer)
   }, [])
 
-  // Carga de datos
+  // Carga de datos con caché local y reintento rápido si se corta el Wi-Fi
   const fetchTvCuts = useCallback(async (isSilent = false) => {
-    if (!isSilent) setLoading(true)
+    if (!isSilent && !tvDataRef.current) setLoading(true)
     try {
       const data = await api.supermer.butchery.tvCuts(companyId)
       if (data?.cuts) {
         setTvData(data)
         setLastSync(new Date())
         setError(null)
+        setIsOffline(false)
+        try { localStorage.setItem(cacheKey, JSON.stringify(data)) } catch {}
       }
     } catch (err: any) {
+      setIsOffline(true)
       if (!tvDataRef.current) setError(err?.message || "No se pudo conectar con el servidor de precios")
     } finally {
       if (!isSilent) setLoading(false)
     }
-  }, [companyId])
+  }, [companyId, cacheKey])
 
   useEffect(() => {
     fetchTvCuts(false)
-    const interval = setInterval(() => fetchTvCuts(true), 20000)
+    const interval = setInterval(() => fetchTvCuts(true), isOffline ? 5000 : 20000)
     return () => clearInterval(interval)
-  }, [fetchTvCuts])
+  }, [fetchTvCuts, isOffline])
 
   // Auto-recarga automática para pantallas TV/Kiosco cuando hay un nuevo deploy
   const initialIndexHashRef = useRef<string | null>(null)
@@ -483,10 +497,17 @@ export default function CarniceriaTvDigitalPage() {
             <p className="text-xl sm:text-2xl font-bold">Cargando pizarra de cortes y ofertas...</p>
           </div>
         ) : error && !visibleCortes.length ? (
-          <div className="flex-1 flex flex-col items-center justify-center gap-3 py-12 text-red-500">
+          <div className="flex-1 flex flex-col items-center justify-center gap-4 py-12 text-red-500">
             <AlertCircle className="w-12 h-12" />
             <p className="text-xl sm:text-2xl font-bold">Error al sincronizar pizarra</p>
-            <p className="text-sm text-slate-500">{error}</p>
+            <p className="text-sm text-slate-400">{error}</p>
+            <button
+              type="button"
+              onClick={() => fetchTvCuts(false)}
+              className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm shadow-lg transition"
+            >
+              <RefreshCw className="w-4 h-4" /> Reintentar ahora (auto-reintento cada 5s)
+            </button>
           </div>
         ) : visibleCortes.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 py-12 text-slate-400">
