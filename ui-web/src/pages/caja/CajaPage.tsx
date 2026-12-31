@@ -312,6 +312,7 @@ export default function CajaPage() {
   const [adjBancoEntidad, setAdjBancoEntidad] = useState("")
   const [adjTitular, setAdjTitular] = useState("")
   const [adjTicketNumero, setAdjTicketNumero] = useState("")
+  const [adjSaleId, setAdjSaleId] = useState<string | null>(null)
   const [adjMotivo, setAdjMotivo] = useState("")
   const [savingAdjustment, setSavingAdjustment] = useState(false)
   const [deletingAdjustmentId, setDeletingAdjustmentId] = useState<string | null>(null)
@@ -399,7 +400,31 @@ export default function CajaPage() {
     toast.success("Vale de Convenio Asignado", `Vale #${v.numero_vale} (${v.convenio_nombre}) por ₲ ${monto.toLocaleString("es-PY")}`)
   }
 
-  const handleOpenAdjustmentModal = () => {
+  const handleOpenAdjustmentModal = (voucher?: any) => {
+    if (voucher && voucher.id) {
+      const origKey = voucher.canal_key || "EFECTIVO"
+      const defaultDest =
+        origKey === "BANCARD_DEBITO" ? "BANCARD_CREDITO" :
+        origKey === "BANCARD_CREDITO" ? "BANCARD_DEBITO" :
+        origKey === "DINELCO_DEBITO" ? "DINELCO_CREDITO" :
+        origKey === "DINELCO_CREDITO" ? "DINELCO_DEBITO" :
+        "TRANSFERENCIA"
+      const m = Math.round(Number(voucher.monto_gs || 0))
+      setAdjOrigenCanal(origKey)
+      setAdjDestinoCanal(defaultDest)
+      setAdjMontoGs(m)
+      setAdjMontoGsStr(m > 0 ? m.toLocaleString("es-PY") : "")
+      setAdjNroComprobante(voucher.nro_boleta && voucher.nro_boleta !== "—" ? String(voucher.nro_boleta) : "")
+      setAdjBancoEntidad(voucher.tarjeta_marca && voucher.tarjeta_marca !== "—" ? String(voucher.tarjeta_marca) : "")
+      setAdjTitular(voucher.titular && voucher.titular !== "—" ? String(voucher.titular) : "")
+      setAdjTicketNumero(voucher.numero_ticket && voucher.numero_ticket !== "—" ? String(voucher.numero_ticket) : "")
+      setAdjSaleId(voucher.sale_id ? String(voucher.sale_id) : null)
+      setAdjMotivo("")
+      setSelectedVoucherId(null)
+      setSelectedVoucherMeta(null)
+      setAdjustmentModalOpen(true)
+      return
+    }
     setAdjOrigenCanal("EFECTIVO")
     setAdjDestinoCanal("TRANSFERENCIA")
     setAdjMontoGs(0)
@@ -408,6 +433,7 @@ export default function CajaPage() {
     setAdjBancoEntidad("")
     setAdjTitular("")
     setAdjTicketNumero("")
+    setAdjSaleId(null)
     setAdjMotivo("")
     setSelectedVoucherId(null)
     setSelectedVoucherMeta(null)
@@ -430,6 +456,7 @@ export default function CajaPage() {
         banco_entidad: adjBancoEntidad.trim() || undefined,
         titular: adjTitular.trim() || undefined,
         ticket_numero: adjTicketNumero.trim() || undefined,
+        sale_id: adjSaleId || undefined,
         motivo: adjMotivo.trim() || (adjOrigenCanal === "EFECTIVO" ? "Comprobante entregado en Tesorería registrado como Efectivo en POS" : `Reclasificación de ${adjOrigenCanal} a ${adjDestinoCanal}`),
         voucher_id: selectedVoucherId || undefined,
       })
@@ -7143,6 +7170,16 @@ ${discrepancia !== 0 ? `<div class="row" style="color:#c00;font-weight:bold;"><s
                                         >
                                           ≠ Discrepancia
                                         </button>
+                                        {!v.es_reclasificado && !v.es_devolucion && (
+                                          <button
+                                            type="button"
+                                            title="Reclasificar este comprobante a otro canal (pre-carga todos los datos)"
+                                            onClick={() => handleOpenAdjustmentModal(v)}
+                                            className="px-2.5 py-1 rounded-lg text-[10px] font-bold transition whitespace-nowrap text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50"
+                                          >
+                                            ⇄ Reclasificar
+                                          </button>
+                                        )}
                                       </div>
                                     </td>
                                   </tr>
