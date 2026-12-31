@@ -31,6 +31,7 @@ import { useBarcodeScannerCamera } from "../../hooks/useBarcodeScannerCamera"
 import { formatBRL, formatPYG } from "../../utils/format"
 
 const EPIX_TOKEN_KEY = "epix_access_token"
+const EPIX_REFRESH_KEY = "epix_refresh_token"
 
 interface EpixItem {
   id: string
@@ -62,6 +63,7 @@ export default function EpixValidatorPage() {
   // ni rebotar a /dashboard cuando el usuario del ERP es distinto de dev@superextra.com.py.
   const [authState, setAuthState] = useState<"checking" | "need_login" | "authorized">("checking")
   const [epixToken, setEpixToken] = useState<string>("")
+  const [pwaUrl, setPwaUrl] = useState<string>("")
 
   // Login dedicado si no hay sesión e-PIX válida en este dispositivo
   const [loginEmail, setLoginEmail] = useState("")
@@ -90,37 +92,110 @@ export default function EpixValidatorPage() {
 
   const isAuthorized = authState === "authorized" && Boolean(epixToken)
 
+  const tryRefreshEpixToken = useCallback(async (): Promise<string | null> => {
+    const rt = localStorage.getItem(EPIX_REFRESH_KEY) || ""
+    if (!rt) return null
+    try {
+      const resp = await fetch("/api/v1/auth/refresh", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refresh_token: rt }),
+      })
+      if (!resp.ok) return null
+      const data = await resp.json().catch(() => ({}))
+      if (!data?.access_token) return null
+      const check = await fetch("/api/v1/plugpay/epix/access-check", {
+        headers: { Authorization: `Bearer ${data.access_token}` },
+      })
+      if (!check.ok) return null
+      localStorage.setItem(EPIX_TOKEN_KEY, data.access_token)
+      if (data.refresh_token) localStorage.setItem(EPIX_REFRESH_KEY, data.refresh_token)
+      setEpixToken(data.access_token)
+      return data.access_token
+    } catch (err) {
+      console.error("e-PIX refresh error:", err)
+      return null
+    }
+  }, [])
+
   const epixFetch = useCallback(
     async (path: string, init?: RequestInit, tokenOverride?: string) => {
       const tok = tokenOverride ?? epixToken
-      const headers = new Headers(init?.headers)
-      if (tok) headers.set("Authorization", `Bearer ${tok}`)
-      if (init?.body && !headers.has("Content-Type")) {
-        headers.set("Content-Type", "application/json")
+      const buildHeaders = (t: string) => {
+        const headers = new Headers(init?.headers)
+        if (t) headers.set("Authorization", `Bearer ${t}`)
+        if (init?.body && !headers.has("Content-Type")) {
+          headers.set("Content-Type", "application/json")
+        }
+        return headers
       }
-      return fetch(`/api/v1/plugpay/epix${path}`, { ...init, headers })
+      let resp = await fetch(`/api/v1/plugpay/epix${path}`, { ...init, headers: buildHeaders(tok) })
+      if (resp.status === 401 && !tokenOverride) {
+        const refreshed = await tryRefreshEpixToken()
+        if (refreshed) {
+          resp = await fetch(`/api/v1/plugpay/epix${path}`, { ...init, headers: buildHeaders(refreshed) })
+        }
+      }
+      return resp
     },
-    [epixToken]
+    [epixToken, tryRefreshEpixToken]
   )
 
-  // Verificación inicial contra backend usando token dedicado o, si coincide dev, el token actual del ERP
+  // Verificación inicial: extrae token del hash al aterrizar en /api/v1/plugpay/epix/app/<k>
+  // y redirige desde /epix hacia el shell HTML servido por FastAPI (requerido por iOS Safari
+  // para que "Agregar a inicio" tome start_url, título e ícono de e-PIX y NO del ERP).
   useEffect(() => {
     let cancelled = false
     const checkInitialAccess = async () => {
+      const hashRaw = window.location.hash ? window.location.hash.slice(1) : ""
+      if (hashRaw.includes("epix_t=")) {
+        const hp = new URLSearchParams(hashRaw)
+        const ht = hp.get("epix_t") || ""
+        const hrt = hp.get("epix_rt") || ""
+        if (ht) localStorage.setItem(EPIX_TOKEN_KEY, ht)
+        if (hrt) localStorage.setItem(EPIX_REFRESH_KEY, hrt)
+        window.history.replaceState({}, "", window.location.pathname + window.location.search)
+      }
+
       const dedicated = localStorage.getItem(EPIX_TOKEN_KEY) || ""
       const shared = localStorage.getItem("access_token") || ""
-      const candToken = dedicated || shared
+      let candToken = dedicated || shared
+      if (!candToken) {
+        const refreshed = await tryRefreshEpixToken()
+        candToken = refreshed || ""
+      }
       if (!candToken) {
         if (!cancelled) setAuthState("need_login")
         return
       }
       try {
-        const res = await fetch("/api/v1/plugpay/epix/access-check", {
+        let res = await fetch("/api/v1/plugpay/epix/access-check", {
           headers: { Authorization: `Bearer ${candToken}` },
         })
+        if (res.status === 401) {
+          const refreshed = await tryRefreshEpixToken()
+          if (refreshed) {
+            candToken = refreshed
+            res = await fetch("/api/v1/plugpay/epix/access-check", {
+              headers: { Authorization: `Bearer ${candToken}` },
+            })
+          }
+        }
         if (cancelled) return
         if (res.ok) {
+          const checkData = await res.json().catch(() => ({}))
           localStorage.setItem(EPIX_TOKEN_KEY, candToken)
+          const rt = localStorage.getItem(EPIX_REFRESH_KEY) || (!dedicated ? localStorage.getItem("refresh_token") || "" : "")
+          if (rt) localStorage.setItem(EPIX_REFRESH_KEY, rt)
+
+          // Si el usuario entró por /epix, redirigir con carga completa al shell HTML de e-PIX
+          // para que Safari iOS lea el manifest e ícono desde el byte 0 del servidor.
+          if (window.location.pathname === "/epix" && checkData?.pwa_url) {
+            const hash = `#epix_t=${encodeURIComponent(candToken)}${rt ? `&epix_rt=${encodeURIComponent(rt)}` : ""}`
+            window.location.replace(`${checkData.pwa_url}${hash}`)
+            return
+          }
+          if (checkData?.pwa_url) setPwaUrl(checkData.pwa_url)
           setEpixToken(candToken)
           setAuthState("authorized")
         } else {
@@ -138,26 +213,13 @@ export default function EpixValidatorPage() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [tryRefreshEpixToken])
 
-  // Inyección dinámica del manifest privado solo cuando la sesión e-PIX está autorizada
+  // El HTML de /api/v1/plugpay/epix/app/<k> ya trae manifest e íconos desde el servidor.
+  // Solo actualizamos document.title en cliente como refuerzo.
   useEffect(() => {
     if (!isAuthorized) return
-
-    const manifestHref = `/api/v1/plugpay/epix/manifest.webmanifest?token=${encodeURIComponent(epixToken)}`
-
-    let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null
-    let createdLink = false
-    const originalHref = link?.getAttribute("href") || null
     const originalTitle = document.title
-
-    if (!link) {
-      link = document.createElement("link")
-      link.rel = "manifest"
-      document.head.appendChild(link)
-      createdLink = true
-    }
-    link.setAttribute("href", manifestHref)
     document.title = "e-PIX"
 
     const onBeforeInstallPrompt = (e: Event) => {
@@ -169,13 +231,8 @@ export default function EpixValidatorPage() {
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt)
       document.title = originalTitle
-      if (createdLink && link) {
-        link.remove()
-      } else if (link && originalHref) {
-        link.setAttribute("href", originalHref)
-      }
     }
-  }, [isAuthorized, epixToken])
+  }, [isAuthorized, pwaUrl])
 
   const fetchPending = useCallback(async (silent = false) => {
     if (!isAuthorized) return
@@ -321,6 +378,7 @@ export default function EpixValidatorPage() {
 
   const handleEpixLogout = () => {
     localStorage.removeItem(EPIX_TOKEN_KEY)
+    localStorage.removeItem(EPIX_REFRESH_KEY)
     setEpixToken("")
     setSelectedItem(null)
     setPending([])
@@ -352,13 +410,23 @@ export default function EpixValidatorPage() {
         headers: { Authorization: `Bearer ${data.access_token}` },
       })
       if (check.ok) {
+        const checkData = await check.json().catch(() => ({}))
         localStorage.setItem(EPIX_TOKEN_KEY, data.access_token)
-        setEpixToken(data.access_token)
+        if (data.refresh_token) localStorage.setItem(EPIX_REFRESH_KEY, data.refresh_token)
         setLoginPassword("")
+        if (window.location.pathname === "/epix" && checkData?.pwa_url) {
+          const rt = data.refresh_token || ""
+          const hash = `#epix_t=${encodeURIComponent(data.access_token)}${rt ? `&epix_rt=${encodeURIComponent(rt)}` : ""}`
+          window.location.replace(`${checkData.pwa_url}${hash}`)
+          return
+        }
+        if (checkData?.pwa_url) setPwaUrl(checkData.pwa_url)
+        setEpixToken(data.access_token)
         setAuthState("authorized")
       } else {
         // Usuario no autorizado: descartar token y redirigir silenciosamente al inicio
         localStorage.removeItem(EPIX_TOKEN_KEY)
+        localStorage.removeItem(EPIX_REFRESH_KEY)
         window.location.replace("/")
       }
     } catch (err: any) {

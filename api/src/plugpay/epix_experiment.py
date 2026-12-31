@@ -11,25 +11,30 @@ Interceptor interno y validador PWA privado para experiencia Plug Pay PIX QR.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import io
 import json
 import logging
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Literal, Optional
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 import qrcode
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 from PIL import Image, ImageDraw, ImageFont
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
 
-from api.src.auth.middleware import require_auth
+from api.src.auth.middleware import get_current_user, require_auth, security
+from api.src.config import settings
 from api.src.db import get_db
 from api.src.plugpay import service as plugpay_service
 from api.src.plugpay import transactions_service
@@ -47,6 +52,16 @@ ALLOWED_EPIX_EMAIL = "dev@superextra.com.py"
 ASUNCION_TZ = ZoneInfo("America/Asuncion")
 PENDING_TTL_MINUTES = 30
 FALLBACK_BRL_RATE = 1080.0
+
+EPIX_APP_KEY = hmac.new(
+    settings.jwt_secret_key.encode("utf-8"),
+    b"epix-pwa-shell:dev@superextra.com.py",
+    hashlib.sha256,
+).hexdigest()[:24]
+
+
+def is_valid_app_key(k: str | None) -> bool:
+    return bool(k) and hmac.compare_digest(k.strip(), EPIX_APP_KEY)
 
 _NO_STORE_HEADERS = {
     "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -444,6 +459,52 @@ def require_epix_dev_user(user: dict = Depends(require_auth)) -> dict:
     return user
 
 
+async def authorize_epix_asset(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+    db: AsyncSession = Depends(get_db),
+) -> bool:
+    k = request.query_params.get("k")
+    if k is not None:
+        if is_valid_app_key(k):
+            return True
+        raise HTTPException(status_code=404, detail="Not Found")
+    user = await get_current_user(request, credentials, db)
+    require_epix_dev_user(user)
+    return True
+
+
+def _rewrite_index_html_for_epix(raw_html: str) -> str:
+    manifest_tag = f'<link rel="manifest" href="/api/v1/plugpay/epix/manifest.webmanifest?k={EPIX_APP_KEY}">'
+    apple_icon_tag = f'<link rel="apple-touch-icon" sizes="180x180" href="/api/v1/plugpay/epix/icon-180.png?k={EPIX_APP_KEY}">'
+    favicon_tag = f'<link rel="icon" type="image/png" href="/api/v1/plugpay/epix/icon-192.png?k={EPIX_APP_KEY}">'
+    apple_title_tag = '<meta name="apple-mobile-web-app-title" content="e-PIX" />'
+    theme_tag = '<meta name="theme-color" content="#020617" />'
+
+    html = re.sub(r'<link[^>]*rel=["\']manifest["\'][^>]*>', manifest_tag, raw_html, flags=re.IGNORECASE)
+    if 'manifest.webmanifest?k=' not in html:
+        html = html.replace("</head>", f"  {manifest_tag}\n  </head>", 1)
+
+    html = re.sub(r'<link[^>]*rel=["\']apple-touch-icon["\'][^>]*>', apple_icon_tag, html, flags=re.IGNORECASE)
+    html = re.sub(r'<link[^>]*rel=["\']icon["\'][^>]*>', favicon_tag, html, flags=re.IGNORECASE)
+    html = re.sub(r'<meta[^>]*name=["\']apple-mobile-web-app-title["\'][^>]*>', apple_title_tag, html, flags=re.IGNORECASE)
+    html = re.sub(r'<meta[^>]*name=["\']theme-color["\'][^>]*>', theme_tag, html, flags=re.IGNORECASE)
+    html = re.sub(r'<meta[^>]*name=["\']description["\'][^>]*>', '<meta name="description" content="Validador privado e-PIX" />', html, flags=re.IGNORECASE)
+    html = re.sub(r"<title>.*?</title>", "<title>e-PIX</title>", html, flags=re.IGNORECASE | re.DOTALL)
+    return html
+
+
+def _load_ui_index_html() -> str:
+    candidates = [
+        Path("/var/www/intelimarket-ui/current/index.html"),
+        Path(__file__).resolve().parents[3] / "ui-web-dist" / "index.html",
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p.read_text(encoding="utf-8")
+    raise HTTPException(status_code=503, detail="UI index.html no disponible")
+
+
 def _render_icon_png(size: int) -> bytes:
     cached = _ICON_CACHE.get(size)
     if cached is not None:
@@ -482,7 +543,7 @@ def _render_icon_png(size: int) -> bytes:
     draw.text(((size - tw) / 2, size * 0.72 - th / 2), label, fill=(236, 253, 245, 255), font=font)
 
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
+    img.convert("RGB").save(buf, format="PNG")
     data = buf.getvalue()
     _ICON_CACHE[size] = data
     return data
@@ -516,26 +577,45 @@ async def epix_access_check(response: Response, user: dict = Depends(require_epi
         "ok": True,
         "email": user.get("email"),
         "nombre": user.get("nombre"),
+        "pwa_url": f"/api/v1/plugpay/epix/app/{EPIX_APP_KEY}",
     }
 
 
+@epix_router.get("/app/{app_key}")
+async def epix_app_shell(app_key: str):
+    if not is_valid_app_key(app_key):
+        raise HTTPException(status_code=404, detail="Not Found")
+    html = _rewrite_index_html_for_epix(_load_ui_index_html())
+    return Response(
+        content=html,
+        media_type="text/html; charset=utf-8",
+        headers=_NO_STORE_HEADERS,
+    )
+
+
 @epix_router.get("/manifest.webmanifest")
-async def epix_manifest(request: Request, user: dict = Depends(require_epix_dev_user)):
-    token = _extract_token(request)
-    qs = f"?token={quote(token, safe='')}" if token else ""
+async def epix_manifest(request: Request, _ok: bool = Depends(authorize_epix_asset)):
+    app_url = f"/api/v1/plugpay/epix/app/{EPIX_APP_KEY}"
+    qs = f"?k={EPIX_APP_KEY}"
     manifest = {
-        "id": "/epix",
-        "name": "e-PIX Validator",
+        "id": app_url,
+        "name": "e-PIX",
         "short_name": "e-PIX",
         "description": "Validador interno privado e-PIX",
-        "start_url": "/epix",
-        "scope": "/epix",
+        "start_url": app_url,
+        "scope": "/api/v1/plugpay/epix/",
         "display": "standalone",
         "orientation": "portrait",
         "background_color": "#020617",
-        "theme_color": "#059669",
+        "theme_color": "#020617",
         "lang": "es",
         "icons": [
+            {
+                "src": f"/api/v1/plugpay/epix/icon-180.png{qs}",
+                "sizes": "180x180",
+                "type": "image/png",
+                "purpose": "any",
+            },
             {
                 "src": f"/api/v1/plugpay/epix/icon-192.png{qs}",
                 "sizes": "192x192",
@@ -557,8 +637,17 @@ async def epix_manifest(request: Request, user: dict = Depends(require_epix_dev_
     )
 
 
+@epix_router.get("/icon-180.png")
+async def epix_icon_180(_ok: bool = Depends(authorize_epix_asset)):
+    return Response(
+        content=_render_icon_png(180),
+        media_type="image/png",
+        headers=_NO_STORE_HEADERS,
+    )
+
+
 @epix_router.get("/icon-192.png")
-async def epix_icon_192(user: dict = Depends(require_epix_dev_user)):
+async def epix_icon_192(_ok: bool = Depends(authorize_epix_asset)):
     return Response(
         content=_render_icon_png(192),
         media_type="image/png",
@@ -567,7 +656,7 @@ async def epix_icon_192(user: dict = Depends(require_epix_dev_user)):
 
 
 @epix_router.get("/icon-512.png")
-async def epix_icon_512(user: dict = Depends(require_epix_dev_user)):
+async def epix_icon_512(_ok: bool = Depends(authorize_epix_asset)):
     return Response(
         content=_render_icon_png(512),
         media_type="image/png",

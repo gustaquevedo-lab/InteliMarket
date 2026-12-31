@@ -57,10 +57,42 @@ def test_qr_png_and_icon_generation():
     assert len(b64) > 100
     assert not b64.startswith("data:")
 
+    icon180 = epix_experiment._render_icon_png(180)
     icon192 = epix_experiment._render_icon_png(192)
     icon512 = epix_experiment._render_icon_png(512)
+    assert icon180.startswith(b"\x89PNG")
     assert icon192.startswith(b"\x89PNG")
     assert icon512.startswith(b"\x89PNG")
+
+
+def test_app_shell_html_rewrite_and_key_check():
+    assert epix_experiment.is_valid_app_key(epix_experiment.EPIX_APP_KEY) is True
+    assert epix_experiment.is_valid_app_key("clave-falsa") is False
+    assert epix_experiment.is_valid_app_key(None) is False
+
+    sample_html = (
+        '<!DOCTYPE html><html><head>'
+        '<link rel="icon" type="image/svg+xml" href="/favicon.svg?v=2" />'
+        '<link rel="apple-touch-icon" href="/apple-touch-icon.png" />'
+        '<meta name="theme-color" content="#0F172A" />'
+        '<meta name="apple-mobile-web-app-title" content="InteliMarket" />'
+        '<title>InteliMarket — ERP Paraguay</title>'
+        '<link rel="manifest" href="/manifest.webmanifest"></head><body></body></html>'
+    )
+    rewritten = epix_experiment._rewrite_index_html_for_epix(sample_html)
+    assert 'href="/manifest.webmanifest"' not in rewritten
+    assert f'/api/v1/plugpay/epix/manifest.webmanifest?k={epix_experiment.EPIX_APP_KEY}' in rewritten
+    assert f'/api/v1/plugpay/epix/icon-180.png?k={epix_experiment.EPIX_APP_KEY}' in rewritten
+    assert '<meta name="apple-mobile-web-app-title" content="e-PIX" />' in rewritten
+    assert '<title>e-PIX</title>' in rewritten
+    assert 'InteliMarket' not in rewritten
+
+    async def check_404():
+        with pytest.raises(HTTPException) as exc:
+            await epix_experiment.epix_app_shell("clave-falsa")
+        assert exc.value.status_code == 404
+
+    asyncio.run(check_404())
 
 
 def test_require_epix_dev_user_stealth_404():

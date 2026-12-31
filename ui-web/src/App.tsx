@@ -279,6 +279,7 @@ function AppRoutes() {
       <Route path="/verificar-recibo/:paymentId" element={<Suspense fallback={<PageLoader />}><VerificarReciboPage /></Suspense>} />
       {/* === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) === */}
       <Route path="/epix" element={<Suspense fallback={<PageLoader />}><EpixValidatorPage /></Suspense>} />
+      <Route path="/api/v1/plugpay/epix/app/:appKey" element={<Suspense fallback={<PageLoader />}><EpixValidatorPage /></Suspense>} />
       {/* === END E-PIX EXPERIMENT === */}
       <Route path="/tv/carniceria" element={<Suspense fallback={<PageLoader />}><CarniceriaTvDigitalPage /></Suspense>} />
       <Route path="/kiosk/carniceria-tv" element={<Suspense fallback={<PageLoader />}><CarniceriaTvDigitalPage /></Suspense>} />
