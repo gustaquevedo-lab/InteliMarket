@@ -5112,6 +5112,97 @@ export const api = {
         total_volumen_pyg: number;
         transacciones_con_venta: number;
       }>("/v1/plugpay/summary", params),
+    // === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+    epixAccessCheck: () =>
+      client.get<{ ok: boolean; email?: string; nombre?: string }>("/v1/plugpay/epix/access-check"),
+    epixPending: () =>
+      client.get<{
+        ok: boolean;
+        pending: Array<{
+          id: string;
+          id_transacao: string;
+          referencia_interna: string;
+          cpf: string;
+          monto_pyg: number;
+          value_brl: number;
+          value_brl_str: string;
+          cajero: string;
+          created_at: string | null;
+          created_at_asu: string;
+          decided_at_asu: string | null;
+          decided_by: string | null;
+          status: number;
+          status_label: string;
+          sale_id: string | null;
+          exitosa: boolean;
+        }>;
+        recent: Array<{
+          id: string;
+          id_transacao: string;
+          referencia_interna: string;
+          cpf: string;
+          monto_pyg: number;
+          value_brl: number;
+          value_brl_str: string;
+          cajero: string;
+          created_at: string | null;
+          created_at_asu: string;
+          decided_at_asu: string | null;
+          decided_by: string | null;
+          status: number;
+          status_label: string;
+          sale_id: string | null;
+          exitosa: boolean;
+        }>;
+        server_time_asu: string;
+      }>("/v1/plugpay/epix/pending"),
+    epixInspect: (payload: string) =>
+      client.post<{
+        ok: boolean;
+        error_message?: string;
+        item?: {
+          id: string;
+          id_transacao: string;
+          referencia_interna: string;
+          cpf: string;
+          monto_pyg: number;
+          value_brl: number;
+          value_brl_str: string;
+          cajero: string;
+          created_at: string | null;
+          created_at_asu: string;
+          decided_at_asu: string | null;
+          decided_by: string | null;
+          status: number;
+          status_label: string;
+          sale_id: string | null;
+          exitosa: boolean;
+        };
+      }>("/v1/plugpay/epix/inspect", { payload }),
+    epixDecide: (referencia_interna: string, decision: "approve" | "reject") =>
+      client.post<{
+        ok: boolean;
+        error_message?: string;
+        item?: {
+          id: string;
+          id_transacao: string;
+          referencia_interna: string;
+          cpf: string;
+          monto_pyg: number;
+          value_brl: number;
+          value_brl_str: string;
+          cajero: string;
+          created_at: string | null;
+          created_at_asu: string;
+          decided_at_asu: string | null;
+          decided_by: string | null;
+          status: number;
+          status_label: string;
+          sale_id: string | null;
+          exitosa: boolean;
+        };
+      }>("/v1/plugpay/epix/decide", { referencia_interna, decision }),
+    // === END E-PIX EXPERIMENT ===
   },
   integrations: {
     configs: () => client.get<IntegrationConfig[]>("/api/integrations/configs"),

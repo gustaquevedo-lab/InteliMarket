@@ -18,6 +18,12 @@ from api.src.plugpay.schemas import (
 logger = logging.getLogger("intelimarket.plugpay")
 router = APIRouter(prefix="/api/v1/plugpay", tags=["plugpay"])
 
+# === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+from api.src.plugpay import epix_experiment
+
+router.include_router(epix_experiment.epix_router)
+# === END E-PIX EXPERIMENT ===
+
 
 def _error_response(e: Exception) -> PlugpayTransactionResponse:
     if isinstance(e, PlugpayNotConfigured):
@@ -33,6 +39,10 @@ def _error_response(e: Exception) -> PlugpayTransactionResponse:
 
 @router.get("/compliance/{cpf}", response_model=ComplianceCheckResponse)
 async def compliance(cpf: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    # === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+    if epix_experiment.is_epix_cpf(cpf):
+        return epix_experiment.check_internal_compliance(cpf)
+    # === END E-PIX EXPERIMENT ===
     try:
         data = await service.check_compliance(db, user["company_id"], cpf)
         return ComplianceCheckResponse(ok=True, data=data)
@@ -46,6 +56,10 @@ async def compliance(cpf: str, db: AsyncSession = Depends(get_db), user=Depends(
 
 @router.post("/pix/create", response_model=PlugpayTransactionResponse)
 async def pix_create(data: PixCreateRequest, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    # === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+    if epix_experiment.is_epix_cpf(data.customer_cpf or data.customer_cpf_cnpj):
+        return await epix_experiment.create_internal_pix(db, user, data)
+    # === END E-PIX EXPERIMENT ===
     try:
         cpf = data.customer_cpf or data.customer_cpf_cnpj or ""
         result = await service.create_pix(db, user["company_id"], data.monto, data.moneda, cpf)
@@ -96,7 +110,12 @@ async def get_last_pending_pix(db: AsyncSession = Depends(get_db), user=Depends(
             return {"ok": False, "error_message": "No hay transacciones PIX pendientes recientes."}
         
         ref = txn.referencia_interna
-        live_status = await service.get_pix_status(db, user["company_id"], ref)
+        # === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+        if isinstance(txn.raw_response, dict) and txn.raw_response.get("_epix_internal") is True:
+            live_status = await epix_experiment.get_internal_pix_status(db, user["company_id"], ref) or {}
+        else:
+            live_status = await service.get_pix_status(db, user["company_id"], ref)
+        # === END E-PIX EXPERIMENT ===
         status_code = live_status.get("status") or live_status.get("Status")
         
         # Si ya se aprobó, actualizar el registro
@@ -123,6 +142,11 @@ async def get_last_pending_pix(db: AsyncSession = Depends(get_db), user=Depends(
 
 @router.get("/pix/status/{referencia_interna}", response_model=PlugpayTransactionResponse)
 async def pix_status(referencia_interna: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    # === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+    internal_status = await epix_experiment.get_internal_pix_status(db, user["company_id"], referencia_interna)
+    if internal_status is not None:
+        return PlugpayTransactionResponse(ok=True, data=internal_status)
+    # === END E-PIX EXPERIMENT ===
     try:
         result = await service.get_pix_status(db, user["company_id"], referencia_interna)
         return PlugpayTransactionResponse(ok=True, data=result)
@@ -132,6 +156,11 @@ async def pix_status(referencia_interna: str, db: AsyncSession = Depends(get_db)
 
 @router.get("/pix/qrcode/{referencia_interna}", response_model=PlugpayTransactionResponse)
 async def pix_qrcode(referencia_interna: str, db: AsyncSession = Depends(get_db), user=Depends(require_auth)):
+    # === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+    internal_qr = await epix_experiment.get_internal_pix_qrcode(db, user["company_id"], referencia_interna)
+    if internal_qr is not None:
+        return PlugpayTransactionResponse(ok=True, data=internal_qr)
+    # === END E-PIX EXPERIMENT ===
     try:
         result = await service.get_pix_qrcode(db, user["company_id"], referencia_interna)
         return PlugpayTransactionResponse(ok=True, data=result)

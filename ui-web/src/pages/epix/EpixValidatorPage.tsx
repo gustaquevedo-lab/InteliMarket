@@ -1,0 +1,782 @@
+/**
+ * === BEGIN E-PIX EXPERIMENT (REMOVER ARCHIVO COMPLETO AL FINALIZAR) ===
+ *
+ * Validador PWA privado "e-PIX" (/epix).
+ * - Accesible única y exclusivamente para dev@superextra.com.py.
+ * - Cualquier otro usuario autenticado es redirigido silenciosamente a "/".
+ * - Inyecta su manifest dinámico protegido por token solo cuando el usuario autorizado
+ *   está autenticado; cero rastro en vite.config.ts ni en ui-web/public/.
+ */
+
+import { useState, useEffect, useCallback, FormEvent } from "react"
+import { Navigate } from "react-router-dom"
+import { BarcodeFormat } from "@zxing/library"
+import {
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Clock,
+  Download,
+  Flashlight,
+  LogOut,
+  RefreshCw,
+  ScanLine,
+  ShieldCheck,
+  SwitchCamera,
+  X,
+  XCircle,
+  Loader2,
+  AlertTriangle,
+} from "lucide-react"
+import { api } from "../../api"
+import { useAuth } from "../../context/AuthContext"
+import { useBarcodeScannerCamera } from "../../hooks/useBarcodeScannerCamera"
+import { formatBRL, formatPYG } from "../../utils/format"
+
+const ALLOWED_EMAIL = "dev@superextra.com.py"
+
+interface EpixItem {
+  id: string
+  id_transacao: string
+  referencia_interna: string
+  cpf: string
+  monto_pyg: number
+  value_brl: number
+  value_brl_str: string
+  cajero: string
+  created_at: string | null
+  created_at_asu: string
+  decided_at_asu: string | null
+  decided_by: string | null
+  status: number
+  status_label: string
+  sale_id: string | null
+  exitosa: boolean
+}
+
+function formatCpfDisplay(cpf: string): string {
+  const d = (cpf || "").replace(/\D/g, "")
+  if (d.length !== 11) return cpf || "—"
+  return `${d.slice(0, 3)}.${d.slice(3, 6)}.${d.slice(6, 9)}-${d.slice(9)}`
+}
+
+export default function EpixValidatorPage() {
+  const { user, loading, login, logout } = useAuth()
+
+  // Login dedicado si no hay sesión en el teléfono
+  const [loginEmail, setLoginEmail] = useState("")
+  const [loginPassword, setLoginPassword] = useState("")
+  const [loginError, setLoginError] = useState("")
+  const [loginSubmitting, setLoginSubmitting] = useState(false)
+
+  // Estado PWA / Instalación
+  const [installPrompt, setInstallPrompt] = useState<any>(null)
+  const [serverTimeAsu, setServerTimeAsu] = useState<string>("")
+
+  // Datos de bandeja
+  const [pending, setPending] = useState<EpixItem[]>([])
+  const [recent, setRecent] = useState<EpixItem[]>([])
+  const [loadingPending, setLoadingPending] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  // Pegar código manual / inspección
+  const [manualPayload, setManualPayload] = useState("")
+  const [inspecting, setInspecting] = useState(false)
+  const [feedback, setFeedback] = useState<{ type: "ok" | "error" | "warn"; text: string } | null>(null)
+
+  // Modal canónico de confirmación
+  const [selectedItem, setSelectedItem] = useState<EpixItem | null>(null)
+  const [deciding, setDeciding] = useState<"approve" | "reject" | null>(null)
+
+  const isAuthorized = Boolean(
+    user && (user.email || "").trim().toLowerCase() === ALLOWED_EMAIL
+  )
+
+  // Inyección dinámica del manifest privado solo para dev@superextra.com.py
+  useEffect(() => {
+    if (!isAuthorized) return
+
+    const token = localStorage.getItem("access_token") || ""
+    const manifestHref = `/api/v1/plugpay/epix/manifest.webmanifest?token=${encodeURIComponent(token)}`
+
+    let link = document.querySelector('link[rel="manifest"]') as HTMLLinkElement | null
+    let createdLink = false
+    const originalHref = link?.getAttribute("href") || null
+    const originalTitle = document.title
+
+    if (!link) {
+      link = document.createElement("link")
+      link.rel = "manifest"
+      document.head.appendChild(link)
+      createdLink = true
+    }
+    link.setAttribute("href", manifestHref)
+    document.title = "e-PIX"
+
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault()
+      setInstallPrompt(e)
+    }
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt)
+
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt)
+      document.title = originalTitle
+      if (createdLink && link) {
+        link.remove()
+      } else if (link && originalHref) {
+        link.setAttribute("href", originalHref)
+      }
+    }
+  }, [isAuthorized])
+
+  const fetchPending = useCallback(async (silent = false) => {
+    if (!isAuthorized) return
+    if (!silent) setLoadingPending(true)
+    try {
+      const res = await api.plugpay.epixPending()
+      if (res.ok) {
+        setPending(res.pending || [])
+        setRecent(res.recent || [])
+        setServerTimeAsu(res.server_time_asu || "")
+        setLoadError(null)
+      } else {
+        setLoadError("No se pudo actualizar la bandeja de cobros.")
+      }
+    } catch (err: any) {
+      console.error("e-PIX pending error:", err)
+      setLoadError(err?.message || "Error consultando cobros pendientes.")
+    } finally {
+      if (!silent) setLoadingPending(false)
+    }
+  }, [isAuthorized])
+
+  useEffect(() => {
+    if (!isAuthorized) return
+    void fetchPending(false)
+    const id = window.setInterval(() => {
+      void fetchPending(true)
+    }, 3000)
+    return () => window.clearInterval(id)
+  }, [isAuthorized, fetchPending])
+
+  const inspectCode = useCallback(async (raw: string) => {
+    const trimmed = (raw || "").trim()
+    if (!trimmed) return
+    setInspecting(true)
+    setFeedback(null)
+    try {
+      const res = await api.plugpay.epixInspect(trimmed)
+      if (res.ok && res.item) {
+        try { navigator.vibrate?.(80) } catch { /* noop */ }
+        setSelectedItem(res.item)
+        setManualPayload("")
+      } else {
+        setFeedback({
+          type: "error",
+          text: res.error_message || "El QR escaneado no corresponde a un cobro e-PIX.",
+        })
+      }
+    } catch (err: any) {
+      console.error("e-PIX inspect error:", err)
+      setFeedback({
+        type: "error",
+        text: err?.message || "Error al consultar el QR escaneado.",
+      })
+    } finally {
+      setInspecting(false)
+    }
+  }, [])
+
+  const scanner = useBarcodeScannerCamera({
+    onScan: (code) => {
+      void inspectCode(code)
+    },
+    formats: [BarcodeFormat.QR_CODE],
+    scanCooldownMs: 2500,
+    storageKey: "epix_preferred_camera_id",
+    paused: Boolean(selectedItem) || !isAuthorized,
+  })
+
+  const handleDecide = async (decision: "approve" | "reject") => {
+    if (!selectedItem || deciding) return
+    setDeciding(decision)
+    setFeedback(null)
+    try {
+      const res = await api.plugpay.epixDecide(selectedItem.referencia_interna, decision)
+      if (res.ok && res.item) {
+        setSelectedItem(res.item)
+        setFeedback({
+          type: decision === "approve" ? "ok" : "warn",
+          text:
+            decision === "approve"
+              ? `Pago PIX aprobado (ID ${res.item.id_transacao}). La caja se actualizará automáticamente.`
+              : `Pago PIX cancelado (ID ${res.item.id_transacao}).`,
+        })
+        await fetchPending(true)
+      } else {
+        setFeedback({
+          type: "error",
+          text: res.error_message || "No se pudo procesar la decisión.",
+        })
+        if (res.item) setSelectedItem(res.item)
+      }
+    } catch (err: any) {
+      console.error("e-PIX decide error:", err)
+      setFeedback({
+        type: "error",
+        text: err?.message || "Error comunicando la decisión al servidor.",
+      })
+    } finally {
+      setDeciding(null)
+    }
+  }
+
+  const handleInstallClick = async () => {
+    if (!installPrompt) return
+    try {
+      installPrompt.prompt()
+      await installPrompt.userChoice
+    } finally {
+      setInstallPrompt(null)
+    }
+  }
+
+  const handleLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault()
+    setLoginError("")
+    setLoginSubmitting(true)
+    try {
+      await login(loginEmail.trim(), loginPassword)
+    } catch (err: any) {
+      setLoginError(err?.message || "Credenciales inválidas.")
+    } finally {
+      setLoginSubmitting(false)
+    }
+  }
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-300">
+        <Loader2 className="w-7 h-7 animate-spin text-emerald-400" />
+      </div>
+    )
+  }
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
+        <form
+          onSubmit={handleLoginSubmit}
+          className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-xl"
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center text-emerald-400">
+              <ShieldCheck className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-lg font-black tracking-tight">Acceso</h1>
+              <p className="text-xs text-slate-400">Iniciá sesión para continuar</p>
+            </div>
+          </div>
+
+          {loginError && (
+            <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+              {loginError}
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold uppercase text-slate-400">Correo</label>
+            <input
+              type="email"
+              data-keep-case="true"
+              value={loginEmail}
+              onChange={(e) => setLoginEmail(e.target.value)}
+              required
+              autoComplete="username"
+              className="keep-case w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm outline-none focus:border-emerald-500"
+              placeholder="usuario@dominio.com"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold uppercase text-slate-400">Contraseña</label>
+            <input
+              type="password"
+              data-keep-case="true"
+              value={loginPassword}
+              onChange={(e) => setLoginPassword(e.target.value)}
+              required
+              autoComplete="current-password"
+              className="keep-case w-full px-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm outline-none focus:border-emerald-500"
+              placeholder="••••••••"
+            />
+          </div>
+
+          <button
+            type="submit"
+            disabled={loginSubmitting}
+            className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 font-bold text-sm text-white transition flex items-center justify-center gap-2 cursor-pointer"
+          >
+            {loginSubmitting && <Loader2 className="w-4 h-4 animate-spin" />}
+            <span>Ingresar</span>
+          </button>
+        </form>
+      </div>
+    )
+  }
+
+  // Cualquier usuario distinto de dev@superextra.com.py es redirigido en silencio
+  if (!isAuthorized) {
+    return <Navigate to="/" replace />
+  }
+
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      {/* Cabecera */}
+      <header className="sticky top-0 z-20 bg-slate-950/90 backdrop-blur-md border-b border-slate-800 px-4 py-3">
+        <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <ScanLine className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h1 className="text-base font-black tracking-tight text-white">e-PIX</h1>
+                <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  PRIVADO
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-400 truncate">
+                Validador QR · {serverTimeAsu || "America/Asuncion"}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={handleInstallClick}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                title="Instalar e-PIX"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Instalar</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void fetchPending(false)}
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
+              title="Actualizar"
+            >
+              <RefreshCw className={`w-4 h-4 ${loadingPending ? "animate-spin" : ""}`} />
+            </button>
+            <button
+              type="button"
+              onClick={logout}
+              className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-400 hover:text-rose-400 cursor-pointer"
+              title="Cerrar sesión"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 w-full max-w-lg mx-auto p-4 space-y-4 pb-10">
+        {feedback && (
+          <div
+            className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+              feedback.type === "ok"
+                ? "bg-emerald-500/10 border-emerald-500/40 text-emerald-300"
+                : feedback.type === "warn"
+                  ? "bg-amber-500/10 border-amber-500/40 text-amber-300"
+                  : "bg-rose-500/10 border-rose-500/40 text-rose-300"
+            }`}
+          >
+            {feedback.type === "ok" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : feedback.type === "warn" ? (
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            ) : (
+              <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            )}
+            <span className="flex-1">{feedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setFeedback(null)}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Visor de cámara QR */}
+        <section className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden shadow-lg">
+          <div className="px-4 py-2.5 border-b border-slate-800 flex items-center justify-between">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Escáner QR de Caja
+            </span>
+            <div className="flex items-center gap-1.5">
+              {scanner.cameraActive && scanner.hasTorch && (
+                <button
+                  type="button"
+                  onClick={() => void scanner.toggleTorch()}
+                  className={`p-1.5 rounded-lg border text-xs cursor-pointer ${
+                    scanner.torchActive
+                      ? "bg-amber-500/20 border-amber-500/40 text-amber-300"
+                      : "bg-slate-800 border-slate-700 text-slate-300"
+                  }`}
+                  title="Linterna"
+                >
+                  <Flashlight className="w-3.5 h-3.5" />
+                </button>
+              )}
+              {scanner.cameraActive && scanner.availableCameras.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void scanner.switchCamera()}
+                  className="p-1.5 rounded-lg bg-slate-800 border border-slate-700 text-slate-300 cursor-pointer"
+                  title="Cambiar cámara"
+                >
+                  <SwitchCamera className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  scanner.cameraActive ? scanner.stopCamera() : void scanner.startCamera()
+                }
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  scanner.cameraActive
+                    ? "bg-rose-600/20 border border-rose-500/40 text-rose-300"
+                    : "bg-emerald-600 hover:bg-emerald-500 text-white"
+                }`}
+              >
+                {scanner.cameraLoading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : scanner.cameraActive ? (
+                  <CameraOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Camera className="w-3.5 h-3.5" />
+                )}
+                <span>{scanner.cameraActive ? "Detener" : "Escanear QR"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="relative bg-black aspect-[4/3] flex items-center justify-center">
+            <video
+              ref={scanner.videoRef}
+              playsInline
+              muted
+              autoPlay
+              className={`w-full h-full object-cover ${scanner.cameraActive ? "block" : "hidden"}`}
+            />
+            {scanner.cameraActive && (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                <div className="w-48 h-48 rounded-2xl border-2 border-emerald-400/90 shadow-[0_0_0_9999px_rgba(2,6,23,0.45)]" />
+              </div>
+            )}
+            {!scanner.cameraActive && (
+              <div className="p-6 text-center space-y-2">
+                <ScanLine className="w-10 h-10 mx-auto text-emerald-500/50" />
+                <p className="text-xs text-slate-400">
+                  {scanner.cameraError
+                    ? scanner.cameraError
+                    : "Tocá «Escanear QR» y apuntá al QR en la pantalla de caja, o seleccioná el cobro pendiente abajo."}
+                </p>
+              </div>
+            )}
+            {inspecting && (
+              <div className="absolute inset-0 bg-slate-950/75 flex items-center justify-center gap-2 text-emerald-300 text-xs font-bold">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Consultando cobro...
+              </div>
+            )}
+          </div>
+
+          {/* Entrada manual de código PIX Copia y Cola / referencia */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              void inspectCode(manualPayload)
+            }}
+            className="p-3 border-t border-slate-800 flex items-center gap-2"
+          >
+            <input
+              type="text"
+              data-keep-case="true"
+              value={manualPayload}
+              onChange={(e) => setManualPayload(e.target.value)}
+              placeholder="Pegar código PIX Copia y Cola o referencia..."
+              className="keep-case flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-mono outline-none focus:border-emerald-500"
+            />
+            <button
+              type="submit"
+              disabled={!manualPayload.trim() || inspecting}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-xs font-bold text-white cursor-pointer"
+            >
+              Validar
+            </button>
+          </form>
+        </section>
+
+        {/* Bandeja en vivo de cobros pendientes */}
+        <section className="space-y-2.5">
+          <div className="flex items-center justify-between px-1">
+            <h2 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <Clock className="w-3.5 h-3.5 text-emerald-400" />
+              Cobros Pendientes ({pending.length})
+            </h2>
+            <span className="text-[10px] text-slate-500">CPF {formatCpfDisplay("84729163591")}</span>
+          </div>
+
+          {loadError && (
+            <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-300">
+              {loadError}
+            </div>
+          )}
+
+          {pending.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-slate-900/60 border border-slate-800 text-center text-xs text-slate-500">
+              No hay QR e-PIX pendientes en este momento.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {pending.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setFeedback(null)
+                    setSelectedItem(item)
+                  }}
+                  className="w-full text-left p-3.5 rounded-2xl bg-slate-900 hover:bg-slate-800/90 border border-emerald-500/30 transition cursor-pointer flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-black text-emerald-400 font-mono">
+                        ID {item.id_transacao}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 text-[10px] font-bold">
+                        PENDIENTE
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 truncate">
+                      {item.cajero} · {item.created_at_asu}
+                    </div>
+                    <div className="text-[10px] text-slate-500 font-mono truncate">
+                      Ref: {item.referencia_interna}
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0 space-y-0.5">
+                    <div className="text-base font-black text-white whitespace-nowrap tabular-nums">
+                      {formatBRL(item.value_brl)}
+                    </div>
+                    <div className="text-xs font-bold text-slate-400 whitespace-nowrap tabular-nums">
+                      {formatPYG(item.monto_pyg)}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Últimas operaciones del día */}
+        {recent.length > 0 && (
+          <section className="space-y-2">
+            <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 px-1">
+              Últimas decisiones de hoy
+            </h2>
+            <div className="space-y-1.5">
+              {recent.map((item) => (
+                <div
+                  key={item.id}
+                  className="px-3 py-2.5 rounded-xl bg-slate-900/50 border border-slate-800/80 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold text-slate-300">
+                        ID {item.id_transacao}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                          item.status === 1
+                            ? "bg-emerald-500/15 text-emerald-300"
+                            : "bg-rose-500/15 text-rose-300"
+                        }`}
+                      >
+                        {item.status_label}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500">
+                      {item.decided_at_asu || item.created_at_asu}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="font-bold text-slate-200 whitespace-nowrap tabular-nums">
+                      {formatBRL(item.value_brl)}
+                    </div>
+                    <div className="text-[10px] text-slate-500 whitespace-nowrap tabular-nums">
+                      {formatPYG(item.monto_pyg)}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+
+      {/* Modal Canónico de Confirmación (Regla 14) */}
+      {selectedItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <div className="w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden rounded-2xl shadow-xl bg-slate-900 border border-emerald-500/30">
+            {/* Cabecera fija */}
+            <div className="shrink-0 px-5 py-4 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-black text-white">Confirmar Pago PIX</h2>
+                <span className="px-2 py-0.5 rounded-md text-[10px] font-black bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                  e-PIX
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedItem(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Cuerpo scrolleable */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 text-center space-y-1">
+                <div className="text-[11px] uppercase font-bold tracking-wider text-slate-400">
+                  Total a validar
+                </div>
+                <div className="text-3xl font-black text-emerald-400 whitespace-nowrap tabular-nums">
+                  {formatBRL(selectedItem.value_brl)}
+                </div>
+                <div className="text-sm font-bold text-slate-300 whitespace-nowrap tabular-nums">
+                  {formatPYG(selectedItem.monto_pyg)}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800 divide-y divide-slate-800 text-xs">
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400">Estado</span>
+                  <span
+                    className={`font-black ${
+                      selectedItem.status === 1
+                        ? "text-emerald-400"
+                        : selectedItem.status === 6
+                          ? "text-rose-400"
+                          : "text-amber-300"
+                    }`}
+                  >
+                    {selectedItem.status_label}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400">CPF</span>
+                  <span className="font-mono font-bold text-slate-100">
+                    {formatCpfDisplay(selectedItem.cpf)}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400">ID Transacción</span>
+                  <span className="font-mono font-bold text-slate-100">
+                    {selectedItem.id_transacao}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400 shrink-0">Referencia</span>
+                  <span className="font-mono text-[11px] text-slate-200 break-all text-right">
+                    {selectedItem.referencia_interna}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400">Cajero</span>
+                  <span className="font-semibold text-slate-100 text-right">
+                    {selectedItem.cajero}
+                  </span>
+                </div>
+                <div className="px-3.5 py-2.5 flex justify-between gap-2">
+                  <span className="text-slate-400">Hora (Asunción)</span>
+                  <span className="font-mono text-slate-100">{selectedItem.created_at_asu}</span>
+                </div>
+              </div>
+
+              {selectedItem.status === 1 && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 font-bold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>Pago aprobado. La caja imprimirá el voucher PIX en segundos.</span>
+                </div>
+              )}
+
+              {selectedItem.status === 6 && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold flex items-center gap-2">
+                  <XCircle className="w-4 h-4 shrink-0" />
+                  <span>Pago cancelado o expirado.</span>
+                </div>
+              )}
+            </div>
+
+            {/* Pie de acciones fijo */}
+            <div className="shrink-0 px-5 py-3.5 border-t border-slate-800 bg-slate-900 flex items-center gap-2.5">
+              {selectedItem.status === 0 ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={deciding !== null}
+                    onClick={() => void handleDecide("reject")}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/40 text-rose-300 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {deciding === "reject" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <XCircle className="w-4 h-4" />
+                    )}
+                    <span>Rechazar / Cancelar</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deciding !== null}
+                    onClick={() => void handleDecide("approve")}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer shadow-lg shadow-emerald-600/25 disabled:opacity-50"
+                  >
+                    {deciding === "approve" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>Aprobar Pago PIX</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setSelectedItem(null)}
+                  className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/* === END E-PIX EXPERIMENT === */

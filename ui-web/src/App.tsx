@@ -128,6 +128,9 @@ const EcommerceCheckout = lazy(() => import("./pages/ecommerce/EcommerceCheckout
 const EcommerceOrders = lazy(() => import("./pages/ecommerce/EcommerceOrders"))
 const EcommerceOrderDetail = lazy(() => import("./pages/ecommerce/EcommerceOrderDetail"))
 const VerificarReciboPage = lazy(() => import("./pages/public/VerificarReciboPage"))
+// === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) ===
+const EpixValidatorPage = lazy(() => import("./pages/epix/EpixValidatorPage"))
+// === END E-PIX EXPERIMENT ===
 
 const VariantsPage = lazy(() => import("./pages/variants/VariantsPage"))
 const KitsPage = lazy(() => import("./pages/kits/KitsPage"))
@@ -274,6 +277,9 @@ function AppRoutes() {
       <Route path="/kiosk/verificador-precios" element={<Suspense fallback={<PageLoader />}><PriceCheckerKioskPage /></Suspense>} />
       <Route path="/verificar-recibo" element={<Suspense fallback={<PageLoader />}><VerificarReciboPage /></Suspense>} />
       <Route path="/verificar-recibo/:paymentId" element={<Suspense fallback={<PageLoader />}><VerificarReciboPage /></Suspense>} />
+      {/* === BEGIN E-PIX EXPERIMENT (REMOVER BLOQUE COMPLETO) === */}
+      <Route path="/epix" element={<Suspense fallback={<PageLoader />}><EpixValidatorPage /></Suspense>} />
+      {/* === END E-PIX EXPERIMENT === */}
       <Route path="/tv/carniceria" element={<Suspense fallback={<PageLoader />}><CarniceriaTvDigitalPage /></Suspense>} />
       <Route path="/kiosk/carniceria-tv" element={<Suspense fallback={<PageLoader />}><CarniceriaTvDigitalPage /></Suspense>} />
 
