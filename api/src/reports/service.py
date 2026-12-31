@@ -76,7 +76,7 @@ async def get_sales_summary(db: AsyncSession, company_id: str, fecha_desde: Opti
         items_agg AS MATERIALIZED (
             SELECT
                 SUM(vi.cantidad) as total_items,
-                SUM(COALESCE(vi.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) * vi.cantidad) as costo_total
+                SUM(COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) * vi.cantidad) as costo_total
             FROM sale_items vi
             JOIN filtered_sales fs ON fs.id = vi.sale_id
             LEFT JOIN products p ON p.id = vi.product_id
@@ -91,7 +91,7 @@ async def get_sales_summary(db: AsyncSession, company_id: str, fecha_desde: Opti
         return_items_agg AS MATERIALIZED (
             SELECT
                 COALESCE(SUM(ri.cantidad), 0) as ret_items,
-                COALESCE(SUM(COALESCE(si.costo_unitario, p.costo_promedio, p.ultimo_costo, 0) * ri.cantidad), 0) as ret_costo
+                COALESCE(SUM(COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) * ri.cantidad), 0) as ret_costo
             FROM return_items ri
             JOIN returns r ON r.id = ri.return_id
             JOIN filtered_sales fs ON fs.id = r.sale_id
@@ -1915,25 +1915,53 @@ async def get_chart_comparison(
         lm_start = datetime(lm_year, lm_month, min(fecha_desde.day, max_d_lm), 0, 0, 0, tzinfo=tz)
         lm_end = lm_start + timedelta(days=1)
 
-        # Consulta con ventas y costos exactos por hora
+        # Consulta con ventas y costos exactos por hora (misma fuente canónica: neto de devoluciones aprobadas)
         q_hour_cost = text("""
-            WITH sale_cost AS (
-                SELECT 
+            WITH filtered_sales AS MATERIALIZED (
+                SELECT v.id, v.fecha, v.total
+                FROM sales v
+                WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
+                  AND v.fecha >= :start_dt AND v.fecha < :end_dt
+            ),
+            sale_cost AS (
+                SELECT
                     vi.sale_id,
-                    SUM(vi.cantidad * COALESCE(vi.costo_unitario, p.costo_promedio, p.ultimo_costo, vi.precio_unitario * 0.78)) as costo_venta
+                    SUM(vi.cantidad * COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) as costo_venta
                 FROM sale_items vi
+                JOIN filtered_sales fs ON fs.id = vi.sale_id
                 LEFT JOIN products p ON p.id = vi.product_id
                 GROUP BY vi.sale_id
+            ),
+            sale_ret AS (
+                SELECT
+                    r.sale_id,
+                    COALESCE(SUM(r.total), 0) as ret_monto
+                FROM returns r
+                JOIN filtered_sales fs ON fs.id = r.sale_id
+                WHERE r.estado = 'aprobado'
+                GROUP BY r.sale_id
+            ),
+            sale_ret_cost AS (
+                SELECT
+                    r.sale_id,
+                    COALESCE(SUM(ri.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as ret_costo
+                FROM return_items ri
+                JOIN returns r ON r.id = ri.return_id
+                JOIN filtered_sales fs ON fs.id = r.sale_id
+                LEFT JOIN sale_items si ON si.id = ri.sale_item_id
+                LEFT JOIN products p ON p.id = ri.product_id
+                WHERE r.estado = 'aprobado'
+                GROUP BY r.sale_id
             )
-            SELECT 
-                TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'HH24:00') as hora,
-                COUNT(v.id) as tickets,
-                COALESCE(SUM(v.total), 0) as total_venta,
-                COALESCE(SUM(sc.costo_venta), 0) as total_costo
-            FROM sales v
-            LEFT JOIN sale_cost sc ON sc.sale_id = v.id
-            WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
-              AND v.fecha >= :start_dt AND v.fecha < :end_dt
+            SELECT
+                TO_CHAR(fs.fecha AT TIME ZONE 'America/Asuncion', 'HH24:00') as hora,
+                COUNT(fs.id) as tickets,
+                GREATEST(0, COALESCE(SUM(fs.total), 0) - COALESCE(SUM(sr.ret_monto), 0)) as total_venta,
+                GREATEST(0, COALESCE(SUM(sc.costo_venta), 0) - COALESCE(SUM(src.ret_costo), 0)) as total_costo
+            FROM filtered_sales fs
+            LEFT JOIN sale_cost sc ON sc.sale_id = fs.id
+            LEFT JOIN sale_ret sr ON sr.sale_id = fs.id
+            LEFT JOIN sale_ret_cost src ON src.sale_id = fs.id
             GROUP BY 1 ORDER BY 1
         """)
 
@@ -2013,23 +2041,51 @@ async def get_chart_comparison(
         lm_end = datetime(lm_hasta_y, lm_hasta_m, min(fecha_hasta.day, max_d_end), 0, 0, 0, tzinfo=tz) + timedelta(days=1)
 
         q_day_cost = text("""
-            WITH sale_cost AS (
-                SELECT 
+            WITH filtered_sales AS MATERIALIZED (
+                SELECT v.id, v.fecha, v.total
+                FROM sales v
+                WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
+                  AND v.fecha >= :start_dt AND v.fecha < :end_dt
+            ),
+            sale_cost AS (
+                SELECT
                     vi.sale_id,
-                    SUM(vi.cantidad * COALESCE(vi.costo_unitario, p.costo_promedio, p.ultimo_costo, vi.precio_unitario * 0.78)) as costo_venta
+                    SUM(vi.cantidad * COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)) as costo_venta
                 FROM sale_items vi
+                JOIN filtered_sales fs ON fs.id = vi.sale_id
                 LEFT JOIN products p ON p.id = vi.product_id
                 GROUP BY vi.sale_id
+            ),
+            sale_ret AS (
+                SELECT
+                    r.sale_id,
+                    COALESCE(SUM(r.total), 0) as ret_monto
+                FROM returns r
+                JOIN filtered_sales fs ON fs.id = r.sale_id
+                WHERE r.estado = 'aprobado'
+                GROUP BY r.sale_id
+            ),
+            sale_ret_cost AS (
+                SELECT
+                    r.sale_id,
+                    COALESCE(SUM(ri.cantidad * COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as ret_costo
+                FROM return_items ri
+                JOIN returns r ON r.id = ri.return_id
+                JOIN filtered_sales fs ON fs.id = r.sale_id
+                LEFT JOIN sale_items si ON si.id = ri.sale_item_id
+                LEFT JOIN products p ON p.id = ri.product_id
+                WHERE r.estado = 'aprobado'
+                GROUP BY r.sale_id
             )
-            SELECT 
-                TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD') as dia,
-                COUNT(v.id) as tickets,
-                COALESCE(SUM(v.total), 0) as total_venta,
-                COALESCE(SUM(sc.costo_venta), 0) as total_costo
-            FROM sales v
-            LEFT JOIN sale_cost sc ON sc.sale_id = v.id
-            WHERE v.company_id = :cid AND v.estado NOT IN ('cancelado', 'devuelto')
-              AND v.fecha >= :start_dt AND v.fecha < :end_dt
+            SELECT
+                TO_CHAR(fs.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD') as dia,
+                COUNT(fs.id) as tickets,
+                GREATEST(0, COALESCE(SUM(fs.total), 0) - COALESCE(SUM(sr.ret_monto), 0)) as total_venta,
+                GREATEST(0, COALESCE(SUM(sc.costo_venta), 0) - COALESCE(SUM(src.ret_costo), 0)) as total_costo
+            FROM filtered_sales fs
+            LEFT JOIN sale_cost sc ON sc.sale_id = fs.id
+            LEFT JOIN sale_ret sr ON sr.sale_id = fs.id
+            LEFT JOIN sale_ret_cost src ON src.sale_id = fs.id
             GROUP BY 1 ORDER BY 1
         """)
 
@@ -2100,7 +2156,7 @@ async def get_executive_sales_profitability(
     + rendimiento por cajera y turnos de caja.
     """
     params = {"company_id": company_id}
-    where_sales = "v.estado <> 'cancelado' AND v.company_id = :company_id"
+    where_sales = "v.estado NOT IN ('cancelado', 'devuelto') AND v.company_id = :company_id"
     where_sales += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
     if branch_id:
         where_sales += " AND v.branch_id = :branch_id"
@@ -2125,7 +2181,7 @@ async def get_executive_sales_profitability(
     # 2. CMV (Costo de Mercadería Vendida)
     q_cmv = f"""
         SELECT
-            COALESCE(SUM(vi.cantidad * COALESCE(vi.costo_unitario, p.costo_promedio, p.ultimo_costo, 0)), 0) as cmv,
+            COALESCE(SUM(vi.cantidad * COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as cmv,
             COALESCE(SUM(vi.descuento_monto), 0) as descuentos_items
         FROM sale_items vi
         JOIN sales v ON v.id = vi.sale_id
@@ -2437,7 +2493,7 @@ async def get_sales_daily_consolidation(
     utilidad bruta, margen promedio, tickets y precio promedio ponderado.
     """
     params = {"company_id": company_id}
-    where = "v.estado <> 'cancelado' AND v.company_id = :company_id"
+    where = "v.estado NOT IN ('cancelado', 'devuelto') AND v.company_id = :company_id"
     where += _build_tz_filter(fecha_desde, fecha_hasta, params, "v.fecha")
 
     if branch_id:
@@ -2445,20 +2501,69 @@ async def get_sales_daily_consolidation(
         params["branch_id"] = branch_id
 
     query = f"""
+        WITH filtered_sales AS MATERIALIZED (
+            SELECT
+                v.id,
+                v.total,
+                TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD') as dia
+            FROM sales v
+            WHERE {where}
+        ),
+        daily_sales AS (
+            SELECT
+                dia,
+                COUNT(id) as tickets,
+                COALESCE(SUM(total), 0) as monto_bruto
+            FROM filtered_sales
+            GROUP BY dia
+        ),
+        daily_items AS (
+            SELECT
+                fs.dia,
+                COUNT(DISTINCT vi.product_id) as total_skus,
+                COALESCE(SUM(vi.cantidad), 0) as total_cant,
+                COALESCE(SUM(COALESCE(vi.descuento_monto, 0)), 0) as total_descuento,
+                COALESCE(SUM(vi.cantidad * COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as costo_bruto
+            FROM sale_items vi
+            JOIN filtered_sales fs ON fs.id = vi.sale_id
+            LEFT JOIN products p ON p.id = vi.product_id
+            GROUP BY fs.dia
+        ),
+        daily_returns AS (
+            SELECT
+                fs.dia,
+                COALESCE(SUM(r.total), 0) as ret_monto
+            FROM returns r
+            JOIN filtered_sales fs ON fs.id = r.sale_id
+            WHERE r.estado = 'aprobado'
+            GROUP BY fs.dia
+        ),
+        daily_return_items AS (
+            SELECT
+                fs.dia,
+                COALESCE(SUM(ri.cantidad), 0) as ret_cant,
+                COALESCE(SUM(COALESCE(NULLIF(si.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0) * ri.cantidad), 0) as ret_costo
+            FROM return_items ri
+            JOIN returns r ON r.id = ri.return_id
+            JOIN filtered_sales fs ON fs.id = r.sale_id
+            LEFT JOIN sale_items si ON si.id = ri.sale_item_id
+            LEFT JOIN products p ON p.id = ri.product_id
+            WHERE r.estado = 'aprobado'
+            GROUP BY fs.dia
+        )
         SELECT
-            TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD') as dia,
-            COUNT(DISTINCT v.id) as tickets,
-            COUNT(DISTINCT vi.product_id) as total_skus,
-            COALESCE(SUM(vi.cantidad), 0) as total_cant,
-            COALESCE(SUM(vi.total), 0) as total_venta,
-            COALESCE(SUM(COALESCE(vi.descuento_monto, 0)), 0) as total_descuento,
-            COALESCE(SUM(vi.cantidad * COALESCE(NULLIF(vi.costo_unitario, 0), NULLIF(p.costo_promedio, 0), p.ultimo_costo, 0)), 0) as total_costo
-        FROM sales v
-        JOIN sale_items vi ON vi.sale_id = v.id
-        LEFT JOIN products p ON p.id = vi.product_id
-        WHERE {where}
-        GROUP BY TO_CHAR(v.fecha AT TIME ZONE 'America/Asuncion', 'YYYY-MM-DD')
-        ORDER BY dia DESC
+            ds.dia,
+            ds.tickets,
+            COALESCE(di.total_skus, 0) as total_skus,
+            GREATEST(0, COALESCE(di.total_cant, 0) - COALESCE(dri.ret_cant, 0)) as total_cant,
+            GREATEST(0, ds.monto_bruto - COALESCE(dr.ret_monto, 0)) as total_venta,
+            COALESCE(di.total_descuento, 0) as total_descuento,
+            GREATEST(0, COALESCE(di.costo_bruto, 0) - COALESCE(dri.ret_costo, 0)) as total_costo
+        FROM daily_sales ds
+        LEFT JOIN daily_items di ON di.dia = ds.dia
+        LEFT JOIN daily_returns dr ON dr.dia = ds.dia
+        LEFT JOIN daily_return_items dri ON dri.dia = ds.dia
+        ORDER BY ds.dia DESC
     """
     results = (await _exec(db, query, params)).all()
 
