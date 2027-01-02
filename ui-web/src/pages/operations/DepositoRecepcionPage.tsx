@@ -1143,20 +1143,6 @@ export default function DepositoRecepcionPage() {
               {loggingIn ? "Ingresando al Muelle..." : "Iniciar Turno de Descarga"}
             </button>
           </form>
-
-          {/* Acceso Rápido Asistido */}
-          <div className="mt-5 text-center">
-            <button
-              type="button"
-              onClick={() => {
-                setLoginEmail("admin@superextra.com.py")
-                setLoginPassword("admin123")
-              }}
-              className="text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 transition-colors"
-            >
-              Autocompletar con Administrador de Muelle
-            </button>
-          </div>
         </div>
 
         {/* Footer Seguro Android */}

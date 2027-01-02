@@ -312,18 +312,6 @@ export default function ConteoVencimientosPage() {
     }
   }
 
-  const handleQuickSalonLogin = async () => {
-    setLoggingIn(true)
-    try {
-      await login("admin@superextra.com.py", "admin123")
-      toast.success("¡Bienvenido!", "Sesión de Salón iniciada.")
-    } catch (err: any) {
-      toast.error("Error", err?.message || "No se pudo iniciar sesión.")
-    } finally {
-      setLoggingIn(false)
-    }
-  }
-
   const forceAppRefresh = async () => {
     try {
       toast.info("Actualizando", "Limpiando caché y recargando última versión...")
@@ -348,19 +336,12 @@ export default function ConteoVencimientosPage() {
         return
       }
 
-      // Auto-iniciar sesión rápida si no hay usuario para garantizar que el conteo no falle
-      let activeUserId = user?.id
       if (!user) {
-        try {
-          await login("admin@superextra.com.py", "admin123")
-          const me = await api.auth.me()
-          activeUserId = me.id
-        } catch {
-          toast.warning("Acceso requerido", "Iniciá sesión para registrar conteos.")
-          setStartingSession(false)
-          return
-        }
+        toast.warning("Acceso requerido", "Iniciá sesión para registrar conteos.")
+        setStartingSession(false)
+        return
       }
+      const activeUserId = user.id
 
       // Zona horaria Asunción (Rule 5)
       const d = new Date()
@@ -1033,23 +1014,6 @@ export default function ConteoVencimientosPage() {
                 </>
               )}
             </button>
-
-            {/* Acceso Rápido 1 Toque Salón */}
-            <div className="pt-2 border-t border-slate-800">
-              <button
-                type="button"
-                onClick={handleQuickSalonLogin}
-                disabled={loggingIn}
-                className="w-full py-3 rounded-2xl bg-cyan-950/60 hover:bg-cyan-900/60 text-cyan-300 border border-cyan-500/40 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition shadow-sm"
-              >
-                {loggingIn ? (
-                  <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
-                ) : (
-                  <Zap className="w-4 h-4 text-cyan-400" />
-                )}
-                <span>Acceso Rápido Salón (1 Toque)</span>
-              </button>
-            </div>
           </form>
         </div>
 

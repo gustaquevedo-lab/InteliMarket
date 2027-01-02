@@ -19,7 +19,7 @@ export default function SifenPage() {
     ruc: "80150377-9",
     razon_social: "GRUPO SANTA TERESA E.A.S.",
     timbrado_numero: "18545636",
-    timbrado_vigencia_hasta: "31/12/2026",
+    timbrado_vigencia_hasta: "31/12/2027",
     establecimiento: "001",
     modalidad: "Autoimpresor Autorizado DNIT / Sifen",
     tipo_contribuyente: "Persona Jurídica (IVA General 10% / 5%)",

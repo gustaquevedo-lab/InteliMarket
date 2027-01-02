@@ -3329,7 +3329,10 @@ export default function POSPage() {
             const localTpl: Record<string, unknown> = localTplRaw
               ? (() => { try { return JSON.parse(localTplRaw) } catch { return {} } })()
               : {}
-            const mergedTpl = { ...DEFAULT_RECEIPT_CONFIG, ...dbTpl, ...localTpl }
+            const mergedTpl: Record<string, unknown> = { ...DEFAULT_RECEIPT_CONFIG, ...dbTpl, ...localTpl }
+            // Los datos fiscales NO son personalizables por caja: manda la DB. Si no, una
+            // copia local vieja sigue imprimiendo un timbrado vencido tras renovarlo.
+            for (const k of ["timbrado", "timbrado_vencimiento"]) if (dbTpl[k]) mergedTpl[k] = dbTpl[k]
             localStorage.setItem("pos_receipt_template_config", JSON.stringify(mergedTpl))
           }
           if ((c.config as any)?.currencies) {
@@ -8337,7 +8340,7 @@ export default function POSPage() {
       const razon = companyData.razon_social || tpl.razon_social || "GRUPO SANTA TERESA E.A.S."
       const rucEmpresa = companyData.ruc || tpl.ruc || "80150377-9"
       const timbrado = String((companyData.config as any)?.timbrado_dnit || companyData.timbrado_numero || tpl.timbrado || "18545636")
-      const timbradoVenc = tpl.timbrado_vencimiento || "31/12/2026"
+      const timbradoVenc = tpl.timbrado_vencimiento || "31/12/2027"
       const direccion = companyData.direccion || tpl.direccion || "Alejo Garcia esquina Carlos Antonio López"
       const ciudad = companyData.ciudad || tpl.ciudad || "Pedro Juan Caballero · Paraguay"
       const tel = companyData.telefono || tpl.telefono || "+595992052200"

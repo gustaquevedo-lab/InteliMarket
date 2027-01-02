@@ -95,7 +95,7 @@ export default function SalesPage() {
 
   const timbradoFacturas = "18545636"
   const timbradoNC = "18545636"
-  const timbradoVencimiento = "31/12/2026"
+  const timbradoVencimiento = "31/12/2027"
 
   // Debounce para búsqueda en vivo directamente contra PostgreSQL
   useEffect(() => {

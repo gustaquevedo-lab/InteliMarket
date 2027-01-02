@@ -8,7 +8,7 @@ except Exception:
 
 """InteliMarket API — FastAPI Application Entry Point"""
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -27,6 +27,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(message)s",
     datefmt="%Y-%m-%d %H:%M:%S",
 )
+from api.src.auth.guard import exigir_sesion
 from api.src.auth.router import router as auth_router
 from api.src.tenants.router import router as tenants_router
 from api.src.companies.router import router as companies_router
@@ -182,6 +183,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     lifespan=lifespan,
+    dependencies=[Depends(exigir_sesion)],  # cierre por defecto, ver auth/guard.py
     title="InteliMarket API",
     description="""
 # InteliMarket API v1

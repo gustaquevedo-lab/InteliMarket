@@ -1526,7 +1526,7 @@ export default function SettingsPage() {
                       Timbrado Nº: {receiptConfig.timbrado || "18545636"}
                     </div>
                     <div className="text-[9px] text-slate-700">
-                      Válido hasta: {receiptConfig.timbrado_vencimiento || "31/12/2026"}
+                      Válido hasta: {receiptConfig.timbrado_vencimiento || "31/12/2027"}
                     </div>
                   </div>
 

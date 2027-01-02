@@ -838,7 +838,7 @@ def generate_nota_credito_pdf(
     # Datos NC
     nc_numero = data.get("nota_credito_numero") or data.get("numero") or "001-001-0000001"
     timbrado_numero = data.get("nota_credito_timbrado") or company.get("timbrado_numero") or "18545636"
-    timbrado_vencimiento = data.get("timbrado_vencimiento") or "31/12/2026"
+    timbrado_vencimiento = data.get("timbrado_vencimiento") or "31/12/2027"
 
     # Factura que modifica
     factura_numero = data.get("sale_numero") or "001-001-0000001"

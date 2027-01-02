@@ -112,7 +112,7 @@ export default function FacturaA4Modal({
   customer,
   onClose,
   timbrado = "18545636",
-  timbradoVencimiento = "31/12/2026",
+  timbradoVencimiento = "31/12/2027",
 }: FacturaA4ModalProps) {
   const [items, setItems] = useState<any[]>(sale.items || [])
   const [loadingItems, setLoadingItems] = useState(false)

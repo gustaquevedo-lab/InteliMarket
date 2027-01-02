@@ -39,7 +39,14 @@ def _is_tenant_admin(token_data: dict) -> bool:
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
-async def register(body: RegisterRequest, db: AsyncSession = Depends(get_db)):
+async def register(
+    body: RegisterRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    # Crea una empresa con su usuario administrador: nunca puede ser anónimo.
+    if not _is_tenant_admin(current_user):
+        raise HTTPException(status_code=403, detail="Solo un administrador puede registrar empresas")
     existing = await db.execute(select(User).where(User.email == body.email))
     if existing.scalar_one_or_none():
         raise HTTPException(status_code=400, detail="Email ya registrado")
@@ -175,7 +182,7 @@ async def refresh_token_endpoint(body: dict, db: AsyncSession = Depends(get_db))
         tenant_slug = None
         user_tenants = await get_user_tenants(db, user.id)
         if user_tenants:
-            primary = next((t for t in user_tenants if t.is_default), user_tenants[0])
+            primary = user_tenants[0]
             tenant = await get_tenant_by_id(db, primary.tenant_id)
             if tenant:
                 tenant_id = str(tenant.id)

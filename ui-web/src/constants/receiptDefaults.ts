@@ -96,7 +96,7 @@ export const DEFAULT_RECEIPT_CONFIG: ReceiptTemplateConfig = {
   razon_social: "GRUPO SANTA TERESA E.A.S.",
   ruc: "80150377-9",
   timbrado: "18545636",
-  timbrado_vencimiento: "31/12/2026",
+  timbrado_vencimiento: "31/12/2027",
   establecimiento: "001",
   punto_expedicion: "012",
   direccion: "Alejo Garcia esquina Carlos Antonio López",

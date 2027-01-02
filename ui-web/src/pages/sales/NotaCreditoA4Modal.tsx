@@ -131,7 +131,7 @@ export default function NotaCreditoA4Modal({
   customer,
   onClose,
   timbrado = "18545636",
-  timbradoVencimiento = "31/12/2026",
+  timbradoVencimiento = "31/12/2027",
 }: NotaCreditoA4ModalProps) {
   const toast = useToast()
   const printContainerRef = useRef<HTMLDivElement>(null)

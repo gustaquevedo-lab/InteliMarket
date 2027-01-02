@@ -33,7 +33,8 @@ export default function ImportsPage() {
 
   const downloadTemplate = async () => {
     try {
-      const res = await fetch(apiUrl(`/v1/imports/template/${tipo}`))
+      const res = await fetch(apiUrl(`/v1/imports/template/${tipo}`), { headers: authHeaders() })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const csv = await res.text()
       const blob = new Blob([csv], { type: "text/csv" })
       const url = URL.createObjectURL(blob)

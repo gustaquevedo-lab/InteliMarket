@@ -1659,7 +1659,7 @@ async def build_sale_receipt_escpos(
     lines.append("Pedro Juan Caballero".center(W))
     lines.append("+595992052200".center(W))
     lines.append('"Ahorro de verdad!"'.center(W))
-    lines.append("Timbrado No: 18545636 - Valido hasta: 31/12/2026".center(W))
+    lines.append("Timbrado No: 18545636 - Valido hasta: 31/12/2027".center(W))
     lines.append(dashes())
     lines.append(f"{tipo_doc} No: {sale.numero or ''}")
     if sale.numero_interno:
